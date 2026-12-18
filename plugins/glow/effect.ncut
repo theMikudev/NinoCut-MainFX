@@ -1,0 +1,157 @@
+// Glow - NinoCut MainFX (v3)
+output rgba8;
+
+fn gw(k) = exp(-0.5 * k * k);
+
+fn blend_ch(base, gl, mode) =
+  (mode == 1.0) ? (base + gl - base * gl) :
+  (mode == 2.0) ? min(base + gl, 1.0) :
+  (mode == 3.0) ? max(base, gl) :
+  (mode == 4.0) ? ((base < 0.5) ? (2.0 * base * gl) : (1.0 - 2.0 * (1.0 - base) * (1.0 - gl))) :
+  (mode == 5.0) ? ((1.0 - 2.0 * gl) * base * base + 2.0 * gl * base) :
+  (mode == 6.0) ? (base * gl) : gl;
+
+pass glow_prep : rgba32f {
+  let inva = (a > 0.0) ? 1.0 / a : 0.0;
+  let sr = clamp(r * inva, 0.0, 1.0);
+  let sg = clamp(g * inva, 0.0, 1.0);
+  let sb = clamp(b * inva, 0.0, 1.0);
+  let f = 0.0;
+  if (param_enum_is("glow_based_on", "Alpha")) {
+    f = a;
+  } else {
+    let lum = 0.2126 * sr + 0.7152 * sg + 0.0722 * sb;
+    let thr = clamp(param("glow_threshold"), 0.0, 100.0) / 100.0;
+    f = clamp((lum - thr) / max(1.0 - thr, 0.001), 0.0, 1.0);
+  }
+  r = sr * f;
+  g = sg * f;
+  b = sb * f;
+  a = 0.0;
+}
+
+pass glow_h : rgba32f {
+  let sig = clamp(param("glow_radius"), 0.0, 100.0) * 0.5;
+  let skip = (sig < 0.001) || param_enum_is("glow_dimensions", "Vertical");
+  let acc_r = 0.0;
+  let acc_g = 0.0;
+  let acc_b = 0.0;
+  if (skip) {
+    acc_r = pass_r("glow_prep", 0.0, 0.0, 0.0, 0.0);
+    acc_g = pass_g("glow_prep", 0.0, 0.0, 0.0, 0.0);
+    acc_b = pass_b("glow_prep", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    let wsum = 0.0;
+    for (let k = -2.0; k <= 2.0; k = k + 1.0) {
+      let off = k * sig;
+      let w = gw(k);
+      wsum = wsum + w;
+      let qx = x + off;
+      if ((qx >= 0.0) && (qx <= width - 1.0)) {
+        acc_r = acc_r + w * pass_r("glow_prep", off, 0.0, 1.0, 0.0);
+        acc_g = acc_g + w * pass_g("glow_prep", off, 0.0, 1.0, 0.0);
+        acc_b = acc_b + w * pass_b("glow_prep", off, 0.0, 1.0, 0.0);
+      }
+    }
+    acc_r = acc_r / wsum;
+    acc_g = acc_g / wsum;
+    acc_b = acc_b / wsum;
+  }
+  r = acc_r;
+  g = acc_g;
+  b = acc_b;
+  a = 0.0;
+}
+
+pass glow_v : rgba32f {
+  let sig = clamp(param("glow_radius"), 0.0, 100.0) * 0.5;
+  let skip = (sig < 0.001) || param_enum_is("glow_dimensions", "Horizontal");
+  let acc_r = 0.0;
+  let acc_g = 0.0;
+  let acc_b = 0.0;
+  if (skip) {
+    acc_r = pass_r("glow_h", 0.0, 0.0, 0.0, 0.0);
+    acc_g = pass_g("glow_h", 0.0, 0.0, 0.0, 0.0);
+    acc_b = pass_b("glow_h", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    let wsum = 0.0;
+    for (let j = -2.0; j <= 2.0; j = j + 1.0) {
+      let off = j * sig;
+      let w = gw(j);
+      wsum = wsum + w;
+      let qy = y + off;
+      if ((qy >= 0.0) && (qy <= height - 1.0)) {
+        acc_r = acc_r + w * pass_r("glow_h", 0.0, off, 1.0, 0.0);
+        acc_g = acc_g + w * pass_g("glow_h", 0.0, off, 1.0, 0.0);
+        acc_b = acc_b + w * pass_b("glow_h", 0.0, off, 1.0, 0.0);
+      }
+    }
+    acc_r = acc_r / wsum;
+    acc_g = acc_g / wsum;
+    acc_b = acc_b / wsum;
+  }
+  r = acc_r;
+  g = acc_g;
+  b = acc_b;
+  a = 0.0;
+}
+
+shader {
+  let gr0 = max(pass_r("glow_v", 0.0, 0.0, 0.0, 0.0), 0.0);
+  let gg0 = max(pass_g("glow_v", 0.0, 0.0, 0.0, 0.0), 0.0);
+  let gb0 = max(pass_b("glow_v", 0.0, 0.0, 0.0, 0.0), 0.0);
+  let inten = clamp(param("glow_intensity"), 0.0, 5.0);
+  let g_r = gr0 * inten;
+  let g_g = gg0 * inten;
+  let g_b = gb0 * inten;
+
+  if (param_enum_is("glow_colors", "A & B Colors")) {
+    let gmax = max(gr0, max(gg0, gb0));
+    let cyc = gmax * param("color_loops") + param("color_phase") / 360.0;
+    let lp = mod(cyc, 1.0);
+    let u = lp;
+    if (param_enum_is("color_looping", "Triangle")) { u = 1.0 - abs(2.0 * lp - 1.0); }
+    if (param_enum_is("color_looping", "Sine")) { u = 0.5 + 0.5 * sin(cyc * 6.28318530718); }
+    let mid = clamp(param("midpoint"), 0.01, 0.99);
+    let uu = (u < mid) ? (0.5 * u / mid) : (0.5 + 0.5 * (u - mid) / (1.0 - mid));
+    let tr = mix(param_r("color_a"), param_r("color_b"), uu);
+    let tg = mix(param_g("color_a"), param_g("color_b"), uu);
+    let tb = mix(param_b("color_a"), param_b("color_b"), uu);
+    let mag = gmax * inten;
+    g_r = tr * mag;
+    g_g = tg * mag;
+    g_b = tb * mag;
+  }
+
+  g_r = clamp(g_r, 0.0, 1.0);
+  g_g = clamp(g_g, 0.0, 1.0);
+  g_b = clamp(g_b, 0.0, 1.0);
+  let ga = clamp(max(g_r, max(g_g, g_b)), 0.0, 1.0);
+
+  let opm = 1.0;
+  if (param_enum_is("glow_operation", "Add")) { opm = 2.0; }
+  if (param_enum_is("glow_operation", "Lighten")) { opm = 3.0; }
+  if (param_enum_is("glow_operation", "Overlay")) { opm = 4.0; }
+  if (param_enum_is("glow_operation", "Soft Light")) { opm = 5.0; }
+  if (param_enum_is("glow_operation", "Multiply")) { opm = 6.0; }
+  if (param_enum_is("glow_operation", "Normal")) { opm = 7.0; }
+
+  if (param_enum_is("composite_original", "None")) {
+    r = g_r;
+    g = g_g;
+    b = g_b;
+    a = ga;
+  } else if (param_enum_is("composite_original", "Behind")) {
+    let bg_a = a + ga * (1.0 - a);
+    r = clamp(r + g_r * (1.0 - a), 0.0, bg_a);
+    g = clamp(g + g_g * (1.0 - a), 0.0, bg_a);
+    b = clamp(b + g_b * (1.0 - a), 0.0, bg_a);
+    a = bg_a;
+  } else {
+    let top_a = a + ga * (1.0 - a);
+    r = clamp(blend_ch(r, g_r, opm), 0.0, top_a);
+    g = clamp(blend_ch(g, g_g, opm), 0.0, top_a);
+    b = clamp(blend_ch(b, g_b, opm), 0.0, top_a);
+    a = top_a;
+  }
+}

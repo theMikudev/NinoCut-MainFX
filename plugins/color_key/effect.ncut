@@ -1,0 +1,101 @@
+// Color Key - NinoCut MainFX (v3)
+output rgba8;
+
+pass key_matte : rgba32f {
+  let inva = (a > 0.0) ? 1.0 / a : 0.0;
+  let sr = clamp(r * inva, 0.0, 1.0);
+  let sg = clamp(g * inva, 0.0, 1.0);
+  let sb = clamp(b * inva, 0.0, 1.0);
+  let dr = sr - param_r("key_color");
+  let dg = sg - param_g("key_color");
+  let db = sb - param_b("key_color");
+  let dist = sqrt(dr * dr + dg * dg + db * db) / 1.7320508;
+  let tol = clamp(param("color_tolerance"), 0.0, 255.0) / 255.0;
+  let soft = max(1.0 / 255.0, tol * 0.25);
+  let m = smoothstep(tol, tol + soft, dist);
+  r = m;
+  g = m;
+  b = m;
+  a = 1.0;
+}
+
+pass key_thin : rgba32f {
+  let thin = clamp(param("edge_thin"), -10.0, 10.0);
+  let val = pass_r("key_matte", 0.0, 0.0, 0.0, 0.0);
+  if (abs(thin) > 0.001) {
+    let rad = abs(thin);
+    let erode = thin > 0.0;
+    let best = val;
+    for (let k = 0.0; k < 16.0; k = k + 1.0) {
+      let ang = k * 0.3926990817;
+      let mv = pass_r("key_matte", cos(ang) * rad, sin(ang) * rad, 1.0, 0.0);
+      best = erode ? min(best, mv) : max(best, mv);
+    }
+    val = best;
+  }
+  r = val;
+  g = val;
+  b = val;
+  a = 1.0;
+}
+
+pass key_feather_h : rgba32f {
+  let sig = clamp(param("edge_feather"), 0.0, 20.0) * 0.5;
+  let acc = 0.0;
+  if (sig < 0.001) {
+    acc = pass_r("key_thin", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    let wsum = 0.0;
+    for (let k = -2.0; k <= 2.0; k = k + 1.0) {
+      let off = k * sig;
+      let w = exp(-0.5 * k * k);
+      let qx = x + off;
+      wsum = wsum + w;
+      if ((qx >= 0.0) && (qx <= width - 1.0)) {
+        acc = acc + w * pass_r("key_thin", off, 0.0, 1.0, 0.0);
+      }
+    }
+    acc = acc / wsum;
+  }
+  r = acc;
+  g = acc;
+  b = acc;
+  a = 1.0;
+}
+
+pass key_feather_v : rgba32f {
+  let sig = clamp(param("edge_feather"), 0.0, 20.0) * 0.5;
+  let acc = 0.0;
+  if (sig < 0.001) {
+    acc = pass_r("key_feather_h", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    let wsum = 0.0;
+    for (let j = -2.0; j <= 2.0; j = j + 1.0) {
+      let off = j * sig;
+      let w = exp(-0.5 * j * j);
+      let qy = y + off;
+      wsum = wsum + w;
+      if ((qy >= 0.0) && (qy <= height - 1.0)) {
+        acc = acc + w * pass_r("key_feather_h", 0.0, off, 1.0, 0.0);
+      }
+    }
+    acc = acc / wsum;
+  }
+  r = acc;
+  g = acc;
+  b = acc;
+  a = 1.0;
+}
+
+shader {
+  let inva = (a > 0.0) ? 1.0 / a : 0.0;
+  let sr = clamp(r * inva, 0.0, 1.0);
+  let sg = clamp(g * inva, 0.0, 1.0);
+  let sb = clamp(b * inva, 0.0, 1.0);
+  let matte = clamp(pass_r("key_feather_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+  let oa = a * matte;
+  r = sr * oa;
+  g = sg * oa;
+  b = sb * oa;
+  a = oa;
+}

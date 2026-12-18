@@ -1,0 +1,77 @@
+// Circle - NinoCut MainFX (v3)
+output rgba8;
+
+fn mfx_blend_chan(fb, fs, fm) = (fm < 1.5) ? fs : ((fm < 2.5) ? min(1.0, fb + fs) : ((fm < 3.5) ? (fb + fs - fb * fs) : ((fm < 4.5) ? (fb * fs) : ((fm < 5.5) ? ((fb < 0.5) ? (2.0 * fb * fs) : (1.0 - 2.0 * (1.0 - fb) * (1.0 - fs))) : ((fm < 6.5) ? min(fb, fs) : max(fb, fs))))));
+
+// Linear feather ramp centered on the disk edge; hard step when feather is 0.
+fn mfx_disk_cov(fd, frad, ffth) = (ffth > 0.0001) ? clamp((frad + ffth * 0.5 - fd) / ffth, 0.0, 1.0) : clamp(frad + 0.5 - fd, 0.0, 1.0);
+
+shader {
+  let ci_cx = param_x("center") * width;
+  let ci_cy = param_y("center") * height;
+  let ci_d = hypot(x - ci_cx, y - ci_cy);
+  let ci_rad = clamp(param("radius"), 0.0, 8192.0);
+  let ci_erad = clamp(param("edge_radius"), 0.0, 8192.0);
+  let ci_thick = max(param("thickness"), 0.0);
+  let ci_feath = max(param("feather"), 0.0);
+  let ci_inner = ci_rad;
+  let ci_outer = ci_rad;
+  let ci_fpx = ci_feath;
+  let ci_m = 0.0;
+
+  if (param_enum_is("edge", "None")) {
+    ci_m = mfx_disk_cov(ci_d, ci_rad, ci_feath);
+  } else {
+    if (param_enum_is("edge", "Edge Radius")) {
+      ci_inner = min(ci_rad, ci_erad);
+      ci_outer = max(ci_rad, ci_erad);
+    } else {
+      if (param_enum_is("edge", "Thickness")) {
+        ci_outer = ci_rad + ci_thick;
+      } else {
+        if (param_enum_is("edge", "Thickness * Radius")) {
+          ci_outer = ci_rad + ci_thick * ci_rad;
+        } else {
+          ci_outer = ci_rad + ci_thick * ci_rad;
+          ci_fpx = ci_feath * ci_rad;
+        }
+      }
+    }
+    ci_m = mfx_disk_cov(ci_d, ci_outer, ci_fpx) - mfx_disk_cov(ci_d, ci_inner, ci_fpx);
+  }
+  ci_m = clamp(ci_m, 0.0, 1.0);
+  if (param_bool("invert_circle")) {
+    ci_m = 1.0 - ci_m;
+  }
+
+  let ci_sr = clamp(sample_r(0.0, 0.0), 0.0, 1.0);
+  let ci_sg = clamp(sample_g(0.0, 0.0), 0.0, 1.0);
+  let ci_sb = clamp(sample_b(0.0, 0.0), 0.0, 1.0);
+  let ci_sa = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+
+  if (param_enum_is("blending_mode", "None")) {
+    r = ci_sr * ci_m;
+    g = ci_sg * ci_m;
+    b = ci_sb * ci_m;
+    a = ci_sa * ci_m;
+  } else {
+    let ci_bmode = param_enum("blending_mode");
+    let ci_safe_a = max(ci_sa, 0.00001);
+    let ci_cr = clamp(ci_sr / ci_safe_a, 0.0, 1.0);
+    let ci_cg = clamp(ci_sg / ci_safe_a, 0.0, 1.0);
+    let ci_cb = clamp(ci_sb / ci_safe_a, 0.0, 1.0);
+    // Shaped source: source pixels inside the matte act as the composited layer.
+    let ci_sha = ci_sa * ci_m;
+    let ci_shr = ci_sr * ci_m;
+    let ci_shg = ci_sg * ci_m;
+    let ci_shb = ci_sb * ci_m;
+    let ci_bl_r = mfx_blend_chan(ci_cr, ci_cr, ci_bmode);
+    let ci_bl_g = mfx_blend_chan(ci_cg, ci_cg, ci_bmode);
+    let ci_bl_b = mfx_blend_chan(ci_cb, ci_cb, ci_bmode);
+    let ci_ao = ci_sha + ci_sa * (1.0 - ci_sha);
+    r = clamp(ci_shr * (1.0 - ci_sa) + ci_sr * (1.0 - ci_sha) + ci_sha * ci_sa * ci_bl_r, 0.0, 1.0);
+    g = clamp(ci_shg * (1.0 - ci_sa) + ci_sg * (1.0 - ci_sha) + ci_sha * ci_sa * ci_bl_g, 0.0, 1.0);
+    b = clamp(ci_shb * (1.0 - ci_sa) + ci_sb * (1.0 - ci_sha) + ci_sha * ci_sa * ci_bl_b, 0.0, 1.0);
+    a = clamp(ci_ao, 0.0, 1.0);
+  }
+}

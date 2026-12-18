@@ -1,0 +1,87 @@
+// Grid - NinoCut MainFX (v3)
+output rgba8;
+
+fn mfx_blend_chan(fb, fs, fm) = (fm < 1.5) ? fs : ((fm < 2.5) ? min(1.0, fb + fs) : ((fm < 3.5) ? (fb + fs - fb * fs) : ((fm < 4.5) ? (fb * fs) : ((fm < 5.5) ? ((fb < 0.5) ? (2.0 * fb * fs) : (1.0 - 2.0 * (1.0 - fb) * (1.0 - fs))) : ((fm < 6.5) ? min(fb, fs) : max(fb, fs))))));
+
+shader {
+  let gr_anc_x = param_x("anchor") * width;
+  let gr_anc_y = param_y("anchor") * height;
+  let gr_tile_w = 64.0;
+  let gr_tile_h = 64.0;
+  if (param_enum_is("size_from", "Corner Point")) {
+    gr_tile_w = abs(param_x("corner") - param_x("anchor")) * width;
+    gr_tile_h = abs(param_y("corner") - param_y("anchor")) * height;
+  } else {
+    if (param_enum_is("size_from", "Width Slider")) {
+      gr_tile_w = param("width");
+      gr_tile_h = param("width");
+    } else {
+      gr_tile_w = param("width");
+      gr_tile_h = param("height");
+    }
+  }
+  gr_tile_w = max(gr_tile_w, 1.0);
+  gr_tile_h = max(gr_tile_h, 1.0);
+
+  // Distance in pixels to the nearest vertical / horizontal grid line.
+  let gr_dx = abs(mod(x - gr_anc_x + gr_tile_w * 0.5, gr_tile_w) - gr_tile_w * 0.5);
+  let gr_dy = abs(mod(y - gr_anc_y + gr_tile_h * 0.5, gr_tile_h) - gr_tile_h * 0.5);
+
+  let gr_border = clamp(param("border"), 0.0, 4096.0);
+  let gr_half = gr_border * 0.5;
+  let gr_fth = max(param("feather"), 0.0);
+  let gr_cx = 0.0;
+  let gr_cy = 0.0;
+  if (gr_border > 0.0) {
+    if (gr_fth > 0.0001) {
+      gr_cx = clamp((gr_half + gr_fth * 0.5 - gr_dx) / gr_fth, 0.0, 1.0);
+      gr_cy = clamp((gr_half + gr_fth * 0.5 - gr_dy) / gr_fth, 0.0, 1.0);
+    } else {
+      // Crisp border: exact pixel-box overlap of the line band [-half, half].
+      gr_cx = clamp(min(gr_half, gr_dx + 0.5) - max(-gr_half, gr_dx - 0.5), 0.0, 1.0);
+      gr_cy = clamp(min(gr_half, gr_dy + 0.5) - max(-gr_half, gr_dy - 0.5), 0.0, 1.0);
+    }
+  }
+  let gr_raw = max(gr_cx, gr_cy);
+  let gr_cov = 0.0;
+  if (param_bool("invert_grid")) {
+    gr_cov = 1.0 - gr_raw;
+  } else {
+    gr_cov = gr_raw;
+  }
+  gr_cov = clamp(gr_cov, 0.0, 1.0);
+
+  let gr_cr = clamp(param_r("color"), 0.0, 1.0);
+  let gr_cg = clamp(param_g("color"), 0.0, 1.0);
+  let gr_cb = clamp(param_b("color"), 0.0, 1.0);
+  let gr_op = clamp(param("opacity"), 0.0, 100.0) / 100.0;
+  let gr_pa = clamp(gr_cov * gr_op, 0.0, 1.0);
+  let gr_pr = gr_cr * gr_pa;
+  let gr_pg = gr_cg * gr_pa;
+  let gr_pb = gr_cb * gr_pa;
+
+  if (param_enum_is("blending_mode", "None")) {
+    r = gr_pr;
+    g = gr_pg;
+    b = gr_pb;
+    a = gr_pa;
+  } else {
+    let gr_bmode = param_enum("blending_mode");
+    let gr_sr = clamp(sample_r(0.0, 0.0), 0.0, 1.0);
+    let gr_sg = clamp(sample_g(0.0, 0.0), 0.0, 1.0);
+    let gr_sb = clamp(sample_b(0.0, 0.0), 0.0, 1.0);
+    let gr_sa = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+    let gr_safe_a = max(gr_sa, 0.00001);
+    let gr_br = clamp(gr_sr / gr_safe_a, 0.0, 1.0);
+    let gr_bg = clamp(gr_sg / gr_safe_a, 0.0, 1.0);
+    let gr_bb = clamp(gr_sb / gr_safe_a, 0.0, 1.0);
+    let gr_bl_r = mfx_blend_chan(gr_br, gr_cr, gr_bmode);
+    let gr_bl_g = mfx_blend_chan(gr_bg, gr_cg, gr_bmode);
+    let gr_bl_b = mfx_blend_chan(gr_bb, gr_cb, gr_bmode);
+    let gr_ao = gr_pa + gr_sa * (1.0 - gr_pa);
+    r = clamp(gr_pr * (1.0 - gr_sa) + gr_sr * (1.0 - gr_pa) + gr_pa * gr_sa * gr_bl_r, 0.0, 1.0);
+    g = clamp(gr_pg * (1.0 - gr_sa) + gr_sg * (1.0 - gr_pa) + gr_pa * gr_sa * gr_bl_g, 0.0, 1.0);
+    b = clamp(gr_pb * (1.0 - gr_sa) + gr_sb * (1.0 - gr_pa) + gr_pa * gr_sa * gr_bl_b, 0.0, 1.0);
+    a = clamp(gr_ao, 0.0, 1.0);
+  }
+}

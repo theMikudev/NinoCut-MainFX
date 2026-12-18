@@ -1,0 +1,74 @@
+// Checkerboard - NinoCut MainFX (v3)
+output rgba8;
+
+fn mfx_blend_chan(fb, fs, fm) = (fm < 1.5) ? fs : ((fm < 2.5) ? min(1.0, fb + fs) : ((fm < 3.5) ? (fb + fs - fb * fs) : ((fm < 4.5) ? (fb * fs) : ((fm < 5.5) ? ((fb < 0.5) ? (2.0 * fb * fs) : (1.0 - 2.0 * (1.0 - fb) * (1.0 - fs))) : ((fm < 6.5) ? min(fb, fs) : max(fb, fs))))));
+
+// Integral of the square wave w(t) = +1 on even unit cells, -1 on odd cells.
+fn mfx_wave_int(t) = (mod(floor(t), 2.0) < 0.5) ? (t - floor(t)) : (1.0 - (t - floor(t)));
+
+shader {
+  let cb_anc_x = param_x("anchor") * width;
+  let cb_anc_y = param_y("anchor") * height;
+  let cb_tile_w = 64.0;
+  let cb_tile_h = 64.0;
+  if (param_enum_is("size_from", "Corner Point")) {
+    cb_tile_w = abs(param_x("corner") - param_x("anchor")) * width;
+    cb_tile_h = abs(param_y("corner") - param_y("anchor")) * height;
+  } else {
+    if (param_enum_is("size_from", "Width Slider")) {
+      cb_tile_w = param("width");
+      cb_tile_h = param("width");
+    } else {
+      cb_tile_w = param("width");
+      cb_tile_h = param("height");
+    }
+  }
+  cb_tile_w = max(cb_tile_w, 1.0);
+  cb_tile_h = max(cb_tile_h, 1.0);
+
+  let cb_u = (x - cb_anc_x) / cb_tile_w;
+  let cb_v = (y - cb_anc_y) / cb_tile_h;
+  let cb_lu = max(param("feather"), 0.0) / cb_tile_w;
+  let cb_lv = max(param("feather"), 0.0) / cb_tile_h;
+
+  // 1D box average of the parity square wave over the feather width.
+  let cb_wu = (cb_lu > 0.000001) ? ((mfx_wave_int(cb_u + cb_lu * 0.5) - mfx_wave_int(cb_u - cb_lu * 0.5)) / cb_lu) : ((mod(floor(cb_u), 2.0) < 0.5) ? 1.0 : -1.0);
+  let cb_wv = (cb_lv > 0.000001) ? ((mfx_wave_int(cb_v + cb_lv * 0.5) - mfx_wave_int(cb_v - cb_lv * 0.5)) / cb_lv) : ((mod(floor(cb_v), 2.0) < 0.5) ? 1.0 : -1.0);
+  let cb_fu = 0.5 + 0.5 * cb_wu;
+  let cb_fv = 0.5 + 0.5 * cb_wv;
+  let cb_cov = clamp(cb_fu * cb_fv + (1.0 - cb_fu) * (1.0 - cb_fv), 0.0, 1.0);
+
+  let cb_cr = clamp(param_r("color"), 0.0, 1.0);
+  let cb_cg = clamp(param_g("color"), 0.0, 1.0);
+  let cb_cb = clamp(param_b("color"), 0.0, 1.0);
+  let cb_op = clamp(param("opacity"), 0.0, 100.0) / 100.0;
+  let cb_pa = clamp(cb_cov * cb_op, 0.0, 1.0);
+  let cb_pr = cb_cr * cb_pa;
+  let cb_pg = cb_cg * cb_pa;
+  let cb_pb = cb_cb * cb_pa;
+
+  if (param_enum_is("blending_mode", "None")) {
+    r = cb_pr;
+    g = cb_pg;
+    b = cb_pb;
+    a = cb_pa;
+  } else {
+    let cb_bmode = param_enum("blending_mode");
+    let cb_sr = clamp(sample_r(0.0, 0.0), 0.0, 1.0);
+    let cb_sg = clamp(sample_g(0.0, 0.0), 0.0, 1.0);
+    let cb_sb = clamp(sample_b(0.0, 0.0), 0.0, 1.0);
+    let cb_sa = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+    let cb_safe_a = max(cb_sa, 0.00001);
+    let cb_br = clamp(cb_sr / cb_safe_a, 0.0, 1.0);
+    let cb_bg = clamp(cb_sg / cb_safe_a, 0.0, 1.0);
+    let cb_bb = clamp(cb_sb / cb_safe_a, 0.0, 1.0);
+    let cb_bl_r = mfx_blend_chan(cb_br, cb_cr, cb_bmode);
+    let cb_bl_g = mfx_blend_chan(cb_bg, cb_cg, cb_bmode);
+    let cb_bl_b = mfx_blend_chan(cb_bb, cb_cb, cb_bmode);
+    let cb_ao = cb_pa + cb_sa * (1.0 - cb_pa);
+    r = clamp(cb_pr * (1.0 - cb_sa) + cb_sr * (1.0 - cb_pa) + cb_pa * cb_sa * cb_bl_r, 0.0, 1.0);
+    g = clamp(cb_pg * (1.0 - cb_sa) + cb_sg * (1.0 - cb_pa) + cb_pa * cb_sa * cb_bl_g, 0.0, 1.0);
+    b = clamp(cb_pb * (1.0 - cb_sa) + cb_sb * (1.0 - cb_pa) + cb_pa * cb_sa * cb_bl_b, 0.0, 1.0);
+    a = clamp(cb_ao, 0.0, 1.0);
+  }
+}

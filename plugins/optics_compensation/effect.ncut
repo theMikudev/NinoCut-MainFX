@@ -1,0 +1,82 @@
+// Optics Compensation - NinoCut MainFX (v3)
+output rgba8;
+
+shader {
+  let fov = clamp(param("field_of_view"), 0.0, 150.0);
+  let rev = param_bool("reverse_lens_distortion");
+  let optpix = param_bool("optimal_pixels");
+  let vcx = param_x("view_center") * width;
+  let vcy = param_y("view_center") * height;
+  let hext = 0.5 * width;
+  if (param_enum_is("fov_orientation", "Vertical")) {
+    hext = 0.5 * height;
+  }
+  if (param_enum_is("fov_orientation", "Diagonal")) {
+    hext = 0.5 * hypot(width, height);
+  }
+  hext = max(hext, 0.0001);
+  let ahalf = radians(fov) * 0.5;
+  let thalf = tan(ahalf);
+  let edge_dx = max(abs(vcx), abs(width - 1.0 - vcx));
+  let edge_dy = max(abs(vcy), abs(height - 1.0 - vcy));
+  let rcorner = max(hypot(edge_dx, edge_dy) / hext, 0.0001);
+
+  let zopt = 1.0;
+  let zres = 1.0;
+  if (fov > 0.0001) {
+    let rc_a = min(rcorner * ahalf, 1.5533);
+    let rc_t = rcorner * thalf;
+    let stretch = clamp(tan(rc_a) / max(rc_t, 0.0000001), 1.0, 16.0);
+    if (optpix) {
+      if (rev) {
+        zopt = clamp(tan(rc_a) / max(rc_t, 0.0000001), 0.05, 16.0);
+      }
+      if (!rev) {
+        zopt = clamp(atan(rc_t) / max(rcorner * ahalf, 0.0000001), 0.05, 16.0);
+      }
+    }
+    if (rev) {
+      if (param_enum_is("resize", "Max 2X")) {
+        zres = min(2.0, stretch);
+      }
+      if (param_enum_is("resize", "Max 4X")) {
+        zres = min(4.0, stretch);
+      }
+      if (param_enum_is("resize", "Unlimited")) {
+        zres = stretch;
+      }
+    }
+  }
+  let ztot = clamp(zopt * zres, 0.05, 16.0);
+
+  let sx = x;
+  let sy = y;
+  if (fov > 0.0001) {
+    let ux = ((x - vcx) / hext) * ztot;
+    let uy = ((y - vcy) / hext) * ztot;
+    let rn = hypot(ux, uy);
+    let rs = rn;
+    if (rev) {
+      rs = atan(rn * thalf) / ahalf;
+    }
+    if (!rev) {
+      rs = tan(min(rn * ahalf, 1.5533)) / max(thalf, 0.0000001);
+    }
+    rs = min(rs, 64.0);
+    let nscale = (rn > 0.0000001) ? (rs / rn) : 1.0;
+    sx = vcx + ux * nscale * hext;
+    sy = vcy + uy * nscale * hext;
+  }
+
+  if ((sx >= -0.0005) && (sx <= width - 1.0 + 0.0005) && (sy >= -0.0005) && (sy <= height - 1.0 + 0.0005)) {
+    r = input_r("source", sx, sy, 1.0, 0.0);
+    g = input_g("source", sx, sy, 1.0, 0.0);
+    b = input_b("source", sx, sy, 1.0, 0.0);
+    a = input_a("source", sx, sy, 1.0, 0.0);
+  } else {
+    r = 0.0;
+    g = 0.0;
+    b = 0.0;
+    a = 0.0;
+  }
+}

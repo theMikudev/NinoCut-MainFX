@@ -1,0 +1,92 @@
+// Wave Warp - NinoCut MainFX (v3)
+output rgba8;
+
+fn tri_u(uu) = (uu < 0.25) ? (-4.0 * uu) : ((uu < 0.75) ? (4.0 * uu - 2.0) : (4.0 - 4.0 * uu));
+
+fn wshape(ph, wk) =
+  (wk > 3.5) ? (-sin(ph)) :
+  ((wk > 2.5) ? (1.0 - 2.0 * fract(mod(ph * 0.15915494309189535, 1.0) + 0.5)) :
+  ((wk > 1.5) ? tri_u(mod(ph * 0.15915494309189535, 1.0)) :
+  ((wk > 0.5) ? ((mod(ph, 6.283185307179586) < 3.141592653589793) ? -1.0 : 1.0) : -sin(ph))));
+
+shader {
+  let kind = param("wave_type");
+  let is_circle = kind > 3.5;
+  let amp = param("wave_height");
+  let wlen = max(param("wave_width"), 1.0);
+  let ang = radians(param("direction"));
+  let dirx = cos(ang);
+  let diry = -sin(ang);
+  let nrmx = sin(ang);
+  let nrmy = cos(ang);
+  let phase0 = radians(param("phase")) - 6.283185307179586 * param("wave_speed") * time;
+  let cx0 = width * 0.5;
+  let cy0 = height * 0.5;
+  let hi_aa = param_enum_is("antialiasing", "High");
+  let taps = hi_aa ? 5.0 : 1.0;
+  let pin_m = wlen;
+
+  let acc_r = 0.0;
+  let acc_g = 0.0;
+  let acc_b = 0.0;
+  let acc_a = 0.0;
+
+  for (let ti = 0.0; ti < taps; ti += 1.0) {
+    let offx = 0.0;
+    let offy = 0.0;
+    if (ti == 1.0) { offx = -0.25; offy = -0.25; }
+    if (ti == 2.0) { offx = 0.25; offy = -0.25; }
+    if (ti == 3.0) { offx = -0.25; offy = 0.25; }
+    if (ti == 4.0) { offx = 0.25; offy = 0.25; }
+    let px = x + offx;
+    let py = y + offy;
+
+    let att = 1.0;
+    if (param_enum_is("pinning", "All Edges")) {
+      att = smoothstep(0.0, pin_m, x) * smoothstep(0.0, pin_m, width - 1.0 - x) * smoothstep(0.0, pin_m, y) * smoothstep(0.0, pin_m, height - 1.0 - y);
+    }
+    if (param_enum_is("pinning", "Center")) {
+      att = smoothstep(0.0, pin_m, hypot(x - cx0, y - cy0));
+    }
+    if (param_enum_is("pinning", "Left Edge")) {
+      att = smoothstep(0.0, pin_m, x);
+    }
+    if (param_enum_is("pinning", "Right Edge")) {
+      att = smoothstep(0.0, pin_m, width - 1.0 - x);
+    }
+    if (param_enum_is("pinning", "Top Edge")) {
+      att = smoothstep(0.0, pin_m, y);
+    }
+    if (param_enum_is("pinning", "Bottom Edge")) {
+      att = smoothstep(0.0, pin_m, height - 1.0 - y);
+    }
+
+    let ddx = 0.0;
+    let ddy = 0.0;
+    if (is_circle) {
+      let rdx = px - cx0;
+      let rdy = py - cy0;
+      let rad = hypot(rdx, rdy);
+      let invr = 1.0 / max(rad, 0.0001);
+      let ring_w = -sin(6.283185307179586 * rad / wlen + phase0);
+      ddx = rdx * invr * (amp * ring_w) * att;
+      ddy = rdy * invr * (amp * ring_w) * att;
+    }
+    if (!is_circle) {
+      let travel = px * dirx + py * diry;
+      let lin_w = wshape(6.283185307179586 * travel / wlen + phase0, kind);
+      ddx = nrmx * (amp * lin_w) * att;
+      ddy = nrmy * (amp * lin_w) * att;
+    }
+    let qx = px + ddx;
+    let qy = py + ddy;
+    acc_r += input_r("source", qx, qy, 1.0, 0.0);
+    acc_g += input_g("source", qx, qy, 1.0, 0.0);
+    acc_b += input_b("source", qx, qy, 1.0, 0.0);
+    acc_a += input_a("source", qx, qy, 1.0, 0.0);
+  }
+  r = acc_r / taps;
+  g = acc_g / taps;
+  b = acc_b / taps;
+  a = acc_a / taps;
+}
