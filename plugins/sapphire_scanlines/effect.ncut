@@ -1,0 +1,218 @@
+// ScanLines - NinoCut MainFX (v3)
+// Clean-room remake of the documented Boris FX Sapphire 2027 ScanLines controls.
+// 4 capped 3-tap Gaussian preparation passes (source + mask) then the main shader.
+output rgba8;
+
+// Periodic line profile: 0 at the dark gap center, 1 at the bright line center.
+// kk controls edge softness (smaller kk = sharper transition).
+fn sl_dark(ph, kk) = 1.0 - smoothstep(0.5 - kk, 0.5 + kk, 0.5 + 0.5 * cos(6.283185307179586 * ph));
+
+pass sl_src_h : rgba32f {
+  let sh_sig = max(param("smooth_source"), 0.0);
+  r = 0.0;
+  g = 0.0;
+  b = 0.0;
+  a = 0.0;
+  if (sh_sig > 0.0001) {
+    for (let sh_i = -1.0; sh_i <= 1.0; sh_i += 1.0) {
+      let sh_w = exp(-0.5 * sh_i * sh_i) / 2.2130613;
+      let sh_px = clamp(x + sh_i * sh_sig, 0.0, width - 1.0);
+      r += input_r("source", sh_px, y, 1.0, 0.0) * sh_w;
+      g += input_g("source", sh_px, y, 1.0, 0.0) * sh_w;
+      b += input_b("source", sh_px, y, 1.0, 0.0) * sh_w;
+      a += input_a("source", sh_px, y, 1.0, 0.0) * sh_w;
+    }
+  } else {
+    r = input_r("source", x, y, 0.0, 0.0);
+    g = input_g("source", x, y, 0.0, 0.0);
+    b = input_b("source", x, y, 0.0, 0.0);
+    a = input_a("source", x, y, 0.0, 0.0);
+  }
+}
+
+pass sl_src_v : rgba32f {
+  let sv_sig = max(param("smooth_source"), 0.0);
+  r = 0.0;
+  g = 0.0;
+  b = 0.0;
+  a = 0.0;
+  if (sv_sig > 0.0001) {
+    for (let sv_i = -1.0; sv_i <= 1.0; sv_i += 1.0) {
+      let sv_w = exp(-0.5 * sv_i * sv_i) / 2.2130613;
+      let sv_py = clamp(y + sv_i * sv_sig, 0.0, height - 1.0) - y;
+      r += pass_r("sl_src_h", 0.0, sv_py, 1.0, 0.0) * sv_w;
+      g += pass_g("sl_src_h", 0.0, sv_py, 1.0, 0.0) * sv_w;
+      b += pass_b("sl_src_h", 0.0, sv_py, 1.0, 0.0) * sv_w;
+      a += pass_a("sl_src_h", 0.0, sv_py, 1.0, 0.0) * sv_w;
+    }
+  } else {
+    r = pass_r("sl_src_h", 0.0, 0.0, 0.0, 0.0);
+    g = pass_g("sl_src_h", 0.0, 0.0, 0.0, 0.0);
+    b = pass_b("sl_src_h", 0.0, 0.0, 0.0, 0.0);
+    a = pass_a("sl_src_h", 0.0, 0.0, 0.0, 0.0);
+  }
+}
+
+pass sl_mask_h : rgba32f {
+  let mh_sig = max(param("blur_mask"), 0.0);
+  let mh_alpha = param_enum_is("mask_use", "Alpha");
+  r = 0.0;
+  g = 0.0;
+  b = 0.0;
+  a = 1.0;
+  if (mh_sig > 0.0001) {
+    for (let mh_i = -1.0; mh_i <= 1.0; mh_i += 1.0) {
+      let mh_w = exp(-0.5 * mh_i * mh_i) / 2.2130613;
+      let mh_px = clamp(x + mh_i * mh_sig, 0.0, width - 1.0);
+      let mh_mr = input_r("mask", mh_px, y, 1.0, 0.0);
+      let mh_mg = input_g("mask", mh_px, y, 1.0, 0.0);
+      let mh_mb = input_b("mask", mh_px, y, 1.0, 0.0);
+      let mh_ma = input_a("mask", mh_px, y, 1.0, 0.0);
+      let mh_pres = max(max(mh_mr, mh_mg), max(mh_mb, mh_ma));
+      let mh_inv = (mh_ma > 0.00001) ? (1.0 / mh_ma) : 0.0;
+      let mh_lum = 0.2126 * clamp(mh_mr * mh_inv, 0.0, 1.0) + 0.7152 * clamp(mh_mg * mh_inv, 0.0, 1.0) + 0.0722 * clamp(mh_mb * mh_inv, 0.0, 1.0);
+      let mh_val = mh_alpha ? clamp(mh_ma, 0.0, 1.0) : mh_lum;
+      r += mh_val * mh_w;
+      g += mh_pres * mh_w;
+    }
+    b = 0.0;
+  } else {
+    let mh_er = input_r("mask", x, y, 0.0, 0.0);
+    let mh_eg = input_g("mask", x, y, 0.0, 0.0);
+    let mh_eb = input_b("mask", x, y, 0.0, 0.0);
+    let mh_ea = input_a("mask", x, y, 0.0, 0.0);
+    let mh_einv = (mh_ea > 0.00001) ? (1.0 / mh_ea) : 0.0;
+    let mh_elum = 0.2126 * clamp(mh_er * mh_einv, 0.0, 1.0) + 0.7152 * clamp(mh_eg * mh_einv, 0.0, 1.0) + 0.0722 * clamp(mh_eb * mh_einv, 0.0, 1.0);
+    r = mh_alpha ? clamp(mh_ea, 0.0, 1.0) : mh_elum;
+    g = max(max(mh_er, mh_eg), max(mh_eb, mh_ea));
+    b = 0.0;
+  }
+}
+
+pass sl_mask_v : rgba32f {
+  let mv_sig = max(param("blur_mask"), 0.0);
+  r = 0.0;
+  g = 0.0;
+  b = 0.0;
+  a = 1.0;
+  if (mv_sig > 0.0001) {
+    for (let mv_i = -1.0; mv_i <= 1.0; mv_i += 1.0) {
+      let mv_w = exp(-0.5 * mv_i * mv_i) / 2.2130613;
+      let mv_py = clamp(y + mv_i * mv_sig, 0.0, height - 1.0) - y;
+      r += pass_r("sl_mask_h", 0.0, mv_py, 1.0, 0.0) * mv_w;
+      g += pass_g("sl_mask_h", 0.0, mv_py, 1.0, 0.0) * mv_w;
+    }
+  } else {
+    r = pass_r("sl_mask_h", 0.0, 0.0, 0.0, 0.0);
+    g = pass_g("sl_mask_h", 0.0, 0.0, 0.0, 0.0);
+  }
+}
+
+shader {
+  let sl_alpha = clamp(a, 0.0, 1.0);
+  let sl_allop = param_enum_is("opacity", "All Opaque");
+  let sl_asprem = param_enum_is("opacity", "As Premult");
+
+  // Smoothed source from the preparation passes.
+  let sl_sm_r = pass_r("sl_src_v", 0.0, 0.0, 0.0, 0.0);
+  let sl_sm_g = pass_g("sl_src_v", 0.0, 0.0, 0.0, 0.0);
+  let sl_sm_b = pass_b("sl_src_v", 0.0, 0.0, 0.0, 0.0);
+  let sl_sm_a = clamp(pass_a("sl_src_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+
+  let sl_base_r = sl_sm_r;
+  let sl_base_g = sl_sm_g;
+  let sl_base_b = sl_sm_b;
+  if (!sl_allop && !sl_asprem) {
+    let sl_unp = (sl_sm_a > 0.00001) ? (1.0 / sl_sm_a) : 0.0;
+    sl_base_r = clamp(sl_sm_r * sl_unp, 0.0, 1.0);
+    sl_base_g = clamp(sl_sm_g * sl_unp, 0.0, 1.0);
+    sl_base_b = clamp(sl_sm_b * sl_unp, 0.0, 1.0);
+  }
+
+  // Rotated pattern coordinates: sl_q runs across the lines, sl_ux along them.
+  let sl_ang = param("lines_angle") * 0.017453292519943295;
+  let sl_cx = (width - 1.0) * 0.5;
+  let sl_cy = (height - 1.0) * 0.5;
+  let sl_ca = cos(sl_ang);
+  let sl_sa = sin(sl_ang);
+  let sl_ux = (x - sl_cx) * sl_ca + (y - sl_cy) * sl_sa;
+  let sl_q = -(x - sl_cx) * sl_sa + (y - sl_cy) * sl_ca;
+
+  let sl_freq = max(param("lines_frequency"), 1.0);
+  let sl_href = max(height, 1.0);
+  let sl_phase = param("lines_shift") + sl_q * (sl_freq / sl_href);
+  let sl_sharp = max(param("lines_sharpness"), 0.0);
+  let sl_kk = 0.5 / (1.0 + 7.0 * sl_sharp);
+  let sl_depth = clamp(sl_sharp, 0.0, 1.0);
+
+  let sl_ln_r = 1.0 - sl_depth * sl_dark(fract(sl_phase + param("shift_red")), sl_kk);
+  let sl_ln_g = 1.0 - sl_depth * sl_dark(fract(sl_phase + param("shift_green")), sl_kk);
+  let sl_ln_b = 1.0 - sl_depth * sl_dark(fract(sl_phase + param("shift_blue")), sl_kk);
+
+  let sl_col_r = sl_base_r * sl_ln_r;
+  let sl_col_g = sl_base_g * sl_ln_g;
+  let sl_col_b = sl_base_b * sl_ln_b;
+
+  // Deterministic animated color noise, frequency relative to the lines.
+  let sl_noise = max(param("add_noise"), 0.0);
+  if (sl_noise > 0.0) {
+    let sl_nfreq = sl_freq * max(param("noise_freq_rel"), 0.01) / sl_href;
+    let sl_nx = sl_ux * sl_nfreq + 37.13;
+    let sl_ny = sl_q * sl_nfreq + 11.71;
+    let sl_fseed = mod(frame, 4096.0) * 0.618 + 1.3;
+    let sl_nr = (noise2(sl_nx, sl_ny, 3.1 + sl_fseed) - 0.5) * 2.0;
+    let sl_ng = (noise2(sl_nx + 19.7, sl_ny - 7.3, 7.9 + sl_fseed) - 0.5) * 2.0;
+    let sl_nb = (noise2(sl_nx - 5.1, sl_ny + 23.9, 13.7 + sl_fseed) - 0.5) * 2.0;
+    sl_col_r += sl_nr * sl_noise;
+    sl_col_g += sl_ng * sl_noise;
+    sl_col_b += sl_nb * sl_noise;
+  }
+
+  // Grade in documented order: Brightness, Scale Color, Offset, Gamma, Saturation.
+  let sl_bright = max(param("brightness"), 0.0);
+  let sl_scr_r = param_r("scale_color");
+  let sl_scr_g = param_g("scale_color");
+  let sl_scr_b = param_b("scale_color");
+  let sl_off = param("offset");
+  let sl_invg = 1.0 / max(param("gamma"), 0.1);
+  let sl_sat = max(param("saturation"), 0.0);
+
+  let sl_gr_r = sl_col_r * sl_bright * sl_scr_r + sl_off;
+  let sl_gr_g = sl_col_g * sl_bright * sl_scr_g + sl_off;
+  let sl_gr_b = sl_col_b * sl_bright * sl_scr_b + sl_off;
+  sl_gr_r = (sl_gr_r > 0.0) ? pow(sl_gr_r, sl_invg) : 0.0;
+  sl_gr_g = (sl_gr_g > 0.0) ? pow(sl_gr_g, sl_invg) : 0.0;
+  sl_gr_b = (sl_gr_b > 0.0) ? pow(sl_gr_b, sl_invg) : 0.0;
+  let sl_luma = 0.2126 * sl_gr_r + 0.7152 * sl_gr_g + 0.0722 * sl_gr_b;
+  sl_gr_r = sl_luma + (sl_gr_r - sl_luma) * sl_sat;
+  sl_gr_g = sl_luma + (sl_gr_g - sl_luma) * sl_sat;
+  sl_gr_b = sl_luma + (sl_gr_b - sl_luma) * sl_sat;
+
+  let sl_cl_r = clamp(sl_gr_r, 0.0, 1.0);
+  let sl_cl_g = clamp(sl_gr_g, 0.0, 1.0);
+  let sl_cl_b = clamp(sl_gr_b, 0.0, 1.0);
+  let sl_out_a = sl_allop ? 1.0 : sl_alpha;
+  let sl_pm_r = sl_cl_r;
+  let sl_pm_g = sl_cl_g;
+  let sl_pm_b = sl_cl_b;
+  if (!sl_allop && !sl_asprem) {
+    sl_pm_r = sl_cl_r * sl_out_a;
+    sl_pm_g = sl_cl_g * sl_out_a;
+    sl_pm_b = sl_cl_b * sl_out_a;
+  }
+
+  // Optional mask: white mask areas use the processed result, black areas the source.
+  let sl_mpres = pass_g("sl_mask_v", 0.0, 0.0, 0.0, 0.0);
+  let sl_mval = clamp(pass_r("sl_mask_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+  if (param_bool("invert_mask")) {
+    sl_mval = 1.0 - sl_mval;
+  }
+  if (sl_mpres <= 0.001) {
+    sl_mval = 1.0;
+  }
+
+  r = clamp(mix(r, sl_pm_r, sl_mval), 0.0, 1.0);
+  g = clamp(mix(g, sl_pm_g, sl_mval), 0.0, 1.0);
+  b = clamp(mix(b, sl_pm_b, sl_mval), 0.0, 1.0);
+  a = clamp(sl_out_a, 0.0, 1.0);
+}

@@ -1,0 +1,106 @@
+// CC Bubbles - NinoCut MainFX (v3)
+// Clean-room remake from public CycoreFX HD 1.8.9 / Adobe documentation.
+output rgba8;
+
+shader {
+  let bb_amt = clamp(param("bubble_amount"), 1.0, 256.0);
+  let bb_cell = sqrt(max(width * height, 1.0) / bb_amt);
+  let bb_cols = max(1.0, round(width / bb_cell));
+  let bb_rows = max(1.0, round(height / bb_cell));
+  let bb_cw = width / bb_cols;
+  let bb_ch = height / bb_rows;
+  let bb_pitch = sqrt(max(bb_cw * bb_ch, 0.000001));
+  let bb_sz = clamp(param("bubble_size"), 10.0, 300.0) / 100.0;
+  let bb_spd = clamp(param("bubble_speed"), -400.0, 400.0) / 100.0 * height;
+  let bb_wob = clamp(param("wobble_amplitude"), 0.0, 100.0) / 100.0 * bb_cw;
+  let bb_wf = clamp(param("wobble_frequency"), 0.0, 20.0);
+  let bb_shade = param_enum("shading_type");
+  let bb_qy = mod(y + bb_spd * time, height);
+  let bb_i0 = floor(x / bb_cw);
+  let bb_j0 = floor(bb_qy / bb_ch);
+  let bb_found = 0.0;
+  let bb_bscore = -1.0;
+  let bb_bbx = 0.0; let bb_bby = 0.0; let bb_br = 0.0;
+  let bb_bnx = 0.0; let bb_bny = 0.0; let bb_bnz = 0.0;
+  let bb_brho = 0.0; let bb_balpha = 1.0;
+  for (let bb_oy = -2.0; bb_oy <= 2.0; bb_oy += 1.0) {
+    for (let bb_ox = -2.0; bb_ox <= 2.0; bb_ox += 1.0) {
+      let bb_ci = bb_i0 + bb_ox;
+      let bb_cj = bb_j0 + bb_oy;
+      if ((bb_ci >= 0.0) && (bb_ci < bb_cols) && (bb_cj >= 0.0) && (bb_cj < bb_rows)) {
+        let bb_h1 = hash2(bb_ci * 1.173 + 3.7, bb_cj * 1.719 + 8.3);
+        let bb_h2 = hash2(bb_ci * 2.137 + 11.1, bb_cj * 1.331 + 5.7);
+        let bb_h3 = hash2(bb_ci * 1.513 + 7.9, bb_cj * 2.417 + 13.3);
+        let bb_h4 = hash2(bb_ci * 2.311 + 17.3, bb_cj * 1.127 + 2.9);
+        let bb_h5 = hash2(bb_ci * 1.827 + 23.1, bb_cj * 2.011 + 19.7);
+        let bb_bx0 = (bb_ci + 0.12 + 0.76 * bb_h1) * bb_cw;
+        let bb_by0 = (bb_cj + 0.12 + 0.76 * bb_h2) * bb_ch;
+        let bb_ph = bb_h4 * 6.28318530718;
+        let bb_fr = 0.8 + 0.4 * bb_h5;
+        let bb_bx = bb_bx0 + bb_wob * sin(bb_ph + 6.28318530718 * bb_wf * bb_fr * time);
+        let bb_by = mod(bb_by0 - bb_spd * time, height);
+        let bb_rad = 0.30 * bb_pitch * bb_sz * (0.72 + 0.56 * bb_h3);
+        let bb_dx = x - bb_bx;
+        let bb_dy = y - bb_by;
+        let bb_d2 = bb_dx * bb_dx + bb_dy * bb_dy;
+        let bb_r2 = bb_rad * bb_rad;
+        if ((bb_rad > 0.0001) && (bb_d2 < bb_r2)) {
+          let bb_dist = sqrt(bb_d2);
+          let bb_rr = bb_dist / bb_rad;
+          let bb_nx = bb_dx / bb_rad;
+          let bb_ny = bb_dy / bb_rad;
+          let bb_nz = sqrt(max(0.0, 1.0 - bb_rr * bb_rr));
+          let bb_al = 1.0;
+          if (bb_shade == 3.0) { bb_al = smoothstep(0.0, 1.0, bb_rr); }
+          if (bb_shade == 4.0) { bb_al = 1.0 - smoothstep(0.0, 1.0, bb_rr); }
+          let bb_sc = bb_nz + 0.001 * bb_al;
+          if ((bb_al > 0.002) && (bb_sc > bb_bscore)) {
+            bb_bscore = bb_sc;
+            bb_found = 1.0;
+            bb_bbx = bb_bx; bb_bby = bb_by; bb_br = bb_rad;
+            bb_bnx = bb_nx; bb_bny = bb_ny; bb_bnz = bb_nz;
+            bb_brho = bb_rr; bb_balpha = bb_al;
+          }
+        }
+      }
+    }
+  }
+  r = 0.0; g = 0.0; b = 0.0; a = 0.0;
+  if (bb_found > 0.5) {
+    let bb_ndl = max(0.0, bb_bnx * -0.4508 + bb_bny * -0.6211 + bb_bnz * 0.6412);
+    let bb_spec = pow(bb_ndl, 24.0);
+    let bb_env = clamp(0.5 + 0.5 * (-0.35 * bb_bnx - 0.55 * bb_bny + 0.42 * bb_bnz), 0.0, 1.0);
+    let bb_r0 = mix(0.08, 0.78, bb_env) + 0.95 * bb_spec;
+    let bb_g0 = mix(0.18, 0.90, bb_env) + 0.95 * bb_spec;
+    let bb_b0 = mix(0.36, 1.00, bb_env) + 0.95 * bb_spec;
+    if (param_enum_is("reflection_type", "World Reflection")) {
+      let bb_sx = bb_bbx + bb_bnx * bb_br * 1.6;
+      let bb_sy = bb_bby + bb_bny * bb_br * 1.6;
+      let bb_wa = input_a("source", bb_sx, bb_sy, 1.0, 0.0);
+      let bb_wr = input_r("source", bb_sx, bb_sy, 1.0, 0.0);
+      let bb_wg = input_g("source", bb_sx, bb_sy, 1.0, 0.0);
+      let bb_wb = input_b("source", bb_sx, bb_sy, 1.0, 0.0);
+      let bb_wi = (bb_wa > 0.0001) ? 1.0 / bb_wa : 0.0;
+      bb_r0 = clamp(bb_wr * bb_wi, 0.0, 1.0) + 0.75 * bb_spec;
+      bb_g0 = clamp(bb_wg * bb_wi, 0.0, 1.0) + 0.75 * bb_spec;
+      bb_b0 = clamp(bb_wb * bb_wi, 0.0, 1.0) + 0.75 * bb_spec;
+    }
+    bb_r0 = clamp(bb_r0, 0.0, 1.0); bb_g0 = clamp(bb_g0, 0.0, 1.0); bb_b0 = clamp(bb_b0, 0.0, 1.0);
+    let bb_or = bb_r0; let bb_og = bb_g0; let bb_ob = bb_b0;
+    let bb_oa = bb_balpha;
+    if (bb_shade == 1.0) {
+      let bb_e2 = bb_brho * bb_brho;
+      bb_or = bb_r0 + (1.0 - bb_r0) * bb_e2;
+      bb_og = bb_g0 + (1.0 - bb_g0) * bb_e2;
+      bb_ob = bb_b0 + (1.0 - bb_b0) * bb_e2;
+    }
+    if (bb_shade == 2.0) {
+      let bb_k2 = 1.0 - bb_brho * bb_brho;
+      bb_or = bb_r0 * bb_k2; bb_og = bb_g0 * bb_k2; bb_ob = bb_b0 * bb_k2;
+    }
+    r = clamp(bb_or, 0.0, 1.0) * bb_oa;
+    g = clamp(bb_og, 0.0, 1.0) * bb_oa;
+    b = clamp(bb_ob, 0.0, 1.0) * bb_oa;
+    a = clamp(bb_oa, 0.0, 1.0);
+  }
+}

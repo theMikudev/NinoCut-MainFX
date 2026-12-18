@@ -1,0 +1,218 @@
+// Sapphire Sharpen - NinoCut MainFX (v3)
+// Clean-room v3 remake of the documented Boris FX Sapphire 2027 S_Sharpen controls.
+// Research basis: public Sapphire 2027 Sharpen documentation (controls, defaults, inputs);
+// internal formulas are undocumented and are clean-room choices described in README.md.
+output rgba8;
+
+// Straight-value helper: mode 0 = Normal (unpremultiply), 1 = All Opaque, 2 = As Premult.
+fn shp_unpre(f_pv, f_pa, f_md) = (f_md < 0.5) ? ((f_pa > 0.00001) ? (f_pv / f_pa) : 0.0) : f_pv;
+
+// Edge threshold gate: 1 at/below 0.85*threshold, rolling off to 0 at 1.15*threshold.
+fn shp_egate(f_ed, f_th) = (f_th <= 0.00001) ? 0.0 : (1.0 - smoothstep(f_th * 0.85, f_th * 1.15, f_ed));
+
+// ---- Pass 1: luma / chroma prep (straight signal; channels r,g,b,a are the source pixel, zero taps) ----
+pass sp_prep : rgba32f {
+  let shp_p_mode = param_enum("opacity");
+  let shp_p_a = clamp(a, 0.0, 1.0);
+  let shp_p_r = shp_unpre(r, shp_p_a, shp_p_mode);
+  let shp_p_g = shp_unpre(g, shp_p_a, shp_p_mode);
+  let shp_p_b = shp_unpre(b, shp_p_a, shp_p_mode);
+  let shp_p_y = 0.2126 * shp_p_r + 0.7152 * shp_p_g + 0.0722 * shp_p_b;
+  r = shp_p_y;
+  g = shp_p_b - shp_p_y;
+  b = shp_p_r - shp_p_y;
+  a = shp_p_a;
+}
+
+// ---- Pass 2: four-band luma blur packed into RGBA (R tiny, G small, B medium, A large) ----
+// Each band uses a 5-tap diagonal-cross Gaussian approximation: center weight w0 + 4 diagonal
+// taps at (+-d, +-d), d = 1.585*sigma, w0 = 0.6019756, wd = 0.0995061 (variance = sigma^2).
+// 4 bands x 5 taps = 20 bilinear pass taps per pixel (only in Best quality; Fast writes zeros).
+pass sp_blur4 : rgba32f {
+  r = 0.0;
+  g = 0.0;
+  b = 0.0;
+  a = 0.0;
+  if (param_enum_is("quality", "Best")) {
+    let shp_b_sd = clamp(param("small_detail_size"), 0.0, 0.25);
+    let shp_b_sw = clamp(param("sharpen_width"), 0.0, 1.0);
+    let shp_b_s = max(shp_b_sd * (shp_b_sw / 0.112) * max(width, 1.0), 0.05);
+    let shp_b_d0 = 1.585 * 0.5 * shp_b_s;
+    let shp_b_d1 = 1.585 * shp_b_s;
+    let shp_b_d2 = 1.585 * 2.0 * shp_b_s;
+    let shp_b_d3 = 1.585 * 4.0 * shp_b_s;
+
+    let shp_b_v0 = 0.6019756 * pass_r("sp_prep", 0.0, 0.0, 0.0, 0.0);
+    shp_b_v0 = shp_b_v0 + 0.0995061 * (pass_r("sp_prep", shp_b_d0, shp_b_d0, 1.0, 0.0) + pass_r("sp_prep", -shp_b_d0, shp_b_d0, 1.0, 0.0) + pass_r("sp_prep", shp_b_d0, -shp_b_d0, 1.0, 0.0) + pass_r("sp_prep", -shp_b_d0, -shp_b_d0, 1.0, 0.0));
+    let shp_b_v1 = 0.6019756 * pass_r("sp_prep", 0.0, 0.0, 0.0, 0.0);
+    shp_b_v1 = shp_b_v1 + 0.0995061 * (pass_r("sp_prep", shp_b_d1, shp_b_d1, 1.0, 0.0) + pass_r("sp_prep", -shp_b_d1, shp_b_d1, 1.0, 0.0) + pass_r("sp_prep", shp_b_d1, -shp_b_d1, 1.0, 0.0) + pass_r("sp_prep", -shp_b_d1, -shp_b_d1, 1.0, 0.0));
+    let shp_b_v2 = 0.6019756 * pass_r("sp_prep", 0.0, 0.0, 0.0, 0.0);
+    shp_b_v2 = shp_b_v2 + 0.0995061 * (pass_r("sp_prep", shp_b_d2, shp_b_d2, 1.0, 0.0) + pass_r("sp_prep", -shp_b_d2, shp_b_d2, 1.0, 0.0) + pass_r("sp_prep", shp_b_d2, -shp_b_d2, 1.0, 0.0) + pass_r("sp_prep", -shp_b_d2, -shp_b_d2, 1.0, 0.0));
+    let shp_b_v3 = 0.6019756 * pass_r("sp_prep", 0.0, 0.0, 0.0, 0.0);
+    shp_b_v3 = shp_b_v3 + 0.0995061 * (pass_r("sp_prep", shp_b_d3, shp_b_d3, 1.0, 0.0) + pass_r("sp_prep", -shp_b_d3, shp_b_d3, 1.0, 0.0) + pass_r("sp_prep", shp_b_d3, -shp_b_d3, 1.0, 0.0) + pass_r("sp_prep", -shp_b_d3, -shp_b_d3, 1.0, 0.0));
+
+    r = shp_b_v0;
+    g = shp_b_v1;
+    b = shp_b_v2;
+    a = shp_b_v3;
+  }
+}
+
+// ---- Pass 3: matte mask pre-pass (0 when Use Matte is off; omitted optional matte also reads 0) ----
+pass sp_matte : rgba32f {
+  r = 0.0;
+  g = 0.0;
+  b = 0.0;
+  a = 0.0;
+  if (param_bool("use_matte")) {
+    let shp_m_v = 0.0;
+    if (param_enum_is("mask_use", "Alpha")) {
+      shp_m_v = input_a("matte", x, y, 1.0, 0.0);
+    } else {
+      shp_m_v = 0.2126 * input_r("matte", x, y, 1.0, 0.0) + 0.7152 * input_g("matte", x, y, 1.0, 0.0) + 0.0722 * input_b("matte", x, y, 1.0, 0.0);
+    }
+    shp_m_v = clamp(shp_m_v, 0.0, 1.0);
+    r = shp_m_v;
+    g = shp_m_v;
+    b = shp_m_v;
+    a = 1.0;
+  }
+}
+
+// ---- Final shader: detail assembly, edge gate, luma/chroma/channel weights, opacity and matte ----
+shader {
+  let shp_mode = param_enum("opacity");
+  let shp_pa = clamp(a, 0.0, 1.0);
+  let shp_spr = r;
+  let shp_spg = g;
+  let shp_spb = b;
+
+  let shp_r = shp_unpre(r, shp_pa, shp_mode);
+  let shp_g = shp_unpre(g, shp_pa, shp_mode);
+  let shp_b = shp_unpre(b, shp_pa, shp_mode);
+  let shp_y = 0.2126 * shp_r + 0.7152 * shp_g + 0.0722 * shp_b;
+
+  let shp_amp = clamp(param("sharpen_amp"), -10.0, 10.0);
+  let shp_thr = clamp(param("edge_threshold"), 0.0, 2.0);
+  let shp_wl = clamp(param("sharpen_luma"), 0.0, 4.0);
+  let shp_wc = clamp(param("sharpen_chroma"), 0.0, 4.0);
+  let shp_wr = clamp(param("sharpen_red"), -4.0, 4.0);
+  let shp_wg = clamp(param("sharpen_green"), -4.0, 4.0);
+  let shp_wb = clamp(param("sharpen_blue"), -4.0, 4.0);
+
+  let shp_dy = 0.0;
+  let shp_dcr = 0.0;
+  let shp_dcg = 0.0;
+  let shp_dcb = 0.0;
+  let shp_edge = 0.0;
+
+  if (param_enum_is("quality", "Best")) {
+    let shp_bt = pass_r("sp_blur4", 0.0, 0.0, 0.0, 0.0);
+    let shp_bs = pass_g("sp_blur4", 0.0, 0.0, 0.0, 0.0);
+    let shp_bm = pass_b("sp_blur4", 0.0, 0.0, 0.0, 0.0);
+    let shp_bl = pass_a("sp_blur4", 0.0, 0.0, 0.0, 0.0);
+    let shp_dt = shp_y - shp_bt;
+    let shp_ds = shp_bt - shp_bs;
+    let shp_dm = shp_bs - shp_bm;
+    let shp_dl = shp_bm - shp_bl;
+    let shp_st = clamp(param("scale_tiny_details"), 0.0, 8.0);
+    let shp_ss = clamp(param("scale_small_details"), 0.0, 8.0);
+    let shp_sm = clamp(param("scale_medium_details"), 0.0, 8.0);
+    let shp_sl = clamp(param("scale_large_details"), 0.0, 8.0);
+    // Clean-room calibration: divide by the documented default scale sum 7.5 (3 + 1.5 + 1 + 2) so defaults give unity full-band gain.
+    shp_dy = (shp_st * shp_dt + shp_ss * shp_ds + shp_sm * shp_dm + shp_sl * shp_dl) / 7.5;
+    shp_edge = abs(shp_dt + shp_ds + shp_dm + shp_dl);
+
+    // Single-scale chroma detail (4-neighbour cross) at the small-detail radius, capped to 16 px.
+    let shp_cs_sd = clamp(param("small_detail_size"), 0.0, 0.25);
+    let shp_cs_sw = clamp(param("sharpen_width"), 0.0, 1.0);
+    let shp_cs = clamp(max(shp_cs_sd * (shp_cs_sw / 0.112) * max(width, 1.0), 0.05), 0.5, 16.0);
+    let shp_cbl = pass_g("sp_prep", -shp_cs, 0.0, 1.0, 0.0);
+    let shp_crl = pass_b("sp_prep", -shp_cs, 0.0, 1.0, 0.0);
+    let shp_cbr = pass_g("sp_prep", shp_cs, 0.0, 1.0, 0.0);
+    let shp_crr = pass_b("sp_prep", shp_cs, 0.0, 1.0, 0.0);
+    let shp_cbu = pass_g("sp_prep", 0.0, -shp_cs, 1.0, 0.0);
+    let shp_cru = pass_b("sp_prep", 0.0, -shp_cs, 1.0, 0.0);
+    let shp_cbd = pass_g("sp_prep", 0.0, shp_cs, 1.0, 0.0);
+    let shp_crd = pass_b("sp_prep", 0.0, shp_cs, 1.0, 0.0);
+    let shp_ccb = shp_b - shp_y;
+    let shp_ccr = shp_r - shp_y;
+    shp_dcb = shp_ccb - 0.25 * (shp_cbl + shp_cbr + shp_cbu + shp_cbd);
+    shp_dcr = shp_ccr - 0.25 * (shp_crl + shp_crr + shp_cru + shp_crd);
+    shp_dcg = -(0.2126 * shp_dcr + 0.0722 * shp_dcb) / 0.7152;
+  } else {
+    // Fast: classic 3x3 cross Laplacian on straight channels (4 neighbour taps).
+    let shp_la = clamp(input_a("source", x - 1.0, y, 1.0, 0.0), 0.0, 1.0);
+    let shp_ra = clamp(input_a("source", x + 1.0, y, 1.0, 0.0), 0.0, 1.0);
+    let shp_ua = clamp(input_a("source", x, y - 1.0, 1.0, 0.0), 0.0, 1.0);
+    let shp_da = clamp(input_a("source", x, y + 1.0, 1.0, 0.0), 0.0, 1.0);
+    let shp_lr = shp_unpre(input_r("source", x - 1.0, y, 1.0, 0.0), shp_la, shp_mode);
+    let shp_lg = shp_unpre(input_g("source", x - 1.0, y, 1.0, 0.0), shp_la, shp_mode);
+    let shp_lb = shp_unpre(input_b("source", x - 1.0, y, 1.0, 0.0), shp_la, shp_mode);
+    let shp_rr = shp_unpre(input_r("source", x + 1.0, y, 1.0, 0.0), shp_ra, shp_mode);
+    let shp_rg = shp_unpre(input_g("source", x + 1.0, y, 1.0, 0.0), shp_ra, shp_mode);
+    let shp_rb = shp_unpre(input_b("source", x + 1.0, y, 1.0, 0.0), shp_ra, shp_mode);
+    let shp_ur2 = shp_unpre(input_r("source", x, y - 1.0, 1.0, 0.0), shp_ua, shp_mode);
+    let shp_ug = shp_unpre(input_g("source", x, y - 1.0, 1.0, 0.0), shp_ua, shp_mode);
+    let shp_ub = shp_unpre(input_b("source", x, y - 1.0, 1.0, 0.0), shp_ua, shp_mode);
+    let shp_dr2 = shp_unpre(input_r("source", x, y + 1.0, 1.0, 0.0), shp_da, shp_mode);
+    let shp_dg = shp_unpre(input_g("source", x, y + 1.0, 1.0, 0.0), shp_da, shp_mode);
+    let shp_db = shp_unpre(input_b("source", x, y + 1.0, 1.0, 0.0), shp_da, shp_mode);
+    let shp_fdr = shp_r - 0.25 * (shp_lr + shp_rr + shp_ur2 + shp_dr2);
+    let shp_fdg = shp_g - 0.25 * (shp_lg + shp_rg + shp_ug + shp_dg);
+    let shp_fdb = shp_b - 0.25 * (shp_lb + shp_rb + shp_ub + shp_db);
+    let shp_fdy = 0.2126 * shp_fdr + 0.7152 * shp_fdg + 0.0722 * shp_fdb;
+    shp_dy = shp_fdy;
+    shp_dcr = shp_fdr - shp_fdy;
+    shp_dcg = shp_fdg - shp_fdy;
+    shp_dcb = shp_fdb - shp_fdy;
+    shp_edge = abs(shp_fdy);
+  }
+
+  let shp_gv = shp_egate(shp_edge, shp_thr);
+  let shp_k = shp_gv * shp_amp;
+  let shp_er = shp_r + shp_k * (shp_wl * shp_dy + shp_wc * shp_dcr) * shp_wr;
+  let shp_eg = shp_g + shp_k * (shp_wl * shp_dy + shp_wc * shp_dcg) * shp_wg;
+  let shp_eb = shp_b + shp_k * (shp_wl * shp_dy + shp_wc * shp_dcb) * shp_wb;
+
+  let shp_or = clamp(shp_er, 0.0, 1.0);
+  let shp_og = clamp(shp_eg, 0.0, 1.0);
+  let shp_ob = clamp(shp_eb, 0.0, 1.0);
+  let shp_oa = shp_pa;
+  if (shp_mode < 0.5) {
+    shp_or = shp_or * shp_pa;
+    shp_og = shp_og * shp_pa;
+    shp_ob = shp_ob * shp_pa;
+  } else if (shp_mode > 1.5) {
+    shp_oa = shp_pa;
+  } else {
+    shp_oa = 1.0;
+  }
+
+  let shp_fr = shp_or;
+  let shp_fg = shp_og;
+  let shp_fb = shp_ob;
+  let shp_fa = shp_oa;
+  if (param_bool("use_matte")) {
+    let shp_mb = clamp(param("blur_mask"), 0.0, 2.0) * max(width, 1.0);
+    let shp_mv = pass_r("sp_matte", 0.0, 0.0, 0.0, 0.0);
+    if (shp_mb > 0.02) {
+      let shp_md = 1.585 * shp_mb;
+      shp_mv = 0.6019756 * pass_r("sp_matte", 0.0, 0.0, 0.0, 0.0);
+      shp_mv = shp_mv + 0.0995061 * (pass_r("sp_matte", shp_md, shp_md, 1.0, 0.0) + pass_r("sp_matte", -shp_md, shp_md, 1.0, 0.0) + pass_r("sp_matte", shp_md, -shp_md, 1.0, 0.0) + pass_r("sp_matte", -shp_md, -shp_md, 1.0, 0.0));
+    }
+    let shp_mmask = clamp(shp_mv, 0.0, 1.0);
+    if (param_bool("invert_mask")) {
+      shp_mmask = 1.0 - shp_mmask;
+    }
+    shp_fr = mix(shp_spr, shp_or, shp_mmask);
+    shp_fg = mix(shp_spg, shp_og, shp_mmask);
+    shp_fb = mix(shp_spb, shp_ob, shp_mmask);
+    shp_fa = mix(shp_pa, shp_oa, shp_mmask);
+  }
+
+  r = clamp(shp_fr, 0.0, 1.0);
+  g = clamp(shp_fg, 0.0, 1.0);
+  b = clamp(shp_fb, 0.0, 1.0);
+  a = clamp(shp_fa, 0.0, 1.0);
+}

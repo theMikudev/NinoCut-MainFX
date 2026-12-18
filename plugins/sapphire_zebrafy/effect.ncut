@@ -1,0 +1,93 @@
+// Zebrafy - NinoCut MainFX (v3, clean-room)
+// Vendor reference: Boris FX Sapphire 2027, Other Stylize (S_Zebrafy).
+// Clean-room implementation from public documentation summaries only.
+// A sinusoid of the source luminance yields black-and-white solarized bands;
+// optional source scaling, color/brightness/offset trim, source mix and matte.
+output rgba8;
+
+shader {
+  let zb_alpha_src = clamp(a, 0.0, 1.0);
+  let zb_all_opaque = param_enum_is("opacity", "All Opaque");
+  let zb_as_premult = param_enum_is("opacity", "As Premult");
+  let zb_stored = zb_all_opaque || zb_as_premult;
+  let zb_inv_a = (zb_stored || zb_alpha_src <= 0.000001) ? 0.0 : 1.0 / zb_alpha_src;
+
+  // Working source color at the pixel center.
+  // Normal: straight = premultiplied RGB / alpha. All Opaque / As Premult: stored RGB as-is.
+  let zb_src_r = clamp(zb_stored ? r : r * zb_inv_a, 0.0, 1.0);
+  let zb_src_g = clamp(zb_stored ? g : g * zb_inv_a, 0.0, 1.0);
+  let zb_src_b = clamp(zb_stored ? b : b * zb_inv_a, 0.0, 1.0);
+
+  // Source Blur: 4-tap bilinear box on premultiplied RGBA at (+-r, +-r), r = source_blur pixels.
+  let zb_sblur = clamp(param("source_blur"), 0.0, 100.0);
+  let zb_bl_r = r;
+  let zb_bl_g = g;
+  let zb_bl_b = b;
+  let zb_bl_a = a;
+  if (zb_sblur > 0.0001) {
+    zb_bl_r = 0.25 * (input_r("source", x - zb_sblur, y - zb_sblur, 1.0, 0.0) + input_r("source", x + zb_sblur, y - zb_sblur, 1.0, 0.0) + input_r("source", x - zb_sblur, y + zb_sblur, 1.0, 0.0) + input_r("source", x + zb_sblur, y + zb_sblur, 1.0, 0.0));
+    zb_bl_g = 0.25 * (input_g("source", x - zb_sblur, y - zb_sblur, 1.0, 0.0) + input_g("source", x + zb_sblur, y - zb_sblur, 1.0, 0.0) + input_g("source", x - zb_sblur, y + zb_sblur, 1.0, 0.0) + input_g("source", x + zb_sblur, y + zb_sblur, 1.0, 0.0));
+    zb_bl_b = 0.25 * (input_b("source", x - zb_sblur, y - zb_sblur, 1.0, 0.0) + input_b("source", x + zb_sblur, y - zb_sblur, 1.0, 0.0) + input_b("source", x - zb_sblur, y + zb_sblur, 1.0, 0.0) + input_b("source", x + zb_sblur, y + zb_sblur, 1.0, 0.0));
+    zb_bl_a = 0.25 * (input_a("source", x - zb_sblur, y - zb_sblur, 1.0, 0.0) + input_a("source", x + zb_sblur, y - zb_sblur, 1.0, 0.0) + input_a("source", x - zb_sblur, y + zb_sblur, 1.0, 0.0) + input_a("source", x + zb_sblur, y + zb_sblur, 1.0, 0.0));
+  }
+  let zb_bl_inv_a = (zb_stored || zb_bl_a <= 0.000001) ? 0.0 : 1.0 / zb_bl_a;
+  let zb_f_r = clamp(zb_stored ? zb_bl_r : zb_bl_r * zb_bl_inv_a, 0.0, 1.0);
+  let zb_f_g = clamp(zb_stored ? zb_bl_g : zb_bl_g * zb_bl_inv_a, 0.0, 1.0);
+  let zb_f_b = clamp(zb_stored ? zb_bl_b : zb_bl_b * zb_bl_inv_a, 0.0, 1.0);
+
+  // Source brightness after blur: Rec.709 luma of the working color.
+  let zb_lum = clamp(0.2126 * zb_f_r + 0.7152 * zb_f_g + 0.0722 * zb_f_b, 0.0, 1.0);
+
+  // Sinusoid: phase in cycles = Frequency * luminance + Phase Start + Phase Speed * time(seconds).
+  let zb_freq = max(param("frequency"), 0.01);
+  let zb_cycles = zb_freq * zb_lum + param("phase_start") + param("phase_speed") * time;
+  let zb_wave = 0.5 + 0.5 * sin(6.28318530718 * zb_cycles);
+
+  // Scale By Source: output brightness factor = mix(1, clamp(lum * amp, 0..1), scale_by_source).
+  let zb_sbs = clamp(param("scale_by_source"), 0.0, 1.0);
+  let zb_amp = max(param("scale_by_src_amp"), 0.0);
+  let zb_scale = mix(1.0, clamp(zb_lum * zb_amp, 0.0, 1.0), zb_sbs);
+
+  // Brightness / Color / Offset trim.
+  let zb_bright = max(param("brightness"), 0.0);
+  let zb_mod = zb_wave * zb_scale * zb_bright;
+  let zb_off = param("offset");
+  let zb_res_r = zb_mod * param_r("color") + zb_off;
+  let zb_res_g = zb_mod * param_g("color") + zb_off;
+  let zb_res_b = zb_mod * param_b("color") + zb_off;
+
+  // Mix With Source: 0 = effect result, 1 = original source.
+  let zb_mix = clamp(param("mix_with_source"), 0.0, 1.0);
+  let zb_out_r = mix(zb_res_r, zb_src_r, zb_mix);
+  let zb_out_g = mix(zb_res_g, zb_src_g, zb_mix);
+  let zb_out_b = mix(zb_res_b, zb_src_b, zb_mix);
+
+  // Optional Mask matte: white mask = effect result, black mask = original source.
+  if (param_bool("use_mask")) {
+    let zb_mblur = clamp(param("blur_mask"), 0.0, 100.0);
+    let zb_msum = 0.0;
+    if (param_enum_is("mask_use", "Alpha")) {
+      zb_msum = 0.25 * (input_a("mask", x - zb_mblur, y - zb_mblur, 1.0, 0.0) + input_a("mask", x + zb_mblur, y - zb_mblur, 1.0, 0.0) + input_a("mask", x - zb_mblur, y + zb_mblur, 1.0, 0.0) + input_a("mask", x + zb_mblur, y + zb_mblur, 1.0, 0.0));
+    } else {
+      let zb_ml_r = 0.25 * (input_r("mask", x - zb_mblur, y - zb_mblur, 1.0, 0.0) + input_r("mask", x + zb_mblur, y - zb_mblur, 1.0, 0.0) + input_r("mask", x - zb_mblur, y + zb_mblur, 1.0, 0.0) + input_r("mask", x + zb_mblur, y + zb_mblur, 1.0, 0.0));
+      let zb_ml_g = 0.25 * (input_g("mask", x - zb_mblur, y - zb_mblur, 1.0, 0.0) + input_g("mask", x + zb_mblur, y - zb_mblur, 1.0, 0.0) + input_g("mask", x - zb_mblur, y + zb_mblur, 1.0, 0.0) + input_g("mask", x + zb_mblur, y + zb_mblur, 1.0, 0.0));
+      let zb_ml_b = 0.25 * (input_b("mask", x - zb_mblur, y - zb_mblur, 1.0, 0.0) + input_b("mask", x + zb_mblur, y - zb_mblur, 1.0, 0.0) + input_b("mask", x - zb_mblur, y + zb_mblur, 1.0, 0.0) + input_b("mask", x + zb_mblur, y + zb_mblur, 1.0, 0.0));
+      zb_msum = 0.2126 * zb_ml_r + 0.7152 * zb_ml_g + 0.0722 * zb_ml_b;
+    }
+    let zb_msk = clamp(zb_msum, 0.0, 1.0);
+    if (param_bool("invert_mask")) {
+      zb_msk = 1.0 - zb_msk;
+    }
+    zb_out_r = mix(zb_src_r, zb_out_r, zb_msk);
+    zb_out_g = mix(zb_src_g, zb_out_g, zb_msk);
+    zb_out_b = mix(zb_src_b, zb_out_b, zb_msk);
+  }
+
+  // Output alpha and premultiplication.
+  let zb_out_a = zb_all_opaque ? 1.0 : zb_alpha_src;
+  let zb_pm = (zb_all_opaque || zb_as_premult) ? 1.0 : zb_alpha_src;
+  r = clamp(zb_out_r, 0.0, 1.0) * zb_pm;
+  g = clamp(zb_out_g, 0.0, 1.0) * zb_pm;
+  b = clamp(zb_out_b, 0.0, 1.0) * zb_pm;
+  a = zb_out_a;
+}

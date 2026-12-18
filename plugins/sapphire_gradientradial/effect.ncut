@@ -1,0 +1,278 @@
+// GradientRadial - NinoCut MainFX (v3)
+// Clean-room remake of the documented Boris FX Sapphire 2027 GradientRadial effect.
+// Single pass, closed-form math, no loops; maximum 15 matte bilinear channel taps
+// (5-tap Gaussian mask blur in Luma mode); default path uses zero resampling taps.
+output rgba8;
+
+fn grd_luma(cr, cg, cb) = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
+
+fn grd_overlay(cb, cs) =
+  (cb < 0.5) ? (2.0 * cb * cs) : (1.0 - 2.0 * (1.0 - cb) * (1.0 - cs));
+
+shader {
+  // Original premultiplied source (the current layer / Background clip).
+  let grd_sr = r;
+  let grd_sg = g;
+  let grd_sb = b;
+  let grd_sa = clamp(a, 0.0, 1.0);
+  let grd_inv_sa = (a > 0.000001) ? 1.0 / a : 0.0;
+  let grd_str_r = clamp(r * grd_inv_sa, 0.0, 1.0);
+  let grd_str_g = clamp(g * grd_inv_sa, 0.0, 1.0);
+  let grd_str_b = clamp(b * grd_inv_sa, 0.0, 1.0);
+
+  // Input Opacity / Output Opacity classification.
+  let grd_all_in = param_enum_is("input_opacity", "All Opaque");
+  let grd_as_pm = param_enum_is("input_opacity", "As Premult");
+  let grd_out_all = param_enum_is("output_opacity", "All Opaque");
+  let grd_out_a = (grd_all_in || grd_out_all) ? 1.0 : grd_sa;
+
+  // Background working color: straight (Normal), stored premult (As Premult), or stored as opaque.
+  let grd_bg_r = grd_all_in ? grd_sr : (grd_as_pm ? grd_sr : grd_str_r);
+  let grd_bg_g = grd_all_in ? grd_sg : (grd_as_pm ? grd_sg : grd_str_g);
+  let grd_bg_b = grd_all_in ? grd_sb : (grd_as_pm ? grd_sb : grd_str_b);
+
+  // Shape: centered normalized coordinates, rotation, relative ellipse axes.
+  let grd_w = max(width, 1.0);
+  let grd_cx = (width - 1.0) * 0.5 + param_x("center") * grd_w;
+  let grd_cy = (height - 1.0) * 0.5 + param_y("center") * grd_w;
+  let grd_ang = radians(param("rotate"));
+  let grd_dx0 = (x - grd_cx) / grd_w;
+  let grd_dy0 = (y - grd_cy) / grd_w;
+  let grd_dxr = grd_dx0 * cos(grd_ang) - grd_dy0 * sin(grd_ang);
+  let grd_dyr = grd_dx0 * sin(grd_ang) + grd_dy0 * cos(grd_ang);
+  let grd_rw = max(param("rel_width"), 0.1);
+  let grd_rh = max(param("rel_height"), 0.1);
+  let grd_dist = hypot(grd_dxr / grd_rw, grd_dyr / grd_rh);
+  let grd_rin = max(param("inner_radius"), 0.0);
+  let grd_rout = max(param("outer_radius"), 0.0);
+  let grd_span = grd_rout - grd_rin;
+  let grd_lin = 0.0;
+  if (grd_span > 0.000001) {
+    grd_lin = clamp((grd_dist - grd_rin) / grd_span, 0.0, 1.0);
+  } else {
+    grd_lin = (grd_dist >= grd_rin) ? 1.0 : 0.0;
+  }
+
+  // Smooth Curve: blend linear ramp toward smoothstep S-curve.
+  let grd_sc = clamp(param("smooth_curve"), 0.0, 1.0);
+  let grd_sm = grd_lin * grd_lin * (3.0 - 2.0 * grd_lin);
+  let grd_t = mix(grd_lin, grd_sm, grd_sc);
+
+  // Five stops: inner (0), mid1 (0.25), mid2 (0.5), mid3 (0.75), outer (1).
+  let grd_swap = param_bool("swap_colors");
+  let grd_c0r = grd_swap ? param_r("outer_color") : param_r("inner_color");
+  let grd_c0g = grd_swap ? param_g("outer_color") : param_g("inner_color");
+  let grd_c0b = grd_swap ? param_b("outer_color") : param_b("inner_color");
+  let grd_c4r = grd_swap ? param_r("inner_color") : param_r("outer_color");
+  let grd_c4g = grd_swap ? param_g("inner_color") : param_g("outer_color");
+  let grd_c4b = grd_swap ? param_b("inner_color") : param_b("outer_color");
+
+  let grd_m1on = param_bool("mid_color1_enable");
+  let grd_m2on = param_bool("mid_color2_enable");
+  let grd_m3on = param_bool("mid_color3_enable");
+  let grd_mix25r = mix(grd_c0r, grd_c4r, 0.25);
+  let grd_mix25g = mix(grd_c0g, grd_c4g, 0.25);
+  let grd_mix25b = mix(grd_c0b, grd_c4b, 0.25);
+  let grd_mix50r = mix(grd_c0r, grd_c4r, 0.5);
+  let grd_mix50g = mix(grd_c0g, grd_c4g, 0.5);
+  let grd_mix50b = mix(grd_c0b, grd_c4b, 0.5);
+  let grd_mix75r = mix(grd_c0r, grd_c4r, 0.75);
+  let grd_mix75g = mix(grd_c0g, grd_c4g, 0.75);
+  let grd_mix75b = mix(grd_c0b, grd_c4b, 0.75);
+  let grd_c1r = grd_m1on ? param_r("mid_color1") : grd_mix25r;
+  let grd_c1g = grd_m1on ? param_g("mid_color1") : grd_mix25g;
+  let grd_c1b = grd_m1on ? param_b("mid_color1") : grd_mix25b;
+  let grd_c2r = grd_m2on ? param_r("mid_color2") : grd_mix50r;
+  let grd_c2g = grd_m2on ? param_g("mid_color2") : grd_mix50g;
+  let grd_c2b = grd_m2on ? param_b("mid_color2") : grd_mix50b;
+  let grd_c3r = grd_m3on ? param_r("mid_color3") : grd_mix75r;
+  let grd_c3g = grd_m3on ? param_g("mid_color3") : grd_mix75g;
+  let grd_c3b = grd_m3on ? param_b("mid_color3") : grd_mix75b;
+
+  let grd_seg = 0.0;
+  let grd_ar = grd_c0r;
+  let grd_ag = grd_c0g;
+  let grd_ab = grd_c0b;
+  let grd_zr = grd_c4r;
+  let grd_zg = grd_c4g;
+  let grd_zb = grd_c4b;
+  if (grd_t < 0.25) {
+    grd_seg = grd_t / 0.25;
+    grd_ar = grd_c0r; grd_ag = grd_c0g; grd_ab = grd_c0b;
+    grd_zr = grd_c1r; grd_zg = grd_c1g; grd_zb = grd_c1b;
+  } else if (grd_t < 0.5) {
+    grd_seg = (grd_t - 0.25) / 0.25;
+    grd_ar = grd_c1r; grd_ag = grd_c1g; grd_ab = grd_c1b;
+    grd_zr = grd_c2r; grd_zg = grd_c2g; grd_zb = grd_c2b;
+  } else if (grd_t < 0.75) {
+    grd_seg = (grd_t - 0.5) / 0.25;
+    grd_ar = grd_c2r; grd_ag = grd_c2g; grd_ab = grd_c2b;
+    grd_zr = grd_c3r; grd_zg = grd_c3g; grd_zb = grd_c3b;
+  } else {
+    grd_seg = (grd_t - 0.75) / 0.25;
+    grd_ar = grd_c3r; grd_ag = grd_c3g; grd_ab = grd_c3b;
+    grd_zr = grd_c4r; grd_zg = grd_c4g; grd_zb = grd_c4b;
+  }
+  let grd_gr = mix(grd_ar, grd_zr, grd_seg);
+  let grd_gg = mix(grd_ag, grd_zg, grd_seg);
+  let grd_gb = mix(grd_ab, grd_zb, grd_seg);
+
+  // Pre Scale Lights / Pre Offset Darks act on the gradient pattern before color controls.
+  let grd_ps = max(param("pre_scale_lights"), 0.0);
+  grd_gr *= grd_ps;
+  grd_gg *= grd_ps;
+  grd_gb *= grd_ps;
+  let grd_po = param("pre_offset_darks");
+  let grd_pl = clamp(grd_luma(grd_gr, grd_gg, grd_gb), 0.0, 1.0);
+  let grd_pw = 1.0 - grd_pl;
+  grd_gr += grd_po * grd_pw;
+  grd_gg += grd_po * grd_pw;
+  grd_gb += grd_po * grd_pw;
+
+  // Color controls: Hue Shift (YIQ chroma rotation) and Saturation, then Brightness.
+  let grd_hs = param("hue_shift");
+  let grd_sat = param("saturation");
+  let grd_bri = max(param("brightness"), 0.0);
+  if ((abs(grd_hs) > 0.000001) || (abs(grd_sat - 1.0) > 0.000001)) {
+    let grd_yy = 0.299 * grd_gr + 0.587 * grd_gg + 0.114 * grd_gb;
+    let grd_ii = 0.596 * grd_gr - 0.274 * grd_gg - 0.322 * grd_gb;
+    let grd_qq = 0.211 * grd_gr - 0.523 * grd_gg + 0.312 * grd_gb;
+    let grd_ha = grd_hs * 6.28318530718;
+    let grd_ic0 = grd_ii * cos(grd_ha) - grd_qq * sin(grd_ha);
+    let grd_qc0 = grd_ii * sin(grd_ha) + grd_qq * cos(grd_ha);
+    let grd_ic1 = grd_ic0 * grd_sat;
+    let grd_qc1 = grd_qc0 * grd_sat;
+    grd_gr = grd_yy + 0.956 * grd_ic1 + 0.621 * grd_qc1;
+    grd_gg = grd_yy - 0.272 * grd_ic1 - 0.647 * grd_qc1;
+    grd_gb = grd_yy - 1.106 * grd_ic1 + 1.703 * grd_qc1;
+  }
+  grd_gr *= grd_bri;
+  grd_gg *= grd_bri;
+  grd_gb *= grd_bri;
+
+  // Add Noise: deterministic per-channel dither; 1.0 gives +-0.5/255 peak per channel.
+  let grd_noise = max(param("add_noise"), 0.0);
+  let grd_namp = grd_noise / 255.0;
+  if (grd_noise > 0.0) {
+    grd_gr += (hash3(x + 1.7, y + 3.1, 11.0) - 0.5) * grd_namp;
+    grd_gg += (hash3(x + 5.3, y + 7.9, 23.0) - 0.5) * grd_namp;
+    grd_gb += (hash3(x + 9.1, y + 2.3, 37.0) - 0.5) * grd_namp;
+  }
+
+  // Bg Brightness and Combine with the background/source layer.
+  let grd_bgb = max(param("bg_brightness"), 0.0);
+  let grd_bwr = grd_bg_r * grd_bgb;
+  let grd_bwg = grd_bg_g * grd_bgb;
+  let grd_bwb = grd_bg_b * grd_bgb;
+  let grd_cr = grd_gr;
+  let grd_cg = grd_gg;
+  let grd_cb = grd_gb;
+  if (param_enum_is("combine", "Mult")) {
+    grd_cr = grd_bwr * grd_gr;
+    grd_cg = grd_bwg * grd_gg;
+    grd_cb = grd_bwb * grd_gb;
+  } else if (param_enum_is("combine", "Add")) {
+    grd_cr = grd_bwr + grd_gr;
+    grd_cg = grd_bwg + grd_gg;
+    grd_cb = grd_bwb + grd_gb;
+  } else if (param_enum_is("combine", "Screen")) {
+    grd_cr = 1.0 - (1.0 - grd_bwr) * (1.0 - grd_gr);
+    grd_cg = 1.0 - (1.0 - grd_bwg) * (1.0 - grd_gg);
+    grd_cb = 1.0 - (1.0 - grd_bwb) * (1.0 - grd_gb);
+  } else if (param_enum_is("combine", "Difference")) {
+    grd_cr = abs(grd_bwr - grd_gr);
+    grd_cg = abs(grd_bwg - grd_gg);
+    grd_cb = abs(grd_bwb - grd_gb);
+  } else if (param_enum_is("combine", "Overlay")) {
+    grd_cr = grd_overlay(grd_bwr, grd_gr);
+    grd_cg = grd_overlay(grd_bwg, grd_gg);
+    grd_cb = grd_overlay(grd_bwb, grd_gb);
+  }
+
+  // Post Scale Lights and Offset Darks act on the combined result.
+  let grd_sl = max(param("scale_lights"), 0.0);
+  grd_cr *= grd_sl;
+  grd_cg *= grd_sl;
+  grd_cb *= grd_sl;
+  let grd_od = param("offset_darks");
+  let grd_odl = clamp(grd_luma(grd_cr, grd_cg, grd_cb), 0.0, 1.0);
+  let grd_odw = 1.0 - grd_odl;
+  grd_cr += grd_od * grd_odw;
+  grd_cg += grd_od * grd_odw;
+  grd_cb += grd_od * grd_odw;
+
+  // Opacity handling: Normal premultiplies combined RGB by output alpha;
+  // All Opaque has alpha 1; As Premult leaves the premultiplied-domain result untouched.
+  let grd_res_r = grd_cr;
+  let grd_res_g = grd_cg;
+  let grd_res_b = grd_cb;
+  let grd_res_a = grd_out_a;
+  if (!grd_as_pm) {
+    grd_res_r = grd_cr * grd_out_a;
+    grd_res_g = grd_cg * grd_out_a;
+    grd_res_b = grd_cb * grd_out_a;
+  }
+
+  // Optional matte input: 5-tap Gaussian soft mask (fixed taps), Luma or Alpha, optional invert.
+  let grd_mask_on = param_bool("use_mask");
+  if (grd_mask_on) {
+    let grd_alpha_use = param_enum_is("mask_use", "Alpha");
+    let grd_bm = max(param("blur_mask"), 0.0);
+    let grd_sig = grd_bm * min(width, height) * 0.5;
+    let grd_mv = 0.0;
+    if (grd_alpha_use) {
+      if (grd_sig <= 0.0001) {
+        grd_mv = input_a("matte", x, y, 1.0, 0.0);
+      } else {
+        let grd_a0 = input_a("matte", x - 2.0 * grd_sig, y, 1.0, 0.0);
+        let grd_a1 = input_a("matte", x - grd_sig, y, 1.0, 0.0);
+        let grd_a2 = input_a("matte", x, y, 1.0, 0.0);
+        let grd_a3 = input_a("matte", x + grd_sig, y, 1.0, 0.0);
+        let grd_a4 = input_a("matte", x + 2.0 * grd_sig, y, 1.0, 0.0);
+        grd_mv = 0.0544886845 * grd_a0 + 0.2442013420 * grd_a1 + 0.4026199469 * grd_a2 + 0.2442013420 * grd_a3 + 0.0544886845 * grd_a4;
+      }
+    } else {
+      if (grd_sig <= 0.0001) {
+        let grd_l0r = input_r("matte", x, y, 1.0, 0.0);
+        let grd_l0g = input_g("matte", x, y, 1.0, 0.0);
+        let grd_l0b = input_b("matte", x, y, 1.0, 0.0);
+        grd_mv = grd_luma(grd_l0r, grd_l0g, grd_l0b);
+      } else {
+        let grd_l0r = input_r("matte", x - 2.0 * grd_sig, y, 1.0, 0.0);
+        let grd_l0g = input_g("matte", x - 2.0 * grd_sig, y, 1.0, 0.0);
+        let grd_l0b = input_b("matte", x - 2.0 * grd_sig, y, 1.0, 0.0);
+        let grd_l1r = input_r("matte", x - grd_sig, y, 1.0, 0.0);
+        let grd_l1g = input_g("matte", x - grd_sig, y, 1.0, 0.0);
+        let grd_l1b = input_b("matte", x - grd_sig, y, 1.0, 0.0);
+        let grd_l2r = input_r("matte", x, y, 1.0, 0.0);
+        let grd_l2g = input_g("matte", x, y, 1.0, 0.0);
+        let grd_l2b = input_b("matte", x, y, 1.0, 0.0);
+        let grd_l3r = input_r("matte", x + grd_sig, y, 1.0, 0.0);
+        let grd_l3g = input_g("matte", x + grd_sig, y, 1.0, 0.0);
+        let grd_l3b = input_b("matte", x + grd_sig, y, 1.0, 0.0);
+        let grd_l4r = input_r("matte", x + 2.0 * grd_sig, y, 1.0, 0.0);
+        let grd_l4g = input_g("matte", x + 2.0 * grd_sig, y, 1.0, 0.0);
+        let grd_l4b = input_b("matte", x + 2.0 * grd_sig, y, 1.0, 0.0);
+        let grd_v0 = grd_luma(grd_l0r, grd_l0g, grd_l0b);
+        let grd_v1 = grd_luma(grd_l1r, grd_l1g, grd_l1b);
+        let grd_v2 = grd_luma(grd_l2r, grd_l2g, grd_l2b);
+        let grd_v3 = grd_luma(grd_l3r, grd_l3g, grd_l3b);
+        let grd_v4 = grd_luma(grd_l4r, grd_l4g, grd_l4b);
+        grd_mv = 0.0544886845 * grd_v0 + 0.2442013420 * grd_v1 + 0.4026199469 * grd_v2 + 0.2442013420 * grd_v3 + 0.0544886845 * grd_v4;
+      }
+    }
+    grd_mv = clamp(grd_mv, 0.0, 1.0);
+    if (param_bool("invert_mask")) {
+      grd_mv = 1.0 - grd_mv;
+    }
+    grd_res_r = mix(grd_sr, grd_res_r, grd_mv);
+    grd_res_g = mix(grd_sg, grd_res_g, grd_mv);
+    grd_res_b = mix(grd_sb, grd_res_b, grd_mv);
+    grd_res_a = mix(grd_sa, grd_res_a, grd_mv);
+  }
+
+  r = clamp(grd_res_r, 0.0, 1.0);
+  g = clamp(grd_res_g, 0.0, 1.0);
+  b = clamp(grd_res_b, 0.0, 1.0);
+  a = clamp(grd_res_a, 0.0, 1.0);
+}

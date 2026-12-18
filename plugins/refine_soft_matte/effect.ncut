@@ -1,0 +1,232 @@
+// Refine Soft Matte - NinoCut MainFX (v3)
+// Clean-room deterministic model of the documented After Effects controls:
+// smooth -> feather -> optional directional motion blur -> constant-width edge
+// region -> edge details / shift / chatter / contrast -> decontamination.
+output rgba8;
+
+pass sm_smooth_h : rgba32f {
+  let sm_sh_rad = clamp(param("smooth"), 0.0, 10.0);
+  let sm_sh_val = 0.0;
+  if (sm_sh_rad >= 0.25) {
+    let sm_sh_w = exp(-0.5);
+    let sm_sh_sum = 1.0 + 2.0 * sm_sh_w;
+    sm_sh_val = (input_a("source", x, y, 1.0, 0.0) + (input_a("source", x - sm_sh_rad, y, 1.0, 0.0) + input_a("source", x + sm_sh_rad, y, 1.0, 0.0)) * sm_sh_w) / sm_sh_sum;
+  } else {
+    sm_sh_val = input_a("source", x, y, 1.0, 0.0);
+  }
+  r = sm_sh_val;
+  g = sm_sh_val;
+  b = sm_sh_val;
+  a = sm_sh_val;
+}
+
+pass sm_smooth_v : rgba32f {
+  let sm_sv_rad = clamp(param("smooth"), 0.0, 10.0);
+  let sm_sv_val = 0.0;
+  if (sm_sv_rad >= 0.25) {
+    let sm_sv_w = exp(-0.5);
+    let sm_sv_sum = 1.0 + 2.0 * sm_sv_w;
+    sm_sv_val = (pass_a("sm_smooth_h", 0.0, 0.0, 1.0, 0.0) + (pass_a("sm_smooth_h", 0.0, -sm_sv_rad, 1.0, 0.0) + pass_a("sm_smooth_h", 0.0, sm_sv_rad, 1.0, 0.0)) * sm_sv_w) / sm_sv_sum;
+  } else {
+    sm_sv_val = pass_a("sm_smooth_h", 0.0, 0.0, 1.0, 0.0);
+  }
+  r = sm_sv_val;
+  g = sm_sv_val;
+  b = sm_sv_val;
+  a = sm_sv_val;
+}
+
+pass sm_feather_h : rgba32f {
+  let sm_fh_rad = clamp(param("feather"), 0.0, 20.0);
+  let sm_fh_val = 0.0;
+  if (sm_fh_rad >= 0.25) {
+    let sm_fh_w = exp(-0.5);
+    let sm_fh_sum = 1.0 + 2.0 * sm_fh_w;
+    sm_fh_val = (pass_a("sm_smooth_v", 0.0, 0.0, 1.0, 0.0) + (pass_a("sm_smooth_v", -sm_fh_rad, 0.0, 1.0, 0.0) + pass_a("sm_smooth_v", sm_fh_rad, 0.0, 1.0, 0.0)) * sm_fh_w) / sm_fh_sum;
+  } else {
+    sm_fh_val = pass_a("sm_smooth_v", 0.0, 0.0, 1.0, 0.0);
+  }
+  r = sm_fh_val;
+  g = sm_fh_val;
+  b = sm_fh_val;
+  a = sm_fh_val;
+}
+
+pass sm_feather_v : rgba32f {
+  let sm_fv_rad = clamp(param("feather"), 0.0, 20.0);
+  let sm_fv_val = 0.0;
+  if (sm_fv_rad >= 0.25) {
+    let sm_fv_w = exp(-0.5);
+    let sm_fv_sum = 1.0 + 2.0 * sm_fv_w;
+    sm_fv_val = (pass_a("sm_feather_h", 0.0, 0.0, 1.0, 0.0) + (pass_a("sm_feather_h", 0.0, -sm_fv_rad, 1.0, 0.0) + pass_a("sm_feather_h", 0.0, sm_fv_rad, 1.0, 0.0)) * sm_fv_w) / sm_fv_sum;
+  } else {
+    sm_fv_val = pass_a("sm_feather_h", 0.0, 0.0, 1.0, 0.0);
+  }
+  r = sm_fv_val;
+  g = sm_fv_val;
+  b = sm_fv_val;
+  a = sm_fv_val;
+}
+
+pass sm_mb : rgba32f {
+  let sm_mb_on = param_bool("more_motion_blur");
+  let sm_mb_len = clamp(param("motion_blur_length"), 0.0, 50.0);
+  let sm_mb_val = 0.0;
+  if (sm_mb_on && sm_mb_len >= 0.5) {
+    let sm_mb_ang = radians(param("motion_blur_angle"));
+    let sm_mb_dx = cos(sm_mb_ang) * sm_mb_len * 0.25;
+    let sm_mb_dy = sin(sm_mb_ang) * sm_mb_len * 0.25;
+    let sm_mb_acc = 0.0;
+    for (let sm_mb_k = -2.0; sm_mb_k <= 2.0; sm_mb_k += 1.0) {
+      sm_mb_acc += pass_a("sm_feather_v", sm_mb_k * sm_mb_dx, sm_mb_k * sm_mb_dy, 1.0, 0.0);
+    }
+    sm_mb_val = sm_mb_acc * 0.2;
+  } else {
+    sm_mb_val = pass_a("sm_feather_v", 0.0, 0.0, 1.0, 0.0);
+  }
+  r = sm_mb_val;
+  g = sm_mb_val;
+  b = sm_mb_val;
+  a = sm_mb_val;
+}
+
+shader {
+  let sm_src_r = r;
+  let sm_src_g = g;
+  let sm_src_b = b;
+  let sm_src_a = a;
+  let sm_smooth = clamp(param("smooth"), 0.0, 10.0);
+  let sm_feather = clamp(param("feather"), 0.0, 20.0);
+  let sm_contrast = clamp(param("contrast"), -100.0, 100.0);
+  let sm_shift = clamp(param("shift_edge"), -100.0, 100.0);
+  let sm_calc = param_bool("calculate_edge_details");
+  let sm_add_rad = clamp(param("additional_edge_radius"), 0.0, 30.0);
+  let sm_view_region = param_bool("view_edge_region");
+  let sm_view_map = param_bool("view_map");
+  let sm_chat_off = param_enum_is("chatter_reduction", "Off");
+  let sm_chat_smooth = param_enum_is("chatter_reduction", "Smoother (Slower)");
+  let sm_reduce = clamp(param("reduce_chatter"), 0.0, 100.0) * 0.01;
+  let sm_mb_on = param_bool("more_motion_blur");
+  let sm_mb_len = clamp(param("motion_blur_length"), 0.0, 50.0);
+  let sm_decon_on = param_bool("decontaminate_edge_colors");
+  let sm_amount = clamp(param("decontamination_amount"), 0.0, 100.0) * 0.01;
+  let sm_extend = param_bool("extend_where_smoothed");
+  let sm_inc_rad = clamp(param("increase_radius"), 0.0, 20.0);
+
+  // 1. Smoothed + feathered + optionally motion-blurred matte field.
+  let sm_base = pass_a("sm_mb", 0.0, 0.0, 1.0, 0.0);
+
+  // 2. Constant-width edge region: axis probes at radius R plus semi-transparent evidence.
+  let sm_rr = clamp(1.0 + sm_feather + sm_smooth + sm_add_rad, 1.0, 36.0);
+  let sm_px1 = pass_a("sm_mb", sm_rr, 0.0, 1.0, 0.0);
+  let sm_px2 = pass_a("sm_mb", -sm_rr, 0.0, 1.0, 0.0);
+  let sm_py1 = pass_a("sm_mb", 0.0, sm_rr, 1.0, 0.0);
+  let sm_py2 = pass_a("sm_mb", 0.0, -sm_rr, 1.0, 0.0);
+  let sm_pmax = max(max(max(sm_base, sm_px1), max(sm_px2, sm_py1)), sm_py2);
+  let sm_pmin = min(min(min(sm_base, sm_px1), min(sm_px2, sm_py1)), sm_py2);
+  let sm_range = sm_pmax - sm_pmin;
+  let sm_semi0 = clamp(4.0 * sm_base * (1.0 - sm_base), 0.0, 1.0);
+  let sm_region = max(smoothstep(0.02, 0.25, sm_range), sm_semi0 * smoothstep(0.004, 0.03, sm_range));
+
+  // 3. Shift Edge along the field gradient normal (positive expands).
+  let sm_qx = 0.0;
+  let sm_qy = 0.0;
+  if (abs(sm_shift) >= 0.001) {
+    let sm_gx = (pass_a("sm_mb", 1.0, 0.0, 1.0, 0.0) - pass_a("sm_mb", -1.0, 0.0, 1.0, 0.0)) * 0.5;
+    let sm_gy = (pass_a("sm_mb", 0.0, 1.0, 1.0, 0.0) - pass_a("sm_mb", 0.0, -1.0, 1.0, 0.0)) * 0.5;
+    let sm_gm = sqrt(sm_gx * sm_gx + sm_gy * sm_gy);
+    if (sm_gm > 0.0001) {
+      let sm_sp = sm_shift * 0.1;
+      sm_qx = sm_gx / sm_gm * sm_sp;
+      sm_qy = sm_gy / sm_gm * sm_sp;
+    }
+  }
+  let sm_cbase = sm_base;
+  let sm_csrc = sm_src_a;
+  if (abs(sm_qx) + abs(sm_qy) > 0.0) {
+    sm_cbase = pass_a("sm_mb", sm_qx, sm_qy, 1.0, 0.0);
+    sm_csrc = input_a("source", x + sm_qx, y + sm_qy, 1.0, 0.0);
+  }
+
+  // 4. Calculate Edge Details: restore high-pass detail, weighted up on soft edges.
+  let sm_semi = clamp(4.0 * sm_cbase * (1.0 - sm_cbase), 0.0, 1.0);
+  let sm_a = sm_cbase;
+  if (sm_calc) {
+    sm_a = clamp(sm_cbase + (sm_csrc - sm_cbase) * (1.0 + sm_semi), 0.0, 1.0);
+  }
+
+  // 5. Chatter Reduction (mode-based temporal weighted average with raw neighbours).
+  let sm_na_p = prev_a(0.0, 0.0);
+  let sm_na_n = next_a(0.0, 0.0);
+  let sm_avail = (sm_na_p > 0.0) || (sm_na_n > 0.0);
+  let sm_a_pre = sm_a;
+  let sm_w = 0.0;
+  if (!sm_chat_off && sm_avail && sm_reduce > 0.0) {
+    let sm_mode_f = sm_chat_smooth ? 1.0 : 0.6;
+    sm_w = 0.5 * sm_reduce * sm_mode_f;
+    if (sm_na_p > 0.0 && sm_na_n > 0.0) {
+      sm_a = mix(sm_a, (sm_na_p + sm_na_n) * 0.5, sm_w);
+    } else {
+      sm_a = mix(sm_a, sm_na_p + sm_na_n, sm_w);
+    }
+  }
+
+  // 6. Contrast around mid-gray alpha.
+  let sm_gain = sm_contrast >= 0.0 ? 1.0 + sm_contrast / 50.0 : max(0.05, 1.0 + sm_contrast / 100.0);
+  let sm_alpha = clamp(0.5 + (sm_a - 0.5) * sm_gain, 0.0, 1.0);
+
+  // 7. Straight source colour and decontamination map.
+  let sm_inv_sa = 1.0 / max(sm_src_a, 0.0001);
+  let sm_own_r = sm_src_a > 0.0 ? clamp(sm_src_r * sm_inv_sa, 0.0, 1.0) : 0.0;
+  let sm_own_g = sm_src_a > 0.0 ? clamp(sm_src_g * sm_inv_sa, 0.0, 1.0) : 0.0;
+  let sm_own_b = sm_src_a > 0.0 ? clamp(sm_src_b * sm_inv_sa, 0.0, 1.0) : 0.0;
+  let sm_out_r = sm_own_r;
+  let sm_out_g = sm_own_g;
+  let sm_out_b = sm_own_b;
+  let sm_edge = clamp(6.0 * sm_alpha * (1.0 - sm_alpha), 0.0, 1.0);
+  let sm_map = sm_amount * sm_edge * sm_region;
+  let sm_move = clamp(abs(sm_na_p - sm_a_pre) + abs(sm_na_n - sm_a_pre), 0.0, 1.0);
+  if (sm_extend && sm_avail && sm_w > 0.0) {
+    sm_map = clamp(sm_map + (1.0 - sm_map) * sm_w * sm_move, 0.0, 1.0);
+  }
+
+  // 8. Edge-colour decontamination from a 4-tap axis ring.
+  if (sm_decon_on && sm_map > 0.001) {
+    let sm_mb_extra = sm_mb_on ? sm_mb_len * 0.25 : 0.0;
+    let sm_rad = clamp(max(1.0, sm_feather + sm_smooth + sm_mb_extra) + sm_inc_rad, 1.0, 40.0);
+    let sm_ar1 = input_a("source", x - sm_rad, y, 1.0, 0.0);
+    let sm_ar2 = input_a("source", x + sm_rad, y, 1.0, 0.0);
+    let sm_ar3 = input_a("source", x, y - sm_rad, 1.0, 0.0);
+    let sm_ar4 = input_a("source", x, y + sm_rad, 1.0, 0.0);
+    let sm_ws = sm_ar1 * sm_ar1 + sm_ar2 * sm_ar2 + sm_ar3 * sm_ar3 + sm_ar4 * sm_ar4;
+    if (sm_ws > 0.0001) {
+      let sm_dr = (input_r("source", x - sm_rad, y, 1.0, 0.0) * sm_ar1 + input_r("source", x + sm_rad, y, 1.0, 0.0) * sm_ar2 + input_r("source", x, y - sm_rad, 1.0, 0.0) * sm_ar3 + input_r("source", x, y + sm_rad, 1.0, 0.0) * sm_ar4) / sm_ws;
+      let sm_dg = (input_g("source", x - sm_rad, y, 1.0, 0.0) * sm_ar1 + input_g("source", x + sm_rad, y, 1.0, 0.0) * sm_ar2 + input_g("source", x, y - sm_rad, 1.0, 0.0) * sm_ar3 + input_g("source", x, y + sm_rad, 1.0, 0.0) * sm_ar4) / sm_ws;
+      let sm_db = (input_b("source", x - sm_rad, y, 1.0, 0.0) * sm_ar1 + input_b("source", x + sm_rad, y, 1.0, 0.0) * sm_ar2 + input_b("source", x, y - sm_rad, 1.0, 0.0) * sm_ar3 + input_b("source", x, y + sm_rad, 1.0, 0.0) * sm_ar4) / sm_ws;
+      sm_out_r = mix(sm_own_r, clamp(sm_dr, 0.0, 1.0), sm_map);
+      sm_out_g = mix(sm_own_g, clamp(sm_dg, 0.0, 1.0), sm_map);
+      sm_out_b = mix(sm_own_b, clamp(sm_db, 0.0, 1.0), sm_map);
+    }
+  }
+
+  // 9. Output: map preview, edge-region preview, or final premultiplied image.
+  if (sm_view_map) {
+    r = sm_map;
+    g = sm_map;
+    b = sm_map;
+    a = 1.0;
+  } else {
+    if (sm_view_region) {
+      let sm_band = sm_region * 0.85;
+      r = mix(sm_alpha, 1.0, sm_band);
+      g = mix(sm_alpha, 0.85, sm_band);
+      b = mix(sm_alpha, 0.0, sm_band);
+      a = 1.0;
+    } else {
+      r = clamp(sm_out_r, 0.0, 1.0) * sm_alpha;
+      g = clamp(sm_out_g, 0.0, 1.0) * sm_alpha;
+      b = clamp(sm_out_b, 0.0, 1.0) * sm_alpha;
+      a = sm_alpha;
+    }
+  }
+}

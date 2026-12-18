@@ -1,0 +1,121 @@
+// DuoTone - NinoCut MainFX (v3)
+// Clean-room implementation of Boris FX Sapphire 2027 DuoTone documented controls.
+// Passes: monochrome mask extraction, separable capped Gaussian mask blur, final duotone shader.
+output rgba8;
+
+pass mask_prep : rgba32f {
+  let mp_ma = clamp(input_a("mask", x, y, 0.0, 0.0), 0.0, 1.0);
+  let mp_m = 0.0;
+  if (param_enum_is("mask_use", "Alpha")) {
+    mp_m = mp_ma;
+  } else {
+    let mp_inv = (mp_ma > 0.00001) ? 1.0 / mp_ma : 0.0;
+    let mp_pr = input_r("mask", x, y, 0.0, 0.0);
+    let mp_pg = input_g("mask", x, y, 0.0, 0.0);
+    let mp_pb = input_b("mask", x, y, 0.0, 0.0);
+    let mp_r = clamp(mp_pr * mp_inv, 0.0, 1.0);
+    let mp_g = clamp(mp_pg * mp_inv, 0.0, 1.0);
+    let mp_b = clamp(mp_pb * mp_inv, 0.0, 1.0);
+    mp_m = clamp(0.2126 * mp_r + 0.7152 * mp_g + 0.0722 * mp_b, 0.0, 1.0);
+  }
+  r = mp_m;
+  g = mp_m;
+  b = mp_m;
+  a = 1.0;
+}
+
+fn duotone_blur_w(k) = exp(-0.5 * k * k);
+
+pass mask_blur_h : rgba32f {
+  let mh_sig = clamp(param("blur_mask"), 0.0, 100.0);
+  let mh_acc = 0.0;
+  if (mh_sig < 0.0001) {
+    mh_acc = pass_r("mask_prep", 0.0, 0.0, 1.0, 0.0);
+  } else {
+    let mh_wsum = 0.0;
+    for (let mh_i = -2.0; mh_i <= 2.0; mh_i = mh_i + 1.0) {
+      let mh_off = mh_i * mh_sig;
+      let mh_w = duotone_blur_w(mh_i);
+      mh_wsum = mh_wsum + mh_w;
+      mh_acc = mh_acc + mh_w * pass_r("mask_prep", mh_off, 0.0, 1.0, 0.0);
+    }
+    mh_acc = mh_acc / mh_wsum;
+  }
+  r = mh_acc;
+  g = mh_acc;
+  b = mh_acc;
+  a = 1.0;
+}
+
+pass mask_blur_v : rgba32f {
+  let mv_sig = clamp(param("blur_mask"), 0.0, 100.0);
+  let mv_acc = 0.0;
+  if (mv_sig < 0.0001) {
+    mv_acc = pass_r("mask_blur_h", 0.0, 0.0, 1.0, 0.0);
+  } else {
+    let mv_wsum = 0.0;
+    for (let mv_i = -2.0; mv_i <= 2.0; mv_i = mv_i + 1.0) {
+      let mv_off = mv_i * mv_sig;
+      let mv_w = duotone_blur_w(mv_i);
+      mv_wsum = mv_wsum + mv_w;
+      mv_acc = mv_acc + mv_w * pass_r("mask_blur_h", 0.0, mv_off, 1.0, 0.0);
+    }
+    mv_acc = mv_acc / mv_wsum;
+  }
+  r = mv_acc;
+  g = mv_acc;
+  b = mv_acc;
+  a = 1.0;
+}
+
+shader {
+  // Premultiplied source -> straight RGB for tone evaluation; alpha is copied unchanged.
+  let dt_sa = clamp(a, 0.0, 1.0);
+  let dt_inva = (dt_sa > 0.00001) ? 1.0 / dt_sa : 0.0;
+  let dt_sr = clamp(r * dt_inva, 0.0, 1.0);
+  let dt_sg = clamp(g * dt_inva, 0.0, 1.0);
+  let dt_sb = clamp(b * dt_inva, 0.0, 1.0);
+
+  // Source brightness (Rec.709 luminance) -> linear interpolation factor around Threshold.
+  let dt_luma = clamp(0.2126 * dt_sr + 0.7152 * dt_sg + 0.0722 * dt_sb, 0.0, 1.0);
+  let dt_thr = clamp(param("threshold"), -4.0, 4.0);
+  let dt_soft = clamp(param("softness"), 0.001, 100.0);
+  let dt_t = clamp((dt_luma - dt_thr) / dt_soft + 0.5, 0.0, 1.0);
+
+  let dt_c0r = clamp(param_r("color0"), 0.0, 1.0);
+  let dt_c0g = clamp(param_g("color0"), 0.0, 1.0);
+  let dt_c0b = clamp(param_b("color0"), 0.0, 1.0);
+  let dt_c1r = clamp(param_r("color1"), 0.0, 1.0);
+  let dt_c1g = clamp(param_g("color1"), 0.0, 1.0);
+  let dt_c1b = clamp(param_b("color1"), 0.0, 1.0);
+
+  let dt_er = mix(dt_c0r, dt_c1r, dt_t);
+  let dt_eg = mix(dt_c0g, dt_c1g, dt_t);
+  let dt_eb = mix(dt_c0b, dt_c1b, dt_t);
+  if (param_bool("invert")) {
+    dt_er = 1.0 - dt_er;
+    dt_eg = 1.0 - dt_eg;
+    dt_eb = 1.0 - dt_eb;
+  }
+
+  // Result weight: (1 - Mix With Source) * mask; mask is 1 (full result) when Use Mask Input is off.
+  let dt_weight = 1.0 - clamp(param("mix_with_source"), 0.0, 1.0);
+  if (param_bool("use_mask")) {
+    let dt_m = clamp(pass_r("mask_blur_v", 0.0, 0.0, 1.0, 0.0), 0.0, 1.0);
+    if (param_bool("invert_mask")) {
+      dt_m = 1.0 - dt_m;
+    }
+    dt_weight = dt_weight * dt_m;
+  }
+  dt_weight = clamp(dt_weight, 0.0, 1.0);
+
+  let dt_outr = clamp(mix(dt_sr, dt_er, dt_weight), 0.0, 1.0);
+  let dt_outg = clamp(mix(dt_sg, dt_eg, dt_weight), 0.0, 1.0);
+  let dt_outb = clamp(mix(dt_sb, dt_eb, dt_weight), 0.0, 1.0);
+
+  // Re-premultiply by source alpha; alpha is copied unchanged from the first input.
+  r = clamp(dt_outr * dt_sa, 0.0, 1.0);
+  g = clamp(dt_outg * dt_sa, 0.0, 1.0);
+  b = clamp(dt_outb * dt_sa, 0.0, 1.0);
+  a = dt_sa;
+}

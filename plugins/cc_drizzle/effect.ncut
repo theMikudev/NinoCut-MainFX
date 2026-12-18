@@ -1,0 +1,159 @@
+// CC Drizzle - NinoCut MainFX (v3)
+output rgba8;
+
+shader {
+  let dz_rate = clamp(param("drip_rate"), 0.0, 60.0);
+  let dz_long = clamp(param("longevity"), 0.05, 20.0);
+  let dz_rings = clamp(param_int("rippling"), 1.0, 8.0);
+  let dz_disp = clamp(param("displacement"), 0.0, 200.0);
+  let dz_hgt = clamp(param("ripple_height"), 0.0, 200.0) / 100.0;
+  let dz_rad = clamp(param("spreading"), 1.0, 150.0);
+  let dz_cell = 2.0 * dz_rad;
+  let dz_ncx = max(1.0, ceil(width / dz_cell));
+  let dz_ncy = max(1.0, ceil(height / dz_cell));
+  let dz_ncells = dz_ncx * dz_ncy;
+  let dz_period = dz_ncells / max(dz_rate, 0.0001);
+  if (dz_period < dz_long) {
+    dz_period = dz_long;
+  }
+  let dz_tm = time;
+  let dz_cx0 = floor(x / dz_cell);
+  let dz_cy0 = floor(y / dz_cell);
+  let dz_offx = 0.0;
+  let dz_offy = 0.0;
+  let dz_slx = 0.0;
+  let dz_sly = 0.0;
+
+  // 3x3 cell neighborhood: cell size 2*Spreading guarantees all drops within Spreading are covered.
+  for (let dz_i = -1.0; dz_i <= 1.0; dz_i += 1.0) {
+    for (let dz_j = -1.0; dz_j <= 1.0; dz_j += 1.0) {
+      if (dz_rate > 0.0001) {
+        let dz_kx = dz_cx0 + dz_i;
+        let dz_ky = dz_cy0 + dz_j;
+        let dz_ph = hash3(dz_kx + 1.37, dz_ky + 4.11, 3.7);
+        let dz_u = dz_ph * dz_period;
+        let dz_cyc = floor((dz_tm - dz_u) / dz_period);
+        let dz_birth = dz_u + dz_cyc * dz_period;
+        let dz_age = dz_tm - dz_birth;
+        if ((dz_age >= 0.0) && (dz_age < dz_long)) {
+          let dz_hx = hash3(dz_kx + 17.3, dz_ky + 9.1, dz_cyc * 1.13 + 21.0);
+          let dz_hy = hash3(dz_kx + 31.7, dz_ky + 23.9, dz_cyc * 1.71 + 47.0);
+          let dz_dx = (dz_kx + 0.15 + 0.7 * dz_hx) * dz_cell;
+          let dz_dy = (dz_ky + 0.15 + 0.7 * dz_hy) * dz_cell;
+          let dz_vx = x - dz_dx;
+          let dz_vy = y - dz_dy;
+          let dz_r = sqrt(dz_vx * dz_vx + dz_vy * dz_vy) + 0.0001;
+          let dz_tau = clamp(dz_age / dz_long, 0.0, 1.0);
+          let dz_front = dz_rad * dz_tau;
+          if (dz_r < dz_front) {
+            let dz_env = sin(3.14159265 * dz_tau);
+            let dz_rwin = 1.0 - smoothstep(dz_front * 0.65, dz_front, dz_r);
+            let dz_amp = dz_env * dz_rwin;
+            let dz_ux = dz_vx / dz_r;
+            let dz_uy = dz_vy / dz_r;
+            let dz_phase = 6.2831853 * dz_rings * (dz_r / dz_rad - dz_tau);
+            let dz_wave = -sin(dz_phase) * dz_amp;
+            dz_offx += dz_wave * dz_ux;
+            dz_offy += dz_wave * dz_uy;
+            dz_slx += dz_wave * dz_ux;
+            dz_sly += dz_wave * dz_uy;
+          }
+        }
+      }
+    }
+  }
+
+  // Radial distortion offset, clamped to half the ripple radius.
+  let dz_mag = sqrt(dz_offx * dz_offx + dz_offy * dz_offy);
+  let dz_maxoff = 0.5 * dz_rad;
+  if (dz_mag > dz_maxoff) {
+    let dz_shr = dz_maxoff / max(dz_mag, 0.0001);
+    dz_offx = dz_offx * dz_shr;
+    dz_offy = dz_offy * dz_shr;
+  }
+  let dz_dscale = dz_disp * dz_hgt;
+  let dz_qx = clamp(x + dz_offx * dz_dscale, 0.0, width - 1.0);
+  let dz_qy = clamp(y + dz_offy * dz_dscale, 0.0, height - 1.0);
+
+  // Surface normal from accumulated wave slopes.
+  let dz_sc = dz_hgt * (0.35 + 0.15 * dz_rings);
+  let dz_nx0 = -dz_slx * dz_sc;
+  let dz_ny0 = -dz_sly * dz_sc;
+  let dz_nlen = max(0.0001, sqrt(dz_nx0 * dz_nx0 + dz_ny0 * dz_ny0 + 1.0));
+  let dz_nx = dz_nx0 / dz_nlen;
+  let dz_ny = dz_ny0 / dz_nlen;
+  let dz_nz = 1.0 / dz_nlen;
+
+  // Light vector toward the effect light.
+  let dz_use_fx = param_enum_is("using", "Effect Light");
+  let dz_lx = 0.0;
+  let dz_ly = 0.0;
+  let dz_lz = 1.0;
+  if (dz_use_fx) {
+    if (param_enum_is("light_type", "Point Light")) {
+      let dz_plx = param_x("light_position") * width;
+      let dz_ply = param_y("light_position") * height;
+      let dz_plz = clamp(param("light_height"), -500.0, 500.0);
+      let dz_pdx = dz_plx - x;
+      let dz_pdy = dz_ply - y;
+      let dz_pdl = max(0.0001, sqrt(dz_pdx * dz_pdx + dz_pdy * dz_pdy + dz_plz * dz_plz));
+      dz_lx = dz_pdx / dz_pdl;
+      dz_ly = dz_pdy / dz_pdl;
+      dz_lz = dz_plz / dz_pdl;
+    } else {
+      let dz_ldeg = radians(clamp(param("light_direction"), -360.0, 360.0));
+      let dz_lh = clamp(param("light_height"), -500.0, 500.0) / max(1.0, 0.5 * max(width, height));
+      let dz_ll = max(0.0001, sqrt(1.0 + dz_lh * dz_lh));
+      dz_lx = cos(dz_ldeg) / dz_ll;
+      dz_ly = sin(dz_ldeg) / dz_ll;
+      dz_lz = dz_lh / dz_ll;
+    }
+  }
+
+  let dz_ndl = max(0.0, dz_nx * dz_lx + dz_ny * dz_ly + dz_nz * dz_lz);
+  let dz_hx = dz_lx;
+  let dz_hy = dz_ly;
+  let dz_hz = dz_lz + 1.0;
+  let dz_hn = max(0.0001, sqrt(dz_hx * dz_hx + dz_hy * dz_hy + dz_hz * dz_hz));
+  let dz_ndh = max(0.0, (dz_nx * dz_hx + dz_ny * dz_hy + dz_nz * dz_hz) / dz_hn);
+
+  let dz_amb = clamp(param("ambient"), 0.0, 100.0) / 100.0;
+  let dz_dif = clamp(param("diffuse"), 0.0, 100.0) / 100.0;
+  let dz_spc = clamp(param("specular"), 0.0, 100.0) / 100.0;
+  let dz_rgh = clamp(param("roughness"), 0.0, 100.0) / 100.0;
+  let dz_mtl = clamp(param("metal"), 0.0, 100.0) / 100.0;
+  let dz_int = clamp(param("light_intensity"), 0.0, 400.0) / 100.0;
+  let dz_pow = 2.0 + 128.0 * (1.0 - dz_rgh) * (1.0 - dz_rgh);
+  let dz_sp = 0.0;
+  if ((dz_ndh > 0.0) && (dz_spc > 0.0) && dz_use_fx) {
+    dz_sp = pow(dz_ndh, dz_pow) * dz_spc * dz_int;
+  }
+  let dz_on = dz_use_fx ? 1.0 : 0.0;
+  let dz_lcr = clamp(param_r("light_color"), 0.0, 1.0);
+  let dz_lcg = clamp(param_g("light_color"), 0.0, 1.0);
+  let dz_lcb = clamp(param_b("light_color"), 0.0, 1.0);
+
+  let dz_sr = input_r("source", dz_qx, dz_qy, 1.0, 0.0);
+  let dz_sg = input_g("source", dz_qx, dz_qy, 1.0, 0.0);
+  let dz_sb = input_b("source", dz_qx, dz_qy, 1.0, 0.0);
+  let dz_sa = clamp(input_a("source", dz_qx, dz_qy, 1.0, 0.0), 0.0, 1.0);
+  let dz_sinv = (dz_sa > 0.001) ? 1.0 / dz_sa : 0.0;
+  let dz_cr = clamp(dz_sr * dz_sinv, 0.0, 1.0);
+  let dz_cg = clamp(dz_sg * dz_sinv, 0.0, 1.0);
+  let dz_cb = clamp(dz_sb * dz_sinv, 0.0, 1.0);
+
+  let dz_difk = dz_dif * dz_ndl * dz_int * dz_on;
+  let dz_or = dz_cr * (dz_amb + dz_lcr * dz_difk) + dz_sp * mix(dz_lcr, dz_cr, dz_mtl);
+  let dz_og = dz_cg * (dz_amb + dz_lcg * dz_difk) + dz_sp * mix(dz_lcg, dz_cg, dz_mtl);
+  let dz_ob = dz_cb * (dz_amb + dz_lcb * dz_difk) + dz_sp * mix(dz_lcb, dz_cb, dz_mtl);
+  // Shading only acts on disturbed ripple pixels; undisturbed areas keep the plain source color.
+  let dz_act = sqrt(dz_slx * dz_slx + dz_sly * dz_sly);
+  let dz_lmix = smoothstep(0.0, 0.06, dz_act);
+  let dz_fr = mix(dz_cr, clamp(dz_or, 0.0, 1.0), dz_lmix);
+  let dz_fg = mix(dz_cg, clamp(dz_og, 0.0, 1.0), dz_lmix);
+  let dz_fb = mix(dz_cb, clamp(dz_ob, 0.0, 1.0), dz_lmix);
+  r = dz_fr * dz_sa;
+  g = dz_fg * dz_sa;
+  b = dz_fb * dz_sa;
+  a = dz_sa;
+}

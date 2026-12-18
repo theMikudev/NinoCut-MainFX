@@ -1,0 +1,182 @@
+// BCC+ Radial Tint - NinoCut MainFX (v3)
+// Clean-room implementation from public documentation (Boris FX Continuum 2027, BCC+ Radial Tint).
+output rgba8;
+
+fn rt_luma(lr, lg, lb) = 0.2126 * lr + 0.7152 * lg + 0.0722 * lb;
+
+shader {
+  // ---- Radial gradient geometry (rotated, aspect-scaled, half-diagonal normalized)
+  let rt_cx = param_x("radial_position") * max(width - 1.0, 1.0);
+  let rt_cy = param_y("radial_position") * max(height - 1.0, 1.0);
+  let rt_dx = x - rt_cx;
+  let rt_dy = y - rt_cy;
+  let rt_ang = radians(clamp(param("radial_rotation"), -360.0, 360.0));
+  let rt_cos = cos(rt_ang);
+  let rt_sin = sin(rt_ang);
+  let rt_gx = rt_dx * rt_cos + rt_dy * rt_sin;
+  let rt_gy = -rt_dx * rt_sin + rt_dy * rt_cos;
+  let rt_asp = clamp(param("radial_aspect"), 0.05, 16.0);
+  let rt_ax = rt_gx / rt_asp;
+  let rt_ay = rt_gy;
+  let rt_rad = hypot(rt_ax, rt_ay);
+  let rt_half = max(0.5 * hypot(width, height), 0.0001);
+  let rt_radius = max(rt_half * clamp(param("radial_size"), 0.0, 400.0) / 100.0, 0.0001);
+  let rt_dist = rt_rad / rt_radius;
+  let rt_fall = clamp(1.0 - smoothstep(0.0, 1.0, rt_dist), 0.0, 1.0);
+
+  // ---- Quadrant colors: smooth bilinear angular partition in gradient-local space
+  let rt_ux = 0.0;
+  let rt_uy = 0.0;
+  if (rt_rad > 0.000001) {
+    rt_ux = rt_ax / rt_rad;
+    rt_uy = rt_ay / rt_rad;
+  }
+  let rt_wl = 0.5 * (1.0 - rt_ux);
+  let rt_wr = 0.5 * (1.0 + rt_ux);
+  let rt_wt = 0.5 * (1.0 - rt_uy);
+  let rt_wb = 0.5 * (1.0 + rt_uy);
+  let rt_q1 = rt_wl * rt_wt;
+  let rt_q2 = rt_wr * rt_wt;
+  let rt_q3 = rt_wr * rt_wb;
+  let rt_q4 = rt_wl * rt_wb;
+
+  let rt_o1 = clamp(param("opacity_1"), 0.0, 100.0) / 100.0;
+  let rt_o2 = clamp(param("opacity_2"), 0.0, 100.0) / 100.0;
+  let rt_o3 = clamp(param("opacity_3"), 0.0, 100.0) / 100.0;
+  let rt_o4 = clamp(param("opacity_4"), 0.0, 100.0) / 100.0;
+  let rt_k1 = rt_q1 * rt_o1;
+  let rt_k2 = rt_q2 * rt_o2;
+  let rt_k3 = rt_q3 * rt_o3;
+  let rt_k4 = rt_q4 * rt_o4;
+  let rt_ksum = rt_k1 + rt_k2 + rt_k3 + rt_k4;
+  let rt_csum = clamp(rt_ksum, 0.0, 1.0);
+  let rt_inv = (rt_ksum > 0.000001) ? 1.0 / rt_ksum : 0.0;
+  let rt_colr = clamp((rt_k1 * param_r("color_1") + rt_k2 * param_r("color_2") + rt_k3 * param_r("color_3") + rt_k4 * param_r("color_4")) * rt_inv, 0.0, 1.0);
+  let rt_colg = clamp((rt_k1 * param_g("color_1") + rt_k2 * param_g("color_2") + rt_k3 * param_g("color_3") + rt_k4 * param_g("color_4")) * rt_inv, 0.0, 1.0);
+  let rt_colb = clamp((rt_k1 * param_b("color_1") + rt_k2 * param_b("color_2") + rt_k3 * param_b("color_3") + rt_k4 * param_b("color_4")) * rt_inv, 0.0, 1.0);
+  let rt_gmatte = rt_fall * rt_csum;
+
+  // ---- Spot mask
+  let rt_spx = param_x("spot_position") * max(width - 1.0, 1.0);
+  let rt_spy = param_y("spot_position") * max(height - 1.0, 1.0);
+  let rt_spas = clamp(param("spot_aspect"), 0.05, 16.0);
+  let rt_sdist = hypot((x - rt_spx) / rt_spas, y - rt_spy) / rt_half;
+  let rt_sprad = clamp(param("spot_radius"), 0.0, 300.0) / 100.0;
+  let rt_spfr = clamp(param("spot_falloff_radius"), 0.0, 200.0) / 100.0;
+  let rt_spfall = clamp(param("spot_falloff"), 0.0, 100.0) / 100.0;
+  let rt_spin = rt_sprad - rt_spfall * rt_spfr;
+  let rt_spout = rt_sprad + (1.0 - rt_spfall) * rt_spfr;
+  let rt_spot = 0.0;
+  if (rt_spout - rt_spin > 0.000001) {
+    rt_spot = 1.0 - smoothstep(rt_spin, rt_spout, rt_sdist);
+  } else {
+    rt_spot = (rt_sdist <= rt_spin) ? 1.0 : 0.0;
+  }
+  if (param_bool("spot_invert")) {
+    rt_spot = 1.0 - rt_spot;
+  }
+
+  if (param_enum_is("view", "Gradient")) {
+    r = rt_colr * rt_gmatte;
+    g = rt_colg * rt_gmatte;
+    b = rt_colb * rt_gmatte;
+    a = 1.0;
+  } else if (param_enum_is("view", "Spot")) {
+    r = rt_spot;
+    g = rt_spot;
+    b = rt_spot;
+    a = 1.0;
+  } else {
+    let rt_inva = (a > 0.0) ? 1.0 / a : 0.0;
+    let rt_sr = clamp(r * rt_inva, 0.0, 1.0);
+    let rt_sg = clamp(g * rt_inva, 0.0, 1.0);
+    let rt_sb = clamp(b * rt_inva, 0.0, 1.0);
+    let rt_slum = rt_luma(rt_sr, rt_sg, rt_sb);
+    let rt_clum = rt_luma(rt_colr, rt_colg, rt_colb);
+    let rt_cov = rt_gmatte * rt_spot;
+    if (param_bool("preserve_highlights")) {
+      rt_cov = rt_cov * (1.0 - smoothstep(0.75, 1.0, rt_slum));
+    }
+    let rt_br = rt_sr;
+    let rt_bg = rt_sg;
+    let rt_bb = rt_sb;
+    if (param_enum_is("tint_mode", "Normal")) {
+      rt_br = mix(rt_sr, rt_sr * rt_colr, rt_cov);
+      rt_bg = mix(rt_sg, rt_sg * rt_colg, rt_cov);
+      rt_bb = mix(rt_sb, rt_sb * rt_colb, rt_cov);
+    } else if (param_enum_is("tint_mode", "Tint")) {
+      let rt_tr = rt_colr + rt_slum - rt_clum;
+      let rt_tg = rt_colg + rt_slum - rt_clum;
+      let rt_tb = rt_colb + rt_slum - rt_clum;
+      let rt_tn = min(rt_tr, min(rt_tg, rt_tb));
+      let rt_tx = max(rt_tr, max(rt_tg, rt_tb));
+      if (rt_tn < 0.0) {
+        let rt_tdn = max(rt_slum - rt_tn, 0.000001);
+        rt_tr = rt_slum + (rt_tr - rt_slum) * rt_slum / rt_tdn;
+        rt_tg = rt_slum + (rt_tg - rt_slum) * rt_slum / rt_tdn;
+        rt_tb = rt_slum + (rt_tb - rt_slum) * rt_slum / rt_tdn;
+      }
+      if (rt_tx > 1.0) {
+        let rt_tdx = max(rt_tx - rt_slum, 0.000001);
+        rt_tr = rt_slum + (rt_tr - rt_slum) * (1.0 - rt_slum) / rt_tdx;
+        rt_tg = rt_slum + (rt_tg - rt_slum) * (1.0 - rt_slum) / rt_tdx;
+        rt_tb = rt_slum + (rt_tb - rt_slum) * (1.0 - rt_slum) / rt_tdx;
+      }
+      rt_br = mix(rt_sr, clamp(rt_tr, 0.0, 1.0), rt_cov);
+      rt_bg = mix(rt_sg, clamp(rt_tg, 0.0, 1.0), rt_cov);
+      rt_bb = mix(rt_sb, clamp(rt_tb, 0.0, 1.0), rt_cov);
+    } else if (param_enum_is("tint_mode", "Hue")) {
+      let rt_cmax = max(rt_colr, max(rt_colg, rt_colb));
+      let rt_cmin = min(rt_colr, min(rt_colg, rt_colb));
+      let rt_smax = max(rt_sr, max(rt_sg, rt_sb));
+      let rt_smin = min(rt_sr, min(rt_sg, rt_sb));
+      let rt_ssat = rt_smax - rt_smin;
+      let rt_hr = 0.0;
+      let rt_hg = 0.0;
+      let rt_hb = 0.0;
+      if (rt_cmax > rt_cmin) {
+        let rt_sk = rt_ssat / (rt_cmax - rt_cmin);
+        rt_hr = (rt_colr - rt_cmin) * rt_sk;
+        rt_hg = (rt_colg - rt_cmin) * rt_sk;
+        rt_hb = (rt_colb - rt_cmin) * rt_sk;
+      }
+      let rt_hd = rt_slum - rt_luma(rt_hr, rt_hg, rt_hb);
+      rt_hr = rt_hr + rt_hd;
+      rt_hg = rt_hg + rt_hd;
+      rt_hb = rt_hb + rt_hd;
+      let rt_hn = min(rt_hr, min(rt_hg, rt_hb));
+      let rt_hx = max(rt_hr, max(rt_hg, rt_hb));
+      if (rt_hn < 0.0) {
+        let rt_hdn = max(rt_slum - rt_hn, 0.000001);
+        rt_hr = rt_slum + (rt_hr - rt_slum) * rt_slum / rt_hdn;
+        rt_hg = rt_slum + (rt_hg - rt_slum) * rt_slum / rt_hdn;
+        rt_hb = rt_slum + (rt_hb - rt_slum) * rt_slum / rt_hdn;
+      }
+      if (rt_hx > 1.0) {
+        let rt_hdx = max(rt_hx - rt_slum, 0.000001);
+        rt_hr = rt_slum + (rt_hr - rt_slum) * (1.0 - rt_slum) / rt_hdx;
+        rt_hg = rt_slum + (rt_hg - rt_slum) * (1.0 - rt_slum) / rt_hdx;
+        rt_hb = rt_slum + (rt_hb - rt_slum) * (1.0 - rt_slum) / rt_hdx;
+      }
+      rt_br = mix(rt_sr, clamp(rt_hr, 0.0, 1.0), rt_cov);
+      rt_bg = mix(rt_sg, clamp(rt_hg, 0.0, 1.0), rt_cov);
+      rt_bb = mix(rt_sb, clamp(rt_hb, 0.0, 1.0), rt_cov);
+    } else if (param_enum_is("tint_mode", "Lighten")) {
+      rt_br = mix(rt_sr, max(rt_sr, rt_colr), rt_cov);
+      rt_bg = mix(rt_sg, max(rt_sg, rt_colg), rt_cov);
+      rt_bb = mix(rt_sb, max(rt_sb, rt_colb), rt_cov);
+    } else {
+      rt_br = mix(rt_sr, min(rt_sr, rt_colr), rt_cov);
+      rt_bg = mix(rt_sg, min(rt_sg, rt_colg), rt_cov);
+      rt_bb = mix(rt_sb, min(rt_sb, rt_colb), rt_cov);
+    }
+    let rt_gain = clamp(param("exposure_compensation"), 0.0, 200.0) / 100.0;
+    let rt_mixa = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+    let rt_outr = clamp(mix(rt_sr, clamp(rt_br * rt_gain, 0.0, 1.0), rt_mixa), 0.0, 1.0);
+    let rt_outg = clamp(mix(rt_sg, clamp(rt_bg * rt_gain, 0.0, 1.0), rt_mixa), 0.0, 1.0);
+    let rt_outb = clamp(mix(rt_sb, clamp(rt_bb * rt_gain, 0.0, 1.0), rt_mixa), 0.0, 1.0);
+    r = rt_outr * a;
+    g = rt_outg * a;
+    b = rt_outb * a;
+  }
+}

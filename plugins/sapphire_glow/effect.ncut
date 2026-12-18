@@ -1,0 +1,256 @@
+// Sapphire Glow - clean-room NinoCut MainFX v3 implementation.
+output rgba8;
+
+fn sg_comb(bv, gv, md) =
+  (md == 0.0) ? (bv * gv) :
+  (md == 1.0) ? (bv + gv) :
+  (md == 2.0) ? (clamp(bv, 0.0, 1.0) + clamp(gv, 0.0, 1.0) - clamp(bv, 0.0, 1.0) * clamp(gv, 0.0, 1.0)) :
+  (md == 3.0) ? abs(clamp(bv, 0.0, 1.0) - clamp(gv, 0.0, 1.0)) :
+  ((clamp(bv, 0.0, 1.0) < 0.5) ? (2.0 * clamp(bv, 0.0, 1.0) * clamp(gv, 0.0, 1.0)) : (1.0 - 2.0 * (1.0 - clamp(bv, 0.0, 1.0)) * (1.0 - clamp(gv, 0.0, 1.0))));
+
+pass glow_prep : rgba32f {
+  let gp_all = param_enum_is("opacity", "All Opaque");
+  let gp_pre = param_enum_is("opacity", "As Premult");
+  let gp_araw = clamp(a, 0.0, 1.0);
+  let gp_sa = gp_all ? 1.0 : gp_araw;
+  let gp_inv = (gp_sa > 0.00001) ? (1.0 / gp_sa) : 0.0;
+  let gp_er = (gp_pre || gp_all) ? clamp(r, 0.0, 1.0) : clamp(r * gp_inv, 0.0, 1.0);
+  let gp_eg = (gp_pre || gp_all) ? clamp(g, 0.0, 1.0) : clamp(g * gp_inv, 0.0, 1.0);
+  let gp_eb = (gp_pre || gp_all) ? clamp(b, 0.0, 1.0) : clamp(b * gp_inv, 0.0, 1.0);
+
+  let gp_mr = input_r("matte", x, y, 0.0, 0.0);
+  let gp_mg = input_g("matte", x, y, 0.0, 0.0);
+  let gp_mb = input_b("matte", x, y, 0.0, 0.0);
+  let gp_ma = clamp(input_a("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+  let gp_mhas = (gp_ma > 0.00001) || ((gp_mr + gp_mg + gp_mb) > 0.00001);
+  let gp_minv = param_bool("invert_matte") && gp_mhas;
+  let gp_fr = 1.0;
+  let gp_fg = 1.0;
+  let gp_fb = 1.0;
+  if (gp_mhas) {
+    gp_fr = gp_minv ? clamp(gp_ma - gp_mr, 0.0, 1.0) : clamp(gp_mr, 0.0, 1.0);
+    gp_fg = gp_minv ? clamp(gp_ma - gp_mg, 0.0, 1.0) : clamp(gp_mg, 0.0, 1.0);
+    gp_fb = gp_minv ? clamp(gp_ma - gp_mb, 0.0, 1.0) : clamp(gp_mb, 0.0, 1.0);
+  }
+  let gp_ml = 0.2126 * gp_fr + 0.7152 * gp_fg + 0.0722 * gp_fb;
+
+  let gp_thr = max(param("threshold"), 0.0);
+  let gp_tar = max(param_r("threshold_add_color"), 0.0);
+  let gp_tag = max(param_g("threshold_add_color"), 0.0);
+  let gp_tab = max(param_b("threshold_add_color"), 0.0);
+  let gp_extra = max(0.0, gp_er * gp_tar + gp_eg * gp_tag + gp_eb * gp_tab);
+  let gp_te = gp_thr + gp_extra;
+  let gp_bright = max(gp_er, max(gp_eg, gp_eb));
+  let gp_w = clamp((gp_bright - gp_te) / max(1.0 - gp_te, 0.001), 0.0, 1.0);
+
+  let gp_rgb_r = clamp(r, 0.0, 1.0) * gp_fr * gp_w;
+  let gp_rgb_g = clamp(g, 0.0, 1.0) * gp_fg * gp_w;
+  let gp_rgb_b = clamp(b, 0.0, 1.0) * gp_fb * gp_w;
+
+  let gp_avg = (gp_tar + gp_tag + gp_tab) / 3.0;
+  let gp_tea = gp_thr + max(0.0, gp_sa * gp_avg);
+  let gp_wa = clamp((gp_sa - gp_tea) / max(1.0 - gp_tea, 0.001), 0.0, 1.0);
+  let gp_ag = gp_wa * gp_ml;
+  let gp_gfa = clamp(param("glow_from_alpha"), 0.0, 1.0);
+
+  r = clamp(mix(gp_rgb_r, gp_ag, gp_gfa), 0.0, 1.0);
+  g = clamp(mix(gp_rgb_g, gp_ag, gp_gfa), 0.0, 1.0);
+  b = clamp(mix(gp_rgb_b, gp_ag, gp_gfa), 0.0, 1.0);
+  a = 0.0;
+}
+
+pass glow_h : rgba32f {
+  let gh_ref = max(min(width, height), 1.0);
+  let gh_gw = max(param("glow_width"), 0.0);
+  let gh_wx = max(param("width_x"), 0.0);
+  let gh_sub = param_bool("subpixel");
+  let gh_trans = param_bool("expand_borders") || param_enum_is("edge_mode", "Transparent");
+  let gh_wrap = gh_trans ? 0.0 : 2.0;
+  let gh_sr = gh_gw * (gh_ref / 8.0) * gh_wx * max(param("width_red"), 0.0) * 1.7320508;
+  let gh_sg = gh_gw * (gh_ref / 8.0) * gh_wx * max(param("width_green"), 0.0) * 1.7320508;
+  let gh_sb = gh_gw * (gh_ref / 8.0) * gh_wx * max(param("width_blue"), 0.0) * 1.7320508;
+  if (!gh_sub) {
+    gh_sr = round(gh_sr);
+    gh_sg = round(gh_sg);
+    gh_sb = round(gh_sb);
+  }
+  let gh_ar = 0.0;
+  let gh_ag = 0.0;
+  let gh_ab = 0.0;
+  for (let gh_k = -1.0; gh_k <= 1.0; gh_k += 1.0) {
+    let gh_w = (gh_k == 0.0) ? 0.6666667 : 0.16666665;
+    let gh_or = gh_k * gh_sr;
+    let gh_og = gh_k * gh_sg;
+    let gh_ob = gh_k * gh_sb;
+    if ((!gh_trans) || ((x + gh_or >= 0.0) && (x + gh_or <= width - 1.0))) {
+      gh_ar = gh_ar + gh_w * pass_r("glow_prep", gh_or, 0.0, 1.0, gh_wrap);
+    }
+    if ((!gh_trans) || ((x + gh_og >= 0.0) && (x + gh_og <= width - 1.0))) {
+      gh_ag = gh_ag + gh_w * pass_g("glow_prep", gh_og, 0.0, 1.0, gh_wrap);
+    }
+    if ((!gh_trans) || ((x + gh_ob >= 0.0) && (x + gh_ob <= width - 1.0))) {
+      gh_ab = gh_ab + gh_w * pass_b("glow_prep", gh_ob, 0.0, 1.0, gh_wrap);
+    }
+  }
+  r = clamp(gh_ar, 0.0, 1.0);
+  g = clamp(gh_ag, 0.0, 1.0);
+  b = clamp(gh_ab, 0.0, 1.0);
+  a = 0.0;
+}
+
+pass glow_v : rgba32f {
+  let gv_ref = max(min(width, height), 1.0);
+  let gv_gw = max(param("glow_width"), 0.0);
+  let gv_wy = max(param("width_y"), 0.0);
+  let gv_sub = param_bool("subpixel");
+  let gv_trans = param_bool("expand_borders") || param_enum_is("edge_mode", "Transparent");
+  let gv_wrap = gv_trans ? 0.0 : 2.0;
+  let gv_sr = gv_gw * (gv_ref / 8.0) * gv_wy * max(param("width_red"), 0.0) * 1.7320508;
+  let gv_sg = gv_gw * (gv_ref / 8.0) * gv_wy * max(param("width_green"), 0.0) * 1.7320508;
+  let gv_sb = gv_gw * (gv_ref / 8.0) * gv_wy * max(param("width_blue"), 0.0) * 1.7320508;
+  if (!gv_sub) {
+    gv_sr = round(gv_sr);
+    gv_sg = round(gv_sg);
+    gv_sb = round(gv_sb);
+  }
+  let gv_ar = 0.0;
+  let gv_ag = 0.0;
+  let gv_ab = 0.0;
+  for (let gv_k = -1.0; gv_k <= 1.0; gv_k += 1.0) {
+    let gv_w = (gv_k == 0.0) ? 0.6666667 : 0.16666665;
+    let gv_or = gv_k * gv_sr;
+    let gv_og = gv_k * gv_sg;
+    let gv_ob = gv_k * gv_sb;
+    if ((!gv_trans) || ((y + gv_or >= 0.0) && (y + gv_or <= height - 1.0))) {
+      gv_ar = gv_ar + gv_w * pass_r("glow_h", 0.0, gv_or, 1.0, gv_wrap);
+    }
+    if ((!gv_trans) || ((y + gv_og >= 0.0) && (y + gv_og <= height - 1.0))) {
+      gv_ag = gv_ag + gv_w * pass_g("glow_h", 0.0, gv_og, 1.0, gv_wrap);
+    }
+    if ((!gv_trans) || ((y + gv_ob >= 0.0) && (y + gv_ob <= height - 1.0))) {
+      gv_ab = gv_ab + gv_w * pass_b("glow_h", 0.0, gv_ob, 1.0, gv_wrap);
+    }
+  }
+  r = clamp(gv_ar, 0.0, 1.0);
+  g = clamp(gv_ag, 0.0, 1.0);
+  b = clamp(gv_ab, 0.0, 1.0);
+  a = 0.0;
+}
+
+shader {
+  let sg_all = param_enum_is("opacity", "All Opaque");
+  let sg_araw = clamp(a, 0.0, 1.0);
+  let sg_safull = sg_all ? 1.0 : sg_araw;
+  let sg_so = clamp(param("source_opacity"), 0.0, 1.0);
+  let sg_sa = clamp(sg_safull * sg_so, 0.0, 1.0);
+  let sg_sr = clamp(r, 0.0, 1.0) * sg_so;
+  let sg_sg = clamp(g, 0.0, 1.0) * sg_so;
+  let sg_sb = clamp(b, 0.0, 1.0) * sg_so;
+
+  let sg_bgr = input_r("background", x, y, 0.0, 0.0);
+  let sg_bgg = input_g("background", x, y, 0.0, 0.0);
+  let sg_bgb = input_b("background", x, y, 0.0, 0.0);
+  let sg_bga0 = clamp(input_a("background", x, y, 0.0, 0.0), 0.0, 1.0);
+  let sg_hasbg = (sg_bga0 > 0.00001) || ((sg_bgr + sg_bgg + sg_bgb) > 0.00001);
+  let sg_ba = sg_all ? 1.0 : sg_bga0;
+  let sg_bgbr = max(param("bg_brightness"), 0.0);
+  let sg_br = clamp(sg_bgr, 0.0, 1.0) * sg_bgbr;
+  let sg_bg = clamp(sg_bgg, 0.0, 1.0) * sg_bgbr;
+  let sg_bb = clamp(sg_bgb, 0.0, 1.0) * sg_bgbr;
+  let sg_bgaff = sg_hasbg ? sg_ba : 0.0;
+
+  let sg_glr = max(pass_r("glow_v", 0.0, 0.0, 0.0, 0.0), 0.0);
+  let sg_glg = max(pass_g("glow_v", 0.0, 0.0, 0.0, 0.0), 0.0);
+  let sg_glb = max(pass_b("glow_v", 0.0, 0.0, 0.0, 0.0), 0.0);
+  let sg_bri = max(param("brightness"), 0.0);
+  let sg_colr = max(param_r("color"), 0.0);
+  let sg_colg = max(param_g("color"), 0.0);
+  let sg_colb = max(param_b("color"), 0.0);
+  let sg_gr = sg_glr * sg_bri * sg_colr;
+  let sg_gg = sg_glg * sg_bri * sg_colg;
+  let sg_gb = sg_glb * sg_bri * sg_colb;
+
+  let sg_amp = max(param("atmosphere_amp"), 0.0);
+  if (sg_amp > 0.0001) {
+    let sg_afreq = clamp(param("atmosphere_freq"), 0.1, 20.0);
+    let sg_adet = clamp(param("atmosphere_detail"), 0.0, 1.0);
+    let sg_aseed = max(param("atmosphere_seed"), 0.0);
+    let sg_aspd = param("atmosphere_speed");
+    let sg_aref = max(min(width, height), 1.0);
+    let sg_aqx = x * sg_afreq * 8.0 / sg_aref;
+    let sg_aqy = y * sg_afreq * 8.0 / sg_aref + time * sg_aspd;
+    let sg_aoct = 1.0 + floor(sg_adet * 4.0);
+    let sg_an = fbm2(sg_aqx, sg_aqy, sg_aseed * 17.0 + 3.7, sg_aoct);
+    let sg_amod = max(0.0, 1.0 + sg_amp * (2.0 * sg_an - 1.0));
+    sg_gr = sg_gr * sg_amod;
+    sg_gg = sg_gg * sg_amod;
+    sg_gb = sg_gb * sg_amod;
+  }
+  let sg_aff = max(param("affect_alpha"), 0.0);
+  let sg_gmax = max(sg_gr, max(sg_gg, sg_gb));
+  let sg_ga = clamp(sg_gmax * sg_aff, 0.0, 1.0);
+  let sg_oa = clamp(sg_sa + (sg_bgaff + sg_ga * (1.0 - sg_bgaff)) * (1.0 - sg_sa), 0.0, 1.0);
+  if (sg_all) {
+    sg_oa = 1.0;
+  }
+
+  if (param_enum_is("show", "Threshold")) {
+    r = clamp(pass_r("glow_prep", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    g = clamp(pass_g("glow_prep", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    b = clamp(pass_b("glow_prep", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    a = 1.0;
+  } else {
+    let sg_md = param_enum("combine");
+    let sg_lb = clamp(param("light_background"), 0.0, 1.0);
+    let sg_un = clamp(param("glow_under_source"), 0.0, 1.0);
+    let sg_outr = 0.0;
+    let sg_outg = 0.0;
+    let sg_outb = 0.0;
+    if (sg_hasbg) {
+      let sg_hr = sg_sr + sg_br * (1.0 - sg_sa);
+      let sg_hg = sg_sg + sg_bg * (1.0 - sg_sa);
+      let sg_hb = sg_sb + sg_bb * (1.0 - sg_sa);
+      let sg_hnr = sg_comb(sg_hr, sg_gr, sg_md);
+      let sg_hng = sg_comb(sg_hg, sg_gg, sg_md);
+      let sg_hnb = sg_comb(sg_hb, sg_gb, sg_md);
+      let sg_hur0 = sg_comb(sg_br, sg_gr, sg_md);
+      let sg_hug0 = sg_comb(sg_bg, sg_gg, sg_md);
+      let sg_hub0 = sg_comb(sg_bb, sg_gb, sg_md);
+      let sg_hur = sg_sr + sg_hur0 * (1.0 - sg_sa);
+      let sg_hug = sg_sg + sg_hug0 * (1.0 - sg_sa);
+      let sg_hub = sg_sb + sg_hub0 * (1.0 - sg_sa);
+      let sg_hlr0 = clamp(sg_br, 0.0, 1.0) + clamp(sg_gr, 0.0, 1.0) - clamp(sg_br, 0.0, 1.0) * clamp(sg_gr, 0.0, 1.0);
+      let sg_hlg0 = clamp(sg_bg, 0.0, 1.0) + clamp(sg_gg, 0.0, 1.0) - clamp(sg_bg, 0.0, 1.0) * clamp(sg_gg, 0.0, 1.0);
+      let sg_hlb0 = clamp(sg_bb, 0.0, 1.0) + clamp(sg_gb, 0.0, 1.0) - clamp(sg_bb, 0.0, 1.0) * clamp(sg_gb, 0.0, 1.0);
+      let sg_hlr = sg_sr + sg_hlr0 * (1.0 - sg_sa);
+      let sg_hlg = sg_sg + sg_hlg0 * (1.0 - sg_sa);
+      let sg_hlb = sg_sb + sg_hlb0 * (1.0 - sg_sa);
+      let sg_hpr = mix(sg_hnr, sg_hur, sg_un);
+      let sg_hpg = mix(sg_hng, sg_hug, sg_un);
+      let sg_hpb = mix(sg_hnb, sg_hub, sg_un);
+      sg_outr = mix(sg_hpr, sg_hlr, sg_lb);
+      sg_outg = mix(sg_hpg, sg_hlg, sg_lb);
+      sg_outb = mix(sg_hpb, sg_hlb, sg_lb);
+    } else {
+      let sg_nnr = sg_comb(sg_sr, sg_gr, sg_md);
+      let sg_nng = sg_comb(sg_sg, sg_gg, sg_md);
+      let sg_nnb = sg_comb(sg_sb, sg_gb, sg_md);
+      let sg_nur = sg_sr + sg_gr * (1.0 - sg_sa);
+      let sg_nug = sg_sg + sg_gg * (1.0 - sg_sa);
+      let sg_nub = sg_sb + sg_gb * (1.0 - sg_sa);
+      let sg_nlr = clamp(sg_sr, 0.0, 1.0) + clamp(sg_gr, 0.0, 1.0) - clamp(sg_sr, 0.0, 1.0) * clamp(sg_gr, 0.0, 1.0);
+      let sg_nlg = clamp(sg_sg, 0.0, 1.0) + clamp(sg_gg, 0.0, 1.0) - clamp(sg_sg, 0.0, 1.0) * clamp(sg_gg, 0.0, 1.0);
+      let sg_nlb = clamp(sg_sb, 0.0, 1.0) + clamp(sg_gb, 0.0, 1.0) - clamp(sg_sb, 0.0, 1.0) * clamp(sg_gb, 0.0, 1.0);
+      let sg_npr = mix(sg_nnr, sg_nur, sg_un);
+      let sg_npg = mix(sg_nng, sg_nug, sg_un);
+      let sg_npb = mix(sg_nnb, sg_nub, sg_un);
+      sg_outr = mix(sg_npr, sg_nlr, sg_lb);
+      sg_outg = mix(sg_npg, sg_nlg, sg_lb);
+      sg_outb = mix(sg_npb, sg_nlb, sg_lb);
+    }
+    r = clamp(sg_outr, 0.0, sg_oa);
+    g = clamp(sg_outg, 0.0, sg_oa);
+    b = clamp(sg_outb, 0.0, sg_oa);
+    a = sg_oa;
+  }
+}

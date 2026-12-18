@@ -1,0 +1,186 @@
+// Cartoon - NinoCut MainFX (v3)
+// Clean-room implementation of the documented Cartoon stages:
+// 1) detail-adaptive bilateral-style smoothing, 2) edge detection + stroke drawing,
+// 3) luminance (shading) quantization, plus Edge Enhancement warp in the final shader.
+output rgba8;
+
+fn ct_luma(cr, cg, cb) = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
+
+// Pass 1: premultiplied-luminance central-difference gradient.
+// r = edge magnitude, g = grad x, b = grad y, a = source alpha.
+pass ct_base : rgba32f {
+  let ctb_xm = ct_luma(input_r("source", x - 1.0, y, 1.0, 0.0), input_g("source", x - 1.0, y, 1.0, 0.0), input_b("source", x - 1.0, y, 1.0, 0.0));
+  let ctb_xp = ct_luma(input_r("source", x + 1.0, y, 1.0, 0.0), input_g("source", x + 1.0, y, 1.0, 0.0), input_b("source", x + 1.0, y, 1.0, 0.0));
+  let ctb_ym = ct_luma(input_r("source", x, y - 1.0, 1.0, 0.0), input_g("source", x, y - 1.0, 1.0, 0.0), input_b("source", x, y - 1.0, 1.0, 0.0));
+  let ctb_yp = ct_luma(input_r("source", x, y + 1.0, 1.0, 0.0), input_g("source", x, y + 1.0, 1.0, 0.0), input_b("source", x, y + 1.0, 1.0, 0.0));
+  let ctb_gx = 0.5 * (ctb_xp - ctb_xm);
+  let ctb_gy = 0.5 * (ctb_yp - ctb_ym);
+  r = hypot(ctb_gx, ctb_gy);
+  g = ctb_gx;
+  b = ctb_gy;
+  a = clamp(a, 0.0, 1.0);
+}
+
+// Pass 2: detail-adaptive bilateral-style smoothing (9 bilinear taps, 3x3 grid).
+// Detail Threshold widens the range-weight tolerance (more blur = simpler);
+// radius shrinks where strong detail/edges exist so features are preserved.
+pass ct_smooth : rgba32f {
+  let cts_rad = max(param("detail_radius"), 1.0);
+  let cts_thr = clamp(param("detail_threshold"), 0.0, 100.0) / 100.0;
+  let cts_em = pass_r("ct_base", 0.0, 0.0, 0.0, 0.0);
+  let cts_det = clamp(cts_em / 0.25, 0.0, 1.0);
+  let cts_reff = cts_rad * clamp(1.0 - 0.7 * cts_det, 0.3, 1.0);
+  let cts_step = cts_reff * 0.6;
+  let cts_sigr = mix(0.035, 0.45, cts_thr);
+  let cts_ar = 0.0;
+  let cts_ag = 0.0;
+  let cts_ab = 0.0;
+  let cts_aa = 0.0;
+  let cts_ws = 0.0;
+  for (let cts_i = -1.0; cts_i <= 1.0; cts_i += 1.0) {
+    for (let cts_j = -1.0; cts_j <= 1.0; cts_j += 1.0) {
+      let cts_ox = cts_i * cts_step;
+      let cts_oy = cts_j * cts_step;
+      let cts_sr = input_r("source", x + cts_ox, y + cts_oy, 1.0, 0.0);
+      let cts_sg = input_g("source", x + cts_ox, y + cts_oy, 1.0, 0.0);
+      let cts_sb = input_b("source", x + cts_ox, y + cts_oy, 1.0, 0.0);
+      let cts_sa = input_a("source", x + cts_ox, y + cts_oy, 1.0, 0.0);
+      let cts_dd = abs(r - cts_sr) + abs(g - cts_sg) + abs(b - cts_sb) + 0.5 * abs(a - cts_sa);
+      let cts_rw = exp(-0.5 * (cts_dd / cts_sigr) * (cts_dd / cts_sigr));
+      let cts_sw = exp(-0.7 * (cts_i * cts_i + cts_j * cts_j));
+      let cts_w = cts_rw * cts_sw + 0.000001;
+      cts_ar += cts_sr * cts_w;
+      cts_ag += cts_sg * cts_w;
+      cts_ab += cts_sb * cts_w;
+      cts_aa += cts_sa * cts_w;
+      cts_ws += cts_w;
+    }
+  }
+  let cts_inv = 1.0 / max(cts_ws, 0.000001);
+  r = cts_ar * cts_inv;
+  g = cts_ag * cts_inv;
+  b = cts_ab * cts_inv;
+  a = cts_aa * cts_inv;
+}
+
+// Pass 3: Fill stage - luminance (shading) posterization with smooth transitions.
+// Output is premultiplied RGBA of the quantized fill.
+pass ct_fill : rgba32f {
+  let ctf_r = pass_r("ct_smooth", 0.0, 0.0, 0.0, 0.0);
+  let ctf_g = pass_g("ct_smooth", 0.0, 0.0, 0.0, 0.0);
+  let ctf_b = pass_b("ct_smooth", 0.0, 0.0, 0.0, 0.0);
+  let ctf_a = clamp(pass_a("ct_smooth", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+  let ctf_inva = (ctf_a > 0.0001) ? 1.0 / ctf_a : 0.0;
+  let ctf_sr = clamp(ctf_r * ctf_inva, 0.0, 1.0);
+  let ctf_sg = clamp(ctf_g * ctf_inva, 0.0, 1.0);
+  let ctf_sb = clamp(ctf_b * ctf_inva, 0.0, 1.0);
+  let ctf_l = ct_luma(ctf_sr, ctf_sg, ctf_sb);
+  let ctf_n = max(round(param("shading_steps")), 1.0);
+  let ctf_s = clamp(param("shading_smoothness"), 0.0, 100.0) / 100.0;
+  let ctf_em = pass_r("ct_base", 0.0, 0.0, 0.0, 0.0);
+  let ctf_det = clamp(ctf_em / 0.12, 0.0, 1.0);
+  let ctf_seff = clamp(ctf_s * (1.0 + 0.5 * (1.0 - ctf_det)), 0.0, 1.0);
+  let ctf_q = 0.5;
+  if (ctf_n > 1.5) {
+    let ctf_p = ctf_l * (ctf_n - 1.0);
+    let ctf_fl = floor(ctf_p);
+    let ctf_fr = ctf_p - ctf_fl;
+    let ctf_hard = smoothstep(0.44, 0.56, ctf_fr);
+    let ctf_fq = mix(ctf_hard, ctf_fr, ctf_seff);
+    ctf_q = (ctf_fl + ctf_fq) / (ctf_n - 1.0);
+  }
+  let ctf_scale = (ctf_l > 0.0001) ? (ctf_q / ctf_l) : 0.0;
+  let ctf_or = clamp(ctf_sr * ctf_scale, 0.0, 1.0);
+  let ctf_og = clamp(ctf_sg * ctf_scale, 0.0, 1.0);
+  let ctf_ob = clamp(ctf_sb * ctf_scale, 0.0, 1.0);
+  r = ctf_or * ctf_a;
+  g = ctf_og * ctf_a;
+  b = ctf_ob * ctf_a;
+  a = ctf_a;
+}
+
+// Pass 4: Edge stage - dilated, soft-thresholded edge stroke intensity.
+// r = stroke, g = edge field, b = 0, a = 1.
+pass ct_edge : rgba32f {
+  let cte_t = clamp(param("threshold"), 0.0, 100.0) / 100.0;
+  let cte_cut = mix(0.16, 0.012, cte_t);
+  let cte_span = mix(0.10, 0.035, cte_t);
+  let cte_w = max(param("edge_width"), 0.0);
+  let cte_rad = cte_w * 0.5;
+  let cte_sp = cte_rad * 0.7;
+  let cte_field = 0.0;
+  if (cte_rad > 0.05) {
+    for (let cte_i = -1.0; cte_i <= 1.0; cte_i += 1.0) {
+      for (let cte_j = -1.0; cte_j <= 1.0; cte_j += 1.0) {
+        let cte_ox = cte_i * cte_sp;
+        let cte_oy = cte_j * cte_sp;
+        let cte_egx = pass_g("ct_base", cte_ox, cte_oy, 1.0, 0.0);
+        let cte_egy = pass_b("ct_base", cte_ox, cte_oy, 1.0, 0.0);
+        let cte_em = hypot(cte_egx, cte_egy);
+        let cte_sc = smoothstep(cte_cut, cte_cut + cte_span, cte_em);
+        let cte_dist = clamp(hypot(cte_i, cte_j) / 1.41421356, 0.0, 1.0);
+        let cte_fall = 1.0 - 0.35 * cte_dist;
+        cte_field = max(cte_field, cte_sc * cte_fall);
+      }
+    }
+  } else {
+    let cte_egx0 = pass_g("ct_base", 0.0, 0.0, 0.0, 0.0);
+    let cte_egy0 = pass_b("ct_base", 0.0, 0.0, 0.0, 0.0);
+    cte_field = smoothstep(cte_cut, cte_cut + cte_span, hypot(cte_egx0, cte_egy0));
+  }
+  let cte_soft = clamp(param("softness"), 0.0, 100.0) / 100.0;
+  let cte_lo = mix(0.85, 0.05, cte_soft);
+  let cte_stroke = smoothstep(cte_lo, 1.0, cte_field);
+  r = cte_stroke;
+  g = cte_field;
+  b = 0.0;
+  a = 1.0;
+}
+
+shader {
+  // Edge Enhancement: warp sample coordinates along the local gradient (positive = toward edges, negative = away).
+  let csz_enh = clamp(param("edge_enhancement"), -100.0, 100.0) / 100.0;
+  let csz_gx = pass_g("ct_base", 0.0, 0.0, 0.0, 0.0);
+  let csz_gy = pass_b("ct_base", 0.0, 0.0, 0.0, 0.0);
+  let csz_em = hypot(csz_gx, csz_gy);
+  let csz_ux = (csz_em > 0.0001) ? (csz_gx / csz_em) : 0.0;
+  let csz_uy = (csz_em > 0.0001) ? (csz_gy / csz_em) : 0.0;
+  let csz_strength = clamp(csz_em / 0.25, 0.0, 1.0);
+  let csz_amt = csz_enh * 2.5 * csz_strength;
+  let csz_wx = csz_ux * csz_amt;
+  let csz_wy = csz_uy * csz_amt;
+
+  let csz_fr = pass_r("ct_fill", csz_wx, csz_wy, 1.0, 0.0);
+  let csz_fg = pass_g("ct_fill", csz_wx, csz_wy, 1.0, 0.0);
+  let csz_fb = pass_b("ct_fill", csz_wx, csz_wy, 1.0, 0.0);
+  let csz_fa = clamp(pass_a("ct_fill", csz_wx, csz_wy, 1.0, 0.0), 0.0, 1.0);
+  let csz_st = clamp(pass_r("ct_edge", csz_wx, csz_wy, 1.0, 0.0), 0.0, 1.0);
+  let csz_inva = (csz_fa > 0.0001) ? 1.0 / csz_fa : 0.0;
+  let csz_fsr = clamp(csz_fr * csz_inva, 0.0, 1.0);
+  let csz_fsg = clamp(csz_fg * csz_inva, 0.0, 1.0);
+  let csz_fsb = clamp(csz_fb * csz_inva, 0.0, 1.0);
+  let csz_op = clamp(param("opacity"), 0.0, 100.0) / 100.0;
+  let csz_stk = clamp(csz_st * csz_op, 0.0, 1.0);
+  let csz_outa = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+  let csz_orr = csz_fsr;
+  let csz_org = csz_fsg;
+  let csz_orb = csz_fsb;
+  if (param_enum_is("render", "Edges")) {
+    let csz_bl = clamp(param("edge_black_level"), 0.0, 100.0) / 100.0;
+    let csz_ct = clamp(param("edge_contrast"), 0.0, 400.0) / 100.0;
+    let csz_gray = mix(1.0 - csz_stk, csz_stk, csz_bl);
+    let csz_eg = clamp((csz_gray - 0.5) * csz_ct + 0.5, 0.0, 1.0);
+    csz_orr = csz_eg;
+    csz_org = csz_eg;
+    csz_orb = csz_eg;
+  }
+  if (param_enum_is("render", "Fill & Edges")) {
+    csz_orr = csz_fsr * (1.0 - csz_stk);
+    csz_org = csz_fsg * (1.0 - csz_stk);
+    csz_orb = csz_fsb * (1.0 - csz_stk);
+  }
+  r = clamp(csz_orr, 0.0, 1.0) * csz_outa;
+  g = clamp(csz_org, 0.0, 1.0) * csz_outa;
+  b = clamp(csz_orb, 0.0, 1.0) * csz_outa;
+  a = csz_outa;
+}

@@ -1,0 +1,194 @@
+// BCC+ Channel Blur - NinoCut MainFX (v3, clean-room)
+// Vendor reference: Boris FX Continuum 2027, BCC Blur category.
+// Clean-room model: separable horizontal + vertical passes; each RGBA channel is
+// blurred independently with sigma = Blur * axis multiplier * channel multiplier.
+// Kernel weights are variance-matched to sigma^2 (see README.md).
+output rgba8;
+
+pass blur_h : rgba32f {
+  let h_is_box = param_enum_is("blur_quality", "Box");
+  let h_is_pyr = param_enum_is("blur_quality", "Pyramid");
+  let h_is_smo = param_enum_is("blur_quality", "Pyramid Smoother");
+  let h_is_gau = param_enum_is("blur_quality", "Gaussian");
+  let h_is_two = h_is_box || h_is_pyr;
+  let h_is_tran = param_enum_is("edge_mode", "Transparent");
+  let h_is_refl = param_enum_is("edge_mode", "Reflect");
+  let h_wrp = h_is_refl ? 2.0 : 0.0;
+  let h_base = clamp(param("blur"), 0.0, 60.0) * clamp(param("blur_x"), 0.0, 2.0);
+  let h_sr = min(h_base * clamp(param("blur_red"), 0.0, 2.0), 240.0);
+  let h_sg = min(h_base * clamp(param("blur_green"), 0.0, 2.0), 240.0);
+  let h_sb = min(h_base * clamp(param("blur_blue"), 0.0, 2.0), 240.0);
+  let h_sa = min(h_base * clamp(param("blur_alpha"), 0.0, 2.0), 240.0);
+  let h_on_r = h_sr > 0.001;
+  let h_on_g = h_sg > 0.001;
+  let h_on_b = h_sb > 0.001;
+  let h_on_a = h_sa > 0.001;
+  let h_acc_r = 0.0;
+  let h_acc_g = 0.0;
+  let h_acc_b = 0.0;
+  let h_acc_a = 0.0;
+  let h_wm1 = width - 1.0;
+
+  for (let hk = -2.0; hk <= 2.0; hk += 1.0) {
+    let hak = abs(hk);
+    if (!(h_is_two && hak > 1.5)) {
+      let h_wv = 0.33333334;
+      let h_fac = 1.2247449;
+      if (h_is_pyr) {
+        h_wv = (hak < 0.5) ? 0.5 : 0.25;
+        h_fac = 1.4142136;
+      }
+      if (h_is_smo) {
+        h_wv = (hak < 0.5) ? 0.375 : ((hak < 1.5) ? 0.25 : 0.0625);
+        h_fac = 1.0;
+      }
+      if (h_is_gau) {
+        h_wv = (hak < 0.5) ? 0.4026199 : ((hak < 1.5) ? 0.2442013 : 0.0544887);
+        h_fac = 1.040138;
+      }
+      if (h_on_r) {
+        let h_qx_r = x + hk * h_fac * h_sr;
+        if (!h_is_tran || ((h_qx_r >= 0.0) && (h_qx_r <= h_wm1))) {
+          h_acc_r += h_wv * input_r("source", h_qx_r, y, 1.0, h_wrp);
+        }
+      }
+      if (h_on_g) {
+        let h_qx_g = x + hk * h_fac * h_sg;
+        if (!h_is_tran || ((h_qx_g >= 0.0) && (h_qx_g <= h_wm1))) {
+          h_acc_g += h_wv * input_g("source", h_qx_g, y, 1.0, h_wrp);
+        }
+      }
+      if (h_on_b) {
+        let h_qx_b = x + hk * h_fac * h_sb;
+        if (!h_is_tran || ((h_qx_b >= 0.0) && (h_qx_b <= h_wm1))) {
+          h_acc_b += h_wv * input_b("source", h_qx_b, y, 1.0, h_wrp);
+        }
+      }
+      if (h_on_a) {
+        let h_qx_a = x + hk * h_fac * h_sa;
+        if (!h_is_tran || ((h_qx_a >= 0.0) && (h_qx_a <= h_wm1))) {
+          h_acc_a += h_wv * input_a("source", h_qx_a, y, 1.0, h_wrp);
+        }
+      }
+    }
+  }
+
+  if (h_on_r) { r = h_acc_r; } else { r = input_r("source", x, y, 0.0, 0.0); }
+  if (h_on_g) { g = h_acc_g; } else { g = input_g("source", x, y, 0.0, 0.0); }
+  if (h_on_b) { b = h_acc_b; } else { b = input_b("source", x, y, 0.0, 0.0); }
+  if (h_on_a) { a = h_acc_a; } else { a = input_a("source", x, y, 0.0, 0.0); }
+}
+
+pass blur_v : rgba32f {
+  let v_is_box = param_enum_is("blur_quality", "Box");
+  let v_is_pyr = param_enum_is("blur_quality", "Pyramid");
+  let v_is_smo = param_enum_is("blur_quality", "Pyramid Smoother");
+  let v_is_gau = param_enum_is("blur_quality", "Gaussian");
+  let v_is_two = v_is_box || v_is_pyr;
+  let v_is_tran = param_enum_is("edge_mode", "Transparent");
+  let v_is_refl = param_enum_is("edge_mode", "Reflect");
+  let v_wrp = v_is_refl ? 2.0 : 0.0;
+  let v_base = clamp(param("blur"), 0.0, 60.0) * clamp(param("blur_y"), 0.0, 2.0);
+  let v_sr = min(v_base * clamp(param("blur_red"), 0.0, 2.0), 240.0);
+  let v_sg = min(v_base * clamp(param("blur_green"), 0.0, 2.0), 240.0);
+  let v_sb = min(v_base * clamp(param("blur_blue"), 0.0, 2.0), 240.0);
+  let v_sa = min(v_base * clamp(param("blur_alpha"), 0.0, 2.0), 240.0);
+  let v_on_r = v_sr > 0.001;
+  let v_on_g = v_sg > 0.001;
+  let v_on_b = v_sb > 0.001;
+  let v_on_a = v_sa > 0.001;
+  let v_acc_r = 0.0;
+  let v_acc_g = 0.0;
+  let v_acc_b = 0.0;
+  let v_acc_a = 0.0;
+  let v_hm1 = height - 1.0;
+
+  for (let vk = -2.0; vk <= 2.0; vk += 1.0) {
+    let vak = abs(vk);
+    if (!(v_is_two && vak > 1.5)) {
+      let v_wv = 0.33333334;
+      let v_fac = 1.2247449;
+      if (v_is_pyr) {
+        v_wv = (vak < 0.5) ? 0.5 : 0.25;
+        v_fac = 1.4142136;
+      }
+      if (v_is_smo) {
+        v_wv = (vak < 0.5) ? 0.375 : ((vak < 1.5) ? 0.25 : 0.0625);
+        v_fac = 1.0;
+      }
+      if (v_is_gau) {
+        v_wv = (vak < 0.5) ? 0.4026199 : ((vak < 1.5) ? 0.2442013 : 0.0544887);
+        v_fac = 1.040138;
+      }
+      if (v_on_r) {
+        let v_off_r = vk * v_fac * v_sr;
+        let v_qy_r = y + v_off_r;
+        if (!v_is_tran || ((v_qy_r >= 0.0) && (v_qy_r <= v_hm1))) {
+          v_acc_r += v_wv * pass_r("blur_h", 0.0, v_off_r, 1.0, v_wrp);
+        }
+      }
+      if (v_on_g) {
+        let v_off_g = vk * v_fac * v_sg;
+        let v_qy_g = y + v_off_g;
+        if (!v_is_tran || ((v_qy_g >= 0.0) && (v_qy_g <= v_hm1))) {
+          v_acc_g += v_wv * pass_g("blur_h", 0.0, v_off_g, 1.0, v_wrp);
+        }
+      }
+      if (v_on_b) {
+        let v_off_b = vk * v_fac * v_sb;
+        let v_qy_b = y + v_off_b;
+        if (!v_is_tran || ((v_qy_b >= 0.0) && (v_qy_b <= v_hm1))) {
+          v_acc_b += v_wv * pass_b("blur_h", 0.0, v_off_b, 1.0, v_wrp);
+        }
+      }
+      if (v_on_a) {
+        let v_off_a = vk * v_fac * v_sa;
+        let v_qy_a = y + v_off_a;
+        if (!v_is_tran || ((v_qy_a >= 0.0) && (v_qy_a <= v_hm1))) {
+          v_acc_a += v_wv * pass_a("blur_h", 0.0, v_off_a, 1.0, v_wrp);
+        }
+      }
+    }
+  }
+
+  if (v_on_r) { r = v_acc_r; } else { r = pass_r("blur_h", 0.0, 0.0, 0.0, 0.0); }
+  if (v_on_g) { g = v_acc_g; } else { g = pass_g("blur_h", 0.0, 0.0, 0.0, 0.0); }
+  if (v_on_b) { b = v_acc_b; } else { b = pass_b("blur_h", 0.0, 0.0, 0.0, 0.0); }
+  if (v_on_a) { a = v_acc_a; } else { a = pass_a("blur_h", 0.0, 0.0, 0.0, 0.0); }
+}
+
+shader {
+  let sc_mix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  let sc_sr = sample_r(0.0, 0.0);
+  let sc_sg = sample_g(0.0, 0.0);
+  let sc_sb = sample_b(0.0, 0.0);
+  let sc_sa = sample_a(0.0, 0.0);
+  let sc_fr = pass_r("blur_v", 0.0, 0.0, 0.0, 0.0);
+  let sc_fg = pass_g("blur_v", 0.0, 0.0, 0.0, 0.0);
+  let sc_fb = pass_b("blur_v", 0.0, 0.0, 0.0, 0.0);
+  let sc_fa = pass_a("blur_v", 0.0, 0.0, 0.0, 0.0);
+  let sc_er = mix(sc_fr, sc_sr, sc_mix);
+  let sc_eg = mix(sc_fg, sc_sg, sc_mix);
+  let sc_eb = mix(sc_fb, sc_sb, sc_mix);
+  let sc_ea = mix(sc_fa, sc_sa, sc_mix);
+
+  // Optional matte restriction (simplified Pixel Chooser stand-in).
+  if (param_bool("use_matte")) {
+    let sc_ma = clamp(input_a("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+    let sc_minv = (sc_ma > 0.0) ? 1.0 / sc_ma : 0.0;
+    let sc_mr = clamp(input_r("matte", x, y, 0.0, 0.0) * sc_minv, 0.0, 1.0);
+    let sc_mg = clamp(input_g("matte", x, y, 0.0, 0.0) * sc_minv, 0.0, 1.0);
+    let sc_mb = clamp(input_b("matte", x, y, 0.0, 0.0) * sc_minv, 0.0, 1.0);
+    let sc_ml = 0.2126 * sc_mr + 0.7152 * sc_mg + 0.0722 * sc_mb;
+    let sc_mask = clamp(sc_ml * sc_ma, 0.0, 1.0);
+    sc_er = mix(sc_sr, sc_er, sc_mask);
+    sc_eg = mix(sc_sg, sc_eg, sc_mask);
+    sc_eb = mix(sc_sb, sc_eb, sc_mask);
+    sc_ea = mix(sc_sa, sc_ea, sc_mask);
+  }
+
+  r = clamp(sc_er, 0.0, 1.0);
+  g = clamp(sc_eg, 0.0, 1.0);
+  b = clamp(sc_eb, 0.0, 1.0);
+  a = clamp(sc_ea, 0.0, 1.0);
+}

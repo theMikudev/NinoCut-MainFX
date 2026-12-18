@@ -1,0 +1,482 @@
+// BlurChannels - NinoCut MainFX (v3, clean-room)
+// Vendor reference: Boris FX Sapphire 2027, Blur+Sharpen -> BlurChannels (S_BlurChannels).
+// Clean-room math from public Boris FX documentation; formulas and NinoCut choices are in README.md.
+output rgba8;
+
+// Normalized kernel weights for k in {-2,-1,0,1,2}, tap offset = k * width / 2.
+// Gauss: exp(-0.5*k*k) / 2.4837018 ; Triangle: {0, 0.25, 0.5, 0.25, 0} ; Box: 0.2 each.
+fn bc_kg(k) = (abs(k) < 0.5) ? 0.40261995 : ((abs(k) < 1.5) ? 0.24420134 : 0.05448868);
+fn bc_kt(k) = (abs(k) < 0.5) ? 0.5 : ((abs(k) < 1.5) ? 0.25 : 0.0);
+fn bc_wt(k, ft) = (ft < 0.5) ? 0.2 : ((ft < 1.5) ? bc_kt(k) : bc_kg(k));
+
+// Pass 1: monochrome matte m(x,y). Off -> 0. Luma = Rec.709 of stored matte RGB; Alpha = matte alpha.
+// Invert replaces m by 1 - m. Stored in all four channels; bilinear pass sampling then gives m at subpixel taps.
+pass mprep : rgba32f {
+  let mp_mt = param_bool("use_matte");
+  let mp_m = 0.0;
+  if (mp_mt) {
+    let mp_ua = param_enum("matte_use");
+    let mp_inv = param_bool("invert_matte") ? 1.0 : 0.0;
+    let mp_raw = 0.0;
+    if (mp_ua > 0.5) {
+      mp_raw = input_a("matte", x, y, 0.0, 0.0);
+    } else {
+      mp_raw = 0.2126 * input_r("matte", x, y, 0.0, 0.0) + 0.7152 * input_g("matte", x, y, 0.0, 0.0) + 0.0722 * input_b("matte", x, y, 0.0, 0.0);
+    }
+    mp_raw = clamp(mp_raw, 0.0, 1.0);
+    mp_m = (mp_inv > 0.5) ? (1.0 - mp_raw) : mp_raw;
+  }
+  r = mp_m;
+  g = mp_m;
+  b = mp_m;
+  a = mp_m;
+}
+
+// Pass 2: working domain. All Opaque -> RGB as stored, alpha = 1.
+// Normal -> un-premultiplied (straight) RGB and alpha. As Premult -> stored premultiplied RGBA.
+// With use_matte, channels active on at least one axis are pre-multiplied by m(x,y) (matte-weighted numerator).
+pass prep : rgba32f {
+  let pp_mode = param_enum("opacity");
+  let pp_mt = param_bool("use_matte");
+  let pp_sub = param_bool("subpixel");
+  let pp_ba = max(param("blur_amount"), 0.0);
+  let pp_rx = clamp(param_x("blur_rel"), 0.0, 4.0);
+  let pp_ry = clamp(param_y("blur_rel"), 0.0, 4.0);
+  let pp_axr = pp_ba * max(param("blur_red"), 0.0) * pp_rx;
+  let pp_ayr = pp_ba * max(param("blur_red"), 0.0) * pp_ry;
+  let pp_axg = pp_ba * max(param("blur_green"), 0.0) * pp_rx;
+  let pp_ayg = pp_ba * max(param("blur_green"), 0.0) * pp_ry;
+  let pp_axb = pp_ba * max(param("blur_blue"), 0.0) * pp_rx;
+  let pp_ayb = pp_ba * max(param("blur_blue"), 0.0) * pp_ry;
+  let pp_axa = pp_ba * max(param("blur_alpha"), 0.0) * pp_rx;
+  let pp_aya = pp_ba * max(param("blur_alpha"), 0.0) * pp_ry;
+  if (!pp_sub) {
+    pp_axr = floor(pp_axr + 0.5);
+    pp_ayr = floor(pp_ayr + 0.5);
+    pp_axg = floor(pp_axg + 0.5);
+    pp_ayg = floor(pp_ayg + 0.5);
+    pp_axb = floor(pp_axb + 0.5);
+    pp_ayb = floor(pp_ayb + 0.5);
+    pp_axa = floor(pp_axa + 0.5);
+    pp_aya = floor(pp_aya + 0.5);
+  }
+  let pp_actr = (pp_axr >= 0.01) || (pp_ayr >= 0.01);
+  let pp_actg = (pp_axg >= 0.01) || (pp_ayg >= 0.01);
+  let pp_actb = (pp_axb >= 0.01) || (pp_ayb >= 0.01);
+  let pp_acta = (pp_axa >= 0.01) || (pp_aya >= 0.01);
+  let pp_r = r;
+  let pp_g = g;
+  let pp_b = b;
+  let pp_a = a;
+  if (pp_mode < 0.5) {
+    pp_a = 1.0;
+  } else if (pp_mode < 1.5) {
+    if (a > 0.00001) {
+      pp_r = clamp(r / a, 0.0, 1.0);
+      pp_g = clamp(g / a, 0.0, 1.0);
+      pp_b = clamp(b / a, 0.0, 1.0);
+    } else {
+      pp_r = 0.0;
+      pp_g = 0.0;
+      pp_b = 0.0;
+    }
+  }
+  if (pp_mt) {
+    let pp_mv = pass_r("mprep", 0.0, 0.0, 0.0, 0.0);
+    if (pp_actr) { pp_r = pp_r * pp_mv; }
+    if (pp_actg) { pp_g = pp_g * pp_mv; }
+    if (pp_actb) { pp_b = pp_b * pp_mv; }
+    if (pp_acta) { pp_a = pp_a * pp_mv; }
+  }
+  r = pp_r;
+  g = pp_g;
+  b = pp_b;
+  a = pp_a;
+}
+
+// Pass 3: horizontal separable blur of the working-domain values (per-channel widths and kernels).
+pass bh : rgba32f {
+  let bh_ft = param_enum("filter");
+  let bh_sb = param_bool("soft_borders");
+  let bh_sub = param_bool("subpixel");
+  let bh_ba = max(param("blur_amount"), 0.0);
+  let bh_rx = clamp(param_x("blur_rel"), 0.0, 4.0);
+  let bh_wr = bh_ba * max(param("blur_red"), 0.0) * bh_rx;
+  let bh_wg = bh_ba * max(param("blur_green"), 0.0) * bh_rx;
+  let bh_wb = bh_ba * max(param("blur_blue"), 0.0) * bh_rx;
+  let bh_wa = bh_ba * max(param("blur_alpha"), 0.0) * bh_rx;
+  if (!bh_sub) {
+    bh_wr = floor(bh_wr + 0.5);
+    bh_wg = floor(bh_wg + 0.5);
+    bh_wb = floor(bh_wb + 0.5);
+    bh_wa = floor(bh_wa + 0.5);
+  }
+  let bh_onr = bh_wr >= 0.01;
+  let bh_ong = bh_wg >= 0.01;
+  let bh_onb = bh_wb >= 0.01;
+  let bh_ona = bh_wa >= 0.01;
+  let bh_r = 0.0;
+  let bh_g = 0.0;
+  let bh_b = 0.0;
+  let bh_a = 0.0;
+  if (!bh_onr) { bh_r = pass_r("prep", 0.0, 0.0, 0.0, 0.0); }
+  if (!bh_ong) { bh_g = pass_g("prep", 0.0, 0.0, 0.0, 0.0); }
+  if (!bh_onb) { bh_b = pass_b("prep", 0.0, 0.0, 0.0, 0.0); }
+  if (!bh_ona) { bh_a = pass_a("prep", 0.0, 0.0, 0.0, 0.0); }
+  for (let bh_k = -2.0; bh_k <= 2.0; bh_k += 1.0) {
+    let bh_wt = bc_wt(bh_k, bh_ft);
+    if (bh_wt > 0.0001) {
+      if (bh_onr) {
+        let bh_orx = bh_k * bh_wr * 0.5;
+        let bh_qrx = x + bh_orx;
+        if (!bh_sb || ((bh_qrx >= 0.0) && (bh_qrx <= width - 1.0))) {
+          let bh_vr = pass_r("prep", bh_orx, 0.0, 1.0, 0.0);
+          bh_r = bh_r + bh_wt * bh_vr;
+        }
+      }
+      if (bh_ong) {
+        let bh_ogx = bh_k * bh_wg * 0.5;
+        let bh_qgx = x + bh_ogx;
+        if (!bh_sb || ((bh_qgx >= 0.0) && (bh_qgx <= width - 1.0))) {
+          let bh_vg = pass_g("prep", bh_ogx, 0.0, 1.0, 0.0);
+          bh_g = bh_g + bh_wt * bh_vg;
+        }
+      }
+      if (bh_onb) {
+        let bh_obx = bh_k * bh_wb * 0.5;
+        let bh_qbx = x + bh_obx;
+        if (!bh_sb || ((bh_qbx >= 0.0) && (bh_qbx <= width - 1.0))) {
+          let bh_vb = pass_b("prep", bh_obx, 0.0, 1.0, 0.0);
+          bh_b = bh_b + bh_wt * bh_vb;
+        }
+      }
+      if (bh_ona) {
+        let bh_oax = bh_k * bh_wa * 0.5;
+        let bh_qax = x + bh_oax;
+        if (!bh_sb || ((bh_qax >= 0.0) && (bh_qax <= width - 1.0))) {
+          let bh_va = pass_a("prep", bh_oax, 0.0, 1.0, 0.0);
+          bh_a = bh_a + bh_wt * bh_va;
+        }
+      }
+    }
+  }
+  r = bh_r;
+  g = bh_g;
+  b = bh_b;
+  a = bh_a;
+}
+
+// Pass 4: vertical separable blur.
+pass bv : rgba32f {
+  let bv_ft = param_enum("filter");
+  let bv_sb = param_bool("soft_borders");
+  let bv_sub = param_bool("subpixel");
+  let bv_ba = max(param("blur_amount"), 0.0);
+  let bv_ry = clamp(param_y("blur_rel"), 0.0, 4.0);
+  let bv_wr = bv_ba * max(param("blur_red"), 0.0) * bv_ry;
+  let bv_wg = bv_ba * max(param("blur_green"), 0.0) * bv_ry;
+  let bv_wb = bv_ba * max(param("blur_blue"), 0.0) * bv_ry;
+  let bv_wa = bv_ba * max(param("blur_alpha"), 0.0) * bv_ry;
+  if (!bv_sub) {
+    bv_wr = floor(bv_wr + 0.5);
+    bv_wg = floor(bv_wg + 0.5);
+    bv_wb = floor(bv_wb + 0.5);
+    bv_wa = floor(bv_wa + 0.5);
+  }
+  let bv_onr = bv_wr >= 0.01;
+  let bv_ong = bv_wg >= 0.01;
+  let bv_onb = bv_wb >= 0.01;
+  let bv_ona = bv_wa >= 0.01;
+  let bv_r = 0.0;
+  let bv_g = 0.0;
+  let bv_b = 0.0;
+  let bv_a = 0.0;
+  if (!bv_onr) { bv_r = pass_r("bh", 0.0, 0.0, 0.0, 0.0); }
+  if (!bv_ong) { bv_g = pass_g("bh", 0.0, 0.0, 0.0, 0.0); }
+  if (!bv_onb) { bv_b = pass_b("bh", 0.0, 0.0, 0.0, 0.0); }
+  if (!bv_ona) { bv_a = pass_a("bh", 0.0, 0.0, 0.0, 0.0); }
+  for (let bv_k = -2.0; bv_k <= 2.0; bv_k += 1.0) {
+    let bv_wt = bc_wt(bv_k, bv_ft);
+    if (bv_wt > 0.0001) {
+      if (bv_onr) {
+        let bv_ory = bv_k * bv_wr * 0.5;
+        let bv_qry = y + bv_ory;
+        if (!bv_sb || ((bv_qry >= 0.0) && (bv_qry <= height - 1.0))) {
+          let bv_vr = pass_r("bh", 0.0, bv_ory, 1.0, 0.0);
+          bv_r = bv_r + bv_wt * bv_vr;
+        }
+      }
+      if (bv_ong) {
+        let bv_ogy = bv_k * bv_wg * 0.5;
+        let bv_qgy = y + bv_ogy;
+        if (!bv_sb || ((bv_qgy >= 0.0) && (bv_qgy <= height - 1.0))) {
+          let bv_vg = pass_g("bh", 0.0, bv_ogy, 1.0, 0.0);
+          bv_g = bv_g + bv_wt * bv_vg;
+        }
+      }
+      if (bv_onb) {
+        let bv_oby = bv_k * bv_wb * 0.5;
+        let bv_qby = y + bv_oby;
+        if (!bv_sb || ((bv_qby >= 0.0) && (bv_qby <= height - 1.0))) {
+          let bv_vb = pass_b("bh", 0.0, bv_oby, 1.0, 0.0);
+          bv_b = bv_b + bv_wt * bv_vb;
+        }
+      }
+      if (bv_ona) {
+        let bv_oay = bv_k * bv_wa * 0.5;
+        let bv_qay = y + bv_oay;
+        if (!bv_sb || ((bv_qay >= 0.0) && (bv_qay <= height - 1.0))) {
+          let bv_va = pass_a("bh", 0.0, bv_oay, 1.0, 0.0);
+          bv_a = bv_a + bv_wt * bv_va;
+        }
+      }
+    }
+  }
+  r = bv_r;
+  g = bv_g;
+  b = bv_b;
+  a = bv_a;
+}
+
+// Pass 5: horizontal matte weights (per-channel kernels). Out-of-frame taps count as full weight when Soft Borders is on.
+pass dh : rgba32f {
+  let dh_ft = param_enum("filter");
+  let dh_sb = param_bool("soft_borders");
+  let dh_mt = param_bool("use_matte");
+  let dh_sub = param_bool("subpixel");
+  let dh_ba = max(param("blur_amount"), 0.0);
+  let dh_rx = clamp(param_x("blur_rel"), 0.0, 4.0);
+  let dh_wr = dh_ba * max(param("blur_red"), 0.0) * dh_rx;
+  let dh_wg = dh_ba * max(param("blur_green"), 0.0) * dh_rx;
+  let dh_wb = dh_ba * max(param("blur_blue"), 0.0) * dh_rx;
+  let dh_wa = dh_ba * max(param("blur_alpha"), 0.0) * dh_rx;
+  if (!dh_sub) {
+    dh_wr = floor(dh_wr + 0.5);
+    dh_wg = floor(dh_wg + 0.5);
+    dh_wb = floor(dh_wb + 0.5);
+    dh_wa = floor(dh_wa + 0.5);
+  }
+  let dh_onr = (dh_wr >= 0.01) && dh_mt;
+  let dh_ong = (dh_wg >= 0.01) && dh_mt;
+  let dh_onb = (dh_wb >= 0.01) && dh_mt;
+  let dh_ona = (dh_wa >= 0.01) && dh_mt;
+  let dh_r = 0.0;
+  let dh_g = 0.0;
+  let dh_b = 0.0;
+  let dh_a = 0.0;
+  if (!dh_onr) { dh_r = 1.0; }
+  if (!dh_ong) { dh_g = 1.0; }
+  if (!dh_onb) { dh_b = 1.0; }
+  if (!dh_ona) { dh_a = 1.0; }
+  if (dh_mt) {
+    for (let dh_k = -2.0; dh_k <= 2.0; dh_k += 1.0) {
+      let dh_wt = bc_wt(dh_k, dh_ft);
+      if (dh_wt > 0.0001) {
+        if (dh_onr) {
+          let dh_or = dh_k * dh_wr * 0.5;
+          let dh_qr = x + dh_or;
+          if (!dh_sb || ((dh_qr >= 0.0) && (dh_qr <= width - 1.0))) {
+            dh_r = dh_r + dh_wt * pass_r("mprep", dh_or, 0.0, 1.0, 0.0);
+          } else {
+            dh_r = dh_r + dh_wt;
+          }
+        }
+        if (dh_ong) {
+          let dh_og = dh_k * dh_wg * 0.5;
+          let dh_qg = x + dh_og;
+          if (!dh_sb || ((dh_qg >= 0.0) && (dh_qg <= width - 1.0))) {
+            dh_g = dh_g + dh_wt * pass_r("mprep", dh_og, 0.0, 1.0, 0.0);
+          } else {
+            dh_g = dh_g + dh_wt;
+          }
+        }
+        if (dh_onb) {
+          let dh_ob = dh_k * dh_wb * 0.5;
+          let dh_qb = x + dh_ob;
+          if (!dh_sb || ((dh_qb >= 0.0) && (dh_qb <= width - 1.0))) {
+            dh_b = dh_b + dh_wt * pass_r("mprep", dh_ob, 0.0, 1.0, 0.0);
+          } else {
+            dh_b = dh_b + dh_wt;
+          }
+        }
+        if (dh_ona) {
+          let dh_oa = dh_k * dh_wa * 0.5;
+          let dh_qa = x + dh_oa;
+          if (!dh_sb || ((dh_qa >= 0.0) && (dh_qa <= width - 1.0))) {
+            dh_a = dh_a + dh_wt * pass_r("mprep", dh_oa, 0.0, 1.0, 0.0);
+          } else {
+            dh_a = dh_a + dh_wt;
+          }
+        }
+      }
+    }
+  }
+  r = dh_r;
+  g = dh_g;
+  b = dh_b;
+  a = dh_a;
+}
+
+// Pass 6: vertical matte weights.
+pass dv : rgba32f {
+  let dv_ft = param_enum("filter");
+  let dv_sb = param_bool("soft_borders");
+  let dv_mt = param_bool("use_matte");
+  let dv_sub = param_bool("subpixel");
+  let dv_ba = max(param("blur_amount"), 0.0);
+  let dv_ry = clamp(param_y("blur_rel"), 0.0, 4.0);
+  let dv_wr = dv_ba * max(param("blur_red"), 0.0) * dv_ry;
+  let dv_wg = dv_ba * max(param("blur_green"), 0.0) * dv_ry;
+  let dv_wb = dv_ba * max(param("blur_blue"), 0.0) * dv_ry;
+  let dv_wa = dv_ba * max(param("blur_alpha"), 0.0) * dv_ry;
+  if (!dv_sub) {
+    dv_wr = floor(dv_wr + 0.5);
+    dv_wg = floor(dv_wg + 0.5);
+    dv_wb = floor(dv_wb + 0.5);
+    dv_wa = floor(dv_wa + 0.5);
+  }
+  let dv_onr = (dv_wr >= 0.01) && dv_mt;
+  let dv_ong = (dv_wg >= 0.01) && dv_mt;
+  let dv_onb = (dv_wb >= 0.01) && dv_mt;
+  let dv_ona = (dv_wa >= 0.01) && dv_mt;
+  let dv_r = 0.0;
+  let dv_g = 0.0;
+  let dv_b = 0.0;
+  let dv_a = 0.0;
+  if (!dv_onr) { dv_r = pass_r("dh", 0.0, 0.0, 0.0, 0.0); }
+  if (!dv_ong) { dv_g = pass_g("dh", 0.0, 0.0, 0.0, 0.0); }
+  if (!dv_onb) { dv_b = pass_b("dh", 0.0, 0.0, 0.0, 0.0); }
+  if (!dv_ona) { dv_a = pass_a("dh", 0.0, 0.0, 0.0, 0.0); }
+  if (dv_mt) {
+    for (let dv_k = -2.0; dv_k <= 2.0; dv_k += 1.0) {
+      let dv_wt = bc_wt(dv_k, dv_ft);
+      if (dv_wt > 0.0001) {
+        if (dv_onr) {
+          let dv_or = dv_k * dv_wr * 0.5;
+          let dv_qr = y + dv_or;
+          if (!dv_sb || ((dv_qr >= 0.0) && (dv_qr <= height - 1.0))) {
+            dv_r = dv_r + dv_wt * pass_r("dh", 0.0, dv_or, 1.0, 0.0);
+          } else {
+            dv_r = dv_r + dv_wt;
+          }
+        }
+        if (dv_ong) {
+          let dv_og = dv_k * dv_wg * 0.5;
+          let dv_qg = y + dv_og;
+          if (!dv_sb || ((dv_qg >= 0.0) && (dv_qg <= height - 1.0))) {
+            dv_g = dv_g + dv_wt * pass_g("dh", 0.0, dv_og, 1.0, 0.0);
+          } else {
+            dv_g = dv_g + dv_wt;
+          }
+        }
+        if (dv_onb) {
+          let dv_ob = dv_k * dv_wb * 0.5;
+          let dv_qb = y + dv_ob;
+          if (!dv_sb || ((dv_qb >= 0.0) && (dv_qb <= height - 1.0))) {
+            dv_b = dv_b + dv_wt * pass_b("dh", 0.0, dv_ob, 1.0, 0.0);
+          } else {
+            dv_b = dv_b + dv_wt;
+          }
+        }
+        if (dv_ona) {
+          let dv_oa = dv_k * dv_wa * 0.5;
+          let dv_qa = y + dv_oa;
+          if (!dv_sb || ((dv_qa >= 0.0) && (dv_qa <= height - 1.0))) {
+            dv_a = dv_a + dv_wt * pass_a("dh", 0.0, dv_oa, 1.0, 0.0);
+          } else {
+            dv_a = dv_a + dv_wt;
+          }
+        }
+      }
+    }
+  }
+  r = dv_r;
+  g = dv_g;
+  b = dv_b;
+  a = dv_a;
+}
+
+shader {
+  let sh_mode = param_enum("opacity");
+  let sh_mt = param_bool("use_matte");
+
+  // Source pixel in the working domain.
+  let sh_sr = r;
+  let sh_sg = g;
+  let sh_sb = b;
+  let sh_sa = a;
+  if (sh_mode < 0.5) {
+    sh_sa = 1.0;
+  } else if (sh_mode < 1.5) {
+    if (a > 0.00001) {
+      sh_sr = clamp(r / a, 0.0, 1.0);
+      sh_sg = clamp(g / a, 0.0, 1.0);
+      sh_sb = clamp(b / a, 0.0, 1.0);
+    } else {
+      sh_sr = 0.0;
+      sh_sg = 0.0;
+      sh_sb = 0.0;
+    }
+  }
+
+  // Blurred working values: unmasked bv, or masked numerator / denominator when the matte is on.
+  let sh_nr = pass_r("bv", 0.0, 0.0, 0.0, 0.0);
+  let sh_dr = pass_r("dv", 0.0, 0.0, 0.0, 0.0);
+  let sh_ng = pass_g("bv", 0.0, 0.0, 0.0, 0.0);
+  let sh_dg = pass_g("dv", 0.0, 0.0, 0.0, 0.0);
+  let sh_nb = pass_b("bv", 0.0, 0.0, 0.0, 0.0);
+  let sh_db = pass_b("dv", 0.0, 0.0, 0.0, 0.0);
+  let sh_na = pass_a("bv", 0.0, 0.0, 0.0, 0.0);
+  let sh_da = pass_a("dv", 0.0, 0.0, 0.0, 0.0);
+  let sh_br = (sh_dr > 0.00001) ? (sh_nr / sh_dr) : sh_sr;
+  let sh_bg = (sh_dg > 0.00001) ? (sh_ng / sh_dg) : sh_sg;
+  let sh_bb = (sh_db > 0.00001) ? (sh_nb / sh_db) : sh_sb;
+  let sh_ba = (sh_da > 0.00001) ? (sh_na / sh_da) : sh_sa;
+  if (sh_mt) {
+    let sh_mm = clamp(pass_r("mprep", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    sh_br = mix(sh_sr, sh_br, sh_mm);
+    sh_bg = mix(sh_sg, sh_bg, sh_mm);
+    sh_bb = mix(sh_sb, sh_bb, sh_mm);
+    sh_ba = mix(sh_sa, sh_ba, sh_mm);
+  }
+
+  // Post-blur color controls: Scale + Brightness, Offset Darks, per-channel Offsets.
+  let sh_bri = max(param("brightness"), 0.0);
+  let sh_ar = sh_br * max(param("scale_red"), 0.0) * sh_bri;
+  let sh_ag = sh_bg * max(param("scale_green"), 0.0) * sh_bri;
+  let sh_ab = sh_bb * max(param("scale_blue"), 0.0) * sh_bri;
+  let sh_aa = sh_ba * max(param("scale_alpha"), 0.0);
+  let sh_lum = 0.2126 * clamp(sh_ar, 0.0, 1.0) + 0.7152 * clamp(sh_ag, 0.0, 1.0) + 0.0722 * clamp(sh_ab, 0.0, 1.0);
+  let sh_dark = clamp(1.0 - sh_lum, 0.0, 1.0);
+  let sh_od = clamp(param("offset_darks"), -8.0, 2.0) * sh_dark;
+  sh_ar = sh_ar + sh_od + clamp(param("offset_red"), -8.0, 2.0);
+  sh_ag = sh_ag + sh_od + clamp(param("offset_green"), -8.0, 2.0);
+  sh_ab = sh_ab + sh_od + clamp(param("offset_blue"), -8.0, 2.0);
+  sh_aa = sh_aa + clamp(param("offset_alpha"), -8.0, 2.0);
+
+  // Mix With Source: 0 = blurred result, 1 = original source.
+  let sh_mix = clamp(param("mix_with_source"), 0.0, 1.0);
+  sh_ar = mix(sh_ar, sh_sr, sh_mix);
+  sh_ag = mix(sh_ag, sh_sg, sh_mix);
+  sh_ab = mix(sh_ab, sh_sb, sh_mix);
+  sh_aa = mix(sh_aa, sh_sa, sh_mix);
+
+  // Output conversion (premultiplied RGBA8).
+  let sh_oa = clamp(sh_aa, 0.0, 1.0);
+  if (sh_mode < 0.5) {
+    r = clamp(sh_ar, 0.0, 1.0);
+    g = clamp(sh_ag, 0.0, 1.0);
+    b = clamp(sh_ab, 0.0, 1.0);
+    a = 1.0;
+  } else if (sh_mode < 1.5) {
+    r = clamp(sh_ar, 0.0, 1.0) * sh_oa;
+    g = clamp(sh_ag, 0.0, 1.0) * sh_oa;
+    b = clamp(sh_ab, 0.0, 1.0) * sh_oa;
+    a = sh_oa;
+  } else {
+    r = clamp(sh_ar, 0.0, 1.0);
+    g = clamp(sh_ag, 0.0, 1.0);
+    b = clamp(sh_ab, 0.0, 1.0);
+    a = sh_oa;
+  }
+}

@@ -1,0 +1,67 @@
+// BCC Colorize - NinoCut MainFX (v3)
+// Clean-room remake: maps a chosen source channel through a multi-color gradient ramp.
+output rgba8;
+
+fn luma709(pr, pg, pb) = clamp(0.2126 * pr + 0.7152 * pg + 0.0722 * pb, 0.0, 1.0);
+
+shader {
+  let src_alpha = clamp(a, 0.0, 1.0);
+  let inv_src = (src_alpha > 0.00001) ? 1.0 / src_alpha : 0.0;
+  let src_sr = clamp(r * inv_src, 0.0, 1.0);
+  let src_sg = clamp(g * inv_src, 0.0, 1.0);
+  let src_sb = clamp(b * inv_src, 0.0, 1.0);
+
+  // Optional Pixel Chooser matte: premultiplied RGBA8 -> straight RGB -> Rec.709 luma.
+  let pc_pr = input_r("pixel_chooser", x, y, 1.0, 0.0);
+  let pc_pg = input_g("pixel_chooser", x, y, 1.0, 0.0);
+  let pc_pb = input_b("pixel_chooser", x, y, 1.0, 0.0);
+  let pc_pa = clamp(input_a("pixel_chooser", x, y, 1.0, 0.0), 0.0, 1.0);
+  let pc_inv = (pc_pa > 0.00001) ? 1.0 / pc_pa : 0.0;
+  let pc_r = clamp(pc_pr * pc_inv, 0.0, 1.0);
+  let pc_g = clamp(pc_pg * pc_inv, 0.0, 1.0);
+  let pc_b = clamp(pc_pb * pc_inv, 0.0, 1.0);
+  let pc_luma = luma709(pc_r, pc_g, pc_b);
+
+  // Select the documented Input source channel (0..1 toning drive).
+  let tone_v = luma709(src_sr, src_sg, src_sb);
+  if (param_enum_is("input", "Red")) { tone_v = src_sr; }
+  else if (param_enum_is("input", "Green")) { tone_v = src_sg; }
+  else if (param_enum_is("input", "Blue")) { tone_v = src_sb; }
+  else if (param_enum_is("input", "Luma Inverse")) { tone_v = 1.0 - luma709(src_sr, src_sg, src_sb); }
+  else if (param_enum_is("input", "Red Inverse")) { tone_v = 1.0 - src_sr; }
+  else if (param_enum_is("input", "Green Inverse")) { tone_v = 1.0 - src_sg; }
+  else if (param_enum_is("input", "Blue Inverse")) { tone_v = 1.0 - src_sb; }
+  else if (param_enum_is("input", "Pixel Chooser")) { tone_v = pc_luma; }
+  tone_v = clamp(tone_v, 0.0, 1.0);
+
+  // Gradient Color Ramp lookup (piecewise-linear in the host gradient sampler).
+  let grad_r = clamp(gradient_r("color_ramp", tone_v), 0.0, 1.0);
+  let grad_g = clamp(gradient_g("color_ramp", tone_v), 0.0, 1.0);
+  let grad_b = clamp(gradient_b("color_ramp", tone_v), 0.0, 1.0);
+  let grad_a = clamp(gradient_a("color_ramp", tone_v), 0.0, 1.0);
+
+  // Per-pixel effect strength: Mix with Original x optional Pixel Chooser mask.
+  let mix_orig = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  let strength = 1.0 - mix_orig;
+  if (param_bool("pixel_chooser_matte")) {
+    strength = strength * pc_luma;
+  }
+  strength = clamp(strength, 0.0, 1.0);
+
+  // Straight toned RGB.
+  let out_sr = clamp(mix(src_sr, grad_r, strength), 0.0, 1.0);
+  let out_sg = clamp(mix(src_sg, grad_g, strength), 0.0, 1.0);
+  let out_sb = clamp(mix(src_sb, grad_b, strength), 0.0, 1.0);
+
+  // Alpha: source alpha, optionally scaled by gradient stop alpha when Preserve Alpha is off.
+  let alpha_scale = 1.0;
+  if (!param_bool("preserve_alpha")) {
+    alpha_scale = mix(1.0, grad_a, strength);
+  }
+  let out_alpha = clamp(src_alpha * alpha_scale, 0.0, 1.0);
+
+  r = clamp(out_sr * out_alpha, 0.0, 1.0);
+  g = clamp(out_sg * out_alpha, 0.0, 1.0);
+  b = clamp(out_sb * out_alpha, 0.0, 1.0);
+  a = out_alpha;
+}

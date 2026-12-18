@@ -1,0 +1,353 @@
+{
+  "schema": "ninocut.plugin/v3",
+  "id": "com.themikudev.mainfx.sapphire_bandpass",
+  "name": "BandPass",
+  "type": "effect",
+  "description": "Clean-room Sapphire 2027 S_BandPass remake: X-ray-style band-pass filter from two Gaussian blurs of different widths, with Brightness, Saturation, Offset Darks, Opacity modes and an optional blurred/inverted mask.",
+  "author": "theMikudev",
+  "license": "MIT",
+  "skills": [
+    "SKILL.md"
+  ],
+  "effect": {
+    "name": "BandPass",
+    "description": "Computes two separable 5-tap Gaussian blurs of the source with widths Blur Amount1 and Blur Amount2 scaled by Blur Rel, subtracts them (Blur1 - Blur2), scales by Brightness, adjusts Saturation around Rec.709 luma, adds Offset Darks, and optionally blends over the source with a Luma/Alpha mask (Blur Mask, Invert Mask). Opacity modes Normal, All Opaque and As Premult control straight/premultiplied handling; alpha is copied from the source (All Opaque outputs 1).",
+    "params": [
+      {
+        "name": "blur_amount1",
+        "type": "float",
+        "default": 0.112,
+        "min": 0,
+        "label": "Blur Amount1",
+        "group": "Blur",
+        "unit": "x reference size",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Width of the first Gaussian blur (normalized sigma as a fraction of max(layer width, layer height), scaled by Blur Rel X/Y). Documented default 0.112, range 0 or greater; negative values are treated as 0. The band-pass result is Blur1 - Blur2 (first blur minus second blur); together the two blur widths set the lower and upper band edges."
+      },
+      {
+        "name": "blur_amount2",
+        "type": "float",
+        "default": 0.224,
+        "min": 0,
+        "label": "Blur Amount2",
+        "group": "Blur",
+        "unit": "x reference size",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Width of the second Gaussian blur (normalized sigma as a fraction of max(layer width, layer height), scaled by Blur Rel X/Y). Documented default 0.224, range 0 or greater; negative values are treated as 0. With equal blur amounts the difference is zero and the output is flat Offset Darks gray."
+      },
+      {
+        "name": "blur_rel",
+        "type": "vec2",
+        "default": [
+          1,
+          1
+        ],
+        "label": "Blur Rel",
+        "group": "Blur",
+        "description": "Relative horizontal (X) and vertical (Y) blur widths, default [1 1], components expected 0 or greater (negative components are treated as 0). X = 0 gives a vertical-only blur (no horizontal blur); Y = 0 gives a horizontal-only blur. Applied to both source blurs."
+      },
+      {
+        "name": "brightness",
+        "type": "float",
+        "default": 3,
+        "label": "Brightness",
+        "group": "Color",
+        "unit": "x",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Scales the brightness of the band-pass difference: diff * Brightness. Documented default 3, range any. Applied before Saturation and Offset Darks."
+      },
+      {
+        "name": "saturation",
+        "type": "float",
+        "default": 1,
+        "label": "Saturation",
+        "group": "Color",
+        "unit": "x",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Scales color saturation around Rec.709 luma (0.2126 R + 0.7152 G + 0.0722 B): out = luma + Saturation * (c - luma). Documented default 1, range any; 0 gives monochrome, values above 1 intensify color, negative values invert chroma."
+      },
+      {
+        "name": "offset_darks",
+        "type": "float",
+        "default": 0.5,
+        "label": "Offset Darks",
+        "group": "Color",
+        "unit": "gray",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Constant gray value added to all three channels of the scaled/saturated result: out = sat(diff * Brightness) + Offset Darks. Documented default 0.5, range any; negative values deepen darks and increase contrast; output is clamped to 0..1."
+      },
+      {
+        "name": "opacity",
+        "type": "enum",
+        "default": "Normal",
+        "options": [
+          "All Opaque",
+          "Normal",
+          "As Premult"
+        ],
+        "label": "Opacity",
+        "group": "Opacity",
+        "animatable": false,
+        "description": "Opacity/transparency handling. Normal: recover straight color as blur(P)/blur(alpha), filter straight color, re-premultiply by source alpha. All Opaque: ignore alpha, treat stored RGB as opaque colors, output alpha 1. As Premult: treat stored RGB as already premultiplied, filter them directly, and clamp the result to source alpha."
+      },
+      {
+        "name": "enable_mask",
+        "type": "bool",
+        "default": false,
+        "label": "Use Mask",
+        "group": "Mask",
+        "animatable": false,
+        "description": "NinoCut extension switch (default off = Mask None). Absent optional inputs sample as 0 and the v3 DSL has no input-presence query, so turn this on when supplying the mask input; when on, the mask interpolates between the Source clip (black) and the effect result (white). If on with no mask supplied, the mask reads black and the output equals the source baseline."
+      },
+      {
+        "name": "mask_use",
+        "type": "enum",
+        "default": "Luma",
+        "options": [
+          "Luma",
+          "Alpha"
+        ],
+        "label": "Mask Use",
+        "group": "Mask",
+        "animatable": false,
+        "description": "How the mask input is reduced to a monochrome mask. Luma: 0.2126 R + 0.7152 G + 0.0722 B on the stored RGB channels. Alpha: only the alpha channel."
+      },
+      {
+        "name": "blur_mask",
+        "type": "float",
+        "default": 0.05,
+        "min": 0,
+        "label": "Blur Mask",
+        "group": "Mask",
+        "unit": "x reference size",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Gaussian blur width (normalized sigma against max(W,H), same 5-tap kernel) applied to the selected monochrome mask before use. Documented default 0.05, range 0 or greater. No effect unless Use Mask is on."
+      },
+      {
+        "name": "invert_mask",
+        "type": "bool",
+        "default": false,
+        "label": "Invert Mask",
+        "group": "Mask",
+        "animatable": false,
+        "description": "Invert the (blurred) mask before blending, so the effect is applied where the mask is black instead of white. No effect unless Use Mask is on."
+      },
+      {
+        "name": "show_blur_amount1",
+        "type": "bool",
+        "default": true,
+        "label": "Show Blur Amount1",
+        "group": "Host UI",
+        "animatable": false,
+        "description": "Documented AE/Premiere on-screen widget visibility toggle. NinoCut has no on-screen widgets; accepted for parameter-table parity and has no image effect."
+      },
+      {
+        "name": "show_blur_amount2",
+        "type": "bool",
+        "default": true,
+        "label": "Show Blur Amount2",
+        "group": "Host UI",
+        "animatable": false,
+        "description": "Documented AE/Premiere on-screen widget visibility toggle. NinoCut has no on-screen widgets; accepted for parameter-table parity and has no image effect."
+      }
+    ],
+    "output": {
+      "formats": [
+        "rgba8"
+      ],
+      "dimensions": "same"
+    },
+    "inputs": [
+      {
+        "name": "mask",
+        "role": "matte",
+        "required": false,
+        "description": "Optional matte/mask image (--effect-input mask=<image>). Used when enable_mask (Use Mask) is on: white areas use the effect result, black areas use the Source clip. mask_use selects Luma (0.2126 R + 0.7152 G + 0.0722 B on stored RGB) or Alpha; blur_mask blurs the scalar with a 5-tap Gaussian of sigma max(blur_mask,0)*max(W,H); invert_mask flips it. Absent inputs sample as 0, so keep enable_mask off when no mask is supplied."
+      }
+    ],
+    "presets": [
+      {
+        "name": "default",
+        "description": "Documented default settings: Blur Amount1 0.112, Blur Amount2 0.224, Blur Rel [1 1], Brightness 3, Saturation 1, Offset Darks 0.5, Normal opacity, Luma mask use, Blur Mask 0.05, mask off.",
+        "params": {
+          "blur_amount1": 0.112,
+          "blur_amount2": 0.224,
+          "blur_rel": [
+            1,
+            1
+          ],
+          "brightness": 3,
+          "saturation": 1,
+          "offset_darks": 0.5,
+          "opacity": "Normal",
+          "enable_mask": false,
+          "mask_use": "Luma",
+          "blur_mask": 0.05,
+          "invert_mask": false,
+          "show_blur_amount1": true,
+          "show_blur_amount2": true
+        }
+      },
+      {
+        "name": "xray_soft",
+        "description": "Soft X-ray look: wider blur band (0.05 / 0.16), moderate brightness 3.2, low saturation 0.35 and slightly lowered offset 0.42.",
+        "params": {
+          "blur_amount1": 0.05,
+          "blur_amount2": 0.16,
+          "blur_rel": [
+            1,
+            1
+          ],
+          "brightness": 3.2,
+          "saturation": 0.35,
+          "offset_darks": 0.42,
+          "opacity": "Normal",
+          "enable_mask": false,
+          "mask_use": "Luma",
+          "blur_mask": 0.05,
+          "invert_mask": false,
+          "show_blur_amount1": true,
+          "show_blur_amount2": true
+        }
+      },
+      {
+        "name": "neon_edges",
+        "description": "Tight, vivid edge halos: blur band 0.02 / 0.10, brightness 4.5, saturation 1.6, offset 0.5.",
+        "params": {
+          "blur_amount1": 0.02,
+          "blur_amount2": 0.1,
+          "blur_rel": [
+            1,
+            1
+          ],
+          "brightness": 4.5,
+          "saturation": 1.6,
+          "offset_darks": 0.5,
+          "opacity": "Normal",
+          "enable_mask": false,
+          "mask_use": "Luma",
+          "blur_mask": 0.05,
+          "invert_mask": false,
+          "show_blur_amount1": true,
+          "show_blur_amount2": true
+        }
+      },
+      {
+        "name": "fine_detail",
+        "description": "Fine high-frequency band for subtle texture and thin lines: blur band 0.008 / 0.035, brightness 2.6, saturation 0.9.",
+        "params": {
+          "blur_amount1": 0.008,
+          "blur_amount2": 0.035,
+          "blur_rel": [
+            1,
+            1
+          ],
+          "brightness": 2.6,
+          "saturation": 0.9,
+          "offset_darks": 0.5,
+          "opacity": "Normal",
+          "enable_mask": false,
+          "mask_use": "Luma",
+          "blur_mask": 0.05,
+          "invert_mask": false,
+          "show_blur_amount1": true,
+          "show_blur_amount2": true
+        }
+      },
+      {
+        "name": "mono_xray",
+        "description": "Monochrome X-ray: blur band 0.08 / 0.2, brightness 3, saturation 0, lifted offset 0.55.",
+        "params": {
+          "blur_amount1": 0.08,
+          "blur_amount2": 0.2,
+          "blur_rel": [
+            1,
+            1
+          ],
+          "brightness": 3,
+          "saturation": 0,
+          "offset_darks": 0.55,
+          "opacity": "Normal",
+          "enable_mask": false,
+          "mask_use": "Luma",
+          "blur_mask": 0.05,
+          "invert_mask": false,
+          "show_blur_amount1": true,
+          "show_blur_amount2": true
+        }
+      },
+      {
+        "name": "horizontal_scan",
+        "description": "Horizontal-only blur band (Blur Rel [1 0]) for vertical edge emphasis: blur band 0.02 / 0.10, brightness 3, saturation 1.2.",
+        "params": {
+          "blur_amount1": 0.02,
+          "blur_amount2": 0.1,
+          "blur_rel": [
+            1,
+            0
+          ],
+          "brightness": 3,
+          "saturation": 1.2,
+          "offset_darks": 0.5,
+          "opacity": "Normal",
+          "enable_mask": false,
+          "mask_use": "Luma",
+          "blur_mask": 0.05,
+          "invert_mask": false,
+          "show_blur_amount1": true,
+          "show_blur_amount2": true
+        }
+      },
+      {
+        "name": "masked_luma",
+        "description": "Default band-pass gated by the mask input Luma (supply --effect-input mask=<image>); Blur Mask 0.05, not inverted.",
+        "params": {
+          "blur_amount1": 0.112,
+          "blur_amount2": 0.224,
+          "blur_rel": [
+            1,
+            1
+          ],
+          "brightness": 3,
+          "saturation": 1,
+          "offset_darks": 0.5,
+          "opacity": "Normal",
+          "enable_mask": true,
+          "mask_use": "Luma",
+          "blur_mask": 0.05,
+          "invert_mask": false,
+          "show_blur_amount1": true,
+          "show_blur_amount2": true
+        }
+      },
+      {
+        "name": "masked_alpha_inverted",
+        "description": "Default band-pass gated by the inverted, blurred mask alpha (supply --effect-input mask=<image>): Mask Use Alpha, Blur Mask 0.1, Invert Mask on.",
+        "params": {
+          "blur_amount1": 0.112,
+          "blur_amount2": 0.224,
+          "blur_rel": [
+            1,
+            1
+          ],
+          "brightness": 3,
+          "saturation": 1,
+          "offset_darks": 0.5,
+          "opacity": "Normal",
+          "enable_mask": true,
+          "mask_use": "Alpha",
+          "blur_mask": 0.1,
+          "invert_mask": true,
+          "show_blur_amount1": true,
+          "show_blur_amount2": true
+        }
+      }
+    ]
+  }
+}

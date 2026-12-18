@@ -1,0 +1,181 @@
+// CC Rainfall - NinoCut MainFX (v3)
+// Clean-room deterministic rain particle field using toroidal inverse-mapped 3x3 cell search.
+// Each grid cell holds one drop with hashed base position, depth, size, fall/wind velocity and spread.
+// Motion time t = (frame + 1) / fps. Per-pixel: 3 fixed-point inverse iterations + 3x3 candidate cells,
+// then 1 bilinear background-reflection tap for the best covering drop. Premultiplied RGBA.
+output rgba8;
+
+shader {
+  let rf_seed = param("random_seed");
+  let rf_drops = clamp(round(param("drops")), 1.0, 2000.0);
+  let rf_size = clamp(param("size"), 0.5, 50.0);
+  let rf_depth = clamp(param("scene_depth"), 0.0, 2000.0);
+  let rf_speed = clamp(param("speed"), 0.0, 500.0) / 100.0;
+  let rf_wind = clamp(param("wind"), -100.0, 100.0);
+  let rf_var = clamp(param("variation"), 0.0, 100.0) / 100.0;
+  let rf_spread = clamp(param("spread"), 0.0, 100.0) / 100.0;
+  let rf_col_r = clamp(param_r("color"), 0.0, 1.0);
+  let rf_col_g = clamp(param_g("color"), 0.0, 1.0);
+  let rf_col_b = clamp(param_b("color"), 0.0, 1.0);
+  let rf_col_a = clamp(param_a("color"), 0.0, 1.0);
+  let rf_opacity = clamp(param("opacity"), 0.0, 100.0) / 100.0;
+  let rf_infl = clamp(param("influence"), 0.0, 100.0) / 100.0;
+  let rf_sw = clamp(param("spread_width"), 0.0, 200.0);
+  let rf_sh = clamp(param("spread_height"), 0.0, 200.0);
+  let rf_lighten = param_enum_is("transfer_mode", "Lighten");
+  let rf_comp = param_bool("composite_with_original");
+  let rf_refract = param_enum_is("appearance", "Refracting");
+  let rf_off_x = param_x("offset") * width;
+  let rf_off_y = param_y("offset") * height;
+  let rf_ground = clamp(param("ground_level"), 0.0, 100.0) / 100.0;
+  let rf_embed = clamp(param("embed_depth"), 0.0, 100.0) / 100.0;
+  let rf_tt = (frame + 1.0) / max(fps, 1.0);
+
+  let rf_area = max(width * height, 1.0);
+  let rf_csize = max(sqrt(rf_area / rf_drops), 0.25);
+  let rf_cols = max(ceil(width / rf_csize), 1.0);
+  let rf_rows = max(ceil(height / rf_csize), 1.0);
+  let rf_cw = width / rf_cols;
+  let rf_ch = height / rf_rows;
+  let rf_dscale = clamp(rf_depth / 1000.0, 0.0, 1.0);
+  let rf_stretch = mix(1.6, 2.8, clamp(rf_speed / 2.0, 0.0, 1.0));
+
+  // Fixed-point inverse lookup of the drop cell (3 capped iterations, toroidal wrap).
+  let rf_qx = x;
+  let rf_qy = y;
+  for (let rf_it = 0.0; rf_it < 3.0; rf_it += 1.0) {
+    let rf_qi = mod(floor(rf_qx / rf_cw), rf_cols);
+    let rf_qj = mod(floor(rf_qy / rf_ch), rf_rows);
+    let rf_qh1 = hash3(rf_qi + rf_seed * 0.37 + 3.1, rf_qj + rf_seed * 0.19 + 7.7, 11.3);
+    let rf_qh2 = hash3(rf_qi + rf_seed * 0.53 + 9.9, rf_qj + rf_seed * 0.41 + 1.3, 23.7);
+    let rf_qh3 = hash3(rf_qi + rf_seed * 0.71 + 5.5, rf_qj + rf_seed * 0.29 + 14.1, 37.1);
+    let rf_qh4 = hash3(rf_qi + rf_seed * 0.23 + 17.3, rf_qj + rf_seed * 0.67 + 6.9, 51.9);
+    let rf_qnear = 1.0 - rf_qh3 * rf_dscale * 0.75;
+    let rf_qspd = rf_speed * 60.0 * mix(0.45, 1.4, rf_qnear);
+    let rf_qvx = rf_wind * 30.0 * (1.0 + (rf_qh4 - 0.5) * 2.0 * rf_var) * mix(0.45, 1.4, rf_qnear) + (rf_qh1 - 0.5) * 2.0 * rf_spread * rf_qspd * 0.7;
+    let rf_qvy = rf_qspd * (0.85 + 0.3 * rf_qh2) + (rf_qh4 - 0.5) * 2.0 * rf_spread * rf_qspd * 0.25;
+    let rf_qbx = (rf_qi + 0.2 + 0.6 * rf_qh1) * rf_cw;
+    let rf_qby = (rf_qj + 0.2 + 0.6 * rf_qh2) * rf_ch;
+    rf_qx = mod(x - (rf_qbx + rf_qvx * rf_tt + rf_off_x), width);
+    rf_qy = mod(y - (rf_qby + rf_qvy * rf_tt + rf_off_y), height);
+  }
+
+  let rf_bi = floor(rf_qx / rf_cw);
+  let rf_bj = floor(rf_qy / rf_ch);
+  let rf_found = 0.0;
+  let rf_bmask = 0.0;
+  let rf_bx = 0.0;
+  let rf_by = 0.0;
+  let rf_brx = 1.0;
+  let rf_bry = 1.0;
+  let rf_bdy = 0.0;
+
+  for (let rf_oj = -1.0; rf_oj <= 1.0; rf_oj += 1.0) {
+    for (let rf_oi = -1.0; rf_oi <= 1.0; rf_oi += 1.0) {
+      let rf_ci = mod(rf_bi + rf_oi, rf_cols);
+      let rf_cj = mod(rf_bj + rf_oj, rf_rows);
+      let rf_h1 = hash3(rf_ci + rf_seed * 0.37 + 3.1, rf_cj + rf_seed * 0.19 + 7.7, 11.3);
+      let rf_h2 = hash3(rf_ci + rf_seed * 0.53 + 9.9, rf_cj + rf_seed * 0.41 + 1.3, 23.7);
+      let rf_h3 = hash3(rf_ci + rf_seed * 0.71 + 5.5, rf_cj + rf_seed * 0.29 + 14.1, 37.1);
+      let rf_h4 = hash3(rf_ci + rf_seed * 0.23 + 17.3, rf_cj + rf_seed * 0.67 + 6.9, 51.9);
+      let rf_h5 = hash3(rf_ci + rf_seed * 0.61 + 27.1, rf_cj + rf_seed * 0.13 + 4.3, 63.7);
+      let rf_h6 = hash3(rf_ci + rf_seed * 0.43 + 12.7, rf_cj + rf_seed * 0.79 + 18.9, 79.1);
+
+      let rf_near = 1.0 - rf_h3 * rf_dscale * 0.75;
+      let rf_dspd = rf_speed * 60.0 * mix(0.45, 1.4, rf_near);
+      let rf_vx = rf_wind * 30.0 * (1.0 + (rf_h4 - 0.5) * 2.0 * rf_var) * mix(0.45, 1.4, rf_near) + (rf_h5 - 0.5) * 2.0 * rf_spread * rf_dspd * 0.7;
+      let rf_vy = rf_dspd * (0.85 + 0.3 * rf_h6) + (rf_h4 - 0.5) * 2.0 * rf_spread * rf_dspd * 0.25;
+      let rf_basex = (rf_ci + 0.2 + 0.6 * rf_h1) * rf_cw;
+      let rf_basey = (rf_cj + 0.2 + 0.6 * rf_h2) * rf_ch;
+      let rf_dx = mod(rf_basex + rf_vx * rf_tt + rf_off_x, width);
+      let rf_dy = mod(rf_basey + rf_vy * rf_tt + rf_off_y, height);
+
+      let rf_relx = mod(x - rf_dx + 0.5 * width, width) - 0.5 * width;
+      let rf_rely = mod(y - rf_dy + 0.5 * height, height) - 0.5 * height;
+      let rf_rx = max(0.5 * rf_size * mix(0.55, 1.55, rf_near), 0.25);
+      let rf_ry = max(rf_rx * rf_stretch, 0.25);
+      let rf_q = (rf_relx * rf_relx) / (rf_rx * rf_rx) + (rf_rely * rf_rely) / (rf_ry * rf_ry);
+      if (rf_q < 1.0) {
+        let rf_cov = clamp(1.0 - rf_q, 0.0, 1.0);
+        let rf_mask = 0.0;
+        if (rf_refract) {
+          rf_mask = smoothstep(0.0, 0.22, rf_cov) * (1.0 - 0.78 * smoothstep(0.25, 0.95, rf_cov));
+        } else {
+          rf_mask = smoothstep(0.0, 0.35, rf_cov);
+        }
+        if (rf_mask > rf_bmask) {
+          rf_bmask = rf_mask;
+          rf_bx = rf_dx;
+          rf_by = rf_dy;
+          rf_brx = rf_rx;
+          rf_bry = rf_ry;
+          rf_bdy = rf_dy;
+          rf_found = 1.0;
+        }
+      }
+    }
+  }
+
+  let rf_da = 0.0;
+  let rf_tr = 0.0;
+  let rf_tg = 0.0;
+  let rf_tb = 0.0;
+  if (rf_found > 0.5) {
+    let rf_nx = clamp((x - rf_bx) / rf_brx, -1.0, 1.0);
+    let rf_ny = clamp((y - rf_by) / rf_bry, -1.0, 1.0);
+    let rf_amp = rf_refract ? (0.4 + 0.6 * rf_infl) : (0.25 + 0.45 * rf_infl);
+    let rf_sx = x - rf_nx * rf_sw * rf_amp;
+    let rf_sy = y - rf_ny * rf_sh * rf_amp;
+    let rf_sr = input_r("source", rf_sx, rf_sy, 1.0, 0.0);
+    let rf_sg = input_g("source", rf_sx, rf_sy, 1.0, 0.0);
+    let rf_sb = input_b("source", rf_sx, rf_sy, 1.0, 0.0);
+    let rf_sa = input_a("source", rf_sx, rf_sy, 1.0, 0.0);
+    let rf_sinv = (rf_sa > 0.0001) ? 1.0 / rf_sa : 0.0;
+    let rf_bgr = clamp(rf_sr * rf_sinv, 0.0, 1.0);
+    let rf_bgg = clamp(rf_sg * rf_sinv, 0.0, 1.0);
+    let rf_bgb = clamp(rf_sb * rf_sinv, 0.0, 1.0);
+    rf_tr = mix(rf_col_r, rf_bgr, rf_infl);
+    rf_tg = mix(rf_col_g, rf_bgg, rf_infl);
+    rf_tb = mix(rf_col_b, rf_bgb, rf_infl);
+
+    let rf_ground_y = height * (1.0 - rf_ground);
+    let rf_gfade = 1.0;
+    if (rf_ground > 0.0001) {
+      rf_gfade = clamp((rf_ground_y - rf_bdy) / max(height * 0.02, 1.0), 0.0, 1.0);
+    }
+    rf_da = clamp(rf_bmask * rf_opacity * rf_col_a * rf_gfade, 0.0, 1.0);
+  }
+
+  if (rf_comp) {
+    let rf_src_a = clamp(a, 0.0, 1.0);
+    let rf_vis = 1.0 - rf_embed * rf_src_a;
+    let rf_dae = clamp(rf_da * rf_vis, 0.0, 1.0);
+    let rf_keep = 1.0 - rf_dae;
+    let rf_pr = rf_tr * rf_dae;
+    let rf_pg = rf_tg * rf_dae;
+    let rf_pb = rf_tb * rf_dae;
+    if (rf_lighten) {
+      let rf_sinv = (rf_src_a > 0.0001) ? 1.0 / rf_src_a : 0.0;
+      let rf_ssr = clamp(r * rf_sinv, 0.0, 1.0);
+      let rf_ssg = clamp(g * rf_sinv, 0.0, 1.0);
+      let rf_ssb = clamp(b * rf_sinv, 0.0, 1.0);
+      r = r * rf_keep + max(rf_ssr, rf_tr) * rf_dae;
+      g = g * rf_keep + max(rf_ssg, rf_tg) * rf_dae;
+      b = b * rf_keep + max(rf_ssb, rf_tb) * rf_dae;
+    } else {
+      r = r * rf_keep + rf_pr;
+      g = g * rf_keep + rf_pg;
+      b = b * rf_keep + rf_pb;
+    }
+    a = clamp(rf_src_a + rf_dae * (1.0 - rf_src_a), 0.0, 1.0);
+  } else {
+    r = rf_tr * rf_da;
+    g = rf_tg * rf_da;
+    b = rf_tb * rf_da;
+    a = rf_da;
+  }
+  r = clamp(r, 0.0, 1.0);
+  g = clamp(g, 0.0, 1.0);
+  b = clamp(b, 0.0, 1.0);
+  a = clamp(a, 0.0, 1.0);
+}

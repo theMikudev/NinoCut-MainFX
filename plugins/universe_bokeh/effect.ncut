@@ -1,0 +1,163 @@
+// Bokeh - NinoCut MainFX (v3)
+// Clean-room remake of Universe | Blurs and Glows | Bokeh (catalog fx-rg-universe-bokeh).
+// 19-tap shaped, highlight-weighted bokeh disc with optional Camera Focus field and blur map.
+output rgba8;
+
+shader {
+  // Shape index -> polygon side count (> 0), circle (0), or 5-point star (-5).
+  let bk_bid = param_enum("shape");
+  let bk_sn = 0.0;
+  if (bk_bid < 0.5) {
+    bk_sn = 3.0;
+  } else if (bk_bid < 1.5) {
+    bk_sn = 4.0;
+  } else if (bk_bid < 2.5) {
+    bk_sn = 0.0;
+  } else if (bk_bid < 3.5) {
+    bk_sn = 5.0;
+  } else if (bk_bid < 4.5) {
+    bk_sn = 6.0;
+  } else if (bk_bid < 5.5) {
+    bk_sn = 7.0;
+  } else if (bk_bid < 6.5) {
+    bk_sn = 8.0;
+  } else {
+    bk_sn = -5.0;
+  }
+
+  let bk_rad = clamp(param("blur_amount"), 0.0, 1000.0) * 0.1;
+  let bk_ang = radians(mod(param("blur_angle"), 360.0));
+  let bk_ca = cos(bk_ang);
+  let bk_sa = sin(bk_ang);
+  let bk_hb = clamp(param("highlight_boost"), -100.0, 100.0) / 100.0;
+  let bk_ratio = clamp((param("bokeh_ratio") - 50.0) / 50.0, -1.0, 1.0);
+  let bk_sqx = exp2(0.8 * bk_ratio);
+  let bk_sqy = exp2(-0.8 * bk_ratio);
+
+  // Camera Focus: local bokeh radius multiplier from optional blur map and focus field.
+  let bk_rloc = bk_rad;
+  if (param_bool("camera_focus")) {
+    let bk_fl = clamp(param("focal_length"), 0.0, 100.0) / 100.0;
+    let bk_mapf = 1.0;
+    if (param_bool("use_blur_map")) {
+      let bk_mr = input_r("blur_map", x, y, 1.0, 0.0);
+      let bk_mg = input_g("blur_map", x, y, 1.0, 0.0);
+      let bk_mb = input_b("blur_map", x, y, 1.0, 0.0);
+      let bk_mv = clamp(0.2126 * bk_mr + 0.7152 * bk_mg + 0.0722 * bk_mb, 0.0, 1.0);
+      if (param_bool("invert_blur_map")) {
+        bk_mv = 1.0 - bk_mv;
+      }
+      let bk_den = max(max(bk_fl, 1.0 - bk_fl), 0.001);
+      bk_mapf = clamp(abs(bk_mv - bk_fl) / bk_den, 0.0, 1.0);
+    }
+    let bk_fx = clamp(param_x("focus_position"), 0.0, 1.0) * (width - 1.0);
+    let bk_fy = clamp(param_y("focus_position"), 0.0, 1.0) * (height - 1.0);
+    let bk_sdiag = hypot(width, height);
+    let bk_frad = clamp(param("focus_size"), 0.0, 100.0) / 100.0 * 0.5 * bk_sdiag * (0.5 + 0.5 * bk_fl);
+    let bk_fasp = clamp(param("focus_aspect"), -100.0, 100.0) / 100.0;
+    let bk_fg = 0.0;
+    if (bk_fasp >= -0.65) {
+      bk_fg = 3.3 * pow((bk_fasp + 0.65) / 1.65, 2.2);
+    } else {
+      bk_fg = -3.3 * pow((-0.65 - bk_fasp) / 0.35, 2.2);
+    }
+    let bk_farea = exp2(bk_fg);
+    let bk_fsqr = sqrt(bk_farea);
+    let bk_wx = max(bk_frad * bk_fsqr, 0.0001);
+    let bk_wy = max(bk_frad / bk_fsqr, 0.0001);
+    let bk_flx = (x - bk_fx) / bk_wx;
+    let bk_fly = (y - bk_fy) / bk_wy;
+    let bk_fp = 2.0 - 0.3 * max(0.0, 1.0 - pow(abs(bk_fasp) / 0.65, 2.0));
+    let bk_fd = pow(pow(abs(bk_flx), bk_fp) + pow(abs(bk_fly), bk_fp), 1.0 / bk_fp);
+    let bk_att = clamp(param("attenuation"), 0.0, 100.0) / 100.0;
+    let bk_fieldf = 0.0;
+    if (bk_frad <= 0.0001) {
+      bk_fieldf = 1.0;
+    } else if (bk_att <= 0.0001) {
+      bk_fieldf = step(1.0, bk_fd);
+    } else {
+      bk_fieldf = smoothstep(1.0 - bk_att, 1.0 + bk_att, bk_fd);
+    }
+    bk_rloc = bk_rad * bk_mapf * bk_fieldf;
+  }
+
+  if (bk_rloc < 0.001) {
+    r = clamp(sample_r(0.0, 0.0), 0.0, 1.0);
+    g = clamp(sample_g(0.0, 0.0), 0.0, 1.0);
+    b = clamp(sample_b(0.0, 0.0), 0.0, 1.0);
+    a = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+  } else {
+    let bk_accr = 0.0;
+    let bk_accg = 0.0;
+    let bk_accb = 0.0;
+    let bk_acca = 0.0;
+    let bk_wsum = 0.0;
+    // 19 disc taps: k=0 center, k=1..6 inner ring rho=0.5, k=7..18 outer ring rho=1.
+    for (let bk_k = 0.0; bk_k < 19.0; bk_k += 1.0) {
+      let bk_rho = 1.0;
+      let bk_theta = 0.0;
+      if (bk_k < 0.5) {
+        bk_rho = 0.0;
+        bk_theta = 0.0;
+      } else if (bk_k < 6.5) {
+        bk_rho = 0.5;
+        bk_theta = radians(60.0 * (bk_k - 1.0) + 30.0);
+      } else {
+        bk_rho = 1.0;
+        bk_theta = radians(30.0 * (bk_k - 7.0));
+      }
+      // Shape boundary radius at the tap angle (shape frame).
+      let bk_rb = 1.0;
+      if (bk_sn > 0.5) {
+        let bk_sec = 6.283185307179586 / bk_sn;
+        let bk_half = 3.141592653589793 / bk_sn;
+        let bk_off = mod(bk_theta, bk_sec) - bk_half;
+        bk_rb = cos(bk_half) / max(cos(bk_off), 0.0001);
+      } else if (bk_sn < -0.5) {
+        let bk_ss = 1.2566370614359172;
+        let bk_sh = 0.6283185307179586;
+        let bk_sm = mod(bk_theta, bk_ss);
+        if (bk_sm <= bk_sh) {
+          bk_rb = 1.0 - 0.55 * (bk_sm / bk_sh);
+        } else {
+          bk_rb = 0.45 + 0.55 * ((bk_sm - bk_sh) / bk_sh);
+        }
+      }
+      // Bokeh Ratio squeeze in the shape frame, then rotate by Blur Angle.
+      let bk_lx = bk_rho * bk_rb * cos(bk_theta) * bk_sqx;
+      let bk_ly = bk_rho * bk_rb * sin(bk_theta) * bk_sqy;
+      let bk_dx = (bk_lx * bk_ca - bk_ly * bk_sa) * bk_rloc;
+      let bk_dy = (bk_lx * bk_sa + bk_ly * bk_ca) * bk_rloc;
+      let bk_qx = x + bk_dx;
+      let bk_qy = y + bk_dy;
+      let bk_tr = input_r("source", bk_qx, bk_qy, 1.0, 0.0);
+      let bk_tg = input_g("source", bk_qx, bk_qy, 1.0, 0.0);
+      let bk_tb = input_b("source", bk_qx, bk_qy, 1.0, 0.0);
+      let bk_ta = input_a("source", bk_qx, bk_qy, 1.0, 0.0);
+      let bk_inv = (bk_ta > 0.00001) ? 1.0 / bk_ta : 0.0;
+      let bk_sr = clamp(bk_tr * bk_inv, 0.0, 1.0);
+      let bk_sg = clamp(bk_tg * bk_inv, 0.0, 1.0);
+      let bk_sb = clamp(bk_tb * bk_inv, 0.0, 1.0);
+      let bk_lum = 0.2126 * bk_sr + 0.7152 * bk_sg + 0.0722 * bk_sb;
+      let bk_hmk = smoothstep(0.35, 0.95, bk_lum);
+      let bk_hg = 1.0;
+      if (bk_hb >= 0.0) {
+        bk_hg = 1.0 + 2.5 * bk_hb * bk_hmk;
+      } else {
+        bk_hg = 1.0 + 0.9 * bk_hb * bk_hmk;
+      }
+      let bk_wt = 0.05263157894736842 * bk_hg;
+      bk_accr += bk_wt * bk_tr;
+      bk_accg += bk_wt * bk_tg;
+      bk_accb += bk_wt * bk_tb;
+      bk_acca += 0.05263157894736842 * bk_ta;
+      bk_wsum += bk_wt;
+    }
+    let bk_oa = clamp(bk_acca, 0.0, 1.0);
+    let bk_iws = 1.0 / max(bk_wsum, 0.000001);
+    r = clamp(bk_accr * bk_iws, 0.0, bk_oa);
+    g = clamp(bk_accg * bk_iws, 0.0, bk_oa);
+    b = clamp(bk_accb * bk_iws, 0.0, bk_oa);
+    a = bk_oa;
+  }
+}

@@ -1,0 +1,266 @@
+// Gradient - NinoCut MainFX (v3)
+// Clean-room remake from public Boris FX Sapphire 2027 documentation of S_Gradient.
+output rgba8;
+
+// Piecewise ramp over Start (a0), up to three enabled mids (a1..a3) and End (a4).
+// Enabled mid colors are evenly spaced in order between Start and End.
+fn sg_ramp_ch(a0, a1, a2, a3, a4, tt, f1, f2, f3) =
+  ((f1 < 0.5) && (f2 < 0.5) && (f3 < 0.5)) ? mix(a0, a4, tt) :
+  ((f1 > 0.5) && (f2 < 0.5) && (f3 < 0.5)) ? ((tt < 0.5) ? mix(a0, a1, tt * 2.0) : mix(a1, a4, (tt - 0.5) * 2.0)) :
+  ((f1 < 0.5) && (f2 > 0.5) && (f3 < 0.5)) ? ((tt < 0.5) ? mix(a0, a2, tt * 2.0) : mix(a2, a4, (tt - 0.5) * 2.0)) :
+  ((f1 < 0.5) && (f2 < 0.5) && (f3 > 0.5)) ? ((tt < 0.5) ? mix(a0, a3, tt * 2.0) : mix(a3, a4, (tt - 0.5) * 2.0)) :
+  (f3 < 0.5) ? ((tt < 0.33333334) ? mix(a0, a1, tt * 3.0) : ((tt < 0.6666667) ? mix(a1, a2, (tt - 0.33333334) * 3.0) : mix(a2, a4, (tt - 0.6666667) * 3.0))) :
+  (f2 < 0.5) ? ((tt < 0.33333334) ? mix(a0, a1, tt * 3.0) : ((tt < 0.6666667) ? mix(a1, a3, (tt - 0.33333334) * 3.0) : mix(a3, a4, (tt - 0.6666667) * 3.0))) :
+  (f1 < 0.5) ? ((tt < 0.33333334) ? mix(a0, a2, tt * 3.0) : ((tt < 0.6666667) ? mix(a2, a3, (tt - 0.33333334) * 3.0) : mix(a3, a4, (tt - 0.6666667) * 3.0))) :
+  ((tt < 0.25) ? mix(a0, a1, tt * 4.0) : ((tt < 0.5) ? mix(a1, a2, (tt - 0.25) * 4.0) : ((tt < 0.75) ? mix(a2, a3, (tt - 0.5) * 4.0) : mix(a3, a4, (tt - 0.75) * 4.0))));
+
+// Separable 5-tap Gaussian prefilter for the optional Mask input (truncated at +/-2 sigma).
+pass mask_h : rgba32f {
+  let mh_on = param_bool("use_mask");
+  let mh_sig = clamp(param("blur_mask"), 0.0, 100.0);
+  let mh_blur = mh_on && (mh_sig > 0.0501);
+  let mh_sum = 0.0;
+  let mh_wsum = 0.0;
+  if (mh_on) {
+    let mh_alpha = param_enum_is("mask_use", "Alpha");
+    if (mh_blur) {
+      for (let mh_k = -2.0; mh_k <= 2.0; mh_k += 1.0) {
+        let mh_off = mh_k * mh_sig;
+        let mh_w = exp(-0.5 * mh_k * mh_k);
+        let mh_val = 0.0;
+        if (mh_alpha) {
+          mh_val = input_a("mask", x + mh_off, y, 1.0, 0.0);
+        } else {
+          let mh_ma = input_a("mask", x + mh_off, y, 1.0, 0.0);
+          let mh_inv = (mh_ma > 0.0) ? 1.0 / mh_ma : 0.0;
+          let mh_lr = clamp(input_r("mask", x + mh_off, y, 1.0, 0.0) * mh_inv, 0.0, 1.0);
+          let mh_lg = clamp(input_g("mask", x + mh_off, y, 1.0, 0.0) * mh_inv, 0.0, 1.0);
+          let mh_lb = clamp(input_b("mask", x + mh_off, y, 1.0, 0.0) * mh_inv, 0.0, 1.0);
+          mh_val = 0.2126 * mh_lr + 0.7152 * mh_lg + 0.0722 * mh_lb;
+        }
+        mh_sum += mh_w * mh_val;
+        mh_wsum += mh_w;
+      }
+      mh_sum = mh_sum / max(mh_wsum, 0.000001);
+    } else {
+      if (mh_alpha) {
+        mh_sum = input_a("mask", x, y, 0.0, 0.0);
+      } else {
+        let mh_na = input_a("mask", x, y, 0.0, 0.0);
+        let mh_ninv = (mh_na > 0.0) ? 1.0 / mh_na : 0.0;
+        let mh_nr = clamp(input_r("mask", x, y, 0.0, 0.0) * mh_ninv, 0.0, 1.0);
+        let mh_ng = clamp(input_g("mask", x, y, 0.0, 0.0) * mh_ninv, 0.0, 1.0);
+        let mh_nb = clamp(input_b("mask", x, y, 0.0, 0.0) * mh_ninv, 0.0, 1.0);
+        mh_sum = 0.2126 * mh_nr + 0.7152 * mh_ng + 0.0722 * mh_nb;
+      }
+    }
+  }
+  r = clamp(mh_sum, 0.0, 1.0);
+  g = 0.0;
+  b = 0.0;
+  a = 1.0;
+}
+
+pass mask_v : rgba32f {
+  let mv_on = param_bool("use_mask");
+  let mv_sig = clamp(param("blur_mask"), 0.0, 100.0);
+  let mv_blur = mv_on && (mv_sig > 0.0501);
+  let mv_sum = 0.0;
+  let mv_wsum = 0.0;
+  if (mv_on) {
+    if (mv_blur) {
+      for (let mv_k = -2.0; mv_k <= 2.0; mv_k += 1.0) {
+        let mv_off = mv_k * mv_sig;
+        let mv_w = exp(-0.5 * mv_k * mv_k);
+        mv_sum += mv_w * pass_r("mask_h", 0.0, mv_off, 1.0, 0.0);
+        mv_wsum += mv_w;
+      }
+      mv_sum = mv_sum / max(mv_wsum, 0.000001);
+    } else {
+      mv_sum = pass_r("mask_h", 0.0, 0.0, 0.0, 0.0);
+    }
+  }
+  r = clamp(mv_sum, 0.0, 1.0);
+  g = 1.0;
+  b = 0.0;
+  a = 1.0;
+}
+
+shader {
+  // Centered normalized layer coordinates: center 0,0; edges -1..+1; x right, y down.
+  let sg_nx = ((x + 0.5) / width - 0.5) * 2.0;
+  let sg_ny = ((y + 0.5) / height - 0.5) * 2.0;
+
+  // Straight (unpremultiplied) source / background colors.
+  let sg_src_a = clamp(a, 0.0, 1.0);
+  let sg_inv_a = (sg_src_a > 0.0) ? 1.0 / sg_src_a : 0.0;
+  let sg_sr = clamp(r * sg_inv_a, 0.0, 1.0);
+  let sg_sg = clamp(g * sg_inv_a, 0.0, 1.0);
+  let sg_sb = clamp(b * sg_inv_a, 0.0, 1.0);
+
+  // Linear gradient coordinate from Start (0) to End (1).
+  let sg_sx = param_x("start");
+  let sg_sy = param_y("start");
+  let sg_ex = param_x("end");
+  let sg_ey = param_y("end");
+  let sg_dx = sg_ex - sg_sx;
+  let sg_dy = sg_ey - sg_sy;
+  let sg_len2 = sg_dx * sg_dx + sg_dy * sg_dy;
+  let sg_t = 0.0;
+  if (sg_len2 > 0.0000001) {
+    sg_t = ((sg_nx - sg_sx) * sg_dx + (sg_ny - sg_sy) * sg_dy) / sg_len2;
+  }
+  sg_t = clamp(sg_t, 0.0, 1.0);
+
+  // Smooth Curve: blend linear toward smoothstep S-curve.
+  let sg_curve = clamp(param("smooth_curve"), 0.0, 1.0);
+  if (sg_curve > 0.0) {
+    let sg_t_sc = sg_t * sg_t * (3.0 - 2.0 * sg_t);
+    sg_t = mix(sg_t, sg_t_sc, sg_curve);
+  }
+
+  // Swap Colors: reverse gradient direction.
+  if (param_bool("swap_colors")) {
+    sg_t = 1.0 - sg_t;
+  }
+
+  // Add Noise with Pre Scale Lights / Pre Offset Darks on the deterministic noise pattern.
+  let sg_noise_amt = max(param("add_noise"), 0.0);
+  if (sg_noise_amt > 0.0) {
+    let sg_hash = hash3(x * 1.0 + 11.317, y * 1.0 + 37.719, frame * 0.731 + 5.123);
+    let sg_pat = clamp(sg_hash * max(param("pre_scale_lights"), 0.0), 0.0, 1.0);
+    let sg_pre_od = clamp(param("pre_offset_darks"), -8.0, 2.0);
+    sg_pat = clamp(sg_pat + (sg_pre_od / 8.0) * (1.0 - sg_pat), 0.0, 1.0);
+    sg_t = sg_t + (sg_pat - 0.5) * (sg_noise_amt / 255.0);
+    sg_t = clamp(sg_t, 0.0, 1.0);
+  }
+
+  // Color ramp: Start -> enabled mids (evenly spaced in order) -> End.
+  let sg_f1 = param_bool("mid_color1_enable") ? 1.0 : 0.0;
+  let sg_f2 = param_bool("mid_color2_enable") ? 1.0 : 0.0;
+  let sg_f3 = param_bool("mid_color3_enable") ? 1.0 : 0.0;
+  let sg_gr = sg_ramp_ch(param_r("start_color"), param_r("mid_color1"), param_r("mid_color2"), param_r("mid_color3"), param_r("end_color"), sg_t, sg_f1, sg_f2, sg_f3);
+  let sg_gg = sg_ramp_ch(param_g("start_color"), param_g("mid_color1"), param_g("mid_color2"), param_g("mid_color3"), param_g("end_color"), sg_t, sg_f1, sg_f2, sg_f3);
+  let sg_gb = sg_ramp_ch(param_b("start_color"), param_b("mid_color1"), param_b("mid_color2"), param_b("mid_color3"), param_b("end_color"), sg_t, sg_f1, sg_f2, sg_f3);
+
+  // Post-color controls: Scale Lights, Brightness, Offset Darks.
+  let sg_grade = max(param("scale_lights"), 0.0) * max(param("brightness"), 0.0);
+  sg_gr = sg_gr * sg_grade;
+  sg_gg = sg_gg * sg_grade;
+  sg_gb = sg_gb * sg_grade;
+  let sg_od = clamp(param("offset_darks"), -8.0, 2.0);
+  if (abs(sg_od) > 0.000001) {
+    let sg_lum_raw = 0.2126 * sg_gr + 0.7152 * sg_gg + 0.0722 * sg_gb;
+    let sg_dw = clamp(1.0 - sg_lum_raw, 0.0, 1.0);
+    sg_gr = sg_gr + (sg_od / 8.0) * sg_dw;
+    sg_gg = sg_gg + (sg_od / 8.0) * sg_dw;
+    sg_gb = sg_gb + (sg_od / 8.0) * sg_dw;
+  }
+  sg_gr = clamp(sg_gr, 0.0, 1.0);
+  sg_gg = clamp(sg_gg, 0.0, 1.0);
+  sg_gb = clamp(sg_gb, 0.0, 1.0);
+
+  // Hue Shift (revolutions) and Saturation via HSL.
+  let sg_hs = param("hue_shift");
+  let sg_sat = param("saturation");
+  if ((abs(sg_hs) > 0.000001) || (abs(sg_sat - 1.0) > 0.000001)) {
+    let sg_mx = max(sg_gr, max(sg_gg, sg_gb));
+    let sg_mn = min(sg_gr, min(sg_gg, sg_gb));
+    let sg_hl = 0.5 * (sg_mx + sg_mn);
+    let sg_hc = sg_mx - sg_mn;
+    let sg_hh = 0.0;
+    let sg_hsat = 0.0;
+    if (sg_hc > 0.00001) {
+      sg_hsat = sg_hc / max(1.0 - abs(2.0 * sg_hl - 1.0), 0.00001);
+      if (sg_mx == sg_gr) { sg_hh = mod((sg_gg - sg_gb) / sg_hc, 6.0) / 6.0; }
+      else if (sg_mx == sg_gg) { sg_hh = ((sg_gb - sg_gr) / sg_hc + 2.0) / 6.0; }
+      else { sg_hh = ((sg_gr - sg_gg) / sg_hc + 4.0) / 6.0; }
+    }
+    sg_hh = mod(sg_hh + sg_hs, 1.0);
+    sg_hsat = clamp(sg_hsat * max(sg_sat, 0.0), 0.0, 1.0);
+    let sg_cc = (1.0 - abs(2.0 * sg_hl - 1.0)) * sg_hsat;
+    let sg_hp = sg_hh * 6.0;
+    let sg_xx = sg_cc * (1.0 - abs(mod(sg_hp, 2.0) - 1.0));
+    let sg_r1 = 0.0;
+    let sg_g1 = 0.0;
+    let sg_b1 = 0.0;
+    if (sg_hp < 1.0) { sg_r1 = sg_cc; sg_g1 = sg_xx; sg_b1 = 0.0; }
+    else if (sg_hp < 2.0) { sg_r1 = sg_xx; sg_g1 = sg_cc; sg_b1 = 0.0; }
+    else if (sg_hp < 3.0) { sg_r1 = 0.0; sg_g1 = sg_cc; sg_b1 = sg_xx; }
+    else if (sg_hp < 4.0) { sg_r1 = 0.0; sg_g1 = sg_xx; sg_b1 = sg_cc; }
+    else if (sg_hp < 5.0) { sg_r1 = sg_xx; sg_g1 = 0.0; sg_b1 = sg_cc; }
+    else { sg_r1 = sg_cc; sg_g1 = 0.0; sg_b1 = sg_xx; }
+    let sg_hm = sg_hl - 0.5 * sg_cc;
+    sg_gr = clamp(sg_r1 + sg_hm, 0.0, 1.0);
+    sg_gg = clamp(sg_g1 + sg_hm, 0.0, 1.0);
+    sg_gb = clamp(sg_b1 + sg_hm, 0.0, 1.0);
+  }
+
+  // Background color according to Input Opacity.
+  let sg_bg_r = sg_sr;
+  let sg_bg_g = sg_sg;
+  let sg_bg_b = sg_sb;
+  let sg_bg_a = sg_src_a;
+  if (param_enum_is("input_opacity", "All Opaque")) {
+    sg_bg_a = 1.0;
+  } else if (param_enum_is("input_opacity", "As Premult")) {
+    sg_bg_r = clamp(r, 0.0, 1.0);
+    sg_bg_g = clamp(g, 0.0, 1.0);
+    sg_bg_b = clamp(b, 0.0, 1.0);
+  }
+  let sg_bgb = max(param("bg_brightness"), 0.0);
+  sg_bg_r = clamp(sg_bg_r * sg_bgb, 0.0, 1.0);
+  sg_bg_g = clamp(sg_bg_g * sg_bgb, 0.0, 1.0);
+  sg_bg_b = clamp(sg_bg_b * sg_bgb, 0.0, 1.0);
+
+  // Combine gradient with background.
+  let sg_res_r = sg_gr;
+  let sg_res_g = sg_gg;
+  let sg_res_b = sg_gb;
+  if (param_enum_is("combine", "Mult")) {
+    sg_res_r = sg_bg_r * sg_gr;
+    sg_res_g = sg_bg_g * sg_gg;
+    sg_res_b = sg_bg_b * sg_gb;
+  } else if (param_enum_is("combine", "Add")) {
+    sg_res_r = sg_bg_r + sg_gr;
+    sg_res_g = sg_bg_g + sg_gg;
+    sg_res_b = sg_bg_b + sg_gb;
+  } else if (param_enum_is("combine", "Screen")) {
+    sg_res_r = sg_bg_r + sg_gr - sg_bg_r * sg_gr;
+    sg_res_g = sg_bg_g + sg_gg - sg_bg_g * sg_gg;
+    sg_res_b = sg_bg_b + sg_gb - sg_bg_b * sg_gb;
+  } else if (param_enum_is("combine", "Difference")) {
+    sg_res_r = abs(sg_bg_r - sg_gr);
+    sg_res_g = abs(sg_bg_g - sg_gg);
+    sg_res_b = abs(sg_bg_b - sg_gb);
+  } else if (param_enum_is("combine", "Overlay")) {
+    sg_res_r = (sg_bg_r < 0.5) ? (2.0 * sg_bg_r * sg_gr) : (1.0 - 2.0 * (1.0 - sg_bg_r) * (1.0 - sg_gr));
+    sg_res_g = (sg_bg_g < 0.5) ? (2.0 * sg_bg_g * sg_gg) : (1.0 - 2.0 * (1.0 - sg_bg_g) * (1.0 - sg_gg));
+    sg_res_b = (sg_bg_b < 0.5) ? (2.0 * sg_bg_b * sg_gb) : (1.0 - 2.0 * (1.0 - sg_bg_b) * (1.0 - sg_gb));
+  }
+  sg_res_r = clamp(sg_res_r, 0.0, 1.0);
+  sg_res_g = clamp(sg_res_g, 0.0, 1.0);
+  sg_res_b = clamp(sg_res_b, 0.0, 1.0);
+
+  // Optional Mask input: white = effect result, black = source clip.
+  if (param_bool("use_mask")) {
+    let sg_m = clamp(pass_r("mask_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    if (param_bool("invert_mask")) {
+      sg_m = 1.0 - sg_m;
+    }
+    sg_res_r = mix(sg_sr, sg_res_r, sg_m);
+    sg_res_g = mix(sg_sg, sg_res_g, sg_m);
+    sg_res_b = mix(sg_sb, sg_res_b, sg_m);
+  }
+
+  // Output opacity and premultiplication.
+  let sg_out_a = sg_bg_a;
+  if (param_enum_is("output_opacity", "All Opaque")) {
+    sg_out_a = 1.0;
+  }
+  sg_out_a = clamp(sg_out_a, 0.0, 1.0);
+  r = clamp(sg_res_r, 0.0, 1.0) * sg_out_a;
+  g = clamp(sg_res_g, 0.0, 1.0) * sg_out_a;
+  b = clamp(sg_res_b, 0.0, 1.0) * sg_out_a;
+  a = sg_out_a;
+}

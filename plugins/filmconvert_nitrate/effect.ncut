@@ -1,0 +1,180 @@
+// Nitrate - NinoCut MainFX (v3)
+// Clean-room film stock emulation: input-profile decode -> exposure -> stock channel balance
+// -> optional monochrome -> film gamma/toe/shoulder -> saturation -> Rec.709 encode
+// -> halation (3-tap separable scalar blur of thresholded highlights) -> modeled grain.
+output rgba8;
+
+fn nt_pq_dec(v2) = pow(clamp((pow(max(v2, 0.0), 0.012683313515655966) - 0.8359375) / (18.8515625 - 18.6875 * pow(max(v2, 0.0), 0.012683313515655966)), 0.0, 1.0), 6.277394636015326);
+
+fn nt_dec(v1, p1) =
+  (p1 == 1.0)
+  ? (0.18 * exp2((v1 - 0.5) * 6.643856189774724))
+  : (p1 == 2.0)
+    ? ((v1 <= 0.5) ? (v1 * v1 / 3.0) : ((exp((v1 - 0.55991073) / 0.17883277) + 0.28466892) / 12.0))
+    : (p1 == 3.0)
+      ? (nt_pq_dec(v1) * 50.0)
+      : ((v1 < 0.081) ? (v1 / 4.5) : pow(max((v1 + 0.099) / 1.099, 0.0), 2.2222222222222223));
+
+fn nt_enc(v5) = (v5 <= 0.0) ? 0.0 : ((v5 < 0.018) ? (4.5 * v5) : (1.099 * pow(v5, 0.45) - 0.099));
+
+fn nt_knee(h1) = clamp(0.95 - 0.6 * h1, 0.1, 0.98);
+
+fn nt_shoulder(v3, h2) = (v3 <= nt_knee(h2)) ? v3 : (nt_knee(h2) + (1.0 - nt_knee(h2)) * (1.0 - exp(-(v3 - nt_knee(h2)) / (1.0 - nt_knee(h2)))));
+
+fn nt_toe(v4, s7) = (v4 <= 0.0) ? 0.0 : ((v4 < (0.02 + 0.28 * s7)) ? ((0.02 + 0.28 * s7) * pow(v4 / (0.02 + 0.28 * s7), 1.0 + 1.5 * s7)) : v4);
+
+fn nt_g_hash(c1, c2, s1, s2) = hash3(c1 * 0.731 + s2 * 0.37 + 11.3, c2 * 0.517 + s2 * 0.61 + 5.9, s1 * 0.73 + s2 * 0.19 + 2.4) * 2.0 - 1.0;
+
+fn nt_g_smooth(q1, q2, c3, s3, s4) =
+  mix(
+    mix(nt_g_hash(floor(q1 / c3), floor(q2 / c3), s3, s4), nt_g_hash(floor(q1 / c3) + 1.0, floor(q2 / c3), s3, s4), fract(q1 / c3)),
+    mix(nt_g_hash(floor(q1 / c3), floor(q2 / c3) + 1.0, s3, s4), nt_g_hash(floor(q1 / c3) + 1.0, floor(q2 / c3) + 1.0, s3, s4), fract(q2 / c3)),
+    fract(q2 / c3));
+
+fn nt_gval(u1, u2, c4, s5, s6, sd4) =
+  mix(nt_g_hash(floor(u1 / c4), floor(u2 / c4), s5, sd4), nt_g_smooth(u1, u2, c4, s5, sd4), clamp(s6, 0.0, 1.0));
+
+pass nt_hal_light : rgba32f {
+  let hl_sa = clamp(a, 0.0, 1.0);
+  let hl_inv = (hl_sa > 0.00001) ? (1.0 / hl_sa) : 0.0;
+  let hl_pf = param_enum("camera_profile");
+  let hl_gain = exp2(clamp(param("exposure"), -3.0, 3.0));
+  let hl_lr = nt_dec(clamp(r * hl_inv, 0.0, 1.0), hl_pf) * hl_gain;
+  let hl_lg = nt_dec(clamp(g * hl_inv, 0.0, 1.0), hl_pf) * hl_gain;
+  let hl_lb = nt_dec(clamp(b * hl_inv, 0.0, 1.0), hl_pf) * hl_gain;
+  let hl_lum = 0.2126 * hl_lr + 0.7152 * hl_lg + 0.0722 * hl_lb;
+  let hl_thr = clamp(param("halation_threshold"), 0.0, 1.0);
+  let hl_ex = clamp((hl_lum - hl_thr) / max(1.0 - hl_thr, 0.001), 0.0, 4.0);
+  let hl_en = hl_ex * hl_ex;
+  r = hl_en;
+  g = hl_en;
+  b = hl_en;
+  a = hl_sa;
+}
+
+pass nt_hal_h : rgba32f {
+  let hh_off = clamp(param("halation_radius"), 0.5, 16.0) * 0.85;
+  let hh_val = 0.25 * pass_r("nt_hal_light", -hh_off, 0.0, 1.0, 0.0) + 0.5 * pass_r("nt_hal_light", 0.0, 0.0, 0.0, 0.0) + 0.25 * pass_r("nt_hal_light", hh_off, 0.0, 1.0, 0.0);
+  r = hh_val;
+  g = hh_val;
+  b = 0.0;
+  a = 0.0;
+}
+
+pass nt_hal_v : rgba32f {
+  let hv_off = clamp(param("halation_radius"), 0.5, 16.0) * 0.85;
+  let hv_val = 0.25 * pass_r("nt_hal_h", 0.0, -hv_off, 1.0, 0.0) + 0.5 * pass_r("nt_hal_h", 0.0, 0.0, 0.0, 0.0) + 0.25 * pass_r("nt_hal_h", 0.0, hv_off, 1.0, 0.0);
+  r = hv_val;
+  g = hv_val;
+  b = hv_val;
+  a = 0.0;
+}
+
+shader {
+  let sh_sa = clamp(a, 0.0, 1.0);
+  let sh_inv = (sh_sa > 0.00001) ? (1.0 / sh_sa) : 0.0;
+  let sh_ir = clamp(r * sh_inv, 0.0, 1.0);
+  let sh_ig = clamp(g * sh_inv, 0.0, 1.0);
+  let sh_ib = clamp(b * sh_inv, 0.0, 1.0);
+
+  let sh_pf = param_enum("camera_profile");
+  let sh_gain = exp2(clamp(param("exposure"), -3.0, 3.0));
+  let sh_lr = nt_dec(sh_ir, sh_pf) * sh_gain;
+  let sh_lg = nt_dec(sh_ig, sh_pf) * sh_gain;
+  let sh_lb = nt_dec(sh_ib, sh_pf) * sh_gain;
+
+  let sh_stock = param_enum("stock");
+  let sh_sgr = (sh_stock == 0.0) ? 1.04 : ((sh_stock == 1.0) ? 0.96 : 1.0);
+  let sh_sgb = (sh_stock == 0.0) ? 0.93 : ((sh_stock == 1.0) ? 1.09 : 1.0);
+  let sh_sgam = (sh_stock == 0.0) ? 0.96 : ((sh_stock == 1.0) ? 1.08 : 1.12);
+  let sh_sgrain = (sh_stock == 0.0) ? 1.0 : ((sh_stock == 1.0) ? 0.78 : 0.55);
+  let sh_shal = (sh_stock == 0.0) ? 0.55 : ((sh_stock == 1.0) ? 0.75 : 0.30);
+  let sh_ssat = (sh_stock == 0.0) ? 1.0 : ((sh_stock == 1.0) ? 1.06 : 1.0);
+
+  let sh_cr = clamp(param("channel_red"), 0.5, 1.5);
+  let sh_cg = clamp(param("channel_green"), 0.5, 1.5);
+  let sh_cb = clamp(param("channel_blue"), 0.5, 1.5);
+  let sh_er = sh_lr * sh_sgr * sh_cr;
+  let sh_eg = sh_lg * sh_cg;
+  let sh_eb = sh_lb * sh_sgb * sh_cb;
+
+  if (sh_stock == 2.0) {
+    let sh_bw = 0.30 * sh_er + 0.59 * sh_eg + 0.11 * sh_eb;
+    sh_er = sh_bw;
+    sh_eg = sh_bw;
+    sh_eb = sh_bw;
+  }
+
+  sh_er = pow(max(sh_er, 0.0), sh_sgam);
+  sh_eg = pow(max(sh_eg, 0.0), sh_sgam);
+  sh_eb = pow(max(sh_eb, 0.0), sh_sgam);
+
+  let sh_sh = clamp(param("shadow_rolloff"), 0.0, 1.0);
+  let sh_hl = clamp(param("highlight_rolloff"), 0.0, 1.0);
+  sh_er = nt_shoulder(nt_toe(sh_er, sh_sh), sh_hl);
+  sh_eg = nt_shoulder(nt_toe(sh_eg, sh_sh), sh_hl);
+  sh_eb = nt_shoulder(nt_toe(sh_eb, sh_sh), sh_hl);
+
+  let sh_sat = clamp(sh_ssat * clamp(param("saturation"), 0.0, 2.0), 0.0, 4.0);
+  let sh_lum = 0.2126 * sh_er + 0.7152 * sh_eg + 0.0722 * sh_eb;
+  let sh_tr = clamp(mix(sh_lum, sh_er, sh_sat), 0.0, 1.0);
+  let sh_tg = clamp(mix(sh_lum, sh_eg, sh_sat), 0.0, 1.0);
+  let sh_tb = clamp(mix(sh_lum, sh_eb, sh_sat), 0.0, 1.0);
+
+  let sh_or = clamp(nt_enc(sh_tr), 0.0, 1.0);
+  let sh_og = clamp(nt_enc(sh_tg), 0.0, 1.0);
+  let sh_ob = clamp(nt_enc(sh_tb), 0.0, 1.0);
+
+  let sh_hal = max(pass_r("nt_hal_v", 0.0, 0.0, 0.0, 0.0), 0.0);
+  let sh_hamp = clamp(param("halation_amount"), 0.0, 3.0) * sh_shal;
+  if (sh_hamp > 0.0001) {
+    let sh_hr = clamp(param_r("halation_tint"), 0.0, 1.0) * sh_hal * sh_hamp;
+    let sh_hg = clamp(param_g("halation_tint"), 0.0, 1.0) * sh_hal * sh_hamp;
+    let sh_hb = clamp(param_b("halation_tint"), 0.0, 1.0) * sh_hal * sh_hamp;
+    sh_or = clamp(1.0 - (1.0 - sh_or) * (1.0 - clamp(sh_hr, 0.0, 1.0)), 0.0, 1.0);
+    sh_og = clamp(1.0 - (1.0 - sh_og) * (1.0 - clamp(sh_hg, 0.0, 1.0)), 0.0, 1.0);
+    sh_ob = clamp(1.0 - (1.0 - sh_ob) * (1.0 - clamp(sh_hb, 0.0, 1.0)), 0.0, 1.0);
+  }
+
+  let sh_ga = clamp(param("grain_amount"), 0.0, 3.0) * sh_sgrain;
+  if (sh_ga > 0.0001) {
+    let sh_gsize = clamp(param("grain_size"), 0.5, 4.0);
+    let sh_gsoft = clamp(param("grain_softness"), 0.0, 1.0);
+    let sh_gsat = clamp(param("grain_saturation"), 0.0, 1.0);
+    let sh_gsl = frame + param("grain_seed") * 3.17 + 1.0;
+    let sh_gmono = nt_gval(x, y, sh_gsize, sh_gsl, sh_gsoft, 4.7);
+    let sh_gnr = sh_gmono;
+    let sh_gng = sh_gmono;
+    let sh_gnb = sh_gmono;
+    if (sh_gsat > 0.001) {
+      let sh_gr = nt_gval(x, y, sh_gsize, sh_gsl, sh_gsoft, 13.1);
+      let sh_gg = nt_gval(x, y, sh_gsize, sh_gsl, sh_gsoft, 27.9);
+      let sh_gb = nt_gval(x, y, sh_gsize, sh_gsl, sh_gsoft, 41.3);
+      sh_gnr = mix(sh_gmono, sh_gr, sh_gsat);
+      sh_gng = mix(sh_gmono, sh_gg, sh_gsat);
+      sh_gnb = mix(sh_gmono, sh_gb, sh_gsat);
+    }
+    let sh_gws = clamp(param("grain_shadows"), 0.0, 2.0);
+    let sh_gwm = clamp(param("grain_midtones"), 0.0, 2.0);
+    let sh_gwh = clamp(param("grain_highlights"), 0.0, 2.0);
+    let sh_wrs = 1.0 - smoothstep(0.0, 0.45, sh_or);
+    let sh_wrh = smoothstep(0.55, 1.0, sh_or);
+    let sh_wrr = sh_wrs * sh_gws + max(1.0 - sh_wrs - sh_wrh, 0.0) * sh_gwm + sh_wrh * sh_gwh;
+    let sh_wgs = 1.0 - smoothstep(0.0, 0.45, sh_og);
+    let sh_wgh = smoothstep(0.55, 1.0, sh_og);
+    let sh_wgr = sh_wgs * sh_gws + max(1.0 - sh_wgs - sh_wgh, 0.0) * sh_gwm + sh_wgh * sh_gwh;
+    let sh_wbs = 1.0 - smoothstep(0.0, 0.45, sh_ob);
+    let sh_wbh = smoothstep(0.55, 1.0, sh_ob);
+    let sh_wbr = sh_wbs * sh_gws + max(1.0 - sh_wbs - sh_wbh, 0.0) * sh_gwm + sh_wbh * sh_gwh;
+    let sh_amp = sh_ga * 0.085;
+    sh_or = clamp(sh_or + sh_gnr * sh_amp * sh_wrr, 0.0, 1.0);
+    sh_og = clamp(sh_og + sh_gng * sh_amp * sh_wgr, 0.0, 1.0);
+    sh_ob = clamp(sh_ob + sh_gnb * sh_amp * sh_wbr, 0.0, 1.0);
+  }
+
+  let sh_blend = clamp(param("blend_with_original"), 0.0, 100.0) / 100.0;
+  r = clamp(mix(sh_or * sh_sa, r, sh_blend), 0.0, sh_sa);
+  g = clamp(mix(sh_og * sh_sa, g, sh_blend), 0.0, sh_sa);
+  b = clamp(mix(sh_ob * sh_sa, b, sh_blend), 0.0, sh_sa);
+  a = sh_sa;
+}

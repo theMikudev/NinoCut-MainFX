@@ -1,0 +1,318 @@
+// Shape - NinoCut MainFX (v3)
+// Clean-room remake of the documented Boris FX Sapphire 2027 Shape (S_Shape) controls.
+// Passes: antialiased polar shape coverage -> separable Gaussian shape blur (Blur)
+// -> separable Gaussian matte blur (Blur Mask / Mask Use) -> final combine + mask shader.
+// All loops are fixed-length (4 supersamples, 5-tap separable blurs); no recursion.
+output rgba8;
+
+fn shp_gauss(k) = exp(-0.5 * k * k);
+fn shp_luma(cr, cg, cb) = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
+fn shp_overlay(fb, fs) = (fb < 0.5) ? (2.0 * fb * fs) : (1.0 - 2.0 * (1.0 - fb) * (1.0 - fs));
+
+pass cov_prep : rgba32f {
+  let cv_cx = (width - 1.0) * 0.5 + param_x("center") * max(width, 1.0);
+  let cv_cy = (height - 1.0) * 0.5 + param_y("center") * max(width, 1.0);
+  let cv_size = clamp(param("size"), 0.0, 8.0);
+  let cv_s = max(cv_size * 0.5 * max(width, 1.0), 0.0001);
+  let cv_rw = clamp(param("rel_width"), 0.01, 8.0);
+  let cv_rh = clamp(param("rel_height"), 0.01, 8.0);
+  let cv_np = clamp(round(param("points")), 3.0, 500.0);
+  let cv_pi = 3.14159265359;
+  let cv_a = cv_pi / cv_np;
+  let cv_cn = cos(cv_a);
+  let cv_sa = sin(cv_a);
+  let cv_p = clamp(param("pointiness"), -8.0, 8.0);
+  let cv_rnd = clamp(param("roundness"), 0.0, 1.0);
+  let cv_swirl = clamp(param("swirl"), -5.0, 5.0);
+  let cv_rot = radians(param("rotate"));
+  let cv_pre = radians(param("rotate_pre_scale"));
+  let cv_crot = cos(cv_rot);
+  let cv_srot = sin(cv_rot);
+  let cv_cpre = cos(cv_pre);
+  let cv_spre = sin(cv_pre);
+
+  // Pointiness -> valley radius (between points) and round-profile exponent.
+  let cv_m = 1.0;
+  let cv_exp = 2.0;
+  if (cv_p <= 0.0) {
+    cv_m = pow(2.0, cv_p);
+    cv_exp = 2.0;
+  } else {
+    if (cv_p <= 1.0) {
+      cv_m = 1.0 - cv_p * (1.0 - cv_cn);
+      cv_exp = 2.0 - cv_p;
+    } else {
+      cv_m = cv_cn * pow(2.0, -(cv_p - 1.0));
+      cv_exp = 1.0;
+    }
+  }
+  cv_m = clamp(cv_m, 0.002, 1.0);
+  // Roundness weight vanishes at Pointiness 1 so a regular polygon ignores Roundness.
+  let cv_q = cv_rnd * min(1.0, abs(cv_p - 1.0));
+  // Straight-edge profile: r(phi) = 1 / (cos(phi) + cv_kk * sin(phi)), phi measured from a point.
+  let cv_kk = (1.0 - cv_m * cv_cn) / (cv_m * cv_sa);
+  let cv_twoa = 2.0 * cv_a;
+
+  let cv_acc = 0.0;
+  // 2x2 subpixel supersampling of the hard inside test.
+  for (let cv_i = 0.0; cv_i < 4.0; cv_i += 1.0) {
+    let cv_ox = (mod(cv_i, 2.0) - 0.5) * 0.5;
+    let cv_oy = (floor(cv_i * 0.5) - 0.5) * 0.5;
+    let cv_dx = x + cv_ox - cv_cx;
+    let cv_dy = y + cv_oy - cv_cy;
+    // Inverse Rotate (positive angle = clockwise on screen).
+    let cv_x1 = cv_dx * cv_crot + cv_dy * cv_srot;
+    let cv_y1 = -cv_dx * cv_srot + cv_dy * cv_crot;
+    // Swirl: radius-dependent vortex rotation, zero at center, clamped at 1.5 base radii.
+    let cv_rho1 = hypot(cv_x1, cv_y1) / cv_s;
+    let cv_swa = cv_swirl * 0.5 * min(cv_rho1, 1.5);
+    let cv_cs = cos(cv_swa);
+    let cv_ss = sin(cv_swa);
+    let cv_x2 = cv_x1 * cv_cs + cv_y1 * cv_ss;
+    let cv_y2 = -cv_x1 * cv_ss + cv_y1 * cv_cs;
+    // Inverse Rel Width / Rel Height, then inverse Rotate Pre Scale.
+    let cv_x3 = cv_x2 / cv_rw;
+    let cv_y3 = cv_y2 / cv_rh;
+    let cv_u = cv_x3 * cv_cpre + cv_y3 * cv_spre;
+    let cv_v = -cv_x3 * cv_spre + cv_y3 * cv_cpre;
+    let cv_rho = hypot(cv_u, cv_v) / cv_s;
+    let cv_theta = atan2(cv_v, cv_u);
+    // Fold into one sector: phi = 0 at a point (tip), phi = pi/N at a valley.
+    let cv_thn = mod(cv_theta + cv_a, cv_twoa);
+    let cv_phi = abs(cv_thn - cv_a);
+    let cv_cp = cos(cv_phi);
+    let cv_sp = sin(cv_phi);
+    let cv_rs = 1.0 / (cv_cp + cv_kk * cv_sp);
+    let cv_uarg = clamp(sin(0.5 * cv_pi * cv_phi / cv_a), 0.0, 1.0);
+    let cv_rr = cv_m + (1.0 - cv_m) * (1.0 - pow(cv_uarg, cv_exp));
+    let cv_inv = mix(1.0 / cv_rs, 1.0 / cv_rr, cv_q);
+    let cv_rsh = 1.0 / cv_inv;
+    if (cv_rho <= cv_rsh) {
+      cv_acc = cv_acc + 0.25;
+    }
+  }
+  r = cv_acc;
+  g = 0.0;
+  b = 0.0;
+  a = 1.0;
+}
+
+pass cov_h : rgba32f {
+  let ch_sig = clamp(param("blur"), 0.0, 8.0) * 0.5 * min(width, height);
+  let ch_acc = 0.0;
+  if (ch_sig < 0.0001) {
+    ch_acc = pass_r("cov_prep", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    let ch_ws = 0.0;
+    for (let ch_k = -2.0; ch_k <= 2.0; ch_k += 1.0) {
+      let ch_w = shp_gauss(ch_k);
+      let ch_off = ch_k * ch_sig;
+      ch_ws = ch_ws + ch_w;
+      ch_acc = ch_acc + ch_w * pass_r("cov_prep", ch_off, 0.0, 1.0, 0.0);
+    }
+    ch_acc = ch_acc / ch_ws;
+  }
+  r = ch_acc;
+  g = 0.0;
+  b = 0.0;
+  a = 1.0;
+}
+
+pass cov_v : rgba32f {
+  let cvv_sig = clamp(param("blur"), 0.0, 8.0) * 0.5 * min(width, height);
+  let cvv_acc = 0.0;
+  if (cvv_sig < 0.0001) {
+    cvv_acc = pass_r("cov_h", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    let cvv_ws = 0.0;
+    for (let cvv_k = -2.0; cvv_k <= 2.0; cvv_k += 1.0) {
+      let cvv_w = shp_gauss(cvv_k);
+      let cvv_oy = cvv_k * cvv_sig;
+      cvv_ws = cvv_ws + cvv_w;
+      cvv_acc = cvv_acc + cvv_w * pass_r("cov_h", 0.0, cvv_oy, 1.0, 0.0);
+    }
+    cvv_acc = cvv_acc / cvv_ws;
+  }
+  r = cvv_acc;
+  g = 0.0;
+  b = 0.0;
+  a = 1.0;
+}
+
+pass mask_h : rgba32f {
+  let mh_use = param_bool("use_mask");
+  let mh_alpha = param_enum_is("mask_use", "Alpha");
+  let mh_sig = clamp(param("blur_mask"), 0.0, 8.0) * 0.5 * min(width, height);
+  let mh_acc = 0.0;
+  if (mh_use) {
+    if (mh_sig < 0.0001) {
+      if (mh_alpha) {
+        mh_acc = input_a("matte", x, y, 1.0, 0.0);
+      } else {
+        mh_acc = shp_luma(input_r("matte", x, y, 1.0, 0.0), input_g("matte", x, y, 1.0, 0.0), input_b("matte", x, y, 1.0, 0.0));
+      }
+    } else {
+      let mh_ws = 0.0;
+      for (let mh_k = -2.0; mh_k <= 2.0; mh_k += 1.0) {
+        let mh_w = shp_gauss(mh_k);
+        let mh_qx = x + mh_k * mh_sig;
+        let mh_v = 0.0;
+        if (mh_alpha) {
+          mh_v = input_a("matte", mh_qx, y, 1.0, 0.0);
+        } else {
+          mh_v = shp_luma(input_r("matte", mh_qx, y, 1.0, 0.0), input_g("matte", mh_qx, y, 1.0, 0.0), input_b("matte", mh_qx, y, 1.0, 0.0));
+        }
+        mh_ws = mh_ws + mh_w;
+        mh_acc = mh_acc + mh_w * mh_v;
+      }
+      mh_acc = mh_acc / mh_ws;
+    }
+  }
+  r = mh_acc;
+  g = 0.0;
+  b = 0.0;
+  a = 1.0;
+}
+
+pass mask_v : rgba32f {
+  let mv_use = param_bool("use_mask");
+  let mv_sig = clamp(param("blur_mask"), 0.0, 8.0) * 0.5 * min(width, height);
+  let mv_acc = 0.0;
+  if (mv_use) {
+    if (mv_sig < 0.0001) {
+      mv_acc = pass_r("mask_h", 0.0, 0.0, 0.0, 0.0);
+    } else {
+      let mv_ws = 0.0;
+      for (let mv_k = -2.0; mv_k <= 2.0; mv_k += 1.0) {
+        let mv_w = shp_gauss(mv_k);
+        let mv_oy = mv_k * mv_sig;
+        mv_ws = mv_ws + mv_w;
+        mv_acc = mv_acc + mv_w * pass_r("mask_h", 0.0, mv_oy, 1.0, 0.0);
+      }
+      mv_acc = mv_acc / mv_ws;
+    }
+  }
+  r = mv_acc;
+  g = 0.0;
+  b = 0.0;
+  a = 1.0;
+}
+
+shader {
+  // Original source layer (documented Background clip), premultiplied RGBA8.
+  let sh_sr = r;
+  let sh_sg = g;
+  let sh_sb = b;
+  let sh_sa = clamp(a, 0.0, 1.0);
+  let sh_inv_sa = (sh_sa > 0.000001) ? (1.0 / sh_sa) : 0.0;
+  let sh_str_r = clamp(sh_sr * sh_inv_sa, 0.0, 1.0);
+  let sh_str_g = clamp(sh_sg * sh_inv_sa, 0.0, 1.0);
+  let sh_str_b = clamp(sh_sb * sh_inv_sa, 0.0, 1.0);
+
+  let sh_allop = param_enum_is("opacity", "All Opaque");
+  let sh_aprem = param_enum_is("opacity", "As Premult");
+
+  // Shape image: background Color0 + Offset0 with the antialiased/blurred shape in Color1 * Brightness1.
+  let sh_cov = clamp(pass_r("cov_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+  let sh_off0 = clamp(param("offset0"), -8.0, 8.0);
+  let sh_b0r = param_r("color0") + sh_off0;
+  let sh_b0g = param_g("color0") + sh_off0;
+  let sh_b0b = param_b("color0") + sh_off0;
+  let sh_bri = clamp(param("brightness1"), 0.0, 16.0);
+  let sh_s1r = param_r("color1") * sh_bri;
+  let sh_s1g = param_g("color1") * sh_bri;
+  let sh_s1b = param_b("color1") * sh_bri;
+  let sh_ir = mix(sh_b0r, sh_s1r, sh_cov);
+  let sh_ig = mix(sh_b0g, sh_s1g, sh_cov);
+  let sh_ib = mix(sh_b0b, sh_s1b, sh_cov);
+
+  // Background working color (straight for Normal, stored RGB for All Opaque / As Premult) times Bg Brightness.
+  let sh_bgk = clamp(param("bg_brightness"), 0.0, 16.0);
+  let sh_cbr = (sh_allop || sh_aprem) ? sh_sr : sh_str_r;
+  let sh_cbg = (sh_allop || sh_aprem) ? sh_sg : sh_str_g;
+  let sh_cbb = (sh_allop || sh_aprem) ? sh_sb : sh_str_b;
+  let sh_cbrk = sh_cbr * sh_bgk;
+  let sh_cbgk = sh_cbg * sh_bgk;
+  let sh_cbbk = sh_cbb * sh_bgk;
+  let sh_ab = sh_allop ? 1.0 : sh_sa;
+
+  // Binary blend functions between the shape image and the background.
+  let sh_blr = sh_ir;
+  let sh_blg = sh_ig;
+  let sh_blb = sh_ib;
+  if (param_enum_is("combine", "Mult")) {
+    sh_blr = sh_cbrk * sh_ir;
+    sh_blg = sh_cbgk * sh_ig;
+    sh_blb = sh_cbbk * sh_ib;
+  } else {
+    if (param_enum_is("combine", "Add")) {
+      sh_blr = sh_cbrk + sh_ir;
+      sh_blg = sh_cbgk + sh_ig;
+      sh_blb = sh_cbbk + sh_ib;
+    } else {
+      if (param_enum_is("combine", "Screen")) {
+        sh_blr = sh_cbrk + sh_ir - sh_cbrk * sh_ir;
+        sh_blg = sh_cbgk + sh_ig - sh_cbgk * sh_ig;
+        sh_blb = sh_cbbk + sh_ib - sh_cbbk * sh_ib;
+      } else {
+        if (param_enum_is("combine", "Difference")) {
+          sh_blr = abs(sh_cbrk - sh_ir);
+          sh_blg = abs(sh_cbgk - sh_ig);
+          sh_blb = abs(sh_cbbk - sh_ib);
+        } else {
+          if (param_enum_is("combine", "Overlay")) {
+            sh_blr = shp_overlay(sh_cbrk, sh_ir);
+            sh_blg = shp_overlay(sh_cbgk, sh_ig);
+            sh_blb = shp_overlay(sh_cbbk, sh_ib);
+          }
+        }
+      }
+    }
+  }
+
+  let sh_resr = sh_ir;
+  let sh_resg = sh_ig;
+  let sh_resb = sh_ib;
+  let sh_resa = 1.0;
+  if (param_enum_is("combine", "Over")) {
+    // Source-over composite of the shape image (alpha = coverage) over the premultiplied background.
+    let sh_inv_c = 1.0 - sh_cov;
+    let sh_bpr = sh_sr * sh_bgk;
+    let sh_bpg = sh_sg * sh_bgk;
+    let sh_bpb = sh_sb * sh_bgk;
+    sh_resr = sh_ir * sh_cov + sh_bpr * sh_inv_c;
+    sh_resg = sh_ig * sh_cov + sh_bpg * sh_inv_c;
+    sh_resb = sh_ib * sh_cov + sh_bpb * sh_inv_c;
+    sh_resa = sh_allop ? 1.0 : (sh_cov + sh_sa * sh_inv_c);
+  } else {
+    if (!param_enum_is("combine", "Shape Only")) {
+      // W3C-style blend with an opaque shape image over a background of alpha sh_ab.
+      let sh_inv_a = 1.0 - sh_ab;
+      sh_resr = sh_inv_a * sh_ir + sh_ab * sh_blr;
+      sh_resg = sh_inv_a * sh_ig + sh_ab * sh_blg;
+      sh_resb = sh_inv_a * sh_ib + sh_ab * sh_blb;
+      sh_resa = 1.0;
+    }
+  }
+
+  // Optional Mask input: white uses the effect result, black keeps the source clip.
+  let sh_or = sh_resr;
+  let sh_og = sh_resg;
+  let sh_ob = sh_resb;
+  let sh_oa = sh_resa;
+  if (param_bool("use_mask")) {
+    let sh_mv = clamp(pass_r("mask_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    if (param_bool("invert_mask")) {
+      sh_mv = 1.0 - sh_mv;
+    }
+    sh_or = mix(sh_sr, sh_resr, sh_mv);
+    sh_og = mix(sh_sg, sh_resg, sh_mv);
+    sh_ob = mix(sh_sb, sh_resb, sh_mv);
+    sh_oa = mix(sh_sa, sh_resa, sh_mv);
+  }
+
+  r = clamp(sh_or, 0.0, 1.0);
+  g = clamp(sh_og, 0.0, 1.0);
+  b = clamp(sh_ob, 0.0, 1.0);
+  a = clamp(sh_oa, 0.0, 1.0);
+}

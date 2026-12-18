@@ -1,0 +1,426 @@
+{
+  "schema": "ninocut.plugin/v3",
+  "id": "com.themikudev.mainfx.sapphire_emboss",
+  "name": "Emboss",
+  "type": "effect",
+  "description": "Clean-room remake of Boris FX Sapphire 2027 Emboss (S_Emboss): relief lighting of the source driven by a bump map (source luminance or optional Bumps input) with Light Dir, Brightness, Light Color, Bumps Scale/Threshold/Smooth, Subpixel Smooth, optional Matte (Luma/Alpha, Blur, Invert), Opacity modes and Crop.",
+  "author": "theMikudev",
+  "license": "MIT",
+  "skills": [
+    "SKILL.md"
+  ],
+  "effect": {
+    "name": "Emboss",
+    "description": "Embosses the source clip by treating bump-map luminance as a height field: the bump map (external Bumps input or source luminance) is thresholded and optionally Gaussian-smoothed, central-difference slopes form a surface normal lit by Light Dir with a fixed elevation, and the shaded result is scaled by Brightness and Light Color, optionally mixed through a matte, handled per Opacity mode and cropped. Output is premultiplied RGBA8.",
+    "params": [
+      {
+        "name": "light_dir",
+        "type": "vec2",
+        "default": [
+          -0.5,
+          0.361
+        ],
+        "label": "Light Dir",
+        "group": "Lighting",
+        "description": "Light direction vector (X right, Y down in image coordinates). The shader normalizes (X, Y, 0.35 elevation) to get the light vector; default [-0.5, 0.361] is the documented Sapphire default."
+      },
+      {
+        "name": "brightness",
+        "type": "float",
+        "default": 1,
+        "min": 0,
+        "max": 10,
+        "label": "Brightness",
+        "group": "Lighting",
+        "unit": "x",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Scales the brightness of the embossed result. Documented default 1, range 0 or greater (capped at 10)."
+      },
+      {
+        "name": "light_color",
+        "type": "color",
+        "default": "#ffffff",
+        "label": "Light Color",
+        "group": "Lighting",
+        "description": "Color of the light source that creates the embossed result. Documented default rgb [1 1 1]."
+      },
+      {
+        "name": "bumps_scale",
+        "type": "float",
+        "default": 1,
+        "min": -10,
+        "max": 10,
+        "label": "Bumps Scale",
+        "group": "Bumps",
+        "unit": "x",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Scales the amplitude of the bump map (slope gain = bumps_scale * 4.0). Documented default 1, range any (capped at -10..10)."
+      },
+      {
+        "name": "bumps_threshold",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 4,
+        "label": "Bumps Threshold",
+        "group": "Bumps",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Subtracted from the Bumps luminance before use; values below the threshold are flattened to zero height. Documented default 0, range 0 or greater (capped at 4)."
+      },
+      {
+        "name": "bumps_smooth",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 50,
+        "label": "Bumps Smooth",
+        "group": "Bumps",
+        "unit": "px",
+        "ui": "slider",
+        "animatable": true,
+        "description": "If positive, Gaussian blur sigma in pixels applied to the Bumps luminance before lighting (5-tap separable blur). Documented default 0, range 0 or greater (capped at 50)."
+      },
+      {
+        "name": "subpixel_smooth",
+        "type": "bool",
+        "default": true,
+        "label": "Subpixel Smooth",
+        "group": "Bumps",
+        "animatable": false,
+        "description": "If enabled, Bumps Smooth samples at subpixel positions with bilinear filtering; if disabled, blur taps snap to integer pixel offsets. No effect unless Bumps Smooth is positive. Documented default on."
+      },
+      {
+        "name": "use_bumps_input",
+        "type": "bool",
+        "default": false,
+        "label": "Use Bumps Input",
+        "group": "Bumps",
+        "animatable": false,
+        "description": "NinoCut switch: off (default) derives the bump map from source luminance (Sapphire Bumps = None); on uses the optional bumps input (--effect-input bumps=<image>). Missing optional inputs sample as transparent black, so a switch is required."
+      },
+      {
+        "name": "use_matte",
+        "type": "bool",
+        "default": false,
+        "label": "Use Matte",
+        "group": "Matte",
+        "animatable": false,
+        "description": "NinoCut switch: on applies the emboss only where the optional matte input (--effect-input matte=<image>) is white, mixing with the original elsewhere. Missing optional inputs sample as 0, so a switch is required."
+      },
+      {
+        "name": "matte_use",
+        "type": "enum",
+        "default": "Luma",
+        "options": [
+          "Luma",
+          "Alpha"
+        ],
+        "label": "Matte Use",
+        "group": "Matte",
+        "animatable": false,
+        "description": "How the Matte input channels form the monochrome matte: Luma = Rec.709 luminance of RGB, Alpha = alpha channel only. Documented default Luma."
+      },
+      {
+        "name": "blur_matte",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 50,
+        "label": "Blur Matte",
+        "group": "Matte",
+        "unit": "px",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Blurs the Matte input by this Gaussian sigma (5-tap cross blur) before use. Documented default 0, range 0 or greater (capped at 50). No effect unless Use Matte is on."
+      },
+      {
+        "name": "invert_matte",
+        "type": "bool",
+        "default": false,
+        "label": "Invert Matte",
+        "group": "Matte",
+        "animatable": false,
+        "description": "Inverts the matte so the emboss is applied where the matte is black. Documented default off. No effect unless Use Matte is on."
+      },
+      {
+        "name": "opacity",
+        "type": "enum",
+        "default": "Normal",
+        "options": [
+          "All Opaque",
+          "Normal",
+          "As Premult"
+        ],
+        "label": "Opacity",
+        "group": "Opacity",
+        "animatable": false,
+        "description": "Opacity/transparency handling. Normal: unpremultiply, emboss straight RGB, re-premultiply by source alpha. All Opaque: assume opaque input, light stored RGB directly and output alpha 1. As Premult: light stored premultiplied RGB directly and keep source alpha (result clamped to alpha). Documented default Normal."
+      },
+      {
+        "name": "crop_top",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 4096,
+        "label": "Crop Top",
+        "group": "Crop",
+        "unit": "px",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Number of top rows excluded from processing; pixels outside the remaining rectangle output transparent black. Documented default 0, range 0 or greater."
+      },
+      {
+        "name": "crop_bottom",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 4096,
+        "label": "Crop Bottom",
+        "group": "Crop",
+        "unit": "px",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Number of bottom rows excluded from processing; pixels outside the remaining rectangle output transparent black. Documented default 0, range 0 or greater."
+      },
+      {
+        "name": "crop_left",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 4096,
+        "label": "Crop Left",
+        "group": "Crop",
+        "unit": "px",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Number of left columns excluded from processing; pixels outside the remaining rectangle output transparent black. Documented default 0, range 0 or greater."
+      },
+      {
+        "name": "crop_right",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 4096,
+        "label": "Crop Right",
+        "group": "Crop",
+        "unit": "px",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Number of right columns excluded from processing; pixels outside the remaining rectangle output transparent black. Documented default 0, range 0 or greater."
+      }
+    ],
+    "output": {
+      "formats": [
+        "rgba8"
+      ],
+      "dimensions": "same"
+    },
+    "inputs": [
+      {
+        "name": "bumps",
+        "role": "map",
+        "required": false,
+        "description": "Optional bump/relief map (--effect-input bumps=<image>), used when Use Bumps Input is on. Only its Rec.709 luminance is used (unpremultiplied, opaque grayscale recommended). Sampled 1:1 at layer pixel coordinates; size it to the layer. When omitted or when Use Bumps Input is off, the bump map is derived from the source luminance."
+      },
+      {
+        "name": "matte",
+        "role": "matte",
+        "required": false,
+        "description": "Optional matte (--effect-input matte=<image>), used when Use Matte is on: emboss is applied where the matte coverage is white, original elsewhere. Matte Use selects Luma (Rec.709 RGB luminance) or Alpha; Blur Matte blurs coverage with a 5-tap cross Gaussian; Invert Matte flips coverage. Sampled 1:1 at layer pixel coordinates; size it to the layer. When omitted or when Use Matte is off, coverage is 1 (full-frame emboss)."
+      }
+    ],
+    "presets": [
+      {
+        "name": "default_relief",
+        "description": "Documented defaults: source luminance as bump map, light dir [-0.5, 0.361], white light, brightness 1, bumps scale 1, no smoothing.",
+        "params": {
+          "light_dir": [
+            -0.5,
+            0.361
+          ],
+          "brightness": 1,
+          "light_color": "#ffffff",
+          "bumps_scale": 1,
+          "bumps_threshold": 0,
+          "bumps_smooth": 0,
+          "subpixel_smooth": true,
+          "use_bumps_input": false,
+          "use_matte": false,
+          "opacity": "Normal"
+        }
+      },
+      {
+        "name": "smooth_bumps",
+        "description": "Soft, wider bumps with 3 px Gaussian Bumps Smooth, subpixel sampling on, bumps scale 1.5 and brightness 1.05.",
+        "params": {
+          "bumps_smooth": 3,
+          "subpixel_smooth": true,
+          "bumps_scale": 1.5,
+          "brightness": 1.05,
+          "light_dir": [
+            -0.5,
+            0.361
+          ],
+          "light_color": "#ffffff"
+        }
+      },
+      {
+        "name": "deep_emboss",
+        "description": "Deep relief: bumps scale 3, threshold 0.15, brightness 1.15, light dir [-0.6, 0.5].",
+        "params": {
+          "bumps_scale": 3,
+          "bumps_threshold": 0.15,
+          "brightness": 1.15,
+          "light_dir": [
+            -0.6,
+            0.5
+          ],
+          "bumps_smooth": 0,
+          "light_color": "#ffffff"
+        }
+      },
+      {
+        "name": "warm_gold_light",
+        "description": "Warm gold key light (#ffd27f) at brightness 1.25 with 1.5 px bump smoothing and bumps scale 2.",
+        "params": {
+          "light_color": "#ffd27f",
+          "brightness": 1.25,
+          "bumps_scale": 2,
+          "bumps_smooth": 1.5,
+          "subpixel_smooth": true,
+          "light_dir": [
+            -0.5,
+            0.361
+          ]
+        }
+      },
+      {
+        "name": "cool_side_light",
+        "description": "Cool blue light (#bfd8ff) from the right-top (light dir [0.8, -0.6]), bumps scale 2.5 and brightness 0.95.",
+        "params": {
+          "light_color": "#bfd8ff",
+          "light_dir": [
+            0.8,
+            -0.6
+          ],
+          "bumps_scale": 2.5,
+          "brightness": 0.95,
+          "bumps_smooth": 0
+        }
+      },
+      {
+        "name": "bumps_map_relief",
+        "description": "Uses the external bumps input as the relief map (--effect-input bumps=<png>), smoothed by 2 px, bumps scale 2, brightness 1.1.",
+        "params": {
+          "use_bumps_input": true,
+          "bumps_smooth": 2,
+          "subpixel_smooth": true,
+          "bumps_scale": 2,
+          "brightness": 1.1,
+          "light_dir": [
+            -0.5,
+            0.361
+          ],
+          "light_color": "#ffffff"
+        }
+      },
+      {
+        "name": "matte_luma_soft",
+        "description": "Applies the emboss only through the matte input Luma with 2 px Blur Matte (--effect-input matte=<png>), bumps scale 1.5.",
+        "params": {
+          "use_matte": true,
+          "matte_use": "Luma",
+          "blur_matte": 2,
+          "invert_matte": false,
+          "bumps_scale": 1.5,
+          "light_dir": [
+            -0.5,
+            0.361
+          ],
+          "brightness": 1.05
+        }
+      },
+      {
+        "name": "matte_alpha_inverted",
+        "description": "Applies the emboss through inverted matte Alpha (--effect-input matte=<png>) with 1 px bump smoothing and bumps scale 1.5.",
+        "params": {
+          "use_matte": true,
+          "matte_use": "Alpha",
+          "invert_matte": true,
+          "blur_matte": 0,
+          "bumps_smooth": 1,
+          "bumps_scale": 1.5,
+          "brightness": 1.1,
+          "light_dir": [
+            -0.5,
+            0.361
+          ]
+        }
+      },
+      {
+        "name": "premult_opacity",
+        "description": "As Premult opacity handling with bumps scale 2 and brightness 1.1 for already-premultiplied plates.",
+        "params": {
+          "opacity": "As Premult",
+          "bumps_scale": 2,
+          "brightness": 1.1,
+          "light_dir": [
+            -0.5,
+            0.361
+          ],
+          "light_color": "#ffffff"
+        }
+      },
+      {
+        "name": "opaque_fast",
+        "description": "All Opaque opacity handling (alpha 1) with bumps scale 1.5 and brightness 1.05.",
+        "params": {
+          "opacity": "All Opaque",
+          "bumps_scale": 1.5,
+          "brightness": 1.05,
+          "light_dir": [
+            -0.5,
+            0.361
+          ],
+          "light_color": "#ffffff"
+        }
+      },
+      {
+        "name": "cropped_center",
+        "description": "Crops 8 px from each edge (transparent border) and embosses the center with bumps scale 2.",
+        "params": {
+          "crop_left": 8,
+          "crop_right": 8,
+          "crop_top": 8,
+          "crop_bottom": 8,
+          "bumps_scale": 2,
+          "light_dir": [
+            -0.5,
+            0.361
+          ],
+          "brightness": 1,
+          "light_color": "#ffffff"
+        }
+      },
+      {
+        "name": "smooth_intense_gold",
+        "description": "Bold gold relief: 6 px Bumps Smooth with integer-only taps (Subpixel Smooth off), bumps scale 4, threshold 0.05, light dir [-0.4, 0.6], gold light, brightness 1.2.",
+        "params": {
+          "bumps_smooth": 6,
+          "subpixel_smooth": false,
+          "bumps_scale": 4,
+          "bumps_threshold": 0.05,
+          "light_dir": [
+            -0.4,
+            0.6
+          ],
+          "light_color": "#ffcc88",
+          "brightness": 1.2
+        }
+      }
+    ]
+  }
+}

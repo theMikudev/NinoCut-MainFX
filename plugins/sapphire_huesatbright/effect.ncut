@@ -1,0 +1,146 @@
+// HueSatBright - NinoCut MainFX (v3)
+// Clean-room shader based on public Boris FX Sapphire 2027 documentation
+// (HueSatBright page and general user info). Works on straight RGB and
+// re-premultiplies by the unchanged source alpha.
+output rgba8;
+
+// Pass 1: scalarize the optional Mask input (Luma or Alpha) and apply Invert Mask.
+pass hsb_mask_prep : rgba32f {
+  let mp_m = 0.0;
+  if (param_enum_is("mask_use", "Alpha")) {
+    mp_m = input_a("mask", x, y, 0.0, 0.0);
+  } else {
+    let mp_mr = input_r("mask", x, y, 0.0, 0.0);
+    let mp_mg = input_g("mask", x, y, 0.0, 0.0);
+    let mp_mb = input_b("mask", x, y, 0.0, 0.0);
+    mp_m = 0.2126 * mp_mr + 0.7152 * mp_mg + 0.0722 * mp_mb;
+  }
+  if (param_bool("invert_mask")) {
+    mp_m = 1.0 - mp_m;
+  }
+  r = clamp(mp_m, 0.0, 1.0);
+  g = 0.0;
+  b = 0.0;
+  a = 0.0;
+}
+
+// Pass 2: horizontal leg of the capped 3-tap separable Gaussian mask blur.
+pass hsb_mask_h : rgba32f {
+  let mh_sig = clamp(param("blur_mask"), 0.0, 8.0);
+  let mh_w1 = exp(-0.5);
+  let mh_acc = pass_r("hsb_mask_prep", -mh_sig, 0.0, 1.0, 0.0) * mh_w1;
+  mh_acc = mh_acc + pass_r("hsb_mask_prep", 0.0, 0.0, 1.0, 0.0);
+  mh_acc = mh_acc + pass_r("hsb_mask_prep", mh_sig, 0.0, 1.0, 0.0) * mh_w1;
+  let mh_val = clamp(mh_acc / (1.0 + 2.0 * mh_w1), 0.0, 1.0);
+  r = mh_val;
+  g = 0.0;
+  b = 0.0;
+  a = 0.0;
+}
+
+shader {
+  // Vertical leg of the mask blur, then optional Mask = None (full effect).
+  let sh_sig = clamp(param("blur_mask"), 0.0, 8.0);
+  let sh_w1 = exp(-0.5);
+  let sh_macc = pass_r("hsb_mask_h", 0.0, -sh_sig, 1.0, 0.0) * sh_w1;
+  sh_macc = sh_macc + pass_r("hsb_mask_h", 0.0, 0.0, 1.0, 0.0);
+  sh_macc = sh_macc + pass_r("hsb_mask_h", 0.0, sh_sig, 1.0, 0.0) * sh_w1;
+  let sh_mraw = clamp(sh_macc / (1.0 + 2.0 * sh_w1), 0.0, 1.0);
+  let sh_matte = 1.0;
+  if (param_bool("mask_enabled")) {
+    sh_matte = sh_mraw;
+  }
+
+  // Unpremultiply source to straight RGB; alpha is preserved unchanged.
+  let sh_a = clamp(a, 0.0, 1.0);
+  let sh_inva = (sh_a > 0.00001) ? 1.0 / sh_a : 0.0;
+  let sh_sr = clamp(r * sh_inva, 0.0, 1.0);
+  let sh_sg = clamp(g * sh_inva, 0.0, 1.0);
+  let sh_sb = clamp(b * sh_inva, 0.0, 1.0);
+
+  // Hue Shift: HSV hue rotation by hue_shift revolutions (value and HSV saturation kept).
+  let sh_mx = max(sh_sr, max(sh_sg, sh_sb));
+  let sh_mn = min(sh_sr, min(sh_sg, sh_sb));
+  let sh_d = sh_mx - sh_mn;
+  let sh_h = 0.0;
+  if (sh_d > 0.000001) {
+    if (sh_mx == sh_sr) {
+      sh_h = mod((sh_sg - sh_sb) / sh_d, 6.0) / 6.0;
+    } else if (sh_mx == sh_sg) {
+      sh_h = ((sh_sb - sh_sr) / sh_d + 2.0) / 6.0;
+    } else {
+      sh_h = ((sh_sr - sh_sg) / sh_d + 4.0) / 6.0;
+    }
+  }
+  let sh_hh = mod(sh_h + param("hue_shift"), 1.0);
+  let sh_sv = (sh_mx > 0.000001) ? (sh_d / sh_mx) : 0.0;
+  let sh_c = sh_mx * sh_sv;
+  let sh_hp = sh_hh * 6.0;
+  let sh_x = sh_c * (1.0 - abs(mod(sh_hp, 2.0) - 1.0));
+  let sh_cm = sh_mx - sh_c;
+  let sh_h1 = 0.0;
+  let sh_h2 = 0.0;
+  let sh_h3 = 0.0;
+  if (sh_hp < 1.0) {
+    sh_h1 = sh_c; sh_h2 = sh_x; sh_h3 = 0.0;
+  } else if (sh_hp < 2.0) {
+    sh_h1 = sh_x; sh_h2 = sh_c; sh_h3 = 0.0;
+  } else if (sh_hp < 3.0) {
+    sh_h1 = 0.0; sh_h2 = sh_c; sh_h3 = sh_x;
+  } else if (sh_hp < 4.0) {
+    sh_h1 = 0.0; sh_h2 = sh_x; sh_h3 = sh_c;
+  } else if (sh_hp < 5.0) {
+    sh_h1 = sh_x; sh_h2 = 0.0; sh_h3 = sh_c;
+  } else {
+    sh_h1 = sh_c; sh_h2 = 0.0; sh_h3 = sh_x;
+  }
+  let sh_r1 = sh_h1 + sh_cm;
+  let sh_g1 = sh_h2 + sh_cm;
+  let sh_b1 = sh_h3 + sh_cm;
+
+  // Preserve Luma: rescale hue-rotated RGB to the original Rec.709 luminance.
+  let sh_r2 = sh_r1;
+  let sh_g2 = sh_g1;
+  let sh_b2 = sh_b1;
+  if (param_bool("preserve_luma")) {
+    let sh_yo = 0.2126 * sh_sr + 0.7152 * sh_sg + 0.0722 * sh_sb;
+    let sh_yn = 0.2126 * sh_r1 + 0.7152 * sh_g1 + 0.0722 * sh_b1;
+    if (sh_yn > 0.00001) {
+      let sh_lscale = sh_yo / sh_yn;
+      sh_r2 = sh_r1 * sh_lscale;
+      sh_g2 = sh_g1 * sh_lscale;
+      sh_b2 = sh_b1 * sh_lscale;
+    }
+  }
+
+  // Saturation: scale chroma around Rec.709 luminance (negative inverts chroma).
+  let sh_sat = param("saturation");
+  let sh_yl = 0.2126 * sh_r2 + 0.7152 * sh_g2 + 0.0722 * sh_b2;
+  let sh_r3 = sh_yl + (sh_r2 - sh_yl) * sh_sat;
+  let sh_g3 = sh_yl + (sh_g2 - sh_yl) * sh_sat;
+  let sh_b3 = sh_yl + (sh_b2 - sh_yl) * sh_sat;
+
+  // Brightness and per-channel Scale Colors.
+  let sh_br = param("brightness");
+  let sh_scr = param_r("scale_colors");
+  let sh_scg = param_g("scale_colors");
+  let sh_scb = param_b("scale_colors");
+  let sh_r4 = sh_r3 * sh_br * sh_scr;
+  let sh_g4 = sh_g3 * sh_br * sh_scg;
+  let sh_b4 = sh_b3 * sh_br * sh_scb;
+
+  // Offset Darks: add offset * darkness weight (1 - Rec.709 luma, clamped 0..1).
+  let sh_od = param("offset_darks");
+  let sh_y4 = 0.2126 * sh_r4 + 0.7152 * sh_g4 + 0.0722 * sh_b4;
+  let sh_dw = clamp(1.0 - sh_y4, 0.0, 1.0);
+  let sh_add = sh_od * sh_dw;
+  let sh_fr = clamp(sh_r4 + sh_add, 0.0, 1.0);
+  let sh_fg = clamp(sh_g4 + sh_add, 0.0, 1.0);
+  let sh_fb = clamp(sh_b4 + sh_add, 0.0, 1.0);
+
+  // Matte blend between source (black) and adjusted result (white), re-premultiplied by alpha.
+  r = clamp(mix(sh_sr, sh_fr, sh_matte) * sh_a, 0.0, 1.0);
+  g = clamp(mix(sh_sg, sh_fg, sh_matte) * sh_a, 0.0, 1.0);
+  b = clamp(mix(sh_sb, sh_fb, sh_matte) * sh_a, 0.0, 1.0);
+  a = sh_a;
+}

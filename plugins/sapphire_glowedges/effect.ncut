@@ -1,0 +1,325 @@
+// GlowEdges - NinoCut MainFX (v3) - clean-room remake of fx-sapphire-glowedges
+// Glowing light generated from extracted edges; glow colors are independent of source colors.
+output rgba8;
+
+fn ge_lum(ir, ig, ib) = ir * 0.2126 + ig * 0.7152 + ib * 0.0722;
+
+fn ge_clipc(base, gl, mode) =
+  (mode == 0.0) ? (base * gl) :
+  (mode == 1.0) ? min(base + gl, 1.0) :
+  (mode == 2.0) ? (base + gl - base * gl) :
+  (mode == 3.0) ? abs(base - gl) :
+  ((base < 0.5) ? (2.0 * base * gl) : (1.0 - 2.0 * (1.0 - base) * (1.0 - gl)));
+
+// Pass 1: masked edge-source image (straight/premult depending on Opacity mode, scaled by optional Matte).
+pass ge_masked : rgba32f {
+  let ge_op = param_enum("opacity");
+  let ge_a_raw = clamp(a, 0.0, 1.0);
+  let ge_ia = (ge_a_raw > 0.0) ? 1.0 / ge_a_raw : 0.0;
+  let ge_st_r = clamp(r * ge_ia, 0.0, 1.0);
+  let ge_st_g = clamp(g * ge_ia, 0.0, 1.0);
+  let ge_st_b = clamp(b * ge_ia, 0.0, 1.0);
+  let ge_er = ge_st_r * ge_a_raw;
+  let ge_eg = ge_st_g * ge_a_raw;
+  let ge_eb = ge_st_b * ge_a_raw;
+  let ge_ea = ge_a_raw;
+  if (ge_op == 1.0) {
+    ge_er = ge_st_r;
+    ge_eg = ge_st_g;
+    ge_eb = ge_st_b;
+    ge_ea = 1.0;
+  } else if (ge_op == 2.0) {
+    ge_er = clamp(r, 0.0, 1.0);
+    ge_eg = clamp(g, 0.0, 1.0);
+    ge_eb = clamp(b, 0.0, 1.0);
+    ge_ea = ge_a_raw;
+  }
+  let ge_mr = input_r("matte", x, y, 1.0, 0.0);
+  let ge_mg = input_g("matte", x, y, 1.0, 0.0);
+  let ge_mb = input_b("matte", x, y, 1.0, 0.0);
+  let ge_ma = input_a("matte", x, y, 1.0, 0.0);
+  let ge_m_on = (ge_mr + ge_mg + ge_mb + ge_ma) > 0.0;
+  let ge_fr = 1.0;
+  let ge_fg = 1.0;
+  let ge_fb = 1.0;
+  let ge_fa = 1.0;
+  if (ge_m_on) {
+    if (param_bool("invert_matte")) {
+      ge_fr = 1.0 - clamp(ge_mr, 0.0, 1.0);
+      ge_fg = 1.0 - clamp(ge_mg, 0.0, 1.0);
+      ge_fb = 1.0 - clamp(ge_mb, 0.0, 1.0);
+      ge_fa = 1.0 - clamp(ge_ma, 0.0, 1.0);
+    } else {
+      ge_fr = clamp(ge_mr, 0.0, 1.0);
+      ge_fg = clamp(ge_mg, 0.0, 1.0);
+      ge_fb = clamp(ge_mb, 0.0, 1.0);
+      ge_fa = clamp(ge_ma, 0.0, 1.0);
+    }
+  }
+  r = ge_er * ge_fr;
+  g = ge_eg * ge_fg;
+  b = ge_eb * ge_fb;
+  a = ge_ea * ge_fa;
+}
+
+// Pass 2: edge extraction (Scharr gradient of luminance and alpha, spacing 1 + Edges Smooth).
+pass ge_edge : rgba32f {
+  let ge_sp = 1.0 + clamp(param("edges_smooth"), 0.0, 16.0);
+  let ge_exb = param_bool("expand_borders");
+  let ge_gx = 0.0;
+  let ge_gy = 0.0;
+  let ge_ax = 0.0;
+  let ge_ay = 0.0;
+  for (let ge_j = -1.0; ge_j <= 1.0; ge_j += 1.0) {
+    for (let ge_i = -1.0; ge_i <= 1.0; ge_i += 1.0) {
+      let ge_dx = ge_i * ge_sp;
+      let ge_dy = ge_j * ge_sp;
+      let ge_qx = x + ge_dx;
+      let ge_qy = y + ge_dy;
+      let ge_ok = (!ge_exb) || ((ge_qx >= 0.0) && (ge_qx <= width - 1.0) && (ge_qy >= 0.0) && (ge_qy <= height - 1.0));
+      let ge_lv = 0.0;
+      let ge_av = 0.0;
+      if (ge_ok) {
+        let ge_tr = pass_r("ge_masked", ge_dx, ge_dy, 1.0, 0.0);
+        let ge_tg = pass_g("ge_masked", ge_dx, ge_dy, 1.0, 0.0);
+        let ge_tb = pass_b("ge_masked", ge_dx, ge_dy, 1.0, 0.0);
+        ge_lv = ge_lum(ge_tr, ge_tg, ge_tb);
+        ge_av = pass_a("ge_masked", ge_dx, ge_dy, 1.0, 0.0);
+      }
+      let ge_kx = ge_i * (0.1875 + ((ge_j == 0.0) ? 0.4375 : 0.0));
+      let ge_ky = ge_j * (0.1875 + ((ge_i == 0.0) ? 0.4375 : 0.0));
+      ge_gx += ge_kx * ge_lv;
+      ge_gy += ge_ky * ge_lv;
+      ge_ax += ge_kx * ge_av;
+      ge_ay += ge_ky * ge_av;
+    }
+  }
+  let ge_mag_l = sqrt(ge_gx * ge_gx + ge_gy * ge_gy);
+  let ge_mag_a = sqrt(ge_ax * ge_ax + ge_ay * ge_ay);
+  let ge_fa2 = clamp(param("glow_from_alpha"), 0.0, 1.0);
+  let ge_e = mix(ge_mag_l, ge_mag_a, ge_fa2);
+  let ge_thr = clamp(param("edges_threshold"), 0.0, 10.0);
+  let ge_eb2 = clamp(param("edges_brightness"), 0.0, 100.0);
+  let ge_val = clamp(max(ge_e - ge_thr, 0.0) * ge_eb2, 0.0, 64.0);
+  r = ge_val;
+  g = 0.0;
+  b = 0.0;
+  a = 1.0;
+}
+
+// Pass 3: horizontal anisotropic Gaussian glow (per-channel widths), 9 taps per channel.
+pass ge_glow_h : rgba32f {
+  let ge_hbase = clamp(param("glow_width"), 0.0, 4.0) * 0.25 * max(width, height);
+  let ge_hwx = clamp(param("width_x"), 0.0, 10.0);
+  let ge_hsub = param_bool("subpixel");
+  let ge_hr_s = ge_hbase * ge_hwx * clamp(param("width_red"), 0.0, 10.0);
+  let ge_hg_s = ge_hbase * ge_hwx * clamp(param("width_green"), 0.0, 10.0);
+  let ge_hb_s = ge_hbase * ge_hwx * clamp(param("width_blue"), 0.0, 10.0);
+  let ge_hr = 0.0;
+  let ge_hg = 0.0;
+  let ge_hb = 0.0;
+  let ge_hnorm = 0.0;
+  for (let ge_k = -4.0; ge_k <= 4.0; ge_k += 1.0) {
+    let ge_hk = ge_k * 0.7;
+    let ge_hw = exp(-0.5 * ge_hk * ge_hk);
+    let ge_or = ge_hk * ge_hr_s;
+    let ge_og = ge_hk * ge_hg_s;
+    let ge_ob = ge_hk * ge_hb_s;
+    if (!ge_hsub) {
+      ge_or = round(ge_or);
+      ge_og = round(ge_og);
+      ge_ob = round(ge_ob);
+    }
+    ge_hr += ge_hw * pass_r("ge_edge", ge_or, 0.0, 1.0, 0.0);
+    ge_hg += ge_hw * pass_r("ge_edge", ge_og, 0.0, 1.0, 0.0);
+    ge_hb += ge_hw * pass_r("ge_edge", ge_ob, 0.0, 1.0, 0.0);
+    ge_hnorm += ge_hw;
+  }
+  r = ge_hr / ge_hnorm;
+  g = ge_hg / ge_hnorm;
+  b = ge_hb / ge_hnorm;
+  a = 0.0;
+}
+
+// Pass 4: vertical anisotropic Gaussian glow, 9 taps per channel.
+pass ge_glow_v : rgba32f {
+  let ge_vbase = clamp(param("glow_width"), 0.0, 4.0) * 0.25 * max(width, height);
+  let ge_vwy = clamp(param("width_y"), 0.0, 10.0);
+  let ge_vsub = param_bool("subpixel");
+  let ge_vr_s = ge_vbase * ge_vwy * clamp(param("width_red"), 0.0, 10.0);
+  let ge_vg_s = ge_vbase * ge_vwy * clamp(param("width_green"), 0.0, 10.0);
+  let ge_vb_s = ge_vbase * ge_vwy * clamp(param("width_blue"), 0.0, 10.0);
+  let ge_vr = 0.0;
+  let ge_vg = 0.0;
+  let ge_vb = 0.0;
+  let ge_vnorm = 0.0;
+  for (let ge_m = -4.0; ge_m <= 4.0; ge_m += 1.0) {
+    let ge_vk = ge_m * 0.7;
+    let ge_vw = exp(-0.5 * ge_vk * ge_vk);
+    let ge_yr = ge_vk * ge_vr_s;
+    let ge_yg = ge_vk * ge_vg_s;
+    let ge_yb = ge_vk * ge_vb_s;
+    if (!ge_vsub) {
+      ge_yr = round(ge_yr);
+      ge_yg = round(ge_yg);
+      ge_yb = round(ge_yb);
+    }
+    ge_vr += ge_vw * pass_r("ge_glow_h", 0.0, ge_yr, 1.0, 0.0);
+    ge_vg += ge_vw * pass_g("ge_glow_h", 0.0, ge_yg, 1.0, 0.0);
+    ge_vb += ge_vw * pass_b("ge_glow_h", 0.0, ge_yb, 1.0, 0.0);
+    ge_vnorm += ge_vw;
+  }
+  r = ge_vr / ge_vnorm;
+  g = ge_vg / ge_vnorm;
+  b = ge_vb / ge_vnorm;
+  a = 0.0;
+}
+
+shader {
+  let ge_edge_img = clamp(pass_r("ge_edge", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+  let ge_mb = clamp(param("glow_brightness"), 0.0, 100.0);
+  let ge_col_r = param_r("glow_color");
+  let ge_col_g = param_g("glow_color");
+  let ge_col_b = param_b("glow_color");
+  let ge_pre_r = max(pass_r("ge_glow_v", 0.0, 0.0, 0.0, 0.0), 0.0) * ge_mb * ge_col_r;
+  let ge_pre_g = max(pass_g("ge_glow_v", 0.0, 0.0, 0.0, 0.0), 0.0) * ge_mb * ge_col_g;
+  let ge_pre_b = max(pass_b("ge_glow_v", 0.0, 0.0, 0.0, 0.0), 0.0) * ge_mb * ge_col_b;
+  let ge_gl_r = clamp(ge_pre_r, 0.0, 1.0);
+  let ge_gl_g = clamp(ge_pre_g, 0.0, 1.0);
+  let ge_gl_b = clamp(ge_pre_b, 0.0, 1.0);
+  let ge_gmax = max(ge_pre_r, max(ge_pre_g, ge_pre_b));
+  let ge_aa = clamp(param("affect_alpha"), 0.0, 10.0);
+  let ge_gl_a = clamp(ge_gmax * ge_aa, 0.0, 1.0);
+
+  let ge_opm = param_enum("opacity");
+  let ge_all_op = (ge_opm == 1.0);
+  let ge_as_pre = (ge_opm == 2.0);
+
+  // Source layer: straight colors for Normal/All Opaque, raw premult values for As Premult.
+  let ge_sa0 = clamp(a, 0.0, 1.0);
+  let ge_sinv = (ge_sa0 > 0.0) ? 1.0 / ge_sa0 : 0.0;
+  let ge_sr = clamp(r * ge_sinv, 0.0, 1.0);
+  let ge_sg = clamp(g * ge_sinv, 0.0, 1.0);
+  let ge_sb = clamp(b * ge_sinv, 0.0, 1.0);
+  if (ge_as_pre) {
+    ge_sr = clamp(r, 0.0, 1.0);
+    ge_sg = clamp(g, 0.0, 1.0);
+    ge_sb = clamp(b, 0.0, 1.0);
+  }
+  let ge_sa = ge_all_op ? 1.0 : ge_sa0;
+  let ge_sop = clamp(param("source_opacity"), 0.0, 1.0);
+  let ge_top_a = clamp(ge_sa * ge_sop, 0.0, 1.0);
+
+  // Optional background layer (absent -> transparent black -> Source acts as background).
+  let ge_bgr0 = input_r("background", x, y, 1.0, 0.0);
+  let ge_bgg0 = input_g("background", x, y, 1.0, 0.0);
+  let ge_bgb0 = input_b("background", x, y, 1.0, 0.0);
+  let ge_bga0 = input_a("background", x, y, 1.0, 0.0);
+  let ge_bg_on = (ge_bgr0 + ge_bgg0 + ge_bgb0 + ge_bga0) > 0.0;
+  let ge_ba_raw = clamp(ge_bga0, 0.0, 1.0);
+  let ge_binv = (ge_ba_raw > 0.0) ? 1.0 / ge_ba_raw : 0.0;
+  let ge_bgr = clamp(ge_bgr0 * ge_binv, 0.0, 1.0);
+  let ge_bgg = clamp(ge_bgg0 * ge_binv, 0.0, 1.0);
+  let ge_bgb = clamp(ge_bgb0 * ge_binv, 0.0, 1.0);
+  if (ge_as_pre) {
+    ge_bgr = clamp(ge_bgr0, 0.0, 1.0);
+    ge_bgg = clamp(ge_bgg0, 0.0, 1.0);
+    ge_bgb = clamp(ge_bgb0, 0.0, 1.0);
+  }
+  let ge_bgbright = clamp(param("bg_brightness"), 0.0, 10.0);
+
+  // Layered base image: Source over optional Background (Background scaled by Bg Brightness).
+  let ge_top_contrib_r = ge_as_pre ? (ge_sr * ge_sop) : (ge_sr * ge_top_a);
+  let ge_top_contrib_g = ge_as_pre ? (ge_sg * ge_sop) : (ge_sg * ge_top_a);
+  let ge_top_contrib_b = ge_as_pre ? (ge_sb * ge_sop) : (ge_sb * ge_top_a);
+  let ge_bg_alpha2 = ge_all_op ? 1.0 : ge_ba_raw;
+  let ge_bg_col_r = clamp(ge_bgr * ge_bgbright, 0.0, 1.0);
+  let ge_bg_col_g = clamp(ge_bgg * ge_bgbright, 0.0, 1.0);
+  let ge_bg_col_b = clamp(ge_bgb * ge_bgbright, 0.0, 1.0);
+  let ge_bg_contrib_r = ge_as_pre ? ge_bg_col_r : (ge_bg_col_r * ge_bg_alpha2);
+  let ge_bg_contrib_g = ge_as_pre ? ge_bg_col_g : (ge_bg_col_g * ge_bg_alpha2);
+  let ge_bg_contrib_b = ge_as_pre ? ge_bg_col_b : (ge_bg_col_b * ge_bg_alpha2);
+
+  let ge_bp_r = ge_top_contrib_r;
+  let ge_bp_g = ge_top_contrib_g;
+  let ge_bp_b = ge_top_contrib_b;
+  let ge_base_a = ge_top_a;
+  if (ge_bg_on) {
+    ge_bp_r = ge_top_contrib_r + ge_bg_contrib_r * (1.0 - ge_top_a);
+    ge_bp_g = ge_top_contrib_g + ge_bg_contrib_g * (1.0 - ge_top_a);
+    ge_bp_b = ge_top_contrib_b + ge_bg_contrib_b * (1.0 - ge_top_a);
+    ge_base_a = clamp(ge_top_a + ge_bg_alpha2 * (1.0 - ge_top_a), 0.0, 1.0);
+  }
+  let ge_base_i = (ge_base_a > 0.0) ? 1.0 / ge_base_a : 0.0;
+  let ge_base_r = clamp(ge_bp_r * ge_base_i, 0.0, 1.0);
+  let ge_base_g = clamp(ge_bp_g * ge_base_i, 0.0, 1.0);
+  let ge_base_b = clamp(ge_bp_b * ge_base_i, 0.0, 1.0);
+  if (ge_as_pre) {
+    ge_base_r = clamp(ge_bp_r, 0.0, 1.0);
+    ge_base_g = clamp(ge_bp_g, 0.0, 1.0);
+    ge_base_b = clamp(ge_bp_b, 0.0, 1.0);
+  }
+
+  let ge_cmode = param_enum("combine");
+  let ge_lbg = clamp(param("light_bg"), 0.0, 1.0);
+  let ge_cm_r = ge_clipc(ge_base_r, ge_gl_r, ge_cmode);
+  let ge_cm_g = ge_clipc(ge_base_g, ge_gl_g, ge_cmode);
+  let ge_cm_b = ge_clipc(ge_base_b, ge_gl_b, ge_cmode);
+  let ge_lit_r = clamp(ge_base_r + ge_lbg * ge_gl_r * (0.25 + 0.75 * ge_base_r), 0.0, 1.0);
+  let ge_lit_g = clamp(ge_base_g + ge_lbg * ge_gl_g * (0.25 + 0.75 * ge_base_g), 0.0, 1.0);
+  let ge_lit_b = clamp(ge_base_b + ge_lbg * ge_gl_b * (0.25 + 0.75 * ge_base_b), 0.0, 1.0);
+  let ge_fin_r = mix(ge_cm_r, ge_lit_r, ge_lbg);
+  let ge_fin_g = mix(ge_cm_g, ge_lit_g, ge_lbg);
+  let ge_fin_b = mix(ge_cm_b, ge_lit_b, ge_lbg);
+  let ge_comb_a = clamp(ge_base_a + ge_gl_a * (1.0 - ge_base_a), 0.0, 1.0);
+
+  // Path 0 (default): glow combined on top of the base image.
+  let ge_p0_r = ge_fin_r * ge_comb_a;
+  let ge_p0_g = ge_fin_g * ge_comb_a;
+  let ge_p0_b = ge_fin_b * ge_comb_a;
+  let ge_p0_a = ge_comb_a;
+
+  // Path 1: glow layer beneath the Source layer (over the Background when supplied).
+  let ge_gl_layer_a = clamp(ge_gmax, 0.0, 1.0);
+  let ge_bot_r = ge_gl_r * ge_gl_layer_a;
+  let ge_bot_g = ge_gl_g * ge_gl_layer_a;
+  let ge_bot_b = ge_gl_b * ge_gl_layer_a;
+  let ge_bot_a = ge_gl_layer_a;
+  if (ge_bg_on) {
+    let ge_ur_r = ge_clipc(ge_bg_col_r, ge_gl_r, ge_cmode);
+    let ge_ur_g = ge_clipc(ge_bg_col_g, ge_gl_g, ge_cmode);
+    let ge_ur_b = ge_clipc(ge_bg_col_b, ge_gl_b, ge_cmode);
+    let ge_ul_r = clamp(ge_bg_col_r + ge_lbg * ge_gl_r * (0.25 + 0.75 * ge_bg_col_r), 0.0, 1.0);
+    let ge_ul_g = clamp(ge_bg_col_g + ge_lbg * ge_gl_g * (0.25 + 0.75 * ge_bg_col_g), 0.0, 1.0);
+    let ge_ul_b = clamp(ge_bg_col_b + ge_lbg * ge_gl_b * (0.25 + 0.75 * ge_bg_col_b), 0.0, 1.0);
+    let ge_ubf_r = mix(ge_ur_r, ge_ul_r, ge_lbg);
+    let ge_ubf_g = mix(ge_ur_g, ge_ul_g, ge_lbg);
+    let ge_ubf_b = mix(ge_ur_b, ge_ul_b, ge_lbg);
+    let ge_ub_a = clamp(ge_bg_alpha2 + ge_gl_a * (1.0 - ge_bg_alpha2), 0.0, 1.0);
+    ge_bot_r = ge_ubf_r * ge_ub_a;
+    ge_bot_g = ge_ubf_g * ge_ub_a;
+    ge_bot_b = ge_ubf_b * ge_ub_a;
+    ge_bot_a = ge_ub_a;
+  }
+  let ge_p1_a = clamp(ge_top_a + ge_bot_a * (1.0 - ge_top_a), 0.0, 1.0);
+  let ge_p1_r = ge_top_contrib_r + ge_bot_r * (1.0 - ge_top_a);
+  let ge_p1_g = ge_top_contrib_g + ge_bot_g * (1.0 - ge_top_a);
+  let ge_p1_b = ge_top_contrib_b + ge_bot_b * (1.0 - ge_top_a);
+  let ge_gu = clamp(param("glow_under_source"), 0.0, 1.0);
+  let ge_out_r = clamp(mix(ge_p0_r, ge_p1_r, ge_gu), 0.0, 1.0);
+  let ge_out_g = clamp(mix(ge_p0_g, ge_p1_g, ge_gu), 0.0, 1.0);
+  let ge_out_b = clamp(mix(ge_p0_b, ge_p1_b, ge_gu), 0.0, 1.0);
+  let ge_out_a = clamp(mix(ge_p0_a, ge_p1_a, ge_gu), 0.0, 1.0);
+
+  if (param_enum_is("show", "Edges")) {
+    r = ge_edge_img;
+    g = ge_edge_img;
+    b = ge_edge_img;
+    a = ge_edge_img;
+  } else {
+    r = clamp(ge_out_r, 0.0, 1.0);
+    g = clamp(ge_out_g, 0.0, 1.0);
+    b = clamp(ge_out_b, 0.0, 1.0);
+    a = clamp(ge_out_a, 0.0, 1.0);
+  }
+}

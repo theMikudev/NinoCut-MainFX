@@ -1,0 +1,224 @@
+// Emboss - NinoCut MainFX (v3)
+// Clean-room remake from public Boris FX Sapphire 2027 documentation of S_Emboss.
+output rgba8;
+
+fn emb_lum(c0, c1, c2) = 0.2126 * c0 + 0.7152 * c1 + 0.0722 * c2;
+
+// Pass 1: bump height field from Bumps luminance (external bumps input or source luminance).
+pass emb_bump_prep : rgba32f {
+  let eb_thr = clamp(param("bumps_threshold"), 0.0, 4.0);
+  let eb_h = 0.0;
+  if (param_bool("use_bumps_input")) {
+    let eb_ba = clamp(input_a("bumps", x, y, 0.0, 0.0), 0.0, 1.0);
+    let eb_bi = (eb_ba > 0.00001) ? 1.0 / eb_ba : 0.0;
+    let eb_br = clamp(input_r("bumps", x, y, 0.0, 0.0) * eb_bi, 0.0, 1.0);
+    let eb_bg = clamp(input_g("bumps", x, y, 0.0, 0.0) * eb_bi, 0.0, 1.0);
+    let eb_bb = clamp(input_b("bumps", x, y, 0.0, 0.0) * eb_bi, 0.0, 1.0);
+    eb_h = max(emb_lum(eb_br, eb_bg, eb_bb) - eb_thr, 0.0);
+  } else {
+    let eb_sa = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+    let eb_si = (eb_sa > 0.00001) ? 1.0 / eb_sa : 0.0;
+    let eb_sr = clamp(sample_r(0.0, 0.0) * eb_si, 0.0, 1.0);
+    let eb_sg = clamp(sample_g(0.0, 0.0) * eb_si, 0.0, 1.0);
+    let eb_sb = clamp(sample_b(0.0, 0.0) * eb_si, 0.0, 1.0);
+    eb_h = max(emb_lum(eb_sr, eb_sg, eb_sb) - eb_thr, 0.0);
+  }
+  r = eb_h;
+  g = 0.0;
+  b = 0.0;
+  a = 0.0;
+}
+
+// Pass 2: horizontal 5-tap Gaussian pre-smoothing of the bump height.
+pass emb_smooth_h : rgba32f {
+  let es_sig = clamp(param("bumps_smooth"), 0.0, 50.0);
+  let es_acc = 0.0;
+  if (es_sig <= 0.001) {
+    es_acc = pass_r("emb_bump_prep", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    let es_sub = param_bool("subpixel_smooth");
+    let es_wsum = 0.0;
+    for (let es_k = -2.0; es_k <= 2.0; es_k = es_k + 1.0) {
+      let es_w = exp(-0.5 * es_k * es_k);
+      let es_off = es_k * es_sig;
+      es_wsum = es_wsum + es_w;
+      if (es_sub) {
+        es_acc = es_acc + es_w * pass_r("emb_bump_prep", es_off, 0.0, 1.0, 0.0);
+      } else {
+        es_acc = es_acc + es_w * pass_r("emb_bump_prep", round(es_off), 0.0, 0.0, 0.0);
+      }
+    }
+    es_acc = es_acc / es_wsum;
+  }
+  r = es_acc;
+  g = 0.0;
+  b = 0.0;
+  a = 0.0;
+}
+
+// Pass 3: vertical 5-tap Gaussian pre-smoothing of the bump height.
+pass emb_smooth_v : rgba32f {
+  let ev_sig = clamp(param("bumps_smooth"), 0.0, 50.0);
+  let ev_acc = 0.0;
+  if (ev_sig <= 0.001) {
+    ev_acc = pass_r("emb_smooth_h", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    let ev_sub = param_bool("subpixel_smooth");
+    let ev_wsum = 0.0;
+    for (let ev_k = -2.0; ev_k <= 2.0; ev_k = ev_k + 1.0) {
+      let ev_w = exp(-0.5 * ev_k * ev_k);
+      let ev_off = ev_k * ev_sig;
+      ev_wsum = ev_wsum + ev_w;
+      if (ev_sub) {
+        ev_acc = ev_acc + ev_w * pass_r("emb_smooth_h", 0.0, ev_off, 1.0, 0.0);
+      } else {
+        ev_acc = ev_acc + ev_w * pass_r("emb_smooth_h", 0.0, round(ev_off), 0.0, 0.0);
+      }
+    }
+    ev_acc = ev_acc / ev_wsum;
+  }
+  r = ev_acc;
+  g = 0.0;
+  b = 0.0;
+  a = 0.0;
+}
+
+shader {
+  // Central-difference slope of the smoothed bump height; relief gain 4.0.
+  let sh_bx = 0.5 * (pass_r("emb_smooth_v", 1.0, 0.0, 1.0, 0.0) - pass_r("emb_smooth_v", -1.0, 0.0, 1.0, 0.0));
+  let sh_by = 0.5 * (pass_r("emb_smooth_v", 0.0, 1.0, 1.0, 0.0) - pass_r("emb_smooth_v", 0.0, -1.0, 1.0, 0.0));
+  let sh_gain = param("bumps_scale") * 4.0;
+  let sh_nx = -sh_bx * sh_gain;
+  let sh_ny = -sh_by * sh_gain;
+  let sh_nlen = sqrt(sh_nx * sh_nx + sh_ny * sh_ny + 1.0);
+  let sh_nnx = sh_nx / sh_nlen;
+  let sh_nny = sh_ny / sh_nlen;
+  let sh_nnz = 1.0 / sh_nlen;
+
+  // Light vector: (X, Y, 0.35 elevation), normalized. Flat surface shade is 1.
+  let sh_lx = param_x("light_dir");
+  let sh_ly = param_y("light_dir");
+  let sh_lz = 0.35;
+  let sh_llen = sqrt(sh_lx * sh_lx + sh_ly * sh_ly + sh_lz * sh_lz);
+  let sh_lnx = sh_lx / sh_llen;
+  let sh_lny = sh_ly / sh_llen;
+  let sh_lnz = sh_lz / sh_llen;
+  let sh_dot = sh_nnx * sh_lnx + sh_nny * sh_lny + sh_nnz * sh_lnz;
+  let sh_shade = clamp(sh_dot / max(sh_lnz, 0.001), 0.0, 2.0);
+
+  let sh_bright = clamp(param("brightness"), 0.0, 10.0);
+  let sh_illr = sh_shade * sh_bright * param_r("light_color");
+  let sh_illg = sh_shade * sh_bright * param_g("light_color");
+  let sh_illb = sh_shade * sh_bright * param_b("light_color");
+
+  let sh_in_a = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+  let sh_ao = param_enum_is("opacity", "All Opaque");
+  let sh_ap = param_enum_is("opacity", "As Premult");
+  let sh_norm = !sh_ao && !sh_ap;
+
+  let sh_sr = clamp(sample_r(0.0, 0.0), 0.0, 1.0);
+  let sh_sg = clamp(sample_g(0.0, 0.0), 0.0, 1.0);
+  let sh_sb = clamp(sample_b(0.0, 0.0), 0.0, 1.0);
+  if (sh_norm) {
+    let sh_inv = (sh_in_a > 0.00001) ? 1.0 / sh_in_a : 0.0;
+    sh_sr = clamp(sample_r(0.0, 0.0) * sh_inv, 0.0, 1.0);
+    sh_sg = clamp(sample_g(0.0, 0.0) * sh_inv, 0.0, 1.0);
+    sh_sb = clamp(sample_b(0.0, 0.0) * sh_inv, 0.0, 1.0);
+  }
+
+  let sh_er = clamp(sh_sr * sh_illr, 0.0, 1.0);
+  let sh_eg = clamp(sh_sg * sh_illg, 0.0, 1.0);
+  let sh_eb = clamp(sh_sb * sh_illb, 0.0, 1.0);
+  let sh_pr = sh_er;
+  let sh_pg = sh_eg;
+  let sh_pb = sh_eb;
+  let sh_out_a = sh_in_a;
+  if (sh_norm) {
+    sh_pr = sh_er * sh_in_a;
+    sh_pg = sh_eg * sh_in_a;
+    sh_pb = sh_eb * sh_in_a;
+    sh_out_a = sh_in_a;
+  }
+  if (sh_ap) {
+    sh_pr = min(sh_er, sh_in_a);
+    sh_pg = min(sh_eg, sh_in_a);
+    sh_pb = min(sh_eb, sh_in_a);
+    sh_out_a = sh_in_a;
+  }
+  if (sh_ao) {
+    sh_pr = sh_er;
+    sh_pg = sh_eg;
+    sh_pb = sh_eb;
+    sh_out_a = 1.0;
+  }
+
+  // Optional matte coverage (1 without matte): Luma or Alpha, 5-tap cross blur, optional invert.
+  let sh_cov = 1.0;
+  if (param_bool("use_matte")) {
+    let sh_m = 0.0;
+    let sh_mb = clamp(param("blur_matte"), 0.0, 50.0);
+    if (sh_mb <= 0.001) {
+      if (param_enum_is("matte_use", "Alpha")) {
+        sh_m = clamp(input_a("matte", x, y, 1.0, 0.0), 0.0, 1.0);
+      } else {
+        let sh_mr = clamp(input_r("matte", x, y, 1.0, 0.0), 0.0, 1.0);
+        let sh_mg = clamp(input_g("matte", x, y, 1.0, 0.0), 0.0, 1.0);
+        let sh_mbm = clamp(input_b("matte", x, y, 1.0, 0.0), 0.0, 1.0);
+        sh_m = emb_lum(sh_mr, sh_mg, sh_mbm);
+      }
+    } else {
+      let sh_w1 = exp(-0.5);
+      let sh_ws = 1.0 + 4.0 * sh_w1;
+      let sh_m0 = 0.0;
+      let sh_ma = 0.0;
+      let sh_mc = 0.0;
+      let sh_md = 0.0;
+      let sh_me = 0.0;
+      if (param_enum_is("matte_use", "Alpha")) {
+        sh_m0 = input_a("matte", x, y, 1.0, 0.0);
+        sh_ma = input_a("matte", x - sh_mb, y, 1.0, 0.0);
+        sh_mc = input_a("matte", x + sh_mb, y, 1.0, 0.0);
+        sh_md = input_a("matte", x, y - sh_mb, 1.0, 0.0);
+        sh_me = input_a("matte", x, y + sh_mb, 1.0, 0.0);
+      } else {
+        let sh_l0 = emb_lum(input_r("matte", x, y, 1.0, 0.0), input_g("matte", x, y, 1.0, 0.0), input_b("matte", x, y, 1.0, 0.0));
+        let sh_la = emb_lum(input_r("matte", x - sh_mb, y, 1.0, 0.0), input_g("matte", x - sh_mb, y, 1.0, 0.0), input_b("matte", x - sh_mb, y, 1.0, 0.0));
+        let sh_lc = emb_lum(input_r("matte", x + sh_mb, y, 1.0, 0.0), input_g("matte", x + sh_mb, y, 1.0, 0.0), input_b("matte", x + sh_mb, y, 1.0, 0.0));
+        let sh_ld = emb_lum(input_r("matte", x, y - sh_mb, 1.0, 0.0), input_g("matte", x, y - sh_mb, 1.0, 0.0), input_b("matte", x, y - sh_mb, 1.0, 0.0));
+        let sh_le = emb_lum(input_r("matte", x, y + sh_mb, 1.0, 0.0), input_g("matte", x, y + sh_mb, 1.0, 0.0), input_b("matte", x, y + sh_mb, 1.0, 0.0));
+        sh_m0 = clamp(sh_l0, 0.0, 1.0);
+        sh_ma = clamp(sh_la, 0.0, 1.0);
+        sh_mc = clamp(sh_lc, 0.0, 1.0);
+        sh_md = clamp(sh_ld, 0.0, 1.0);
+        sh_me = clamp(sh_le, 0.0, 1.0);
+      }
+      sh_m = (sh_m0 + sh_w1 * (sh_ma + sh_mc + sh_md + sh_me)) / sh_ws;
+    }
+    sh_m = clamp(sh_m, 0.0, 1.0);
+    if (param_bool("invert_matte")) {
+      sh_m = 1.0 - sh_m;
+    }
+    sh_cov = clamp(sh_m, 0.0, 1.0);
+  }
+
+  let sh_orig_r = sample_r(0.0, 0.0);
+  let sh_orig_g = sample_g(0.0, 0.0);
+  let sh_orig_b = sample_b(0.0, 0.0);
+  let sh_ar = mix(sh_orig_r, sh_pr, sh_cov);
+  let sh_ag = mix(sh_orig_g, sh_pg, sh_cov);
+  let sh_ab = mix(sh_orig_b, sh_pb, sh_cov);
+  let sh_aa = mix(sh_in_a, sh_out_a, sh_cov);
+
+  let sh_in_crop = (x >= param("crop_left")) && (x <= (width - 1.0 - param("crop_right"))) && (y >= param("crop_top")) && (y <= (height - 1.0 - param("crop_bottom")));
+  if (sh_in_crop) {
+    r = clamp(sh_ar, 0.0, 1.0);
+    g = clamp(sh_ag, 0.0, 1.0);
+    b = clamp(sh_ab, 0.0, 1.0);
+    a = clamp(sh_aa, 0.0, 1.0);
+  } else {
+    r = 0.0;
+    g = 0.0;
+    b = 0.0;
+    a = 0.0;
+  }
+}

@@ -1,0 +1,139 @@
+// Brush Strokes - NinoCut MainFX (v3)
+// Clean-room deterministic painterly stroke mosaic. Gathers the nearest
+// jittered elliptical stroke per pixel from a rotated 3x3 stroke lattice,
+// bilinearly samples the premultiplied source at the stroke anchor (shifted
+// along the stroke direction by half the stroke length), and composites it
+// for the selected Paint Surface mode.
+output rgba8;
+
+shader {
+  let bs_ang = radians(param("stroke_angle"));
+  let bs_cosa = cos(bs_ang);
+  let bs_sina = sin(bs_ang);
+  let bs_w = width;
+  let bs_h = height;
+  let bs_cx = (bs_w - 1.0) * 0.5;
+  let bs_cy = (bs_h - 1.0) * 0.5;
+  let bs_bsize = clamp(param("brush_size"), 1.0, 100.0);
+  let bs_rad = bs_bsize * 0.5;
+  let bs_len = clamp(param("stroke_length"), 0.0, 100.0);
+  let bs_dens = clamp(param("stroke_density"), 0.0, 100.0) / 100.0;
+  let bs_rand = clamp(param("stroke_randomness"), 0.0, 100.0) / 100.0;
+  let bs_blend = clamp(param("blend_with_original"), 0.0, 100.0) / 100.0;
+
+  // Rotated layer coordinates (origin at layer center, u along Stroke Angle).
+  let bs_dx = x - bs_cx;
+  let bs_dy = y - bs_cy;
+  let bs_u = bs_dx * bs_cosa + bs_dy * bs_sina;
+  let bs_v = -bs_dx * bs_sina + bs_dy * bs_cosa;
+
+  // Stroke lattice: spacing shrinks from 1.15x brush size at 0% density
+  // to 0.28x at 100% density.
+  let bs_sp = max(bs_bsize * mix(1.15, 0.28, bs_dens), 0.5);
+  let bs_gi = floor(bs_u / bs_sp);
+  let bs_gj = floor(bs_v / bs_sp);
+
+  let bs_best = 9.0;
+  let bs_bu = 0.0;
+  let bs_bv = 0.0;
+  let bs_bja = 0.0;
+  let bs_blen = 0.0;
+
+  // 3x3 candidate stroke gather (hash-only inside the loop).
+  for (let bs_i = -1.0; bs_i <= 1.0; bs_i += 1.0) {
+    for (let bs_j = -1.0; bs_j <= 1.0; bs_j += 1.0) {
+      let bs_ci = bs_gi + bs_i;
+      let bs_cj = bs_gj + bs_j;
+      let bs_h1 = hash3(bs_ci * 12.9898 + 3.17, bs_cj * 78.233 + 9.41, 1.7);
+      let bs_h2 = hash3(bs_ci * 39.346 + 11.3, bs_cj * 11.135 + 2.9, 4.3);
+      let bs_h3 = hash3(bs_ci * 73.156 + 5.7, bs_cj * 52.235 + 17.1, 7.9);
+      let bs_h4 = hash3(bs_ci * 21.417 + 13.9, bs_cj * 94.673 + 6.3, 11.2);
+      let bs_jit = bs_rand * 0.8;
+      let bs_su = (bs_ci + 0.5 + (bs_h1 - 0.5) * bs_jit) * bs_sp;
+      let bs_sv = (bs_cj + 0.5 + (bs_h2 - 0.5) * bs_jit) * bs_sp;
+      let bs_ja = (bs_h3 - 0.5) * bs_rand * 1.6;
+      let bs_cja = cos(bs_ja);
+      let bs_sja = sin(bs_ja);
+      let bs_du = bs_u - bs_su;
+      let bs_dv = bs_v - bs_sv;
+      let bs_lu = bs_du * bs_cja + bs_dv * bs_sja;
+      let bs_lv = -bs_du * bs_sja + bs_dv * bs_cja;
+      let bs_slen = bs_len * mix(1.0, 0.35 + 0.65 * bs_h4, bs_rand);
+      let bs_srad = bs_rad * (1.0 + (bs_h3 - 0.5) * bs_rand * 0.5);
+      let bs_maj = bs_srad + bs_slen * 0.5;
+      let bs_nd = sqrt((bs_lu * bs_lu) / (bs_maj * bs_maj) + (bs_lv * bs_lv) / (bs_srad * bs_srad));
+      if (bs_nd < bs_best) {
+        bs_best = bs_nd;
+        bs_bu = bs_su;
+        bs_bv = bs_sv;
+        bs_bja = bs_ja;
+        bs_blen = bs_slen;
+      }
+    }
+  }
+
+  // Soft elliptical brush coverage (full inside 0.72 of the radius, 0 at 1.0).
+  let bs_cov = 0.0;
+  if (bs_best < 1.0) {
+    bs_cov = 1.0 - smoothstep(0.72, 1.0, bs_best);
+  }
+
+  // Stroke center in layer pixels, then anchor shifted forward along the
+  // stroke direction by half the stroke length (Stroke Length 0 stays at center).
+  let bs_aang = bs_ang + bs_bja;
+  let bs_ash = bs_blen * 0.5;
+  let bs_cxw = bs_cx + (bs_bu * bs_cosa - bs_bv * bs_sina);
+  let bs_cyw = bs_cy + (bs_bu * bs_sina + bs_bv * bs_cosa);
+  let bs_ax = bs_cxw + cos(bs_aang) * bs_ash;
+  let bs_ay = bs_cyw + sin(bs_aang) * bs_ash;
+
+  // Single bilinear premultiplied RGBA source tap.
+  let bs_pr = input_r("source", bs_ax, bs_ay, 1.0, 0.0);
+  let bs_pg = input_g("source", bs_ax, bs_ay, 1.0, 0.0);
+  let bs_pb = input_b("source", bs_ax, bs_ay, 1.0, 0.0);
+  let bs_pa = input_a("source", bs_ax, bs_ay, 1.0, 0.0);
+
+  let bs_sr = bs_pr * bs_cov;
+  let bs_sg = bs_pg * bs_cov;
+  let bs_sb = bs_pb * bs_cov;
+  let bs_sa = bs_pa * bs_cov;
+
+  let bs_or = r;
+  let bs_og = g;
+  let bs_ob = b;
+  let bs_oa = a;
+  let bs_er = bs_sr;
+  let bs_eg = bs_sg;
+  let bs_eb = bs_sb;
+  let bs_ea = bs_sa;
+
+  let bs_surf = param_enum("paint_surface");
+  if (bs_surf == 0.0) {
+    // Paint On Original Image: strokes composited over the unmodified layer.
+    let bs_inv = 1.0 - bs_sa;
+    bs_er = bs_sr + bs_or * bs_inv;
+    bs_eg = bs_sg + bs_og * bs_inv;
+    bs_eb = bs_sb + bs_ob * bs_inv;
+    bs_ea = bs_sa + bs_oa * bs_inv;
+  }
+  if (bs_surf == 2.0) {
+    // Paint On White: opaque white canvas.
+    let bs_inv = 1.0 - bs_sa;
+    bs_er = bs_sr + bs_inv;
+    bs_eg = bs_sg + bs_inv;
+    bs_eb = bs_sb + bs_inv;
+    bs_ea = 1.0;
+  }
+  if (bs_surf == 3.0) {
+    // Paint On Black: opaque black canvas.
+    bs_er = bs_sr;
+    bs_eg = bs_sg;
+    bs_eb = bs_sb;
+    bs_ea = 1.0;
+  }
+
+  r = clamp(mix(bs_er, bs_or, bs_blend), 0.0, 1.0);
+  g = clamp(mix(bs_eg, bs_og, bs_blend), 0.0, 1.0);
+  b = clamp(mix(bs_eb, bs_ob, bs_blend), 0.0, 1.0);
+  a = clamp(mix(bs_ea, bs_oa, bs_blend), 0.0, 1.0);
+}

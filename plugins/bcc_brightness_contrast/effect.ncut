@@ -1,0 +1,68 @@
+// BCC Brightness Contrast - NinoCut MainFX (v3, clean-room)
+// Vendor reference: Boris FX Continuum 2027, BCC Color and Tone.
+// Clean-room math: contrast gain 1 + contrast/100 around mid-gray 0.5, then
+// additive brightness/100, on straight RGB; alpha preserved.
+output rgba8;
+
+shader {
+  let bc_alpha = a;
+  let bc_inva = (bc_alpha > 0.0) ? 1.0 / bc_alpha : 0.0;
+  let bc_sr = clamp(r * bc_inva, 0.0, 1.0);
+  let bc_sg = clamp(g * bc_inva, 0.0, 1.0);
+  let bc_sb = clamp(b * bc_inva, 0.0, 1.0);
+
+  let bc_bri = clamp(param("brightness"), -100.0, 100.0) / 100.0;
+  let bc_con = clamp(param("contrast"), -100.0, 100.0) / 100.0;
+  let bc_gain = max(1.0 + bc_con, 0.0);
+
+  // Filtered candidates (always computed on all three channels; selection picks them).
+  let bc_fr = clamp((bc_sr - 0.5) * bc_gain + 0.5 + bc_bri, 0.0, 1.0);
+  let bc_fg = clamp((bc_sg - 0.5) * bc_gain + 0.5 + bc_bri, 0.0, 1.0);
+  let bc_fb = clamp((bc_sb - 0.5) * bc_gain + 0.5 + bc_bri, 0.0, 1.0);
+
+  // Channel selection: unselected channels pass the source through unchanged.
+  let bc_er = bc_sr;
+  let bc_eg = bc_sg;
+  let bc_eb = bc_sb;
+
+  if (param_enum_is("channels", "RGB") || param_enum_is("channels", "Red") || param_enum_is("channels", "Red and Green") || param_enum_is("channels", "Red and Blue")) {
+    bc_er = bc_fr;
+  }
+  if (param_enum_is("channels", "RGB") || param_enum_is("channels", "Green") || param_enum_is("channels", "Red and Green") || param_enum_is("channels", "Green and Blue")) {
+    bc_eg = bc_fg;
+  }
+  if (param_enum_is("channels", "RGB") || param_enum_is("channels", "Blue") || param_enum_is("channels", "Red and Blue") || param_enum_is("channels", "Green and Blue")) {
+    bc_eb = bc_fb;
+  }
+  if (param_enum_is("channels", "Difference")) {
+    bc_er = abs(bc_fr - bc_sr);
+    bc_eg = abs(bc_fg - bc_sg);
+    bc_eb = abs(bc_fb - bc_sb);
+  }
+
+  // Mix with Original: 0 = filtered image, 100 = original source.
+  let bc_mix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  bc_er = mix(bc_er, bc_sr, bc_mix);
+  bc_eg = mix(bc_eg, bc_sg, bc_mix);
+  bc_eb = mix(bc_eb, bc_sb, bc_mix);
+
+  // Optional matte restriction (simplified Pixel Chooser stand-in).
+  // Mask = Rec.709 luma of straight matte RGB multiplied by matte alpha.
+  if (param_bool("use_matte")) {
+    let bc_ma = clamp(input_a("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+    let bc_minv = (bc_ma > 0.0) ? 1.0 / bc_ma : 0.0;
+    let bc_mr = clamp(input_r("matte", x, y, 0.0, 0.0) * bc_minv, 0.0, 1.0);
+    let bc_mg = clamp(input_g("matte", x, y, 0.0, 0.0) * bc_minv, 0.0, 1.0);
+    let bc_mb = clamp(input_b("matte", x, y, 0.0, 0.0) * bc_minv, 0.0, 1.0);
+    let bc_mluma = 0.2126 * bc_mr + 0.7152 * bc_mg + 0.0722 * bc_mb;
+    let bc_mask = clamp(bc_mluma * bc_ma, 0.0, 1.0);
+    bc_er = mix(bc_sr, bc_er, bc_mask);
+    bc_eg = mix(bc_sg, bc_eg, bc_mask);
+    bc_eb = mix(bc_sb, bc_eb, bc_mask);
+  }
+
+  r = clamp(bc_er, 0.0, 1.0) * bc_alpha;
+  g = clamp(bc_eg, 0.0, 1.0) * bc_alpha;
+  b = clamp(bc_eb, 0.0, 1.0) * bc_alpha;
+  a = bc_alpha;
+}

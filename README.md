@@ -2,21 +2,21 @@
 
 Official NinoCut effect suite monorepo, built on **NinoCut v1.5.1 / plugin SDK 1.5.1** with the official suite layout (ninocut.plugin-suite/v1 + plugins/<slug>/ ninocut.plugin/v3 projects). Each implemented effect is an independent, sandboxed WebAssembly effect project ported from the After Effects effect ecosystem.
 
-> **Working rule:** implement an effect only when every required control and algorithm can be expressed with the current SDK (with documented bounds where noted). If a missing SDK/host feature, proprietary closed-source algorithm or external dependency blocks it, record the gap in [SDK_GAPS_V3.md](SDK_GAPS_V3.md) and skip it.
+> **Working rule:** clean-room 1:1 remakes from public research/docs are allowed for native AND third-party effects (no source-code copying). An effect is skipped only when the current SDK/host genuinely lacks a required capability (documented in [SDK_GAPS_V3.md](SDK_GAPS_V3.md) and reported upstream).
 
 ## Current status (2026-12-18)
 
 | Metric | Count |
 | --- | --- |
 | Catalog effects tracked in inventory/effects.json | 1161 |
-| Implemented and validated plugins | 186 (5 original + 181 new) |
-| Skipped — native AE 27.0.1 | 117 |
-| Skipped — third-party catalog | 858 |
-| Deferred native backlog | 0 |
+| Implemented and validated plugins | 256 (5 original + 251 new) |
+| Skipped — native AE (true SDK/host gaps) | 97 |
+| Skipped — third-party (temporarily blocked by SDK suite cap / gaps) | 808 |
+| Deferred — clean-room remake backlog | 0 (native 0, third-party 0) |
 | Pending audit | 0 |
 | NinoCut SDK / Builder | 1.5.1 |
 | Smoke-tested with | NinoCut CLI 1.5.1 (portable) |
-| Suite release | v1.2.0 (tag v1.2.0, per-plugin <slug>.wasm assets) |
+| Suite release | v1.3.0 (tag v1.3.0, per-plugin <slug>.wasm assets) |
 
 See [SUITE_STATUS.md](SUITE_STATUS.md) for the full status tables and validation record, [SDK_GAPS_V3.md](SDK_GAPS_V3.md) for the skip/gap report (all skipped native and third-party effects, gap definitions, host constraints), and [SDK_GAPS.md](SDK_GAPS.md) for the historical v1.3 report.
 
@@ -38,12 +38,12 @@ The suite repository requires GitHub topics **NinoCut-marketplace** and **NinoCu
 
 Root marketplace.json lists every plugin with `asset` (<slug>.wasm), `path` (plugins/<slug>) and the full nested ninocut.plugin/v3 manifest matching plugins/<slug>/marketplace.json exactly. Releases use tags vX.Y.Z and attach one WASM asset per suite entry named <slug>.wasm (not plugin.wasm).
 
-- **Release v1.2.0:** https://github.com/theMikudev/NinoCut-MainFX/releases/tag/v1.2.0
+- **Release v1.3.0:** https://github.com/theMikudev/NinoCut-MainFX/releases/tag/v1.3.0
 - One-command official suite install (once the marketplace index has refreshed):
 
 ~~~powershell
 ninocut plugin install-official --dry-run --json
-ninocut plugin install-official --version v1.2.0 --json
+ninocut plugin install-official --version v1.3.0 --json
 ninocut plugin marketplace-install NinoCut-MainFX --plugin com.themikudev.mainfx.glow --json
 ~~~
 
@@ -55,9 +55,53 @@ ninocut plugin install plugins\glow --version 1.5.1 --json
 ninocut plugin enable com.themikudev.mainfx.glow --json
 ~~~
 
-## Implemented effects (186)
+## Implemented effects (256)
 
-All five original effects (Brightness & Contrast, Posterize, Threshold, Sharpen, Vibrance) kept their plugin IDs and were upgraded to v3 manifests; 181 new effects were added with typed params, presets, SKILL.md and (where needed) extra inputs and multipass shaders.
+All five original effects (Brightness & Contrast, Posterize, Threshold, Sharpen, Vibrance) kept their plugin IDs and were upgraded to v3 manifests; 251 new effects were added with typed params, presets, SKILL.md and (where needed) extra inputs and multipass shaders.
+
+### Adjust (8)
+
+| Directory | Plugin ID | After Effects counterpart | Catalog ID | Params |
+| --- | --- | --- | --- | --- |
+| plugins/sapphire_duotone | com.themikudev.mainfx.sapphire_duotone | DuoTone | fx-sapphire-duotone | 10 |
+| plugins/sapphire_gamma | com.themikudev.mainfx.sapphire_gamma | Gamma | fx-sapphire-gamma | 20 |
+| plugins/sapphire_huesatbright | com.themikudev.mainfx.sapphire_huesatbright | HueSatBright | fx-sapphire-huesatbright | 10 |
+| plugins/sapphire_invert | com.themikudev.mainfx.sapphire_invert | Invert | fx-sapphire-invert | 16 |
+| plugins/sapphire_monochrome | com.themikudev.mainfx.sapphire_monochrome | Monochrome | fx-sapphire-monochrome | 9 |
+| plugins/sapphire_threshold | com.themikudev.mainfx.sapphire_threshold | Threshold | fx-sapphire-threshold | 11 |
+| plugins/sapphire_tint | com.themikudev.mainfx.sapphire_tint | Tint | fx-sapphire-tint | 8 |
+| plugins/sapphire_tritone | com.themikudev.mainfx.sapphire_tritone | TriTone | fx-sapphire-tritone | 14 |
+
+### BCC Blur (4)
+
+| Directory | Plugin ID | After Effects counterpart | Catalog ID | Params |
+| --- | --- | --- | --- | --- |
+| plugins/bcc_blur | com.themikudev.mainfx.bcc_blur | BCC+ Blur | fx-bcc-bcc-blur-bcc-blur | 8 |
+| plugins/bcc_channel_blur | com.themikudev.mainfx.bcc_channel_blur | BCC+ Channel Blur | fx-bcc-bcc-blur-bcc-channel-blur | 13 |
+| plugins/bcc_directional_blur | com.themikudev.mainfx.bcc_directional_blur | BCC+ Directional Blur | fx-bcc-bcc-blur-bcc-directional-blur | 13 |
+| plugins/bcc_radial_blur | com.themikudev.mainfx.bcc_radial_blur | BCC+ Radial Blur | fx-bcc-bcc-blur-bcc-radial-blur | 12 |
+
+### BCC Color and Tone (8)
+
+| Directory | Plugin ID | After Effects counterpart | Catalog ID | Params |
+| --- | --- | --- | --- | --- |
+| plugins/bcc_brightness_contrast | com.themikudev.mainfx.bcc_brightness_contrast | BCC Brightness Contrast | fx-bcc-bcc-color-and-tone-bcc-brightness-contrast | 5 |
+| plugins/bcc_color_balance | com.themikudev.mainfx.bcc_color_balance | BCC Color Balance | fx-bcc-bcc-color-and-tone-bcc-color-balance | 5 |
+| plugins/bcc_colorize | com.themikudev.mainfx.bcc_colorize | BCC Colorize | fx-bcc-bcc-color-and-tone-bcc-colorize | 6 |
+| plugins/bcc_hsl | com.themikudev.mainfx.bcc_hsl | BCC HSL | fx-bcc-bcc-color-and-tone-bcc-hsl | 6 |
+| plugins/bcc_invert_solarize | com.themikudev.mainfx.bcc_invert_solarize | BCC Invert Solarize | fx-bcc-bcc-color-and-tone-bcc-invert-solarize | 4 |
+| plugins/bcc_levels_gamma | com.themikudev.mainfx.bcc_levels_gamma | BCC Levels Gamma | fx-bcc-bcc-color-and-tone-bcc-levels-gamma | 7 |
+| plugins/bcc_tritone | com.themikudev.mainfx.bcc_tritone | BCC Tritone | fx-bcc-bcc-color-and-tone-bcc-tritone | 10 |
+| plugins/bcc_black_and_white | com.themikudev.mainfx.bcc_black_and_white | BCC+ Black and White | fx-bcc-bcc-color-and-tone-bcc-black-and-white | 6 |
+
+### BCC Grads and Tints (4)
+
+| Directory | Plugin ID | After Effects counterpart | Catalog ID | Params |
+| --- | --- | --- | --- | --- |
+| plugins/bcc_color_gradient | com.themikudev.mainfx.bcc_color_gradient | BCC+ Color Gradient | fx-bcc-bcc-grads-and-tints-bcc-color-gradient | 15 |
+| plugins/bcc_radial_tint | com.themikudev.mainfx.bcc_radial_tint | BCC+ Radial Tint | fx-bcc-bcc-grads-and-tints-bcc-radial-tint | 24 |
+| plugins/bcc_sepia | com.themikudev.mainfx.bcc_sepia | BCC+ Sepia | fx-bcc-bcc-grads-and-tints-bcc-sepia | 15 |
+| plugins/bcc_tint | com.themikudev.mainfx.bcc_tint | BCC+ Tint | fx-bcc-bcc-grads-and-tints-bcc-tint | 19 |
 
 ### Blur & Sharpen (15)
 
@@ -78,6 +122,23 @@ All five original effects (Brightness & Contrast, Posterize, Threshold, Sharpen,
 | plugins/sharpen | com.themikudev.mainfx.sharpen | Sharpen | fx-native-sharpen | 1 |
 | plugins/smart_blur | com.themikudev.mainfx.smart_blur | Smart Blur | fx-native-smart-blur | 3 |
 | plugins/unsharp_mask | com.themikudev.mainfx.unsharp_mask | Unsharp Mask | fx-native-unsharp-mask | 3 |
+
+### Blur+Sharpen (4)
+
+| Directory | Plugin ID | After Effects counterpart | Catalog ID | Params |
+| --- | --- | --- | --- | --- |
+| plugins/sapphire_blur | com.themikudev.mainfx.sapphire_blur | Blur | fx-sapphire-blur | 14 |
+| plugins/sapphire_blurchannels | com.themikudev.mainfx.sapphire_blurchannels | BlurChannels | fx-sapphire-blurchannels | 25 |
+| plugins/sapphire_blurdirectional | com.themikudev.mainfx.sapphire_blurdirectional | BlurDirectional | fx-sapphire-blurdirectional | 20 |
+| plugins/sapphire_sharpen | com.themikudev.mainfx.sapphire_sharpen | Sharpen | fx-sapphire-sharpen | 19 |
+
+### Blurs and Glows (3)
+
+| Directory | Plugin ID | After Effects counterpart | Catalog ID | Params |
+| --- | --- | --- | --- | --- |
+| plugins/universe_blur | com.themikudev.mainfx.universe_blur | Blur | fx-rg-universe-blur | 5 |
+| plugins/universe_bokeh | com.themikudev.mainfx.universe_bokeh | Bokeh | fx-rg-universe-bokeh | 13 |
+| plugins/universe_glow | com.themikudev.mainfx.universe_glow | Glow | fx-rg-universe-glow | 36 |
 
 ### Channel (12)
 
@@ -160,6 +221,18 @@ All five original effects (Brightness & Contrast, Posterize, Threshold, Sharpen,
 | plugins/warp | com.themikudev.mainfx.warp | Warp | fx-native-warp | 9 |
 | plugins/wave_warp | com.themikudev.mainfx.wave_warp | Wave Warp | fx-native-wave-warp | 8 |
 
+### Edge Effects (1)
+
+| Directory | Plugin ID | After Effects counterpart | Catalog ID | Params |
+| --- | --- | --- | --- | --- |
+| plugins/sapphire_edgedetect | com.themikudev.mainfx.sapphire_edgedetect | EdgeDetect | fx-sapphire-edgedetect | 14 |
+
+### Embossing (1)
+
+| Directory | Plugin ID | After Effects counterpart | Catalog ID | Params |
+| --- | --- | --- | --- | --- |
+| plugins/sapphire_emboss | com.themikudev.mainfx.sapphire_emboss | Emboss | fx-sapphire-emboss | 17 |
+
 ### Generate (16)
 
 | Directory | Plugin ID | After Effects counterpart | Catalog ID | Params |
@@ -181,6 +254,30 @@ All five original effects (Brightness & Contrast, Posterize, Threshold, Sharpen,
 | plugins/grid | com.themikudev.mainfx.grid | Grid | fx-native-grid | 11 |
 | plugins/lens_flare | com.themikudev.mainfx.lens_flare | Lens Flare | fx-native-lens-flare | 19 |
 
+### Generators (1)
+
+| Directory | Plugin ID | After Effects counterpart | Catalog ID | Params |
+| --- | --- | --- | --- | --- |
+| plugins/universe_gradient_ramp | com.themikudev.mainfx.universe_gradient_ramp | Gradient Ramp | fx-rg-universe-gradient-ramp | 17 |
+
+### Glow Effects (4)
+
+| Directory | Plugin ID | After Effects counterpart | Catalog ID | Params |
+| --- | --- | --- | --- | --- |
+| plugins/sapphire_glow | com.themikudev.mainfx.sapphire_glow | Glow | fx-sapphire-glow | 28 |
+| plugins/sapphire_glowaura | com.themikudev.mainfx.sapphire_glowaura | GlowAura | fx-sapphire-glowaura | 28 |
+| plugins/sapphire_glowedges | com.themikudev.mainfx.sapphire_glowedges | GlowEdges | fx-sapphire-glowedges | 24 |
+| plugins/sapphire_ultraglow | com.themikudev.mainfx.sapphire_ultraglow | UltraGlow | fx-sapphire-ultraglow | 46 |
+
+### Gradients, Grid & Shape (4)
+
+| Directory | Plugin ID | After Effects counterpart | Catalog ID | Params |
+| --- | --- | --- | --- | --- |
+| plugins/sapphire_gradient | com.themikudev.mainfx.sapphire_gradient | Gradient | fx-sapphire-gradient | 30 |
+| plugins/sapphire_gradientradial | com.themikudev.mainfx.sapphire_gradientradial | GradientRadial | fx-sapphire-gradientradial | 32 |
+| plugins/sapphire_grid | com.themikudev.mainfx.sapphire_grid | Grid | fx-sapphire-grid | 26 |
+| plugins/sapphire_shape | com.themikudev.mainfx.sapphire_shape | Shape | fx-sapphire-shape | 22 |
+
 ### Immersive Video (10)
 
 | Directory | Plugin ID | After Effects counterpart | Catalog ID | Params |
@@ -196,7 +293,7 @@ All five original effects (Brightness & Contrast, Posterize, Threshold, Sharpen,
 | plugins/vr_rotate_sphere | com.themikudev.mainfx.vr_rotate_sphere | VR Rotate Sphere | fx-native-vr-rotate-sphere | 7 |
 | plugins/vr_sharpen | com.themikudev.mainfx.vr_sharpen | VR Sharpen | fx-native-vr-sharpen | 4 |
 
-### Keying (8)
+### Keying (10)
 
 | Directory | Plugin ID | After Effects counterpart | Catalog ID | Params |
 | --- | --- | --- | --- | --- |
@@ -206,17 +303,21 @@ All five original effects (Brightness & Contrast, Posterize, Threshold, Sharpen,
 | plugins/color_range | com.themikudev.mainfx.color_range | Color Range | fx-native-color-range | 11 |
 | plugins/difference_matte | com.themikudev.mainfx.difference_matte | Difference Matte | fx-native-difference-matte | 5 |
 | plugins/extract | com.themikudev.mainfx.extract | Extract | fx-native-extract | 5 |
+| plugins/key_cleaner | com.themikudev.mainfx.key_cleaner | Key Cleaner | fx-native-key-cleaner | 9 |
+| plugins/keylight_1_2 | com.themikudev.mainfx.keylight_1_2 | Keylight (1.2) | fx-native-keylight-1-2 | 14 |
 | plugins/linear_color_key | com.themikudev.mainfx.linear_color_key | Linear Color Key | fx-native-linear-color-key | 6 |
 | plugins/unmult | com.themikudev.mainfx.unmult | Unmult | fx-native-unmult | 6 |
 
-### Matte (2)
+### Matte (4)
 
 | Directory | Plugin ID | After Effects counterpart | Catalog ID | Params |
 | --- | --- | --- | --- | --- |
 | plugins/matte_choker | com.themikudev.mainfx.matte_choker | Matte Choker | fx-native-matte-choker | 8 |
+| plugins/refine_hard_matte | com.themikudev.mainfx.refine_hard_matte | Refine Hard Matte | fx-native-refine-hard-matte | 12 |
+| plugins/refine_soft_matte | com.themikudev.mainfx.refine_soft_matte | Refine Soft Matte | fx-native-refine-soft-matte | 17 |
 | plugins/simple_choker | com.themikudev.mainfx.simple_choker | Simple Choker | fx-native-simple-choker | 2 |
 
-### Noise & Grain (12)
+### Noise & Grain (13)
 
 | Directory | Plugin ID | After Effects counterpart | Catalog ID | Params |
 | --- | --- | --- | --- | --- |
@@ -231,6 +332,7 @@ All five original effects (Brightness & Contrast, Posterize, Threshold, Sharpen,
 | plugins/noise_alpha | com.themikudev.mainfx.noise_alpha | Noise Alpha | fx-native-noise-alpha | 8 |
 | plugins/noise_hls | com.themikudev.mainfx.noise_hls | Noise HLS | fx-native-noise-hls | 6 |
 | plugins/noise_hls_auto | com.themikudev.mainfx.noise_hls_auto | Noise HLS Auto | fx-native-noise-hls-auto | 6 |
+| plugins/remove_grain | com.themikudev.mainfx.remove_grain | Remove Grain | fx-native-remove-grain | 38 |
 | plugins/turbulent_noise | com.themikudev.mainfx.turbulent_noise | Turbulent Noise | fx-native-turbulent-noise | 21 |
 
 ### Obsolete (8)
@@ -246,6 +348,16 @@ All five original effects (Brightness & Contrast, Posterize, Threshold, Sharpen,
 | plugins/reduce_interlace_flicker | com.themikudev.mainfx.reduce_interlace_flicker | Reduce Interlace Flicker | fx-native-reduce-interlace-flicker | 1 |
 | plugins/spill_suppressor | com.themikudev.mainfx.spill_suppressor | Spill Suppressor | fx-native-spill-suppressor | 4 |
 
+### Other Stylize (5)
+
+| Directory | Plugin ID | After Effects counterpart | Catalog ID | Params |
+| --- | --- | --- | --- | --- |
+| plugins/sapphire_bandpass | com.themikudev.mainfx.sapphire_bandpass | BandPass | fx-sapphire-bandpass | 13 |
+| plugins/sapphire_mosaic | com.themikudev.mainfx.sapphire_mosaic | Mosaic | fx-sapphire-mosaic | 16 |
+| plugins/sapphire_scanlines | com.themikudev.mainfx.sapphire_scanlines | ScanLines | fx-sapphire-scanlines | 20 |
+| plugins/sapphire_solarize | com.themikudev.mainfx.sapphire_solarize | Solarize | fx-sapphire-solarize | 9 |
+| plugins/sapphire_zebrafy | com.themikudev.mainfx.sapphire_zebrafy | Zebrafy | fx-sapphire-zebrafy | 15 |
+
 ### Perspective (8)
 
 | Directory | Plugin ID | After Effects counterpart | Catalog ID | Params |
@@ -259,10 +371,29 @@ All five original effects (Brightness & Contrast, Posterize, Threshold, Sharpen,
 | plugins/drop_shadow | com.themikudev.mainfx.drop_shadow | Drop Shadow | fx-native-drop-shadow | 6 |
 | plugins/radial_shadow | com.themikudev.mainfx.radial_shadow | Radial Shadow | fx-native-radial-shadow | 9 |
 
-### Stylize (23)
+### Simulation (12)
 
 | Directory | Plugin ID | After Effects counterpart | Catalog ID | Params |
 | --- | --- | --- | --- | --- |
+| plugins/card_dance | com.themikudev.mainfx.card_dance | Card Dance | fx-native-card-dance | 53 |
+| plugins/caustics | com.themikudev.mainfx.caustics | Caustics | fx-native-caustics | 26 |
+| plugins/cc_ball_action | com.themikudev.mainfx.cc_ball_action | CC Ball Action | fx-native-cc-ball-action | 12 |
+| plugins/cc_bubbles | com.themikudev.mainfx.cc_bubbles | CC Bubbles | fx-native-cc-bubbles | 7 |
+| plugins/cc_drizzle | com.themikudev.mainfx.cc_drizzle | CC Drizzle | fx-native-cc-drizzle | 18 |
+| plugins/cc_hair | com.themikudev.mainfx.cc_hair | CC Hair | fx-native-cc-hair | 18 |
+| plugins/cc_pixel_polly | com.themikudev.mainfx.cc_pixel_polly | CC Pixel Polly | fx-native-cc-pixel-polly | 9 |
+| plugins/cc_rainfall | com.themikudev.mainfx.cc_rainfall | CC Rainfall | fx-native-cc-rainfall | 19 |
+| plugins/cc_scatterize | com.themikudev.mainfx.cc_scatterize | CC Scatterize | fx-native-cc-scatterize | 4 |
+| plugins/cc_snowfall | com.themikudev.mainfx.cc_snowfall | CC Snowfall | fx-native-cc-snowfall | 26 |
+| plugins/cc_star_burst | com.themikudev.mainfx.cc_star_burst | CC Star Burst | fx-native-cc-star-burst | 7 |
+| plugins/shatter | com.themikudev.mainfx.shatter | Shatter | fx-native-shatter | 59 |
+
+### Stylize (26)
+
+| Directory | Plugin ID | After Effects counterpart | Catalog ID | Params |
+| --- | --- | --- | --- | --- |
+| plugins/brush_strokes | com.themikudev.mainfx.brush_strokes | Brush Strokes | fx-native-brush-strokes | 7 |
+| plugins/cartoon | com.themikudev.mainfx.cartoon | Cartoon | fx-native-cartoon | 12 |
 | plugins/cc_block_load | com.themikudev.mainfx.cc_block_load | CC Block Load | fx-native-cc-block-load | 4 |
 | plugins/cc_burn_film | com.themikudev.mainfx.cc_burn_film | CC Burn Film | fx-native-cc-burn-film | 9 |
 | plugins/cc_glass | com.themikudev.mainfx.cc_glass | CC Glass | fx-native-cc-glass | 16 |
@@ -275,6 +406,7 @@ All five original effects (Brightness & Contrast, Posterize, Threshold, Sharpen,
 | plugins/cc_threshold_rgb | com.themikudev.mainfx.cc_threshold_rgb | CC Threshold RGB | fx-native-cc-threshold-rgb | 7 |
 | plugins/cc_vignette | com.themikudev.mainfx.cc_vignette | CC Vignette | fx-native-cc-vignette | 4 |
 | plugins/color_emboss | com.themikudev.mainfx.color_emboss | Color Emboss | fx-native-color-emboss | 4 |
+| plugins/contour_paint | com.themikudev.mainfx.contour_paint | Contour Paint | fx-native-contour-paint | 23 |
 | plugins/emboss | com.themikudev.mainfx.emboss | Emboss | fx-native-emboss | 4 |
 | plugins/find_edges | com.themikudev.mainfx.find_edges | Find Edges | fx-native-find-edges | 2 |
 | plugins/glow | com.themikudev.mainfx.glow | Glow | fx-native-glow | 14 |
@@ -286,6 +418,14 @@ All five original effects (Brightness & Contrast, Posterize, Threshold, Sharpen,
 | plugins/strobe_light | com.themikudev.mainfx.strobe_light | Strobe Light | fx-native-strobe-light | 8 |
 | plugins/texturize | com.themikudev.mainfx.texturize | Texturize | fx-native-texturize | 4 |
 | plugins/threshold | com.themikudev.mainfx.threshold | Threshold | fx-native-threshold | 1 |
+
+### third-party (3)
+
+| Directory | Plugin ID | After Effects counterpart | Catalog ID | Params |
+| --- | --- | --- | --- | --- |
+| plugins/filmconvert_halation | com.themikudev.mainfx.filmconvert_halation | Halation | fx-filmconvert-halation | 8 |
+| plugins/filmconvert_hazy | com.themikudev.mainfx.filmconvert_hazy | Hazy | fx-filmconvert-hazy | 5 |
+| plugins/filmconvert_nitrate | com.themikudev.mainfx.filmconvert_nitrate | Nitrate | fx-filmconvert-nitrate | 22 |
 
 ### Transition (17)
 
@@ -350,17 +490,19 @@ $cli = "D:\path\to\NinoCut-Portable.exe"
 
 ## Verification record (this build)
 
-- SDK Build.exe 1.5.1 --check --json: **186/186 ok**, diagnostics empty.
-- SDK Build.exe 1.5.1 build --json: **186/186 ok**.
-- NinoCut CLI 1.5.1 local install: **186/186 installed, 186 enabled** (isolated NINOCUT_PLUGIN_ROOT).
-- Preset/default renders at 64x64: **1130/1130 ok**; smoke renders: **186/186 ok**.
-- Parallel CLI validation: 1,316 renders (1,130 named presets + 186 default-parameter runs) across 12 isolated sessions at 64x64, frame 0: 1,316/1,316 ok, 0 failures; all 1,316 output PNGs decode successfully as 64x64.
+- SDK Build.exe 1.5.1 --check --json: **256/256 ok**, diagnostics empty.
+- SDK Build.exe 1.5.1 build --json: **256/256 ok**.
+- NinoCut CLI 1.5.1 local install: **256/256 installed, 256 enabled** (isolated NINOCUT_PLUGIN_ROOT).
+- Preset/default renders at 64x64: **1659/1659 ok**; smoke renders: **256/256 ok**.
+- Parallel CLI validation: 1,915 renders (1,659 named presets + 256 default-parameter runs) across 12 isolated sessions at 64x64, frame 0: 1,915/1,915 ok, 0 failures in 967 s; all 1,915 output PNGs decode successfully with 64x64 dimensions.
 - Keyframed parameter test: glow with glow_intensity keyframes (frame 0 = 1.0, frame 30 = 2.0, ease) rendered at frame 15 ok.
-- Extra image input plumbing: 35 required inputs and all image/matte/map inputs supplied via --effect-input; two-input transitions, map-driven effects, and required-input error paths tested.
-- Plugin skills: NinoCut CLI 1.5.1 --get-skills --dir skills-v151-final --json wrote 195 SKILL.md files (bundled + plugin skills).
-- Catalog completion: 1,161 = 186 implemented native + 117 skipped native + 858 skipped third-party; 0 deferred, 0 pending. Third-party audit: Sapphire 298/298, Continuum/BorisFX/Cycore 345/345, remaining vendors 215/215, all with per-entry gap codes and notes.
-- Suite manifest: 186 entries, unique ids, assets <slug>.wasm, paths plugins/<slug>, nested manifests strictly equal to plugins/<slug>/marketplace.json; 186 release assets built with Build.exe --out match committed plugin.wasm SHA-256 hashes.
-- NinoCut 1.5.1 enforces a 200M WASM fuel budget per process_v2 call which scales with frame size; all 1,316 preset/default renders pass at 64x64, but maximum-cost multi-tap/iterative effects can exhaust fuel at higher resolutions (see SDK_GAPS_V3.md section 7).
+- Extra image input plumbing: all image/matte/map inputs supplied via --effect-input; two-input transitions, map-driven effects and required-input error paths tested.
+- Plugin skills: NinoCut CLI 1.5.1 --get-skills --dir skills-v151-final256 --json wrote 265 SKILL.md files (bundled + plugin skills).
+- Catalog classification: 1,161 = 256 implemented (206 native After Effects + 50 third-party clean-room 1:1 remakes) + 905 skipped + 0 deferred + 0 pending. Skipped: 97 native true SDK/host gaps (also reported in theMikudev/NinoCut issue #11) + 808 third-party temporarily blocked only by SUITE-MANIFEST-256-CAP (ninocut.plugin-suite/v1 maxItems 256).
+- Roadmap cross-check: NinoCut main is at v1.7.0 (latest published release remains v1.5.1); M28/M29 already implement audio effect ABI, persistent plugin state, custom-sized output, keyframes; ROADMAP M32 tracks issue #11 gaps. Issue #11 comment added (issuecomment-7856132291) noting M28/M29/M32 status and the 256-plugin suite cap not yet in M32.
+- Release monitor: C:/Users/nikla/.local/share/opencode/scripts/monitor_ninocut_sdk.mjs baseline v1.5.1; hourly automation aut_28b741b56001jRB7IlLN1GkuNb active (sends a message when a new *-plugin-sdk.zip release appears).
+- Suite manifest: 256 entries (exact schema cap), unique ids, assets <slug>.wasm, paths plugins/<slug>, nested manifests strictly equal to plugins/<slug>/marketplace.json; 256 release assets built with Build.exe --out match committed plugin.wasm SHA-256 hashes.
+- NinoCut 1.5.1 enforces a 200M WASM fuel budget per process_v2 call which scales with frame size; all 1,915 preset/default renders pass at 64x64, but maximum-cost multi-tap/iterative effects (including some third-party bokeh/blur/VR plugins) can exhaust fuel at higher resolutions (see SDK_GAPS_V3.md section 7 and issue #11).
 
 ## Host fuel budget note
 

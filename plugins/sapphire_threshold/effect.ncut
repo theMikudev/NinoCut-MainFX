@@ -1,0 +1,73 @@
+// Threshold - NinoCut MainFX (v3) - clean-room Sapphire 2027 Threshold remake
+output rgba8;
+
+shader {
+  // Straight (unpremultiplied) source RGB; alpha is copied through unchanged.
+  let st_a = clamp(a, 0.0, 1.0);
+  let st_inv_a = (st_a > 0.00001) ? (1.0 / st_a) : 0.0;
+  let st_sr = clamp(r * st_inv_a, 0.0, 1.0);
+  let st_sg = clamp(g * st_inv_a, 0.0, 1.0);
+  let st_sb = clamp(b * st_inv_a, 0.0, 1.0);
+
+  // Saturation scaling around Rec.709 luminance before thresholding.
+  let st_sat = param("saturation");
+  let st_lum = 0.2126 * st_sr + 0.7152 * st_sg + 0.0722 * st_sb;
+  let st_rr = st_lum + (st_sr - st_lum) * st_sat;
+  let st_rg = st_lum + (st_sg - st_lum) * st_sat;
+  let st_rb = st_lum + (st_sb - st_lum) * st_sat;
+
+  // Per-channel threshold, threshold add color and softness (half-width = width / 2).
+  let st_thr = max(param("threshold"), 0.0);
+  let st_add_r = param_r("threshold_add_color");
+  let st_add_g = param_g("threshold_add_color");
+  let st_add_b = param_b("threshold_add_color");
+  let st_soft = max(param("softness"), 0.0001);
+  let st_hwr = max(0.5 * st_soft * max(param("soft_rel_red"), 0.0), 0.00001);
+  let st_hwg = max(0.5 * st_soft * max(param("soft_rel_green"), 0.0), 0.00001);
+  let st_hwb = max(0.5 * st_soft * max(param("soft_rel_blue"), 0.0), 0.00001);
+  let st_tr = smoothstep(st_thr + st_add_r - st_hwr, st_thr + st_add_r + st_hwr, st_rr);
+  let st_tg = smoothstep(st_thr + st_add_g - st_hwg, st_thr + st_add_g + st_hwg, st_rg);
+  let st_tb = smoothstep(st_thr + st_add_b - st_hwb, st_thr + st_add_b + st_hwb, st_rb);
+
+  // Optional mask: 3x3 Gaussian-weighted bilinear taps, normalization by weight sum.
+  let st_mw = 1.0;
+  if (param_bool("use_mask")) {
+    let st_use_alpha = param_enum_is("mask_use", "Alpha");
+    let st_sig = max(param("blur_mask"), 0.0) * 8.0;
+    let st_step = clamp(st_sig * 0.7, 1.0, 12.0);
+    let st_k = 1.0 / max(2.0 * st_sig * st_sig, 0.000001);
+    let st_wsum = 0.0;
+    let st_msum = 0.0;
+    for (let st_iy = -1.0; st_iy <= 1.0; st_iy += 1.0) {
+      for (let st_ix = -1.0; st_ix <= 1.0; st_ix += 1.0) {
+        let st_ox = st_ix * st_step;
+        let st_oy = st_iy * st_step;
+        let st_e = -(st_ox * st_ox + st_oy * st_oy) * st_k;
+        let st_wt = (st_e > -60.0) ? exp(st_e) : 0.0;
+        let st_m = 0.0;
+        if (st_use_alpha) {
+          st_m = input_a("mask", x + st_ox, y + st_oy, 1.0, 0.0);
+        } else {
+          st_m = 0.2126 * input_r("mask", x + st_ox, y + st_oy, 1.0, 0.0)
+               + 0.7152 * input_g("mask", x + st_ox, y + st_oy, 1.0, 0.0)
+               + 0.0722 * input_b("mask", x + st_ox, y + st_oy, 1.0, 0.0);
+        }
+        st_msum += st_m * st_wt;
+        st_wsum += st_wt;
+      }
+    }
+    st_mw = clamp(st_msum / max(st_wsum, 0.000001), 0.0, 1.0);
+    if (param_bool("invert_mask")) {
+      st_mw = 1.0 - st_mw;
+    }
+  }
+
+  // White mask uses thresholded result, black mask keeps source. Alpha copied unchanged.
+  let st_outr = mix(st_sr, st_tr, st_mw);
+  let st_outg = mix(st_sg, st_tg, st_mw);
+  let st_outb = mix(st_sb, st_tb, st_mw);
+  r = clamp(st_outr * st_a, 0.0, 1.0);
+  g = clamp(st_outg * st_a, 0.0, 1.0);
+  b = clamp(st_outb * st_a, 0.0, 1.0);
+  a = st_a;
+}

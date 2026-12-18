@@ -1,0 +1,285 @@
+{
+  "schema": "ninocut.plugin/v3",
+  "id": "com.themikudev.mainfx.sapphire_duotone",
+  "name": "DuoTone",
+  "type": "effect",
+  "description": "Clean-room Sapphire DuoTone: maps source brightness through two colors with Invert, Threshold, Softness, Mix With Source, and optional Luma/Alpha mask blur and inversion.",
+  "author": "theMikudev",
+  "license": "MIT",
+  "skills": [
+    "SKILL.md"
+  ],
+  "effect": {
+    "name": "DuoTone",
+    "description": "Per-pixel two-color tone mapping: computes Rec.709 brightness of straight source RGB, interpolates Color0 to Color1 around Threshold with width Softness, optionally inverts result RGB, mixes with the original source by Mix With Source, and optionally gates the result with an optional mask input (Luma/Alpha, Gaussian mask blur, Invert Mask). Output is premultiplied RGBA8 with source alpha copied unchanged.",
+    "params": [
+      {
+        "name": "color1",
+        "type": "color",
+        "default": [
+          1,
+          0.9,
+          0.8
+        ],
+        "label": "Color1",
+        "group": "Colors",
+        "description": "Color used at the brighter source regions. Sapphire documented default rgb [1, 0.9, 0.8]. Clean-room colors are clamped to 0..1; any alpha component is ignored."
+      },
+      {
+        "name": "color0",
+        "type": "color",
+        "default": [
+          0,
+          0,
+          0.2
+        ],
+        "label": "Color0",
+        "group": "Colors",
+        "description": "Color used at the darker source regions. Sapphire documented default rgb [0, 0, 0.2]. Clean-room colors are clamped to 0..1; any alpha component is ignored."
+      },
+      {
+        "name": "invert",
+        "type": "bool",
+        "default": false,
+        "label": "Invert",
+        "group": "Main",
+        "animatable": false,
+        "description": "Invert the resulting RGB colors (out = 1 - mapped color after the Color0..Color1 mix). The documentation notes this is similar to swapping Color0 and Color1; clean-room math uses literal channel inversion. Alpha is unchanged."
+      },
+      {
+        "name": "threshold",
+        "type": "float",
+        "default": 0.5,
+        "min": -4,
+        "max": 4,
+        "label": "Threshold",
+        "group": "Main",
+        "unit": "brightness",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Source Rec.709 brightness at the midpoint of the Color0..Color1 interpolation (t = 0.5). Default 0.5. User documentation states range any; clean-room caps it to -4..4 to keep a finite slider while preserving normal and HDR-headroom values."
+      },
+      {
+        "name": "softness",
+        "type": "float",
+        "default": 1,
+        "min": 0.001,
+        "max": 100,
+        "label": "Softness",
+        "group": "Main",
+        "unit": "brightness",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Width in source brightness over which Color0->Color1 interpolation occurs, centered on Threshold at t = 0.5. Smaller is sharper. Default 1 (full 0..1 transition at Threshold 0.5). Documented minimum 0.001; clean-room caps the value at 100."
+      },
+      {
+        "name": "mix_with_source",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 1,
+        "label": "Mix With Source",
+        "group": "Main",
+        "unit": "mix",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Interpolates between the DuoTone result (0) and the original source (1). Default 0."
+      },
+      {
+        "name": "use_mask",
+        "type": "bool",
+        "default": false,
+        "label": "Use Mask Input (NinoCut)",
+        "group": "Mask",
+        "animatable": false,
+        "description": "NinoCut integration toggle: when on, blends the result with the source using the optional mask image input (white = result, black = source). Default off, matching Sapphire Mask: None. Required because DSL v3 cannot detect whether an optional input was supplied (an omitted input samples as zero). When off, Mask Use, Blur Mask and Invert Mask have no effect."
+      },
+      {
+        "name": "mask_use",
+        "type": "enum",
+        "default": "Luma",
+        "options": [
+          "Luma",
+          "Alpha"
+        ],
+        "label": "Mask Use",
+        "group": "Mask",
+        "animatable": false,
+        "description": "How the mask input is converted to a monochrome matte: Luma uses Rec.709 luminance of straight mask RGB; Alpha uses only the mask alpha channel. Default Luma. Active only when Use Mask Input is on."
+      },
+      {
+        "name": "blur_mask",
+        "type": "float",
+        "default": 0.05,
+        "min": 0,
+        "max": 100,
+        "label": "Blur Mask",
+        "group": "Mask",
+        "unit": "pixels (Gaussian sigma)",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Blurs the monochrome matte before use. Default 0.05. Clean-room interpretation: Gaussian sigma in source pixels, approximated by a normalized 5-tap separable Gaussian at offsets k*sigma (k=-2..2) with weights exp(-0.5*k^2); capped at 100. No effect unless Use Mask Input is on."
+      },
+      {
+        "name": "invert_mask",
+        "type": "bool",
+        "default": false,
+        "label": "Invert Mask",
+        "group": "Mask",
+        "animatable": false,
+        "description": "Invert the matte after blurring so the effect is applied where the mask is black instead of white. Default off. No effect unless Use Mask Input is on."
+      }
+    ],
+    "output": {
+      "formats": [
+        "rgba8"
+      ],
+      "dimensions": "same"
+    },
+    "inputs": [
+      {
+        "name": "mask",
+        "role": "matte",
+        "required": false,
+        "description": "Optional mask/matte image (--effect-input mask=mask.png). Active only when use_mask is on: white areas use the DuoTone result, black areas keep the source. Mask Use selects Luma (Rec.709 luminance of straight RGB) or Alpha; Blur Mask applies a capped 5-tap separable Gaussian; Invert Mask flips black/white. Sampled 1:1 at native pixel coordinates with clamp wrap; use the same dimensions as the source. If omitted, it samples as zero, so keep use_mask off unless a mask is supplied."
+      }
+    ],
+    "presets": [
+      {
+        "name": "classic_duotone",
+        "description": "Documented Sapphire defaults: navy shadows [0, 0, 0.2] to warm cream highlights [1, 0.9, 0.8], Threshold 0.5, Softness 1.",
+        "params": {
+          "color1": [
+            1,
+            0.9,
+            0.8
+          ],
+          "color0": [
+            0,
+            0,
+            0.2
+          ],
+          "invert": false,
+          "threshold": 0.5,
+          "softness": 1,
+          "mix_with_source": 0,
+          "use_mask": false,
+          "mask_use": "Luma",
+          "blur_mask": 0.05,
+          "invert_mask": false
+        }
+      },
+      {
+        "name": "cyanotype",
+        "description": "Cool blueprint duotone from deep blue-black shadows to pale cyan highlights.",
+        "params": {
+          "color1": [
+            0.82,
+            0.96,
+            1
+          ],
+          "color0": [
+            0.02,
+            0.06,
+            0.22
+          ],
+          "invert": false,
+          "threshold": 0.45,
+          "softness": 0.9,
+          "mix_with_source": 0,
+          "use_mask": false
+        }
+      },
+      {
+        "name": "sepia_print",
+        "description": "Warm sepia print from dark brown shadows to cream highlights with a slightly sharper transition.",
+        "params": {
+          "color1": [
+            0.98,
+            0.9,
+            0.72
+          ],
+          "color0": [
+            0.12,
+            0.06,
+            0.02
+          ],
+          "invert": false,
+          "threshold": 0.4,
+          "softness": 0.8,
+          "mix_with_source": 0,
+          "use_mask": false
+        }
+      },
+      {
+        "name": "inverted_contrast",
+        "description": "Inverted cyan/blue duotone with a crisp Softness 0.35 transition and 10% source bleed.",
+        "params": {
+          "color1": [
+            0.12,
+            0.88,
+            0.9
+          ],
+          "color0": [
+            0,
+            0,
+            0.12
+          ],
+          "invert": true,
+          "threshold": 0.55,
+          "softness": 0.35,
+          "mix_with_source": 0.1,
+          "use_mask": false
+        }
+      },
+      {
+        "name": "masked_luma_blur",
+        "description": "Amber/violet duotone gated by the mask image luminance with a 2 px Gaussian mask blur (supply --effect-input mask=...).",
+        "params": {
+          "color1": [
+            1,
+            0.72,
+            0.35
+          ],
+          "color0": [
+            0.07,
+            0,
+            0.15
+          ],
+          "invert": false,
+          "threshold": 0.5,
+          "softness": 1,
+          "mix_with_source": 0,
+          "use_mask": true,
+          "mask_use": "Luma",
+          "blur_mask": 2,
+          "invert_mask": false
+        }
+      },
+      {
+        "name": "masked_alpha_inverted",
+        "description": "Green duotone gated by inverted mask alpha with a 1.5 px mask blur (supply --effect-input mask=...).",
+        "params": {
+          "color1": [
+            0.65,
+            1,
+            0.55
+          ],
+          "color0": [
+            0.02,
+            0.08,
+            0.02
+          ],
+          "invert": false,
+          "threshold": 0.5,
+          "softness": 0.6,
+          "mix_with_source": 0,
+          "use_mask": true,
+          "mask_use": "Alpha",
+          "blur_mask": 1.5,
+          "invert_mask": true
+        }
+      }
+    ]
+  }
+}

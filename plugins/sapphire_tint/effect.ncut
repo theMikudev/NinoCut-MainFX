@@ -1,0 +1,118 @@
+// Tint - NinoCut MainFX (v3), clean-room remake inspired by Boris FX Sapphire 2027 S_Tint
+// Documented controls: Tint Lights, Tint Darks, Source Saturation, Scale Lights, Offset Darks,
+// Mask Use (Luma/Alpha), Blur Mask, Invert Mask. Supply the Matte via --effect-input matte=<image>.
+output rgba8;
+
+fn st_gauss(k) =
+  (k == 0.0) ? 1.0 :
+  (((k == 1.0) || (k == -1.0)) ? 0.60653066 : 0.13533528);
+
+// Pass 1 (only pass): extract the scalar mask from the Matte input and blur it horizontally.
+// When blur_mask <= 0.05 the blur is bypassed and the mask is sampled once with nearest filtering.
+pass mask_blur_h : rgba32f {
+  let mh_sig = clamp(param("blur_mask"), 0.0, 8.0);
+  let mh_alpha_mode = param_enum_is("mask_use", "Alpha");
+  let mh_acc = 0.0;
+  let mh_wsum = 0.0;
+  let mh_val = 0.0;
+  if (mh_sig <= 0.05) {
+    if (mh_alpha_mode) {
+      mh_val = clamp(input_a("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+    } else {
+      let mh_r0 = clamp(input_r("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+      let mh_g0 = clamp(input_g("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+      let mh_b0 = clamp(input_b("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+      mh_val = clamp(0.2126 * mh_r0 + 0.7152 * mh_g0 + 0.0722 * mh_b0, 0.0, 1.0);
+    }
+  } else {
+    for (let mh_k = -2.0; mh_k <= 2.0; mh_k += 1.0) {
+      let mh_off = x + mh_k * mh_sig;
+      let mh_w = st_gauss(mh_k);
+      let mh_m = 0.0;
+      if (mh_alpha_mode) {
+        mh_m = clamp(input_a("matte", mh_off, y, 1.0, 0.0), 0.0, 1.0);
+      } else {
+        let mh_rt = clamp(input_r("matte", mh_off, y, 1.0, 0.0), 0.0, 1.0);
+        let mh_gt = clamp(input_g("matte", mh_off, y, 1.0, 0.0), 0.0, 1.0);
+        let mh_bt = clamp(input_b("matte", mh_off, y, 1.0, 0.0), 0.0, 1.0);
+        mh_m = clamp(0.2126 * mh_rt + 0.7152 * mh_gt + 0.0722 * mh_bt, 0.0, 1.0);
+      }
+      mh_acc += mh_w * mh_m;
+      mh_wsum += mh_w;
+    }
+    mh_val = mh_acc / mh_wsum;
+  }
+  r = mh_val;
+  g = mh_val;
+  b = mh_val;
+  a = 1.0;
+}
+
+shader {
+  // Unpremultiply source RGBA8 to straight normalized RGB.
+  let st_alpha = clamp(a, 0.0, 1.0);
+  let st_inv_a = (st_alpha > 0.00001) ? (1.0 / st_alpha) : 0.0;
+  let st_sr = clamp(r * st_inv_a, 0.0, 1.0);
+  let st_sg = clamp(g * st_inv_a, 0.0, 1.0);
+  let st_sb = clamp(b * st_inv_a, 0.0, 1.0);
+
+  // Source Saturation: scale chroma around Rec.709 luma, then clamp 0..1.
+  let st_sat = param("source_saturation");
+  let st_sy = 0.2126 * st_sr + 0.7152 * st_sg + 0.0722 * st_sb;
+  let st_cr = clamp(st_sy + st_sat * (st_sr - st_sy), 0.0, 1.0);
+  let st_cg = clamp(st_sy + st_sat * (st_sg - st_sy), 0.0, 1.0);
+  let st_cb = clamp(st_sy + st_sat * (st_sb - st_sy), 0.0, 1.0);
+
+  // Region weights from the post-saturation luma.
+  let st_luma = 0.2126 * st_cr + 0.7152 * st_cg + 0.0722 * st_cb;
+  let st_wl = clamp(st_luma, 0.0, 1.0);
+  let st_wd = 1.0 - st_wl;
+
+  // Tint Darks and Offset Darks act on darker regions (weight 1 - luma).
+  let st_dkr = param_r("tint_darks") + param("offset_darks");
+  let st_dkg = param_g("tint_darks") + param("offset_darks");
+  let st_dkb = param_b("tint_darks") + param("offset_darks");
+  let st_br = st_cr + st_dkr * st_wd;
+  let st_bg = st_cg + st_dkg * st_wd;
+  let st_bb = st_cb + st_dkb * st_wd;
+
+  // Scale Lights scales the result; Tint Lights scales it by color weighted to lighter regions.
+  let st_scale = param("scale_lights");
+  let st_lrf = 1.0 + (param_r("tint_lights") - 1.0) * st_wl;
+  let st_lgf = 1.0 + (param_g("tint_lights") - 1.0) * st_wl;
+  let st_lbf = 1.0 + (param_b("tint_lights") - 1.0) * st_wl;
+  let st_tr = clamp(st_br * st_scale * st_lrf, 0.0, 1.0);
+  let st_tg = clamp(st_bg * st_scale * st_lgf, 0.0, 1.0);
+  let st_tb = clamp(st_bb * st_scale * st_lbf, 0.0, 1.0);
+
+  // Complete the 5-tap separable Gaussian vertically, then apply Invert Mask.
+  let st_bsig = clamp(param("blur_mask"), 0.0, 8.0);
+  let st_macc = 0.0;
+  let st_mwsum = 0.0;
+  let st_mask = 0.0;
+  if (st_bsig <= 0.05) {
+    st_mask = clamp(pass_r("mask_blur_h", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+  } else {
+    for (let st_bk = -2.0; st_bk <= 2.0; st_bk += 1.0) {
+      let st_boff = st_bk * st_bsig;
+      let st_bw = st_gauss(st_bk);
+      st_macc += st_bw * pass_r("mask_blur_h", 0.0, st_boff, 1.0, 0.0);
+      st_mwsum += st_bw;
+    }
+    st_mask = clamp(st_macc / st_mwsum, 0.0, 1.0);
+  }
+  if (param_bool("invert_mask")) {
+    st_mask = 1.0 - st_mask;
+  }
+
+  // Matte interpolation: white = tinted result, black = original source.
+  let st_orr = clamp(mix(st_sr, st_tr, st_mask), 0.0, 1.0);
+  let st_org = clamp(mix(st_sg, st_tg, st_mask), 0.0, 1.0);
+  let st_orb = clamp(mix(st_sb, st_tb, st_mask), 0.0, 1.0);
+
+  // Re-premultiply by the unchanged source alpha.
+  r = clamp(st_orr * st_alpha, 0.0, 1.0);
+  g = clamp(st_org * st_alpha, 0.0, 1.0);
+  b = clamp(st_orb * st_alpha, 0.0, 1.0);
+  a = st_alpha;
+}

@@ -1,0 +1,159 @@
+// CC Pixel Polly - NinoCut MainFX (v3)
+// Clean-room closed-form shard simulation: per-pixel inverse-mapped 2x2 grid search.
+// Each shard is a square or regular 3-6 sided polygon anchored at its grid cell centre.
+// Motion at t = (frame + 1) / fps:
+//   dir  = normalize(cellCenter - forceCenter) rotated by Direction Randomness jitter
+//   disp = dir * (Force*180*t + max(-Force,0)*90*t^2) * radialFactor * speedRandom + (0, Gravity*45*t^2)
+//   angle = shapeOrientation + radians(Spinning) * t * spinSpeed
+// Textured modes sample the source at the inverse-transformed local offset (1 bilinear tap);
+// untextured modes sample the source colour at the shard centre (1 bilinear tap).
+output rgba8;
+
+shader {
+  let pp_gsp = max(param("grid_spacing"), 4.0);
+  let pp_fc_x = param_x("force_center") * width;
+  let pp_fc_y = param_y("force_center") * height;
+  let pp_force = clamp(param("force"), -10.0, 10.0);
+  let pp_grav = clamp(param("gravity"), -10.0, 10.0);
+  let pp_spin = clamp(param("spinning"), -1440.0, 1440.0);
+  let pp_dr = clamp(param("direction_randomness"), 0.0, 100.0) / 100.0;
+  let pp_sr = clamp(param("speed_randomness"), 0.0, 100.0) / 100.0;
+  let pp_dsort = param_bool("enable_depth_sort");
+  let pp_tex = param_enum_is("object", "Textured Polygon") || param_enum_is("object", "Textured Square");
+  let pp_poly = param_enum_is("object", "Polygon") || param_enum_is("object", "Textured Polygon");
+  let pp_tt = (frame + 1.0) / max(fps, 1.0);
+  let pp_diag = max(hypot(width, height), 1.0);
+  let pp_implode = max(-pp_force, 0.0);
+
+  let pp_qx = x;
+  let pp_qy = y;
+  for (let pp_it = 0.0; pp_it < 4.0; pp_it += 1.0) {
+    let pp_icx = (floor(pp_qx / pp_gsp) + 0.5) * pp_gsp;
+    let pp_icy = (floor(pp_qy / pp_gsp) + 0.5) * pp_gsp;
+    let pp_ivx = pp_icx - pp_fc_x;
+    let pp_ivy = pp_icy - pp_fc_y;
+    let pp_idist = hypot(pp_ivx, pp_ivy);
+    let pp_ilen = max(pp_idist, 0.0001);
+    let pp_irf = 0.6 + 0.8 * clamp(pp_idist / pp_diag, 0.0, 1.0);
+    let pp_irad = (pp_force * 180.0 * pp_tt + pp_implode * 90.0 * pp_tt * pp_tt) * pp_irf;
+    pp_qx = x - (pp_ivx / pp_ilen) * pp_irad;
+    pp_qy = y - (pp_ivy / pp_ilen) * pp_irad - pp_grav * 45.0 * pp_tt * pp_tt;
+  }
+
+  let pp_bx = floor(pp_qx / pp_gsp + 0.5) - 1.0;
+  let pp_by = floor(pp_qy / pp_gsp + 0.5) - 1.0;
+  let pp_found = 0.0;
+  let pp_best_z = -1.0;
+  let pp_out_r = 0.0;
+  let pp_out_g = 0.0;
+  let pp_out_b = 0.0;
+  let pp_out_a = 0.0;
+
+  for (let pp_j = 0.0; pp_j <= 1.0; pp_j += 1.0) {
+    for (let pp_i = 0.0; pp_i <= 1.0; pp_i += 1.0) {
+      let pp_cx = pp_bx + pp_i;
+      let pp_cy = pp_by + pp_j;
+      let pp_ccx = (pp_cx + 0.5) * pp_gsp;
+      let pp_ccy = (pp_cy + 0.5) * pp_gsp;
+
+      let pp_h1 = hash3(pp_cx + 13.7, pp_cy + 4.1, 9.3);
+      let pp_h2 = hash3(pp_cx + 2.3, pp_cy + 17.9, 21.1);
+      let pp_h3 = hash3(pp_cx + 8.9, pp_cy + 31.7, 5.7);
+      let pp_h4 = hash3(pp_cx + 23.1, pp_cy + 11.3, 14.9);
+      let pp_h5 = hash3(pp_cx + 6.1, pp_cy + 27.3, 33.7);
+      let pp_h6 = hash3(pp_cx + 19.7, pp_cy + 2.9, 41.3);
+      let pp_h7 = hash3(pp_cx + 37.3, pp_cy + 15.1, 27.9);
+
+      let pp_vx = pp_ccx - pp_fc_x;
+      let pp_vy = pp_ccy - pp_fc_y;
+      let pp_dist = hypot(pp_vx, pp_vy);
+      let pp_ang0 = 0.0;
+      if (pp_dist > 0.0001) {
+        pp_ang0 = atan2(pp_vy, pp_vx);
+      } else {
+        pp_ang0 = (pp_h1 - 0.5) * 6.2831853;
+      }
+      pp_ang0 += (pp_h1 - 0.5) * 6.2831853 * pp_dr;
+      let pp_dirx = cos(pp_ang0);
+      let pp_diry = sin(pp_ang0);
+      let pp_rf = 0.6 + 0.8 * clamp(pp_dist / pp_diag, 0.0, 1.0);
+      let pp_spd = mix(1.0, 0.35 + 1.3 * pp_h2, pp_sr);
+      let pp_rad = (pp_force * 180.0 * pp_tt + pp_implode * 90.0 * pp_tt * pp_tt) * pp_rf * pp_spd;
+      let pp_dx = pp_dirx * pp_rad;
+      let pp_dy = pp_diry * pp_rad + pp_grav * 45.0 * pp_tt * pp_tt * mix(1.0, 0.7 + 0.6 * pp_h3, pp_sr);
+
+      let pp_z = pp_h5;
+      let pp_sz = 1.0;
+      if (pp_dsort) {
+        pp_sz = 0.78 + 0.44 * pp_z;
+      }
+      let pp_spin_dir = (pp_h3 < 0.5) ? -1.0 : 1.0;
+      let pp_spin_rate = pp_spin_dir * (0.55 + 0.9 * pp_h4) * mix(1.0, 0.5 + pp_h7, pp_sr);
+      let pp_poly_ang = (pp_h6 - 0.5) * 6.2831853;
+      let pp_shapec = radians(pp_spin) * pp_tt * pp_spin_rate;
+      if (pp_poly) {
+        pp_shapec += pp_poly_ang;
+      }
+      let pp_cs = cos(pp_shapec);
+      let pp_sn = sin(pp_shapec);
+
+      let pp_relx = x - (pp_ccx + pp_dx);
+      let pp_rely = y - (pp_ccy + pp_dy);
+      let pp_lx = pp_relx * pp_cs + pp_rely * pp_sn;
+      let pp_ly = -pp_relx * pp_sn + pp_rely * pp_cs;
+
+      let pp_hit = 0.0;
+      let pp_half = 0.47 * pp_gsp * pp_sz;
+      if (pp_poly) {
+        let pp_sides = 3.0 + floor(pp_h6 * 4.0);
+        if (pp_sides > 5.5) { pp_sides = 6.0; }
+        let pp_sec = 6.2831853 / pp_sides;
+        let pp_a = atan2(pp_ly, pp_lx);
+        let pp_da = mod(pp_a + 0.5 * pp_sec, pp_sec) - 0.5 * pp_sec;
+        let pp_lim = pp_half * cos(3.14159265 / pp_sides) / max(cos(pp_da), 0.0001);
+        if (pp_lx * pp_lx + pp_ly * pp_ly <= pp_lim * pp_lim) { pp_hit = 1.0; }
+      } else {
+        if ((abs(pp_lx) <= pp_half) && (abs(pp_ly) <= pp_half)) { pp_hit = 1.0; }
+      }
+
+      if (pp_hit > 0.5) {
+        let pp_take = 0.0;
+        if (pp_found < 0.5) {
+          pp_take = 1.0;
+        } else {
+          if (pp_dsort && (pp_z > pp_best_z)) {
+            pp_take = 1.0;
+          }
+        }
+        if (pp_take > 0.5) {
+          let pp_sr_r = 0.0;
+          let pp_sr_g = 0.0;
+          let pp_sr_b = 0.0;
+          let pp_sr_a = 0.0;
+          if (pp_tex) {
+            pp_sr_r = input_r("source", pp_ccx + pp_lx, pp_ccy + pp_ly, 1.0, 0.0);
+            pp_sr_g = input_g("source", pp_ccx + pp_lx, pp_ccy + pp_ly, 1.0, 0.0);
+            pp_sr_b = input_b("source", pp_ccx + pp_lx, pp_ccy + pp_ly, 1.0, 0.0);
+            pp_sr_a = input_a("source", pp_ccx + pp_lx, pp_ccy + pp_ly, 1.0, 0.0);
+          } else {
+            pp_sr_r = input_r("source", pp_ccx, pp_ccy, 1.0, 0.0);
+            pp_sr_g = input_g("source", pp_ccx, pp_ccy, 1.0, 0.0);
+            pp_sr_b = input_b("source", pp_ccx, pp_ccy, 1.0, 0.0);
+            pp_sr_a = input_a("source", pp_ccx, pp_ccy, 1.0, 0.0);
+          }
+          pp_out_r = pp_sr_r;
+          pp_out_g = pp_sr_g;
+          pp_out_b = pp_sr_b;
+          pp_out_a = pp_sr_a;
+          pp_found = 1.0;
+          pp_best_z = pp_z;
+        }
+      }
+    }
+  }
+
+  r = clamp(pp_out_r, 0.0, 1.0);
+  g = clamp(pp_out_g, 0.0, 1.0);
+  b = clamp(pp_out_b, 0.0, 1.0);
+  a = clamp(pp_out_a, 0.0, 1.0);
+}

@@ -1,0 +1,437 @@
+// Card Dance - NinoCut MainFX (v3)
+// Clean-room deterministic remake of the After Effects Card Dance simulation effect.
+output rgba8;
+
+fn cd_src_pick(k, sv1, sr1, sg1, sb1, sv2, sr2, sg2, sb2) =
+  (k == 1.0) ? sv1 : (k == 2.0) ? sr1 : (k == 3.0) ? sg1 : (k == 4.0) ? sb1 :
+  (k == 5.0) ? sv2 : (k == 6.0) ? sr2 : (k == 7.0) ? sg2 : (k == 8.0) ? sb2 : 0.0;
+
+fn cd_order_axis(k, st) =
+  (k == 0.0) ? st :
+  (k == 1.0) ? ((st == 1.0) ? 2.0 : ((st == 2.0) ? 1.0 : 0.0)) :
+  (k == 2.0) ? ((st == 0.0) ? 1.0 : ((st == 1.0) ? 0.0 : 2.0)) :
+  (k == 3.0) ? ((st == 0.0) ? 1.0 : ((st == 1.0) ? 2.0 : 0.0)) :
+  (k == 4.0) ? ((st == 0.0) ? 2.0 : ((st == 1.0) ? 0.0 : 1.0)) :
+  ((st == 0.0) ? 2.0 : ((st == 1.0) ? 1.0 : 0.0));
+
+fn cd_auto_focal(q00, q10, q20, q01, q11, q21, fbk) =
+  ((abs(q20 * q21) > 1e-12) && (-(q00 * q01 + q10 * q11) / (q20 * q21) > 1.0) && (abs(q20 * q20 - q21 * q21) > 1e-12) && (((q01 * q01 + q11 * q11) - (q00 * q00 + q10 * q10)) / (q20 * q20 - q21 * q21) > 1.0))
+    ? sqrt(clamp(0.5 * (-(q00 * q01 + q10 * q11) / (q20 * q21) + ((q01 * q01 + q11 * q11) - (q00 * q00 + q10 * q10)) / (q20 * q20 - q21 * q21)), 1.0, 1e12))
+    : (((abs(q20 * q21) > 1e-12) && (-(q00 * q01 + q10 * q11) / (q20 * q21) > 1.0))
+      ? sqrt(clamp(-(q00 * q01 + q10 * q11) / (q20 * q21), 1.0, 1e12))
+      : (((abs(q20 * q20 - q21 * q21) > 1e-12) && (((q01 * q01 + q11 * q11) - (q00 * q00 + q10 * q10)) / (q20 * q20 - q21 * q21) > 1.0))
+        ? sqrt(clamp(((q01 * q01 + q11 * q11) - (q00 * q00 + q10 * q10)) / (q20 * q20 - q21 * q21), 1.0, 1e12))
+        : fbk));
+
+shader {
+  let cd_cx0 = (width - 1.0) * 0.5;
+  let cd_cy0 = (height - 1.0) * 0.5;
+  let cd_w = width;
+  let cd_h = height;
+  let cd_rows = clamp(round(param("rows")), 1.0, 1000.0);
+  let cd_cols = clamp(round(param("columns")), 1.0, 1000.0);
+  if (param_enum_is("rows_columns", "Columns Follows Rows")) { cd_cols = cd_rows; }
+  let cd_cw = cd_w / cd_cols;
+  let cd_ch = cd_h / cd_rows;
+  let cd_hw = cd_cw * 0.5;
+  let cd_hh = cd_ch * 0.5;
+
+  let cd_spx = param_enum("position_x_source");
+  let cd_spy = param_enum("position_y_source");
+  let cd_spz = param_enum("position_z_source");
+  let cd_srx = param_enum("rotation_x_source");
+  let cd_sry = param_enum("rotation_y_source");
+  let cd_srz = param_enum("rotation_z_source");
+  let cd_ssx = param_enum("scale_x_source");
+  let cd_ssy = param_enum("scale_y_source");
+  let cd_use1 = 0.0;
+  if (((cd_spx >= 1.0) && (cd_spx <= 4.0)) || ((cd_spy >= 1.0) && (cd_spy <= 4.0)) || ((cd_spz >= 1.0) && (cd_spz <= 4.0)) || ((cd_srx >= 1.0) && (cd_srx <= 4.0)) || ((cd_sry >= 1.0) && (cd_sry <= 4.0)) || ((cd_srz >= 1.0) && (cd_srz <= 4.0)) || ((cd_ssx >= 1.0) && (cd_ssx <= 4.0)) || ((cd_ssy >= 1.0) && (cd_ssy <= 4.0))) { cd_use1 = 1.0; }
+  let cd_use2 = 0.0;
+  if (((cd_spx >= 5.0) && (cd_spx <= 8.0)) || ((cd_spy >= 5.0) && (cd_spy <= 8.0)) || ((cd_spz >= 5.0) && (cd_spz <= 8.0)) || ((cd_srx >= 5.0) && (cd_srx <= 8.0)) || ((cd_sry >= 5.0) && (cd_sry <= 8.0)) || ((cd_srz >= 5.0) && (cd_srz <= 8.0)) || ((cd_ssx >= 5.0) && (cd_ssx <= 8.0)) || ((cd_ssy >= 5.0) && (cd_ssy <= 8.0))) { cd_use2 = 1.0; }
+  let cd_torder = param_enum("transformation_order");
+  let cd_rorder = param_enum("rotation_order");
+
+  // Camera: default neutral camera at world (0,0,-1000), effective focal 1000.
+  let cd_cmode = param_enum("camera_system");
+  let cd_m00 = 1.0;
+  let cd_m01 = 0.0;
+  let cd_m02 = 0.0;
+  let cd_m10 = 0.0;
+  let cd_m11 = 1.0;
+  let cd_m12 = 0.0;
+  let cd_m20 = 0.0;
+  let cd_m21 = 0.0;
+  let cd_m22 = 1.0;
+  let cd_camx = 0.0;
+  let cd_camy = 0.0;
+  let cd_camz = -1000.0;
+  let cd_feff = 1000.0;
+  if (cd_cmode == 0.0) {
+    let cd_cord = mod(param_enum("camera_transform_order"), 6.0);
+    let cd_cpf = param_enum("camera_transform_order") >= 5.5;
+    let cd_arx = radians(param("camera_x_rotation"));
+    let cd_ary = radians(param("camera_y_rotation"));
+    let cd_arz = radians(param("camera_z_rotation"));
+    for (let cd_cst = 0.0; cd_cst <= 2.0; cd_cst += 1.0) {
+      let cd_cax = cd_order_axis(cd_cord, cd_cst);
+      let cd_cang = (cd_cax == 0.0) ? cd_arx : ((cd_cax == 1.0) ? cd_ary : cd_arz);
+      let cd_cc = cos(cd_cang);
+      let cd_ss = sin(cd_cang);
+      if (cd_cax == 0.0) {
+        let cd_t0 = cd_cc * cd_m10 - cd_ss * cd_m20;
+        let cd_t1 = cd_cc * cd_m11 - cd_ss * cd_m21;
+        let cd_t2 = cd_cc * cd_m12 - cd_ss * cd_m22;
+        cd_m20 = cd_ss * cd_m10 + cd_cc * cd_m20;
+        cd_m21 = cd_ss * cd_m11 + cd_cc * cd_m21;
+        cd_m22 = cd_ss * cd_m12 + cd_cc * cd_m22;
+        cd_m10 = cd_t0; cd_m11 = cd_t1; cd_m12 = cd_t2;
+      }
+      if (cd_cax == 1.0) {
+        let cd_u0 = cd_cc * cd_m00 + cd_ss * cd_m20;
+        let cd_u1 = cd_cc * cd_m01 + cd_ss * cd_m21;
+        let cd_u2 = cd_cc * cd_m02 + cd_ss * cd_m22;
+        cd_m20 = -cd_ss * cd_m00 + cd_cc * cd_m20;
+        cd_m21 = -cd_ss * cd_m01 + cd_cc * cd_m21;
+        cd_m22 = -cd_ss * cd_m02 + cd_cc * cd_m22;
+        cd_m00 = cd_u0; cd_m01 = cd_u1; cd_m02 = cd_u2;
+      }
+      if (cd_cax == 2.0) {
+        let cd_v0 = cd_cc * cd_m00 - cd_ss * cd_m10;
+        let cd_v1 = cd_cc * cd_m01 - cd_ss * cd_m11;
+        let cd_v2 = cd_cc * cd_m02 - cd_ss * cd_m12;
+        cd_m10 = cd_ss * cd_m00 + cd_cc * cd_m10;
+        cd_m11 = cd_ss * cd_m01 + cd_cc * cd_m11;
+        cd_m12 = cd_ss * cd_m02 + cd_cc * cd_m12;
+        cd_m00 = cd_v0; cd_m01 = cd_v1; cd_m02 = cd_v2;
+      }
+    }
+    cd_feff = 1000000.0 / max(param("camera_focal_length"), 1.0);
+    let cd_vx = param("camera_x_position");
+    let cd_vy = param("camera_y_position");
+    let cd_vz = -param("camera_z_position");
+    if (cd_cpf) {
+      cd_camx = cd_vx; cd_camy = cd_vy; cd_camz = cd_vz;
+    } else {
+      cd_camx = cd_m00 * cd_vx + cd_m10 * cd_vy + cd_m20 * cd_vz;
+      cd_camy = cd_m01 * cd_vx + cd_m11 * cd_vy + cd_m21 * cd_vz;
+      cd_camz = cd_m02 * cd_vx + cd_m12 * cd_vy + cd_m22 * cd_vz;
+    }
+  }
+  if (cd_cmode == 1.0) {
+    let cd_p0x = (param_x("upper_left_corner") - 0.5) * (cd_w - 1.0);
+    let cd_p0y = (param_y("upper_left_corner") - 0.5) * (cd_h - 1.0);
+    let cd_p1x = (param_x("upper_right_corner") - 0.5) * (cd_w - 1.0);
+    let cd_p1y = (param_y("upper_right_corner") - 0.5) * (cd_h - 1.0);
+    let cd_p2x = (param_x("lower_right_corner") - 0.5) * (cd_w - 1.0);
+    let cd_p2y = (param_y("lower_right_corner") - 0.5) * (cd_h - 1.0);
+    let cd_p3x = (param_x("lower_left_corner") - 0.5) * (cd_w - 1.0);
+    let cd_p3y = (param_y("lower_left_corner") - 0.5) * (cd_h - 1.0);
+    let cd_dx1 = cd_p1x - cd_p2x;
+    let cd_dx2 = cd_p3x - cd_p2x;
+    let cd_dx3 = cd_p0x - cd_p1x + cd_p2x - cd_p3x;
+    let cd_dy1 = cd_p1y - cd_p2y;
+    let cd_dy2 = cd_p3y - cd_p2y;
+    let cd_dy3 = cd_p0y - cd_p1y + cd_p2y - cd_p3y;
+    let cd_hden = cd_dx1 * cd_dy2 - cd_dx2 * cd_dy1;
+    let cd_hok = abs(cd_hden) > 0.000001;
+    let cd_hg = 0.0;
+    let cd_hp = 0.0;
+    if (cd_hok) {
+      cd_hg = (cd_dx3 * cd_dy2 - cd_dx2 * cd_dy3) / cd_hden;
+      cd_hp = (cd_dx1 * cd_dy3 - cd_dx3 * cd_dy1) / cd_hden;
+    }
+    let cd_q00 = (cd_p1x - cd_p0x + cd_hg * cd_p1x) / (2.0 * max(cd_cx0, 0.5));
+    let cd_q01 = (cd_p3x - cd_p0x + cd_hp * cd_p3x) / (2.0 * max(cd_cy0, 0.5));
+    let cd_q02 = 0.5 * (cd_p1x - cd_p0x + cd_hg * cd_p1x + cd_p3x - cd_p0x + cd_hp * cd_p3x) + cd_p0x;
+    let cd_q10 = (cd_p1y - cd_p0y + cd_hg * cd_p1y) / (2.0 * max(cd_cx0, 0.5));
+    let cd_q11 = (cd_p3y - cd_p0y + cd_hp * cd_p3y) / (2.0 * max(cd_cy0, 0.5));
+    let cd_q12 = 0.5 * (cd_p1y - cd_p0y + cd_hg * cd_p1y + cd_p3y - cd_p0y + cd_hp * cd_p3y) + cd_p0y;
+    let cd_q20 = cd_hg / (2.0 * max(cd_cx0, 0.5));
+    let cd_q21 = cd_hp / (2.0 * max(cd_cy0, 0.5));
+    let cd_q22 = 0.5 * (cd_hg + cd_hp) + 1.0;
+    let cd_ff = max(param("focal_length"), 1.0);
+    if (param_bool("auto_focal_length")) {
+      cd_ff = cd_auto_focal(cd_q00, cd_q10, cd_q20, cd_q01, cd_q11, cd_q21, cd_ff);
+    }
+    let cd_la1 = sqrt((cd_q00 / cd_ff) * (cd_q00 / cd_ff) + (cd_q10 / cd_ff) * (cd_q10 / cd_ff) + cd_q20 * cd_q20);
+    let cd_la2 = sqrt((cd_q01 / cd_ff) * (cd_q01 / cd_ff) + (cd_q11 / cd_ff) * (cd_q11 / cd_ff) + cd_q21 * cd_q21);
+    if (cd_hok && (cd_la1 + cd_la2 > 1e-12) && (cd_la1 > 1e-12)) {
+      let cd_u1x = (cd_q00 / cd_ff) / cd_la1;
+      let cd_u1y = (cd_q10 / cd_ff) / cd_la1;
+      let cd_u1z = cd_q20 / cd_la1;
+      let cd_d12 = cd_u1x * (cd_q01 / cd_ff) + cd_u1y * (cd_q11 / cd_ff) + cd_u1z * cd_q21;
+      let cd_o2x = cd_q01 / cd_ff - cd_d12 * cd_u1x;
+      let cd_o2y = cd_q11 / cd_ff - cd_d12 * cd_u1y;
+      let cd_o2z = cd_q21 - cd_d12 * cd_u1z;
+      let cd_o2l = sqrt(cd_o2x * cd_o2x + cd_o2y * cd_o2y + cd_o2z * cd_o2z);
+      if (cd_o2l > 1e-9) {
+        let cd_u2x = cd_o2x / cd_o2l;
+        let cd_u2y = cd_o2y / cd_o2l;
+        let cd_u2z = cd_o2z / cd_o2l;
+        cd_m00 = cd_u1x;
+        cd_m01 = cd_u2x;
+        cd_m02 = cd_u1y * cd_u2z - cd_u1z * cd_u2y;
+        cd_m10 = cd_u1y;
+        cd_m11 = cd_u2y;
+        cd_m12 = cd_u1z * cd_u2x - cd_u1x * cd_u2z;
+        cd_m20 = cd_u1z;
+        cd_m21 = cd_u2z;
+        cd_m22 = cd_u1x * cd_u2y - cd_u1y * cd_u2x;
+        let cd_lam = 2.0 / (cd_la1 + cd_la2);
+        let cd_ttx = cd_lam * cd_q02 / cd_ff;
+        let cd_tty = cd_lam * cd_q12 / cd_ff;
+        let cd_ttz = cd_lam * cd_q22;
+        cd_camx = -(cd_m00 * cd_ttx + cd_m10 * cd_tty + cd_m20 * cd_ttz);
+        cd_camy = -(cd_m01 * cd_ttx + cd_m11 * cd_tty + cd_m21 * cd_ttz);
+        cd_camz = -(cd_m02 * cd_ttx + cd_m12 * cd_tty + cd_m22 * cd_ttz);
+        cd_feff = cd_ff;
+      }
+    }
+  }
+
+  let cd_lt = param_enum("light_type");
+  let cd_lwx = (param_x("light_position") - 0.5) * cd_w;
+  let cd_lwy = (param_y("light_position") - 0.5) * cd_h;
+  let cd_lwz = -param("light_depth");
+  let cd_dl = max(sqrt(cd_lwx * cd_lwx + cd_lwy * cd_lwy + cd_lwz * cd_lwz), 1e-6);
+  let cd_dlx = cd_lwx / cd_dl;
+  let cd_dly = cd_lwy / cd_dl;
+  let cd_dlz = cd_lwz / cd_dl;
+
+  let cd_rdx0 = cd_m00 * ((x - cd_cx0) / cd_feff) + cd_m10 * ((y - cd_cy0) / cd_feff) + cd_m20;
+  let cd_rdy0 = cd_m01 * ((x - cd_cx0) / cd_feff) + cd_m11 * ((y - cd_cy0) / cd_feff) + cd_m21;
+  let cd_rdz0 = cd_m02 * ((x - cd_cx0) / cd_feff) + cd_m12 * ((y - cd_cy0) / cd_feff) + cd_m22;
+  let cd_rdl = max(sqrt(cd_rdx0 * cd_rdx0 + cd_rdy0 * cd_rdy0 + cd_rdz0 * cd_rdz0), 1e-9);
+  let cd_rdx = cd_rdx0 / cd_rdl;
+  let cd_rdy = cd_rdy0 / cd_rdl;
+  let cd_rdz = cd_rdz0 / cd_rdl;
+
+  let cd_ci = clamp(floor((x + 0.5) / cd_cw), 0.0, cd_cols - 1.0);
+  let cd_cj = clamp(floor((y + 0.5) / cd_ch), 0.0, cd_rows - 1.0);
+  let cd_bt = 1e30;
+  let cd_bu = 0.0;
+  let cd_bv = 0.0;
+  let cd_bcx = 0.0;
+  let cd_bcy = 0.0;
+  let cd_bnx = 0.0;
+  let cd_bny = 0.0;
+  let cd_bnz = -1.0;
+
+  for (let cd_jj = -1.0; cd_jj <= 1.0; cd_jj += 1.0) {
+    for (let cd_ii = -1.0; cd_ii <= 1.0; cd_ii += 1.0) {
+      let cd_cc = cd_ci + cd_ii;
+      let cd_cr = cd_cj + cd_jj;
+      if ((cd_cc >= 0.0) && (cd_cc <= cd_cols - 1.0) && (cd_cr >= 0.0) && (cd_cr <= cd_rows - 1.0)) {
+        let cd_pcx = (cd_cc + 0.5) * cd_cw - 0.5;
+        let cd_pcy = (cd_cr + 0.5) * cd_ch - 0.5;
+        let cd_g1v = 0.0;
+        let cd_g1r = 0.0;
+        let cd_g1g = 0.0;
+        let cd_g1b = 0.0;
+        if (cd_use1 > 0.5) {
+          let cd_x1r = input_r("gradient1", cd_pcx, cd_pcy, 1.0, 0.0);
+          let cd_x1g = input_g("gradient1", cd_pcx, cd_pcy, 1.0, 0.0);
+          let cd_x1b = input_b("gradient1", cd_pcx, cd_pcy, 1.0, 0.0);
+          let cd_x1a = input_a("gradient1", cd_pcx, cd_pcy, 1.0, 0.0);
+          if (cd_x1a > 0.001) {
+            cd_g1r = 2.0 * clamp(cd_x1r / cd_x1a, 0.0, 1.0) - 1.0;
+            cd_g1g = 2.0 * clamp(cd_x1g / cd_x1a, 0.0, 1.0) - 1.0;
+            cd_g1b = 2.0 * clamp(cd_x1b / cd_x1a, 0.0, 1.0) - 1.0;
+            cd_g1v = 0.2126 * cd_g1r + 0.7152 * cd_g1g + 0.0722 * cd_g1b;
+          }
+        }
+        let cd_g2v = 0.0;
+        let cd_g2r = 0.0;
+        let cd_g2g = 0.0;
+        let cd_g2b = 0.0;
+        if (cd_use2 > 0.5) {
+          let cd_y2r = input_r("gradient2", cd_pcx, cd_pcy, 1.0, 0.0);
+          let cd_y2g = input_g("gradient2", cd_pcx, cd_pcy, 1.0, 0.0);
+          let cd_y2b = input_b("gradient2", cd_pcx, cd_pcy, 1.0, 0.0);
+          let cd_y2a = input_a("gradient2", cd_pcx, cd_pcy, 1.0, 0.0);
+          if (cd_y2a > 0.001) {
+            cd_g2r = 2.0 * clamp(cd_y2r / cd_y2a, 0.0, 1.0) - 1.0;
+            cd_g2g = 2.0 * clamp(cd_y2g / cd_y2a, 0.0, 1.0) - 1.0;
+            cd_g2b = 2.0 * clamp(cd_y2b / cd_y2a, 0.0, 1.0) - 1.0;
+            cd_g2v = 0.2126 * cd_g2r + 0.7152 * cd_g2g + 0.0722 * cd_g2b;
+          }
+        }
+        let cd_vpx = cd_src_pick(cd_spx, cd_g1v, cd_g1r, cd_g1g, cd_g1b, cd_g2v, cd_g2r, cd_g2g, cd_g2b) * param("position_x_multiplier") + param("position_x_offset");
+        let cd_vpy = cd_src_pick(cd_spy, cd_g1v, cd_g1r, cd_g1g, cd_g1b, cd_g2v, cd_g2r, cd_g2g, cd_g2b) * param("position_y_multiplier") + param("position_y_offset");
+        let cd_vpz = cd_src_pick(cd_spz, cd_g1v, cd_g1r, cd_g1g, cd_g1b, cd_g2v, cd_g2r, cd_g2g, cd_g2b) * param("position_z_multiplier") + param("position_z_offset");
+        let cd_vrx = cd_src_pick(cd_srx, cd_g1v, cd_g1r, cd_g1g, cd_g1b, cd_g2v, cd_g2r, cd_g2g, cd_g2b) * param("rotation_x_multiplier") + param("rotation_x_offset");
+        let cd_vry = cd_src_pick(cd_sry, cd_g1v, cd_g1r, cd_g1g, cd_g1b, cd_g2v, cd_g2r, cd_g2g, cd_g2b) * param("rotation_y_multiplier") + param("rotation_y_offset");
+        let cd_vrz = cd_src_pick(cd_srz, cd_g1v, cd_g1r, cd_g1g, cd_g1b, cd_g2v, cd_g2r, cd_g2g, cd_g2b) * param("rotation_z_multiplier") + param("rotation_z_offset");
+        let cd_vsx = cd_src_pick(cd_ssx, cd_g1v, cd_g1r, cd_g1g, cd_g1b, cd_g2v, cd_g2r, cd_g2g, cd_g2b) * param("scale_x_multiplier") + param("scale_x_offset");
+        let cd_vsy = cd_src_pick(cd_ssy, cd_g1v, cd_g1r, cd_g1g, cd_g1b, cd_g2v, cd_g2r, cd_g2g, cd_g2b) * param("scale_y_multiplier") + param("scale_y_offset");
+        let cd_l00 = 1.0;
+        let cd_l01 = 0.0;
+        let cd_l02 = 0.0;
+        let cd_l10 = 0.0;
+        let cd_l11 = 1.0;
+        let cd_l12 = 0.0;
+        let cd_l20 = 0.0;
+        let cd_l21 = 0.0;
+        let cd_l22 = 1.0;
+        let cd_tx = 0.0;
+        let cd_ty = 0.0;
+        let cd_tz = 0.0;
+        let cd_cnx = cos(radians(cd_vrx));
+        let cd_snx = sin(radians(cd_vrx));
+        let cd_cny = cos(radians(cd_vry));
+        let cd_sny = sin(radians(cd_vry));
+        let cd_cnz = cos(radians(cd_vrz));
+        let cd_snz = sin(radians(cd_vrz));
+        let cd_scx = clamp(cd_vsx, -8.0, 8.0);
+        let cd_scy = clamp(cd_vsy, -8.0, 8.0);
+        let cd_poswx = cd_vpx * cd_w;
+        let cd_poswy = cd_vpy * cd_h;
+        let cd_poswz = cd_vpz * cd_w;
+        for (let cd_os = 0.0; cd_os <= 2.0; cd_os += 1.0) {
+          let cd_op = cd_order_axis(cd_torder, cd_os);
+          if (cd_op == 0.0) {
+            cd_l00 = cd_l00 * cd_scx; cd_l01 = cd_l01 * cd_scx; cd_l02 = cd_l02 * cd_scx;
+            cd_l10 = cd_l10 * cd_scy; cd_l11 = cd_l11 * cd_scy; cd_l12 = cd_l12 * cd_scy;
+            cd_tx = cd_tx * cd_scx; cd_ty = cd_ty * cd_scy;
+          }
+          if (cd_op == 1.0) {
+            for (let cd_rs = 0.0; cd_rs <= 2.0; cd_rs += 1.0) {
+              let cd_rax = cd_order_axis(cd_rorder, cd_rs);
+              let cd_rc = (cd_rax == 0.0) ? cd_cnx : ((cd_rax == 1.0) ? cd_cny : cd_cnz);
+              let cd_rsn = (cd_rax == 0.0) ? cd_snx : ((cd_rax == 1.0) ? cd_sny : cd_snz);
+              if (cd_rax == 0.0) {
+                let cd_a0 = cd_rc * cd_l10 - cd_rsn * cd_l20;
+                let cd_a1 = cd_rc * cd_l11 - cd_rsn * cd_l21;
+                let cd_a2 = cd_rc * cd_l12 - cd_rsn * cd_l22;
+                let cd_ta = cd_rc * cd_ty - cd_rsn * cd_tz;
+                cd_l20 = cd_rsn * cd_l10 + cd_rc * cd_l20;
+                cd_l21 = cd_rsn * cd_l11 + cd_rc * cd_l21;
+                cd_l22 = cd_rsn * cd_l12 + cd_rc * cd_l22;
+                cd_tz = cd_rsn * cd_ty + cd_rc * cd_tz;
+                cd_l10 = cd_a0; cd_l11 = cd_a1; cd_l12 = cd_a2; cd_ty = cd_ta;
+              }
+              if (cd_rax == 1.0) {
+                let cd_b0 = cd_rc * cd_l00 + cd_rsn * cd_l20;
+                let cd_b1 = cd_rc * cd_l01 + cd_rsn * cd_l21;
+                let cd_b2 = cd_rc * cd_l02 + cd_rsn * cd_l22;
+                let cd_tb = cd_rc * cd_tx + cd_rsn * cd_tz;
+                cd_l20 = -cd_rsn * cd_l00 + cd_rc * cd_l20;
+                cd_l21 = -cd_rsn * cd_l01 + cd_rc * cd_l21;
+                cd_l22 = -cd_rsn * cd_l02 + cd_rc * cd_l22;
+                cd_tz = -cd_rsn * cd_tx + cd_rc * cd_tz;
+                cd_l00 = cd_b0; cd_l01 = cd_b1; cd_l02 = cd_b2; cd_tx = cd_tb;
+              }
+              if (cd_rax == 2.0) {
+                let cd_c0 = cd_rc * cd_l00 - cd_rsn * cd_l10;
+                let cd_c1 = cd_rc * cd_l01 - cd_rsn * cd_l11;
+                let cd_c2 = cd_rc * cd_l02 - cd_rsn * cd_l12;
+                let cd_tc = cd_rc * cd_tx - cd_rsn * cd_ty;
+                cd_l10 = cd_rsn * cd_l00 + cd_rc * cd_l10;
+                cd_l11 = cd_rsn * cd_l01 + cd_rc * cd_l11;
+                cd_l12 = cd_rsn * cd_l02 + cd_rc * cd_l12;
+                cd_ty = cd_rsn * cd_tx + cd_rc * cd_ty;
+                cd_l00 = cd_c0; cd_l01 = cd_c1; cd_l02 = cd_c2; cd_tx = cd_tc;
+              }
+            }
+          }
+          if (cd_op == 2.0) {
+            cd_tx = cd_tx + cd_poswx;
+            cd_ty = cd_ty + cd_poswy;
+            cd_tz = cd_tz + cd_poswz;
+          }
+        }
+        let cd_c0l2 = cd_l00 * cd_l00 + cd_l10 * cd_l10 + cd_l20 * cd_l20;
+        let cd_c1l2 = cd_l01 * cd_l01 + cd_l11 * cd_l11 + cd_l21 * cd_l21;
+        let cd_nx = cd_l10 * cd_l21 - cd_l20 * cd_l11;
+        let cd_ny = cd_l20 * cd_l01 - cd_l00 * cd_l21;
+        let cd_nz = cd_l00 * cd_l11 - cd_l10 * cd_l01;
+        let cd_nl = sqrt(cd_nx * cd_nx + cd_ny * cd_ny + cd_nz * cd_nz);
+        if ((cd_nl > 1e-9) && (cd_c0l2 > 1e-12) && (cd_c1l2 > 1e-12)) {
+          let cd_ux = cd_nx / cd_nl;
+          let cd_uy = cd_ny / cd_nl;
+          let cd_uz = cd_nz / cd_nl;
+          let cd_ox = (cd_pcx - cd_cx0) + cd_tx;
+          let cd_oy = (cd_pcy - cd_cy0) + cd_ty;
+          let cd_oz = cd_tz;
+          let cd_den = cd_ux * cd_rdx + cd_uy * cd_rdy + cd_uz * cd_rdz;
+          if (abs(cd_den) > 1e-8) {
+            let cd_tr = (cd_ux * (cd_ox - cd_camx) + cd_uy * (cd_oy - cd_camy) + cd_uz * (cd_oz - cd_camz)) / cd_den;
+            if ((cd_tr > 0.001) && (cd_tr < cd_bt)) {
+              let cd_ua = (cd_l00 * (cd_camx + cd_tr * cd_rdx - cd_ox) + cd_l10 * (cd_camy + cd_tr * cd_rdy - cd_oy) + cd_l20 * (cd_camz + cd_tr * cd_rdz - cd_oz)) / (cd_hw * cd_c0l2);
+              let cd_va = (cd_l01 * (cd_camx + cd_tr * cd_rdx - cd_ox) + cd_l11 * (cd_camy + cd_tr * cd_rdy - cd_oy) + cd_l21 * (cd_camz + cd_tr * cd_rdz - cd_oz)) / (cd_hh * cd_c1l2);
+              if ((abs(cd_ua) <= 1.0001) && (abs(cd_va) <= 1.0001)) {
+                cd_bt = cd_tr;
+                cd_bu = cd_ua;
+                cd_bv = cd_va;
+                cd_bcx = cd_pcx;
+                cd_bcy = cd_pcy;
+                cd_bnx = -cd_ux;
+                cd_bny = -cd_uy;
+                cd_bnz = -cd_uz;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  r = 0.0;
+  g = 0.0;
+  b = 0.0;
+  a = 0.0;
+  if (cd_bt < 1e29) {
+    let cd_tex_x = cd_bcx + cd_bu * cd_hw;
+    let cd_tex_y = cd_bcy + cd_bv * cd_hh;
+    let cd_texr = input_r("source", cd_tex_x, cd_tex_y, 1.0, 0.0);
+    let cd_texg = input_g("source", cd_tex_x, cd_tex_y, 1.0, 0.0);
+    let cd_texb = input_b("source", cd_tex_x, cd_tex_y, 1.0, 0.0);
+    let cd_texa = input_a("source", cd_tex_x, cd_tex_y, 1.0, 0.0);
+    let cd_tnx = cd_bnx;
+    let cd_tny = cd_bny;
+    let cd_tnz = cd_bnz;
+    let cd_facing = cd_bnx * cd_rdx + cd_bny * cd_rdy + cd_bnz * cd_rdz;
+    if (cd_facing >= 0.0) {
+      let cd_tb_a = input_a("back", cd_tex_x, cd_tex_y, 1.0, 0.0);
+      if (cd_tb_a > 0.001) {
+        cd_texr = input_r("back", cd_tex_x, cd_tex_y, 1.0, 0.0);
+        cd_texg = input_g("back", cd_tex_x, cd_tex_y, 1.0, 0.0);
+        cd_texb = input_b("back", cd_tex_x, cd_tex_y, 1.0, 0.0);
+        cd_texa = cd_tb_a;
+      }
+      cd_tnx = -cd_bnx;
+      cd_tny = -cd_bny;
+      cd_tnz = -cd_bnz;
+    }
+    if (cd_texa > 0.001) {
+      let cd_phx = cd_camx + cd_bt * cd_rdx;
+      let cd_phy = cd_camy + cd_bt * cd_rdy;
+      let cd_phz = cd_camz + cd_bt * cd_rdz;
+      let cd_llx = cd_dlx;
+      let cd_lly = cd_dly;
+      let cd_llz = cd_dlz;
+      if (cd_lt >= 0.5) {
+        let cd_lvl = max(sqrt((cd_lwx - cd_phx) * (cd_lwx - cd_phx) + (cd_lwy - cd_phy) * (cd_lwy - cd_phy) + (cd_lwz - cd_phz) * (cd_lwz - cd_phz)), 1e-6);
+        cd_llx = (cd_lwx - cd_phx) / cd_lvl;
+        cd_lly = (cd_lwy - cd_phy) / cd_lvl;
+        cd_llz = (cd_lwz - cd_phz) / cd_lvl;
+      }
+      let cd_vvl = max(sqrt((cd_camx - cd_phx) * (cd_camx - cd_phx) + (cd_camy - cd_phy) * (cd_camy - cd_phy) + (cd_camz - cd_phz) * (cd_camz - cd_phz)), 1e-6);
+      let cd_vvx = (cd_camx - cd_phx) / cd_vvl;
+      let cd_vvy = (cd_camy - cd_phy) / cd_vvl;
+      let cd_vvz = (cd_camz - cd_phz) / cd_vvl;
+      let cd_hvl = max(sqrt((cd_llx + cd_vvx) * (cd_llx + cd_vvx) + (cd_lly + cd_vvy) * (cd_lly + cd_vvy) + (cd_llz + cd_vvz) * (cd_llz + cd_vvz)), 1e-6);
+      let cd_hvx = (cd_llx + cd_vvx) / cd_hvl;
+      let cd_hvy = (cd_lly + cd_vvy) / cd_hvl;
+      let cd_hvz = (cd_llz + cd_vvz) / cd_hvl;
+      let cd_ndl = max(cd_tnx * cd_llx + cd_tny * cd_lly + cd_tnz * cd_llz, 0.0);
+      let cd_ndh = max(cd_tnx * cd_hvx + cd_tny * cd_hvy + cd_tnz * cd_hvz, 0.0);
+      let cd_shp = clamp(param("highlight_sharpness"), 0.0, 100.0) / 100.0;
+      let cd_lit = param("light_intensity") * (max(param("ambient_light"), 0.0) + max(param("diffuse_reflection"), 0.0) * cd_ndl + max(param("specular_reflection"), 0.0) * pow(cd_ndh, 2.0 + 126.0 * cd_shp * cd_shp));
+      let cd_alpha = clamp(cd_texa, 0.0, 1.0);
+      r = clamp(clamp(cd_texr / cd_texa, 0.0, 1.0) * param_r("light_color") * cd_lit, 0.0, 1.0) * cd_alpha;
+      g = clamp(clamp(cd_texg / cd_texa, 0.0, 1.0) * param_g("light_color") * cd_lit, 0.0, 1.0) * cd_alpha;
+      b = clamp(clamp(cd_texb / cd_texa, 0.0, 1.0) * param_b("light_color") * cd_lit, 0.0, 1.0) * cd_alpha;
+      a = cd_alpha;
+    }
+  }
+}

@@ -1,0 +1,117 @@
+// Universe Gradient Ramp (clean-room) - NinoCut MainFX (v3)
+output rgba8;
+
+fn mfx_blend_chan(fb, fs, fm) = (fm < 0.5) ? fs : ((fm < 1.5) ? min(1.0, fb + fs) : ((fm < 2.5) ? (fb + fs - fb * fs) : ((fm < 3.5) ? (fb * fs) : ((fm < 4.5) ? ((fb < 0.5) ? (2.0 * fb * fs) : (1.0 - 2.0 * (1.0 - fb) * (1.0 - fs))) : ((fm < 5.5) ? min(fb, fs) : ((fm < 6.5) ? max(fb, fs) : ((1.0 - 2.0 * fs) * fb * fb + 2.0 * fs * fb)))))));
+
+shader {
+  // --- Ramp geometry: parameter u in 0..1 along the ramp ---
+  let ug_sx = param_x("start_point") * width;
+  let ug_sy = param_y("start_point") * height;
+  let ug_ex = param_x("end_point") * width;
+  let ug_ey = param_y("end_point") * height;
+  let ug_dx = ug_ex - ug_sx;
+  let ug_dy = ug_ey - ug_sy;
+  let ug_len2 = ug_dx * ug_dx + ug_dy * ug_dy;
+  let ug_t = 0.0;
+
+  if (param_enum_is("ramp_shape", "Radial")) {
+    let ug_rlen = sqrt(ug_len2);
+    let ug_ru = (ug_rlen > 0.000001) ? clamp(hypot(x - ug_sx, y - ug_sy) / ug_rlen, 0.0, 1.0) : 0.0;
+    let ug_sp = clamp(param("radial_spread"), 0.0, 1.0);
+    // Spread = width of the blending zone near the outer radius; 0 lets Start Color fill the whole radial effect.
+    ug_t = (ug_sp > 0.0001) ? clamp((ug_ru - (1.0 - ug_sp)) / ug_sp, 0.0, 1.0) : 0.0;
+  } else {
+    ug_t = (ug_len2 > 0.000001) ? clamp(((x - ug_sx) * ug_dx + (y - ug_sy) * ug_dy) / ug_len2, 0.0, 1.0) : 0.0;
+  }
+
+  // Interpolation: Linear = t; Smooth = smoothstep S-curve (narrower mid blend).
+  let ug_v = param_enum_is("interpolation", "Smooth") ? (ug_t * ug_t * (3.0 - 2.0 * ug_t)) : ug_t;
+
+  // Falloff: moves the blend boundary (0.5 neutral) toward End (positive) or Start (negative).
+  let ug_fb = clamp(param("falloff"), -100.0, 100.0) / 100.0;
+  let ug_pos = clamp(0.5 + 0.45 * ug_fb, 0.05, 0.95);
+  let ug_w = (ug_v < ug_pos) ? (0.5 * ug_v / ug_pos) : (0.5 + 0.5 * (ug_v - ug_pos) / (1.0 - ug_pos));
+
+  // --- Colors with optional Reverse Colors swap ---
+  let ug_rev = param_bool("reverse_colors");
+  let ug_c0r = clamp(ug_rev ? param_r("end_color") : param_r("start_color"), 0.0, 1.0);
+  let ug_c0g = clamp(ug_rev ? param_g("end_color") : param_g("start_color"), 0.0, 1.0);
+  let ug_c0b = clamp(ug_rev ? param_b("end_color") : param_b("start_color"), 0.0, 1.0);
+  let ug_c2r = clamp(ug_rev ? param_r("start_color") : param_r("end_color"), 0.0, 1.0);
+  let ug_c2g = clamp(ug_rev ? param_g("start_color") : param_g("end_color"), 0.0, 1.0);
+  let ug_c2b = clamp(ug_rev ? param_b("start_color") : param_b("end_color"), 0.0, 1.0);
+  let ug_a0 = clamp(param("start_alpha"), 0.0, 100.0) / 100.0;
+  let ug_a2 = clamp(param("end_alpha"), 0.0, 100.0) / 100.0;
+
+  let ug_cr = 0.0;
+  let ug_cg = 0.0;
+  let ug_cb = 0.0;
+  let ug_ca = 0.0;
+
+  if (param_enum_is("ramp_color", "Three Color")) {
+    let ug_mr = clamp(param_r("middle_color"), 0.0, 1.0);
+    let ug_mg = clamp(param_g("middle_color"), 0.0, 1.0);
+    let ug_mb = clamp(param_b("middle_color"), 0.0, 1.0);
+    let ug_ma = clamp(param("middle_alpha"), 0.0, 100.0) / 100.0;
+    if (ug_w <= 0.5) {
+      let ug_k = clamp(ug_w * 2.0, 0.0, 1.0);
+      ug_cr = mix(ug_c0r, ug_mr, ug_k);
+      ug_cg = mix(ug_c0g, ug_mg, ug_k);
+      ug_cb = mix(ug_c0b, ug_mb, ug_k);
+      ug_ca = mix(ug_a0, ug_ma, ug_k);
+    } else {
+      let ug_k2 = clamp((ug_w - 0.5) * 2.0, 0.0, 1.0);
+      ug_cr = mix(ug_mr, ug_c2r, ug_k2);
+      ug_cg = mix(ug_mg, ug_c2g, ug_k2);
+      ug_cb = mix(ug_mb, ug_c2b, ug_k2);
+      ug_ca = mix(ug_ma, ug_a2, ug_k2);
+    }
+  } else {
+    let ug_k3 = clamp(ug_w, 0.0, 1.0);
+    ug_cr = mix(ug_c0r, ug_c2r, ug_k3);
+    ug_cg = mix(ug_c0g, ug_c2g, ug_k3);
+    ug_cb = mix(ug_c0b, ug_c2b, ug_k3);
+    ug_ca = mix(ug_a0, ug_a2, ug_k3);
+  }
+
+  // --- Noise: deterministic per-pixel grain to mask banding (static, no flicker) ---
+  let ug_nz = clamp(param("noise"), 0.0, 500.0) / 500.0;
+  if (ug_nz > 0.0) {
+    let ug_dith = (hash3(x * 0.917 + 1.3, y * 0.731 + 5.9, 7.0) - 0.5) * 0.2 * ug_nz;
+    ug_cr = clamp(ug_cr + ug_dith, 0.0, 1.0);
+    ug_cg = clamp(ug_cg + ug_dith, 0.0, 1.0);
+    ug_cb = clamp(ug_cb + ug_dith, 0.0, 1.0);
+  }
+
+  // --- Composite gradient over the source ---
+  let ug_pa = clamp(ug_ca, 0.0, 1.0);
+  let ug_pr = ug_cr * ug_pa;
+  let ug_pg = ug_cg * ug_pa;
+  let ug_pb = ug_cb * ug_pa;
+  let ug_sr = clamp(sample_r(0.0, 0.0), 0.0, 1.0);
+  let ug_sg = clamp(sample_g(0.0, 0.0), 0.0, 1.0);
+  let ug_sb = clamp(sample_b(0.0, 0.0), 0.0, 1.0);
+  let ug_sa = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+  let ug_mode = param_enum("blend_mode");
+  let ug_ssafe = max(ug_sa, 0.00001);
+  let ug_bkr = clamp(ug_sr / ug_ssafe, 0.0, 1.0);
+  let ug_bkg = clamp(ug_sg / ug_ssafe, 0.0, 1.0);
+  let ug_bkb = clamp(ug_sb / ug_ssafe, 0.0, 1.0);
+  let ug_br = mfx_blend_chan(ug_bkr, ug_cr, ug_mode);
+  let ug_bg = mfx_blend_chan(ug_bkg, ug_cg, ug_mode);
+  let ug_bb = mfx_blend_chan(ug_bkb, ug_cb, ug_mode);
+
+  if (param_bool("preserve_alpha")) {
+    // Gradient stays inside the layer silhouette: output alpha = source alpha.
+    r = clamp(ug_sr * (1.0 - ug_pa) + ug_sa * ug_pa * ug_br, 0.0, 1.0);
+    g = clamp(ug_sg * (1.0 - ug_pa) + ug_sa * ug_pa * ug_bg, 0.0, 1.0);
+    b = clamp(ug_sb * (1.0 - ug_pa) + ug_sa * ug_pa * ug_bb, 0.0, 1.0);
+    a = ug_sa;
+  } else {
+    // Full-frame gradient layer composited over the source (Source-Over).
+    r = clamp(ug_pr * (1.0 - ug_sa) + ug_sr * (1.0 - ug_pa) + ug_pa * ug_sa * ug_br, 0.0, 1.0);
+    g = clamp(ug_pg * (1.0 - ug_sa) + ug_sg * (1.0 - ug_pa) + ug_pa * ug_sa * ug_bg, 0.0, 1.0);
+    b = clamp(ug_pb * (1.0 - ug_sa) + ug_sb * (1.0 - ug_pa) + ug_pa * ug_sa * ug_bb, 0.0, 1.0);
+    a = clamp(ug_pa + ug_sa * (1.0 - ug_pa), 0.0, 1.0);
+  }
+}

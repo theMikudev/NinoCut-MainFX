@@ -1,0 +1,215 @@
+// Hazy - NinoCut MainFX (v3, clean-room remake of FilmConvert Hazy behavior)
+output rgba8;
+
+fn dec_srgb(v) = (v <= 0.04045) ? (v / 12.92) : pow((v + 0.055) / 1.055, 2.4);
+fn dec_aces(v) = (v <= 0.155251141552511) ? ((v - 0.0729055341958355) / 10.5402377416545) : exp2(v * 17.52 - 9.72);
+fn dec_dwg(v) = pow(max(v, 0.0), 2.4);
+fn dec_pq(v) = (
+  pow(
+    max(
+      pow(clamp(v, 0.0, 1.0), 0.012683313515655966) - 0.8359375,
+      0.0
+    ) / max(
+      18.8515625 - 18.6875 * pow(clamp(v, 0.0, 1.0), 0.012683313515655966),
+      0.000001
+    ),
+    6.277394636015326
+  ) * 100.0
+);
+fn dec(v, m) =
+  (m == 1.0) ? v :
+  (m == 2.0) ? dec_aces(v) :
+  (m == 3.0) ? dec_dwg(v) :
+  (m == 4.0) ? dec_pq(v) : dec_srgb(v);
+
+fn enc_srgb(v) = (v <= 0.0031308) ? (12.92 * v) : (1.055 * pow(max(v, 0.0), 0.4166666666666667) - 0.055);
+fn enc_aces(v) = (v <= 0.0078125) ? (10.5402377416545 * v + 0.0729055341958355) : ((log2(max(v, 0.0000000001)) + 9.72) / 17.52);
+fn enc_dwg(v) = pow(max(v, 0.0), 0.4166666666666667);
+fn enc_pq(v) = (
+  pow(
+    (0.8359375 + 18.8515625 * pow(clamp(v / 100.0, 0.0, 1.0), 0.1593017578125)) /
+    (1.0 + 18.6875 * pow(clamp(v / 100.0, 0.0, 1.0), 0.1593017578125)),
+    78.84375
+  )
+);
+fn enc(v, m) =
+  (m == 1.0) ? v :
+  (m == 2.0) ? enc_aces(v) :
+  (m == 3.0) ? enc_dwg(v) :
+  (m == 4.0) ? enc_pq(v) : enc_srgb(v);
+
+fn style_gamma(s) =
+  (s == 1.0) ? 1.35 :
+  (s == 2.0) ? 0.8 :
+  (s == 3.0) ? 1.1 :
+  (s == 4.0) ? 0.7 : 1.0;
+
+fn style_wide_w(s) =
+  (s == 1.0) ? 0.75 :
+  (s == 2.0) ? 0.55 :
+  (s == 3.0) ? 0.20 :
+  (s == 4.0) ? 0.75 : 0.65;
+
+fn style_scatter(s) =
+  (s == 1.0) ? 0.05 :
+  (s == 2.0) ? 0.16 :
+  (s == 3.0) ? 0.06 :
+  (s == 4.0) ? 0.18 : 0.10;
+
+fn style_lift(s) =
+  (s == 1.0) ? 0.0 :
+  (s == 2.0) ? 0.03 :
+  (s == 4.0) ? 0.02 : 0.0;
+
+fn style_tint_r(s) = 1.0;
+fn style_tint_g(s) =
+  (s == 1.0) ? 0.985 :
+  (s == 2.0) ? 0.995 :
+  (s == 3.0) ? 0.97 :
+  (s == 4.0) ? 0.96 : 1.0;
+fn style_tint_b(s) =
+  (s == 1.0) ? 0.96 :
+  (s == 2.0) ? 0.98 :
+  (s == 3.0) ? 0.92 :
+  (s == 4.0) ? 0.98 : 1.0;
+
+pass hazy_prep : rgba32f {
+  let gm = param_enum("input_gamma");
+  let sa = a;
+  let ia = (sa > 0.0001) ? 1.0 / sa : 0.0;
+  let lin_r = dec(max(r * ia, 0.0), gm);
+  let lin_g = dec(max(g * ia, 0.0), gm);
+  let lin_b = dec(max(b * ia, 0.0), gm);
+  let lum = 0.2126 * lin_r + 0.7152 * lin_g + 0.0722 * lin_b;
+  let u = lum / (1.0 + lum);
+  let st = param_enum("mist_style");
+  let us = pow(u, style_gamma(st));
+  let wt = clamp(curve_eval("response", us), 0.0, 1.0);
+  r = lin_r * wt * sa;
+  g = lin_g * wt * sa;
+  b = lin_b * wt * sa;
+  a = 0.0;
+}
+
+pass hazy_blur_h1 : rgba32f {
+  let fs = clamp(param("filter_size"), 0.0, 100.0);
+  let str = clamp(param("strength"), 0.0, 4.0);
+  let smin = min(width, height);
+  let sig = (0.01 + 0.0014 * fs) * smin * (0.6 + 0.4 * str);
+  let ar = 0.0;
+  let ag = 0.0;
+  let ab = 0.0;
+  let ws = 0.0;
+  for (let k = -2.0; k <= 2.0; k += 1.0) {
+    let off = k * sig;
+    let wt = exp(-0.5 * k * k);
+    ws += wt;
+    ar += wt * pass_r("hazy_prep", off, 0.0, 1.0, 0.0);
+    ag += wt * pass_g("hazy_prep", off, 0.0, 1.0, 0.0);
+    ab += wt * pass_b("hazy_prep", off, 0.0, 1.0, 0.0);
+  }
+  r = ar / ws;
+  g = ag / ws;
+  b = ab / ws;
+  a = 0.0;
+}
+
+pass hazy_blur_v1 : rgba32f {
+  let fs = clamp(param("filter_size"), 0.0, 100.0);
+  let str = clamp(param("strength"), 0.0, 4.0);
+  let smin = min(width, height);
+  let sig = (0.01 + 0.0014 * fs) * smin * (0.6 + 0.4 * str);
+  let ar = 0.0;
+  let ag = 0.0;
+  let ab = 0.0;
+  let ws = 0.0;
+  for (let k = -2.0; k <= 2.0; k += 1.0) {
+    let off = k * sig;
+    let wt = exp(-0.5 * k * k);
+    ws += wt;
+    ar += wt * pass_r("hazy_blur_h1", 0.0, off, 1.0, 0.0);
+    ag += wt * pass_g("hazy_blur_h1", 0.0, off, 1.0, 0.0);
+    ab += wt * pass_b("hazy_blur_h1", 0.0, off, 1.0, 0.0);
+  }
+  r = ar / ws;
+  g = ag / ws;
+  b = ab / ws;
+  a = 0.0;
+}
+
+pass hazy_blur_h2 : rgba32f {
+  let fs = clamp(param("filter_size"), 0.0, 100.0);
+  let str = clamp(param("strength"), 0.0, 4.0);
+  let smin = min(width, height);
+  let wsig = (0.01 + 0.0014 * fs) * smin * (0.6 + 0.4 * str);
+  let sig = max(0.30 * wsig, 0.45);
+  let ar = 0.0;
+  let ag = 0.0;
+  let ab = 0.0;
+  let ws = 0.0;
+  for (let k = -2.0; k <= 2.0; k += 1.0) {
+    let off = k * sig;
+    let wt = exp(-0.5 * k * k);
+    ws += wt;
+    ar += wt * pass_r("hazy_prep", off, 0.0, 1.0, 0.0);
+    ag += wt * pass_g("hazy_prep", off, 0.0, 1.0, 0.0);
+    ab += wt * pass_b("hazy_prep", off, 0.0, 1.0, 0.0);
+  }
+  r = ar / ws;
+  g = ag / ws;
+  b = ab / ws;
+  a = 0.0;
+}
+
+pass hazy_blur_v2 : rgba32f {
+  let fs = clamp(param("filter_size"), 0.0, 100.0);
+  let str = clamp(param("strength"), 0.0, 4.0);
+  let smin = min(width, height);
+  let wsig = (0.01 + 0.0014 * fs) * smin * (0.6 + 0.4 * str);
+  let sig = max(0.30 * wsig, 0.45);
+  let ar = 0.0;
+  let ag = 0.0;
+  let ab = 0.0;
+  let ws = 0.0;
+  for (let k = -2.0; k <= 2.0; k += 1.0) {
+    let off = k * sig;
+    let wt = exp(-0.5 * k * k);
+    ws += wt;
+    ar += wt * pass_r("hazy_blur_h2", 0.0, off, 1.0, 0.0);
+    ag += wt * pass_g("hazy_blur_h2", 0.0, off, 1.0, 0.0);
+    ab += wt * pass_b("hazy_blur_h2", 0.0, off, 1.0, 0.0);
+  }
+  r = ar / ws;
+  g = ag / ws;
+  b = ab / ws;
+  a = 0.0;
+}
+
+shader {
+  let src_a = a;
+  let inv_a = (src_a > 0.0001) ? 1.0 / src_a : 0.0;
+  let gm = param_enum("input_gamma");
+  let base_r = dec(max(r * inv_a, 0.0), gm);
+  let base_g = dec(max(g * inv_a, 0.0), gm);
+  let base_b = dec(max(b * inv_a, 0.0), gm);
+  let st = param_enum("mist_style");
+  let str = clamp(param("strength"), 0.0, 4.0);
+  let ww = style_wide_w(st);
+  let tw = 1.0 - ww;
+  let gl_r = pass_r("hazy_blur_v1", 0.0, 0.0, 0.0, 0.0) * ww + pass_r("hazy_blur_v2", 0.0, 0.0, 0.0, 0.0) * tw;
+  let gl_g = pass_g("hazy_blur_v1", 0.0, 0.0, 0.0, 0.0) * ww + pass_g("hazy_blur_v2", 0.0, 0.0, 0.0, 0.0) * tw;
+  let gl_b = pass_b("hazy_blur_v1", 0.0, 0.0, 0.0, 0.0) * ww + pass_b("hazy_blur_v2", 0.0, 0.0, 0.0, 0.0) * tw;
+  let scat = clamp(style_scatter(st) * str, 0.0, 0.85);
+  let lift = style_lift(st) * str;
+  let out_r = base_r * src_a * (1.0 - scat) + (gl_r * str + lift * src_a) * style_tint_r(st);
+  let out_g = base_g * src_a * (1.0 - scat) + (gl_g * str + lift * src_a) * style_tint_g(st);
+  let out_b = base_b * src_a * (1.0 - scat) + (gl_b * str + lift * src_a) * style_tint_b(st);
+  let inv_oa = (src_a > 0.0001) ? 1.0 / src_a : 0.0;
+  let res_r = enc(out_r * inv_oa, gm);
+  let res_g = enc(out_g * inv_oa, gm);
+  let res_b = enc(out_b * inv_oa, gm);
+  r = (src_a > 0.0001) ? clamp(res_r, 0.0, 1.0) * src_a : 0.0;
+  g = (src_a > 0.0001) ? clamp(res_g, 0.0, 1.0) * src_a : 0.0;
+  b = (src_a > 0.0001) ? clamp(res_b, 0.0, 1.0) * src_a : 0.0;
+  a = src_a;
+}

@@ -1,0 +1,121 @@
+// BCC+ Color Gradient - NinoCut MainFX (v3)
+// Clean-room implementation of the documented Boris FX Continuum BCC+ Color Gradient controls.
+output rgba8;
+
+shader {
+  // Unpremultiply source colour. Alpha is never modified and is re-applied at the end.
+  let inva = (a > 0.000001) ? 1.0 / a : 0.0;
+  let sr = clamp(r * inva, 0.0, 1.0);
+  let sg = clamp(g * inva, 0.0, 1.0);
+  let sb = clamp(b * inva, 0.0, 1.0);
+
+  // Filter colour and strength controls.
+  let colr = param_r("color");
+  let colg = param_g("color");
+  let colb = param_b("color");
+  let ndst = clamp(param("nd_brightness"), 0.0, 4.0);
+  let ndmul = exp2(-ndst);
+  let evst = clamp(param("exposure_compensation"), -4.0, 4.0);
+  let evmul = exp2(evst);
+  let opac = clamp(param("opacity"), 0.0, 100.0) / 100.0;
+  let phld = clamp(param("preserve_highlights"), 0.0, 100.0) / 100.0;
+  let mixo = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  let sizf = clamp(param("size"), 0.0, 100.0) / 100.0;
+
+  // Normalised pixel centre in layer coordinates (0..1, y down).
+  let pu = (x + 0.5) / width;
+  let pv = (y + 0.5) / height;
+
+  // Corner pin: inverse bilinear map screen -> gradient quad space.
+  // Identity corners skip the solve entirely; otherwise 3 fixed Newton iterations.
+  let ulu = param_x("upper_left");
+  let ulv = param_y("upper_left");
+  let uru = param_x("upper_right");
+  let urv = param_y("upper_right");
+  let lru = param_x("lower_right");
+  let lrv = param_y("lower_right");
+  let llu = param_x("lower_left");
+  let llv = param_y("lower_left");
+  let pind = abs(ulu) + abs(ulv) + abs(uru - 1.0) + abs(urv) + abs(lru - 1.0) + abs(lrv - 1.0) + abs(llu) + abs(llv - 1.0);
+  let pinned = pind > 0.00001;
+  let lu = pu;
+  let lv = pv;
+  if (pinned) {
+    let ax = uru - ulu;
+    let ay = urv - ulv;
+    let bx = llu - ulu;
+    let by = llv - ulv;
+    let cx = lru - uru - llu + ulu;
+    let cy = lrv - urv - llv + ulv;
+    let gs = pu;
+    let gt = pv;
+    for (let it = 0.0; it < 3.0; it += 1.0) {
+      let fx = ulu + gs * ax + gt * bx + gs * gt * cx - pu;
+      let fy = ulv + gs * ay + gt * by + gs * gt * cy - pv;
+      let j00 = ax + gt * cx;
+      let j01 = bx + gs * cx;
+      let j10 = ay + gt * cy;
+      let j11 = by + gs * cy;
+      let det = j00 * j11 - j01 * j10;
+      if (abs(det) > 0.000001) {
+        gs -= (fx * j11 - fy * j01) / det;
+        gt -= (fy * j00 - fx * j10) / det;
+      }
+    }
+    lu = gs;
+    lv = gt;
+  }
+
+  // Gradient direction: base vector per Type (points from tinted side toward clear side), rotated by Angle.
+  let basex = 0.0;
+  let basey = 1.0;
+  let strip = 0.0;
+  if (param_enum_is("type", "Bottom-to-top")) { basex = 0.0; basey = -1.0; }
+  if (param_enum_is("type", "Left-to-right")) { basex = 1.0; basey = 0.0; }
+  if (param_enum_is("type", "Right-to-left")) { basex = -1.0; basey = 0.0; }
+  if (param_enum_is("type", "Horizontal Strip")) { basex = 0.0; basey = 1.0; strip = 1.0; }
+  if (param_enum_is("type", "Vertical Strip")) { basex = 1.0; basey = 0.0; strip = 1.0; }
+  let ang = radians(clamp(param("angle"), -180.0, 180.0));
+  let ca = cos(ang);
+  let sa = sin(ang);
+  let dirx = basex * ca - basey * sa;
+  let diry = basex * sa + basey * ca;
+  let ext = 0.5 * (abs(dirx) + abs(diry));
+  let proj = (lu - 0.5) * dirx + (lv - 0.5) * diry;
+  let coord = 0.5 + proj / (2.0 * ext);
+  if (strip > 0.5) {
+    coord = abs(proj) / ext;
+  }
+
+  // Smooth graduated mask: 1 at the tinted edge/centre line, fading to 0 at Size.
+  let gm = 0.0;
+  if (sizf > 0.000001) {
+    gm = 1.0 - smoothstep(0.0, sizf, clamp(coord, 0.0, 1.0));
+  }
+
+  // Highlight protection reduces the filter weight smoothly on Rec.709 luma 0.5..1.0.
+  let luma = 0.2126 * sr + 0.7152 * sg + 0.0722 * sb;
+  let hp = 1.0 - phld * smoothstep(0.5, 1.0, luma);
+
+  // Effective filter weight: gradient * opacity * highlight protection; Mix with Original then reduces it toward zero.
+  let wf = gm * opac * hp;
+  let wfinal = wf * (1.0 - mixo);
+
+  // Multiplicative photographic filter colour: source * Color * 2^-ND * 2^ExposureCompensation.
+  let tr = clamp(sr * colr * ndmul * evmul, 0.0, 1.0);
+  let tg = clamp(sg * colg * ndmul * evmul, 0.0, 1.0);
+  let tb = clamp(sb * colb * ndmul * evmul, 0.0, 1.0);
+
+  if (param_enum_is("view", "Grad")) {
+    let gcolr = clamp(colr * ndmul * evmul, 0.0, 1.0);
+    let gcolg = clamp(colg * ndmul * evmul, 0.0, 1.0);
+    let gcolb = clamp(colb * ndmul * evmul, 0.0, 1.0);
+    r = gcolr * wf * a;
+    g = gcolg * wf * a;
+    b = gcolb * wf * a;
+  } else {
+    r = clamp(mix(sr, tr, wfinal), 0.0, 1.0) * a;
+    g = clamp(mix(sg, tg, wfinal), 0.0, 1.0) * a;
+    b = clamp(mix(sb, tb, wfinal), 0.0, 1.0) * a;
+  }
+}

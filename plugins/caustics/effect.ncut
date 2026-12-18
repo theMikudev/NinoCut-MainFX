@@ -1,0 +1,208 @@
+// Caustics - NinoCut MainFX (v3)
+// Clean-room deterministic remake of the After Effects Caustics simulation effect.
+output rgba8;
+
+fn cs_lum(pr, pg, pb) = 0.2126 * pr + 0.7152 * pg + 0.0722 * pb;
+
+fn cs_proc(px, py, kk) =
+  0.5 + 0.22 * sin(px * kk * 2.1 + 1.3 * sin(py * kk * 1.3)) + 0.14 * sin((px * 0.7 + py) * kk * 2.9 + 0.8) + 0.08 * cos((px - py * 1.2) * kk * 3.7);
+
+shader {
+  let cs_w = width;
+  let cs_h = height;
+  let cs_cx = (width - 1.0) * 0.5;
+  let cs_cy = (height - 1.0) * 0.5;
+  let cs_kk = 6.28318530718 / max(max(cs_w, cs_h), 1.0);
+
+  // Water surface controls
+  let cs_wh = clamp(param("wave_height"), 0.0, 10.0);
+  let cs_sm = clamp(param("smoothing"), 0.0, 100.0) / 100.0;
+  let cs_d = 1.0 + 24.0 * cs_sm;
+  let cs_depth = clamp(param("water_depth"), 0.0, 1000.0);
+  let cs_n = clamp(param("refractive_index"), 1.0, 3.0);
+  let cs_kf = cs_depth * (cs_n - 1.0) * 0.1;
+  let cs_na = cs_depth * (cs_n - 1.0) * 0.005;
+
+  // Height field: luminance - 0.5 from Water Surface, or deterministic procedural waves when absent.
+  let cs_wa = input_a("water_surface", x, y, 1.0, 0.0);
+  let cs_hc = 0.0;
+  let cs_hl = 0.0;
+  let cs_hr = 0.0;
+  let cs_hu = 0.0;
+  let cs_hd = 0.0;
+  if (cs_wa > 0.001) {
+    let cs_wia = 1.0 / cs_wa;
+    cs_hc = cs_lum(input_r("water_surface", x, y, 1.0, 0.0), input_g("water_surface", x, y, 1.0, 0.0), input_b("water_surface", x, y, 1.0, 0.0)) * cs_wia - 0.5;
+    cs_hl = cs_lum(input_r("water_surface", x - cs_d, y, 1.0, 0.0), input_g("water_surface", x - cs_d, y, 1.0, 0.0), input_b("water_surface", x - cs_d, y, 1.0, 0.0)) * cs_wia - 0.5;
+    cs_hr = cs_lum(input_r("water_surface", x + cs_d, y, 1.0, 0.0), input_g("water_surface", x + cs_d, y, 1.0, 0.0), input_b("water_surface", x + cs_d, y, 1.0, 0.0)) * cs_wia - 0.5;
+    cs_hu = cs_lum(input_r("water_surface", x, y - cs_d, 1.0, 0.0), input_g("water_surface", x, y - cs_d, 1.0, 0.0), input_b("water_surface", x, y - cs_d, 1.0, 0.0)) * cs_wia - 0.5;
+    cs_hd = cs_lum(input_r("water_surface", x, y + cs_d, 1.0, 0.0), input_g("water_surface", x, y + cs_d, 1.0, 0.0), input_b("water_surface", x, y + cs_d, 1.0, 0.0)) * cs_wia - 0.5;
+  } else {
+    cs_hc = cs_proc(x, y, cs_kk) - 0.5;
+    cs_hl = cs_proc(x - cs_d, y, cs_kk) - 0.5;
+    cs_hr = cs_proc(x + cs_d, y, cs_kk) - 0.5;
+    cs_hu = cs_proc(x, y - cs_d, cs_kk) - 0.5;
+    cs_hd = cs_proc(x, y + cs_d, cs_kk) - 0.5;
+  }
+
+  // Refraction offset (px) and lensing curvature (px curvature) from the height field in pixel units.
+  let cs_gx = (cs_hr - cs_hl) / (2.0 * cs_d) * cs_wh * 100.0;
+  let cs_gy = (cs_hd - cs_hu) / (2.0 * cs_d) * cs_wh * 100.0;
+  let cs_lap = (cs_hl + cs_hr + cs_hu + cs_hd - 4.0 * cs_hc) / (cs_d * cs_d) * cs_wh * 100.0;
+  let cs_rx = -cs_gx * cs_kf;
+  let cs_ry = -cs_gy * cs_kf;
+
+  // Water surface normal (image space: x right, y down, z toward viewer).
+  let cs_nx = -cs_gx * cs_na;
+  let cs_ny = -cs_gy * cs_na;
+  let cs_nl = max(sqrt(cs_nx * cs_nx + cs_ny * cs_ny + 1.0), 1e-6);
+  cs_nx = cs_nx / cs_nl;
+  cs_ny = cs_ny / cs_nl;
+  let cs_nz = 1.0 / cs_nl;
+
+  // Shared lighting
+  let cs_lt = param_enum("light_type");
+  let cs_lx = param_x("light_position");
+  let cs_ly = param_y("light_position");
+  let cs_ldep = param("light_depth");
+  let cs_llx = 0.0;
+  let cs_lly = 0.0;
+  let cs_llz = 1.0;
+  if (cs_lt < 0.5) {
+    let cs_dvx = cs_lx * 2.0 - 1.0;
+    let cs_dvy = cs_ly * 2.0 - 1.0;
+    let cs_dvz = clamp(cs_ldep / 500.0, -4.0, 4.0);
+    let cs_dvl = max(sqrt(cs_dvx * cs_dvx + cs_dvy * cs_dvy + cs_dvz * cs_dvz), 1e-6);
+    cs_llx = cs_dvx / cs_dvl;
+    cs_lly = cs_dvy / cs_dvl;
+    cs_llz = cs_dvz / cs_dvl;
+  } else {
+    let cs_pvx = cs_lx * (cs_w - 1.0) - x;
+    let cs_pvy = cs_ly * (cs_h - 1.0) - y;
+    let cs_pvz = cs_ldep;
+    let cs_pvl = max(sqrt(cs_pvx * cs_pvx + cs_pvy * cs_pvy + cs_pvz * cs_pvz), 1e-6);
+    cs_llx = cs_pvx / cs_pvl;
+    cs_lly = cs_pvy / cs_pvl;
+    cs_llz = cs_pvz / cs_pvl;
+  }
+  let cs_ndl = max(cs_nx * cs_llx + cs_ny * cs_lly + cs_nz * cs_llz, 0.0);
+  let cs_hvz = cs_llz + 1.0;
+  let cs_hvl = max(sqrt(cs_llx * cs_llx + cs_lly * cs_lly + cs_hvz * cs_hvz), 1e-6);
+  let cs_ndh = max((cs_nx * cs_llx + cs_ny * cs_lly + cs_nz * cs_hvz) / cs_hvl, 0.0);
+  let cs_shp = clamp(param("highlight_sharpness"), 0.0, 100.0) / 100.0;
+  let cs_sh = max(param("ambient_light"), 0.0) + max(param("diffuse_reflection"), 0.0) * cs_ndl;
+  let cs_sp = max(param("specular_reflection"), 0.0) * pow(cs_ndh, 2.0 + 126.0 * cs_shp * cs_shp);
+
+  // Bottom layer addressing and refraction
+  let cs_bs = clamp(param("bottom_scaling"), 0.05, 4.0);
+  let cs_bmode = param_enum("bottom_if_layer_differs");
+  if (cs_bmode == 1.0) { cs_bs = 1.0; }
+  let cs_bwrap = 0.0;
+  if (param_enum_is("bottom_repeat_mode", "Tiles")) { cs_bwrap = 1.0; }
+  if (param_enum_is("bottom_repeat_mode", "Reflected")) { cs_bwrap = 2.0; }
+  let cs_bqx = 0.0;
+  let cs_bqy = 0.0;
+  if (cs_bmode == 2.0) {
+    cs_bqx = x / cs_bs;
+    cs_bqy = y / cs_bs;
+  } else {
+    cs_bqx = cs_cx + (x - cs_cx) / cs_bs;
+    cs_bqy = cs_cy + (y - cs_cy) / cs_bs;
+  }
+  let cs_bx = cs_bqx + cs_rx / cs_bs;
+  let cs_by = cs_bqy + cs_ry / cs_bs;
+
+  // Bottom blur: 1 tap when sharp, 5 weighted taps (center 0.4, cross 0.15 each) when Blur > 0.
+  let cs_br = clamp(param("blur"), 0.0, 20.0) * clamp(0.25 + cs_depth * 0.015, 0.25, 4.0);
+  let cs_bron = (cs_br > 0.05) ? 1.0 : 0.0;
+  let cs_bn = 1.0 + 4.0 * cs_bron;
+  let cs_bar = 0.0;
+  let cs_bag = 0.0;
+  let cs_bab = 0.0;
+  let cs_baa = 0.0;
+  for (let cs_tk = 0.0; cs_tk < cs_bn; cs_tk += 1.0) {
+    let cs_ox = (cs_bron > 0.5) ? ((cs_tk == 1.0) ? cs_br : ((cs_tk == 2.0) ? -cs_br : 0.0)) : 0.0;
+    let cs_oy = (cs_bron > 0.5) ? ((cs_tk == 3.0) ? cs_br : ((cs_tk == 4.0) ? -cs_br : 0.0)) : 0.0;
+    let cs_tw = (cs_bron < 0.5) ? 1.0 : ((cs_tk == 0.0) ? 0.4 : 0.15);
+    let cs_tx = cs_bx + cs_ox;
+    let cs_ty = cs_by + cs_oy;
+    let cs_ta = input_a("bottom", cs_tx, cs_ty, 1.0, cs_bwrap);
+    if (cs_ta > 0.001) {
+      cs_bar = cs_bar + cs_tw * input_r("bottom", cs_tx, cs_ty, 1.0, cs_bwrap);
+      cs_bag = cs_bag + cs_tw * input_g("bottom", cs_tx, cs_ty, 1.0, cs_bwrap);
+      cs_bab = cs_bab + cs_tw * input_b("bottom", cs_tx, cs_ty, 1.0, cs_bwrap);
+      cs_baa = cs_baa + cs_tw * cs_ta;
+    } else {
+      let cs_tsa = input_a("source", cs_tx, cs_ty, 1.0, cs_bwrap);
+      cs_bar = cs_bar + cs_tw * input_r("source", cs_tx, cs_ty, 1.0, cs_bwrap);
+      cs_bag = cs_bag + cs_tw * input_g("source", cs_tx, cs_ty, 1.0, cs_bwrap);
+      cs_bab = cs_bab + cs_tw * input_b("source", cs_tx, cs_ty, 1.0, cs_bwrap);
+      cs_baa = cs_baa + cs_tw * max(cs_tsa, 0.001);
+    }
+  }
+  let cs_inva = 1.0 / max(cs_baa, 0.001);
+  let cs_bsr = cs_bar * cs_inva;
+  let cs_bsg = cs_bag * cs_inva;
+  let cs_bsb = cs_bab * cs_inva;
+
+  // Caustic light concentration: inverse area magnification of the refraction map.
+  let cs_caust = 1.0;
+  if (param_bool("render_caustics") && (param("caustics_strength") > 0.001)) {
+    let cs_foc = clamp(1.0 / max(1.0 - cs_kf * cs_lap, 0.2), 0.25, 5.0);
+    cs_caust = clamp(1.0 + param("caustics_strength") * (cs_foc - 1.0), 0.0, 8.0);
+  }
+  let cs_litf = max(param("light_intensity"), 0.0) * (cs_sh * cs_caust + cs_sp);
+  let cs_out_r = cs_bsr * param_r("light_color") * cs_litf;
+  let cs_out_g = cs_bsg * param_g("light_color") * cs_litf;
+  let cs_out_b = cs_bsb * param_b("light_color") * cs_litf;
+
+  // Surface / Sky compositing
+  let cs_so = clamp(param("surface_opacity"), 0.0, 100.0) / 100.0;
+  if (cs_so > 0.0005) {
+    let cs_ss = clamp(param("sky_scaling"), 0.05, 4.0);
+    let cs_smode = param_enum("sky_if_layer_differs");
+    if (cs_smode == 1.0) { cs_ss = 1.0; }
+    let cs_swrap = 0.0;
+    if (param_enum_is("sky_repeat_mode", "Tiles")) { cs_swrap = 1.0; }
+    if (param_enum_is("sky_repeat_mode", "Reflected")) { cs_swrap = 2.0; }
+    let cs_conv = param("convergence");
+    let cs_sqx = 0.0;
+    let cs_sqy = 0.0;
+    if (cs_smode == 2.0) {
+      cs_sqx = x / cs_ss;
+      cs_sqy = y / cs_ss;
+    } else {
+      cs_sqx = cs_cx + (x - cs_cx) / cs_ss;
+      cs_sqy = cs_cy + (y - cs_cy) / cs_ss;
+    }
+    let cs_sxx = cs_sqx + cs_rx * cs_conv / cs_ss;
+    let cs_syy = cs_sqy + cs_ry * cs_conv / cs_ss;
+    let cs_sint = param("sky_intensity");
+    let cs_sky_r = 0.0;
+    let cs_sky_g = 0.0;
+    let cs_sky_b = 0.0;
+    let cs_sa = input_a("sky", cs_sxx, cs_syy, 1.0, cs_swrap);
+    if (cs_sa > 0.001) {
+      let cs_sia = cs_sint / cs_sa;
+      cs_sky_r = input_r("sky", cs_sxx, cs_syy, 1.0, cs_swrap) * cs_sia;
+      cs_sky_g = input_g("sky", cs_sxx, cs_syy, 1.0, cs_swrap) * cs_sia;
+      cs_sky_b = input_b("sky", cs_sxx, cs_syy, 1.0, cs_swrap) * cs_sia;
+    } else {
+      let cs_sgv = (0.55 + 0.45 * (1.0 - y / max(cs_h - 1.0, 1.0))) * cs_sint;
+      cs_sky_r = cs_sgv;
+      cs_sky_g = cs_sgv;
+      cs_sky_b = cs_sgv;
+    }
+    let cs_slit = max(param("light_intensity"), 0.0) * (cs_sh + cs_sp);
+    let cs_surf_r = param_r("surface_color") * param_r("light_color") * cs_slit;
+    let cs_surf_g = param_g("surface_color") * param_g("light_color") * cs_slit;
+    let cs_surf_b = param_b("surface_color") * param_b("light_color") * cs_slit;
+    cs_out_r = mix(cs_out_r, cs_sky_r * cs_surf_r, cs_so);
+    cs_out_g = mix(cs_out_g, cs_sky_g * cs_surf_g, cs_so);
+    cs_out_b = mix(cs_out_b, cs_sky_b * cs_surf_b, cs_so);
+  }
+  r = clamp(cs_out_r, 0.0, 1.0);
+  g = clamp(cs_out_g, 0.0, 1.0);
+  b = clamp(cs_out_b, 0.0, 1.0);
+  a = 1.0;
+}

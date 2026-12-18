@@ -1,0 +1,158 @@
+// TriTone - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Sapphire 2027 documentation of the controls.
+// Two tiny mask passes (separable 5-tap Gaussian on the optional mask input) plus final shader.
+output rgba8;
+
+fn tt_ease(u, s) =
+  0.5 + 0.5 * sign(2.0 * smoothstep(0.0, 1.0, clamp(u, 0.0, 1.0)) - 1.0) * pow(abs(2.0 * smoothstep(0.0, 1.0, clamp(u, 0.0, 1.0)) - 1.0), clamp(1.0 / max(s, 0.001), 0.01, 1024.0));
+
+fn tt_cr(cid) = (cid < 0.5) ? param_r("color0") : ((cid < 1.5) ? param_r("color1") : param_r("color2"));
+fn tt_cg(cid) = (cid < 0.5) ? param_g("color0") : ((cid < 1.5) ? param_g("color1") : param_g("color2"));
+fn tt_cb(cid) = (cid < 0.5) ? param_b("color0") : ((cid < 1.5) ? param_b("color1") : param_b("color2"));
+
+pass tt_mask_h : rgba32f {
+  let tt_msig = max(param("blur_mask"), 0.0);
+  let tt_malpha = param_enum_is("mask_use", "Alpha");
+  let tt_macc = 0.0;
+  let tt_mwsum = 0.0;
+  if (tt_msig < 0.0001) {
+    if (tt_malpha) {
+      tt_macc = input_a("mask", x, y, 1.0, 0.0);
+    } else {
+      tt_macc = 0.2126 * input_r("mask", x, y, 1.0, 0.0) + 0.7152 * input_g("mask", x, y, 1.0, 0.0) + 0.0722 * input_b("mask", x, y, 1.0, 0.0);
+    }
+    tt_mwsum = 1.0;
+  } else {
+    for (let tt_mk = -2.0; tt_mk <= 2.0; tt_mk = tt_mk + 1.0) {
+      let tt_moff = tt_mk * tt_msig;
+      let tt_mwt = exp(-0.5 * tt_mk * tt_mk);
+      let tt_mv = 0.0;
+      if (tt_malpha) {
+        tt_mv = input_a("mask", x + tt_moff, y, 1.0, 0.0);
+      } else {
+        tt_mv = 0.2126 * input_r("mask", x + tt_moff, y, 1.0, 0.0) + 0.7152 * input_g("mask", x + tt_moff, y, 1.0, 0.0) + 0.0722 * input_b("mask", x + tt_moff, y, 1.0, 0.0);
+      }
+      tt_macc = tt_macc + tt_mwt * tt_mv;
+      tt_mwsum = tt_mwsum + tt_mwt;
+    }
+  }
+  r = (tt_mwsum > 0.0) ? (tt_macc / tt_mwsum) : 0.0;
+  g = r;
+  b = r;
+  a = 1.0;
+}
+
+pass tt_mask_v : rgba32f {
+  let tt_vsig = max(param("blur_mask"), 0.0);
+  let tt_vacc = 0.0;
+  let tt_vwsum = 0.0;
+  if (tt_vsig < 0.0001) {
+    tt_vacc = pass_r("tt_mask_h", 0.0, 0.0, 0.0, 0.0);
+    tt_vwsum = 1.0;
+  } else {
+    for (let tt_vk = -2.0; tt_vk <= 2.0; tt_vk = tt_vk + 1.0) {
+      let tt_voff = tt_vk * tt_vsig;
+      let tt_vwt = exp(-0.5 * tt_vk * tt_vk);
+      let tt_vv = pass_r("tt_mask_h", 0.0, tt_voff, 1.0, 0.0);
+      tt_vacc = tt_vacc + tt_vwt * tt_vv;
+      tt_vwsum = tt_vwsum + tt_vwt;
+    }
+  }
+  r = (tt_vwsum > 0.0) ? (tt_vacc / tt_vwsum) : 0.0;
+  g = r;
+  b = r;
+  a = 1.0;
+}
+
+shader {
+  let tt_a = clamp(a, 0.0, 1.0);
+  let tt_inva = (tt_a > 0.0) ? 1.0 / tt_a : 0.0;
+  let tt_sr = clamp(r * tt_inva, 0.0, 1.0);
+  let tt_sg = clamp(g * tt_inva, 0.0, 1.0);
+  let tt_sb = clamp(b * tt_inva, 0.0, 1.0);
+
+  // Source brightness: Rec.709 luminance of straight RGB (clean-room choice; docs say "source brightness").
+  let tt_bright = 0.2126 * tt_sr + 0.7152 * tt_sg + 0.0722 * tt_sb;
+
+  // Brightness stops and their original color ids (0, 1, 2); sorted ascending with a stable 3-element network.
+  let tt_low_b = param("color0_at_bright");
+  let tt_low_i = 0.0;
+  let tt_mid_b = param("color1_at_bright");
+  let tt_mid_i = 1.0;
+  let tt_high_b = param("color2_at_bright");
+  let tt_high_i = 2.0;
+
+  let tt_s1 = (tt_mid_b < tt_low_b);
+  let tt_tb1 = tt_low_b;
+  let tt_ti1 = tt_low_i;
+  tt_low_b = tt_s1 ? tt_mid_b : tt_low_b;
+  tt_low_i = tt_s1 ? tt_mid_i : tt_low_i;
+  tt_mid_b = tt_s1 ? tt_tb1 : tt_mid_b;
+  tt_mid_i = tt_s1 ? tt_ti1 : tt_mid_i;
+
+  let tt_s2 = (tt_high_b < tt_mid_b);
+  let tt_tb2 = tt_mid_b;
+  let tt_ti2 = tt_mid_i;
+  tt_mid_b = tt_s2 ? tt_high_b : tt_mid_b;
+  tt_mid_i = tt_s2 ? tt_high_i : tt_mid_i;
+  tt_high_b = tt_s2 ? tt_tb2 : tt_high_b;
+  tt_high_i = tt_s2 ? tt_ti2 : tt_high_i;
+
+  let tt_s3 = (tt_mid_b < tt_low_b);
+  let tt_tb3 = tt_low_b;
+  let tt_ti3 = tt_low_i;
+  tt_low_b = tt_s3 ? tt_mid_b : tt_low_b;
+  tt_low_i = tt_s3 ? tt_mid_i : tt_low_i;
+  tt_mid_b = tt_s3 ? tt_tb3 : tt_mid_b;
+  tt_mid_i = tt_s3 ? tt_ti3 : tt_mid_i;
+
+  // Effective segment softness = Softness * Softness01 / Softness12 (Softness01*Softness12 average for an out-of-order 0-2 pair).
+  let tt_sbase = max(param("softness"), 0.001);
+  let tt_s01 = max(param("softness_01"), 0.001);
+  let tt_s12 = max(param("softness_12"), 0.001);
+  let tt_f_lo = 0.5 * (tt_s01 + tt_s12);
+  if (((tt_low_i == 0.0) && (tt_mid_i == 1.0)) || ((tt_low_i == 1.0) && (tt_mid_i == 0.0))) { tt_f_lo = tt_s01; }
+  if (((tt_low_i == 1.0) && (tt_mid_i == 2.0)) || ((tt_low_i == 2.0) && (tt_mid_i == 1.0))) { tt_f_lo = tt_s12; }
+  let tt_f_hi = 0.5 * (tt_s01 + tt_s12);
+  if (((tt_mid_i == 0.0) && (tt_high_i == 1.0)) || ((tt_mid_i == 1.0) && (tt_high_i == 0.0))) { tt_f_hi = tt_s01; }
+  if (((tt_mid_i == 1.0) && (tt_high_i == 2.0)) || ((tt_mid_i == 2.0) && (tt_high_i == 1.0))) { tt_f_hi = tt_s12; }
+
+  let tt_or = tt_cr(tt_low_i);
+  let tt_og = tt_cg(tt_low_i);
+  let tt_ob = tt_cb(tt_low_i);
+  if (tt_bright >= tt_high_b) {
+    tt_or = tt_cr(tt_high_i);
+    tt_og = tt_cg(tt_high_i);
+    tt_ob = tt_cb(tt_high_i);
+  } else if (tt_bright > tt_low_b) {
+    if (tt_bright <= tt_mid_b) {
+      let tt_u_lo = (tt_bright - tt_low_b) / max(tt_mid_b - tt_low_b, 0.000001);
+      let tt_w_lo = tt_ease(tt_u_lo, tt_sbase * tt_f_lo);
+      tt_or = mix(tt_cr(tt_low_i), tt_cr(tt_mid_i), tt_w_lo);
+      tt_og = mix(tt_cg(tt_low_i), tt_cg(tt_mid_i), tt_w_lo);
+      tt_ob = mix(tt_cb(tt_low_i), tt_cb(tt_mid_i), tt_w_lo);
+    } else {
+      let tt_u_hi = (tt_bright - tt_mid_b) / max(tt_high_b - tt_mid_b, 0.000001);
+      let tt_w_hi = tt_ease(tt_u_hi, tt_sbase * tt_f_hi);
+      tt_or = mix(tt_cr(tt_mid_i), tt_cr(tt_high_i), tt_w_hi);
+      tt_og = mix(tt_cg(tt_mid_i), tt_cg(tt_high_i), tt_w_hi);
+      tt_ob = mix(tt_cb(tt_mid_i), tt_cb(tt_high_i), tt_w_hi);
+    }
+  }
+
+  // Optional mask: white uses the effect result, black keeps the original source.
+  let tt_mask = 1.0;
+  if (param_bool("use_mask")) {
+    tt_mask = clamp(pass_r("tt_mask_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    if (param_bool("invert_mask")) { tt_mask = 1.0 - tt_mask; }
+  }
+  let tt_mix = clamp(param("mix_with_source"), 0.0, 1.0);
+  let tt_strength = clamp(tt_mask * (1.0 - tt_mix), 0.0, 1.0);
+  let tt_resr = clamp(tt_or, 0.0, 1.0) * tt_a;
+  let tt_resg = clamp(tt_og, 0.0, 1.0) * tt_a;
+  let tt_resb = clamp(tt_ob, 0.0, 1.0) * tt_a;
+  r = mix(r, tt_resr, tt_strength);
+  g = mix(g, tt_resg, tt_strength);
+  b = mix(b, tt_resb, tt_strength);
+  a = tt_a;
+}

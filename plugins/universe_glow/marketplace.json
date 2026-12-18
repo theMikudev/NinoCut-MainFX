@@ -1,0 +1,580 @@
+{
+  "schema": "ninocut.plugin/v3",
+  "id": "com.themikudev.mainfx.universe_glow",
+  "name": "Glow",
+  "type": "effect",
+  "description": "Clean-room remake of Universe Glow: thresholded channel-driven diffused glow with size/width/height/falloff/gamma, Color 1/2 additive tinting, multi-pass RGB aberration, parametric mask, noise and separate glow/source opacity.",
+  "author": "theMikudev",
+  "license": "MIT",
+  "skills": [
+    "SKILL.md"
+  ],
+  "effect": {
+    "name": "Glow",
+    "description": "Extracts bright areas driven by Input Channel, blurs them with a separable p-norm kernel (size, width, height, falloff, quality), applies multi-pass RGB aberration with chromatic saturation and tint, gamma/saturation, additive Color 1/2 tinting, deterministic noise, a feathered ellipse/rectangle mask, and composites the glow with separate glow/source opacity.",
+    "params": [
+      {
+        "name": "input_channel",
+        "type": "enum",
+        "default": "RGBA",
+        "options": [
+          "Red",
+          "Green",
+          "Blue",
+          "Alpha",
+          "RGBA",
+          "Lightness",
+          "Luminance"
+        ],
+        "label": "Input Channel",
+        "group": "Modify the Effect",
+        "animatable": false,
+        "description": "Image information that drives the glow: Red/Green/Blue/Alpha, RGBA (premultiplied luminance), Lightness (midpoint of max/min RGB) or Luminance (Rec.709)."
+      },
+      {
+        "name": "threshold",
+        "type": "float",
+        "default": 50,
+        "min": 0,
+        "max": 100,
+        "label": "Threshold",
+        "group": "Main",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Brightness level above which areas feed the glow (0 = almost everything, 100 = highlights only)."
+      },
+      {
+        "name": "threshold_softness",
+        "type": "float",
+        "default": 25,
+        "min": 0,
+        "max": 100,
+        "label": "Threshold Softness",
+        "group": "Main",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Feathers the threshold boundary (soft half-width = softness/100 * 0.5 in drive units)."
+      },
+      {
+        "name": "size",
+        "type": "float",
+        "default": 25,
+        "min": 0,
+        "max": 100,
+        "label": "Size",
+        "group": "Main",
+        "unit": "pixels (spread)",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Reach of the glow (spread sigma = size * 0.5 px). Size 0 or Intensity 0 produces no glow."
+      },
+      {
+        "name": "intensity",
+        "type": "float",
+        "default": 1,
+        "min": 0,
+        "max": 5,
+        "label": "Intensity",
+        "group": "Main",
+        "unit": "x",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Brightness multiplier for the glow."
+      },
+      {
+        "name": "falloff",
+        "type": "float",
+        "default": 50,
+        "min": 0,
+        "max": 100,
+        "label": "Falloff",
+        "group": "Main",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Shape of the decay away from the source; higher values decay faster (kernel exponent p = 2.6 - 1.4 * falloff/100)."
+      },
+      {
+        "name": "width",
+        "type": "float",
+        "default": 1,
+        "min": 0,
+        "max": 4,
+        "label": "Width",
+        "group": "Main",
+        "unit": "x",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Horizontal glow size multiplier."
+      },
+      {
+        "name": "height",
+        "type": "float",
+        "default": 1,
+        "min": 0,
+        "max": 4,
+        "label": "Height",
+        "group": "Main",
+        "unit": "x",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Vertical glow size multiplier."
+      },
+      {
+        "name": "gamma",
+        "type": "float",
+        "default": 1,
+        "min": 0.1,
+        "max": 4,
+        "label": "Gamma",
+        "group": "Main",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Gamma of the glow: > 1 brightens light areas, < 1 constrains the glow (exponent 1/gamma)."
+      },
+      {
+        "name": "saturation",
+        "type": "float",
+        "default": 1,
+        "min": 0,
+        "max": 3,
+        "label": "Saturation",
+        "group": "Color",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Glow color saturation (0 = grayscale, 1 = original, > 1 = boosted)."
+      },
+      {
+        "name": "color_1",
+        "type": "color",
+        "default": "#ffffff",
+        "label": "Color 1",
+        "group": "Color",
+        "description": "Outer-edge glow color for additive Color Strength tinting."
+      },
+      {
+        "name": "color_2",
+        "type": "color",
+        "default": "#ffffff",
+        "label": "Color 2",
+        "group": "Color",
+        "description": "Interior glow color for additive Color Strength tinting."
+      },
+      {
+        "name": "color_strength",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 100,
+        "label": "Color Strength",
+        "group": "Color",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Strength of additive Color 1 / Color 2 tinting (0 = original glow coloring)."
+      },
+      {
+        "name": "aberration_falloff",
+        "type": "enum",
+        "default": "Smooth",
+        "options": [
+          "None",
+          "Linear",
+          "Smooth"
+        ],
+        "label": "Aberration Falloff",
+        "group": "Aberration",
+        "animatable": false,
+        "description": "How later aberration passes fade: None equal brightness, Linear or Smooth graduated weights (normalized)."
+      },
+      {
+        "name": "aberration_x",
+        "type": "float",
+        "default": 0,
+        "min": -64,
+        "max": 64,
+        "label": "Aberration X",
+        "group": "Aberration",
+        "unit": "pixels",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Horizontal RGB channel displacement."
+      },
+      {
+        "name": "aberration_y",
+        "type": "float",
+        "default": 0,
+        "min": -64,
+        "max": 64,
+        "label": "Aberration Y",
+        "group": "Aberration",
+        "unit": "pixels",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Vertical RGB channel displacement."
+      },
+      {
+        "name": "red_scale",
+        "type": "float",
+        "default": 1,
+        "min": 0,
+        "max": 4,
+        "label": "Red Scale",
+        "group": "Aberration",
+        "unit": "x",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Scales the red channel displacement (+d * red_scale)."
+      },
+      {
+        "name": "green_scale",
+        "type": "float",
+        "default": 1,
+        "min": 0,
+        "max": 4,
+        "label": "Green Scale",
+        "group": "Aberration",
+        "unit": "x",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Scales the green channel displacement (-0.5 * d * green_scale)."
+      },
+      {
+        "name": "blue_scale",
+        "type": "float",
+        "default": 1,
+        "min": 0,
+        "max": 4,
+        "label": "Blue Scale",
+        "group": "Aberration",
+        "unit": "x",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Scales the blue channel displacement (-d * blue_scale)."
+      },
+      {
+        "name": "chromatic_saturation",
+        "type": "float",
+        "default": 1,
+        "min": 0,
+        "max": 3,
+        "label": "Chromatic Saturation",
+        "group": "Aberration",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Saturation of the displaced aberration layers around their luminance."
+      },
+      {
+        "name": "aberration_tint",
+        "type": "color",
+        "default": "#ffffff",
+        "label": "Aberration Tint",
+        "group": "Aberration",
+        "description": "Multiplicative RGB tint for the aberration layers (white = neutral)."
+      },
+      {
+        "name": "aberration_passes",
+        "type": "int",
+        "default": 1,
+        "min": 1,
+        "max": 8,
+        "label": "Aberration Passes",
+        "group": "Aberration",
+        "ui": "slider",
+        "animatable": false,
+        "description": "Number of aberration instances rendered (1..8, capped for fuel safety)."
+      },
+      {
+        "name": "use_mask",
+        "type": "bool",
+        "default": false,
+        "label": "Use Mask",
+        "group": "Mask",
+        "animatable": false,
+        "description": "Constrains the glow to the parametric mask shape."
+      },
+      {
+        "name": "show_masked_area",
+        "type": "bool",
+        "default": false,
+        "label": "Show Masked Area",
+        "group": "Mask",
+        "animatable": false,
+        "description": "Outputs the mask matte as grayscale (Use Mask must be enabled)."
+      },
+      {
+        "name": "mask_shape",
+        "type": "enum",
+        "default": "Ellipse",
+        "options": [
+          "Ellipse",
+          "Rectangle"
+        ],
+        "label": "Mask Shape",
+        "group": "Mask",
+        "animatable": false,
+        "description": "Ellipse/circle or rectangle mask."
+      },
+      {
+        "name": "mask_position",
+        "type": "vec2",
+        "default": [
+          0.5,
+          0.5
+        ],
+        "label": "Mask Position",
+        "group": "Mask",
+        "description": "Mask center in normalized layer coordinates."
+      },
+      {
+        "name": "mask_width",
+        "type": "float",
+        "default": 600,
+        "min": 1,
+        "max": 4096,
+        "label": "Mask Width",
+        "group": "Mask",
+        "unit": "pixels",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Mask horizontal dimension."
+      },
+      {
+        "name": "mask_height",
+        "type": "float",
+        "default": 400,
+        "min": 1,
+        "max": 4096,
+        "label": "Mask Height",
+        "group": "Mask",
+        "unit": "pixels",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Mask vertical dimension."
+      },
+      {
+        "name": "link_width_height",
+        "type": "bool",
+        "default": false,
+        "label": "Link Width/Height",
+        "group": "Mask",
+        "animatable": false,
+        "description": "When enabled, Mask Height follows Mask Width."
+      },
+      {
+        "name": "mask_rotation",
+        "type": "float",
+        "default": 0,
+        "min": -180,
+        "max": 180,
+        "label": "Mask Rotation",
+        "group": "Mask",
+        "unit": "degrees",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Rotation of the mask shape."
+      },
+      {
+        "name": "feather_mask",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 100,
+        "label": "Feather Mask",
+        "group": "Mask",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Edge softness as a percentage of half the smaller mask dimension (0 = sharp edge)."
+      },
+      {
+        "name": "invert_mask",
+        "type": "bool",
+        "default": false,
+        "label": "Invert Mask",
+        "group": "Mask",
+        "animatable": false,
+        "description": "Applies the glow outside the mask shape instead of inside."
+      },
+      {
+        "name": "noise",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 100,
+        "label": "Noise",
+        "group": "Main",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Amount of deterministic static-like noise added inside the glow."
+      },
+      {
+        "name": "glow_opacity",
+        "type": "float",
+        "default": 100,
+        "min": 0,
+        "max": 100,
+        "label": "Glow Opacity",
+        "group": "Main",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Visibility of the glow layer."
+      },
+      {
+        "name": "source_opacity",
+        "type": "float",
+        "default": 100,
+        "min": 0,
+        "max": 100,
+        "label": "Source Opacity",
+        "group": "Main",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Visibility of the underlying source (0 shows only the glow)."
+      },
+      {
+        "name": "quality",
+        "type": "enum",
+        "default": "Production",
+        "options": [
+          "Draft",
+          "Production",
+          "Extreme",
+          "Legacy"
+        ],
+        "label": "Quality",
+        "group": "Main",
+        "animatable": false,
+        "description": "Glow kernel sampling: Draft 3 taps/axis, Production 5, Extreme 7, Legacy 5-tap Gaussian (p = 2)."
+      }
+    ],
+    "output": {
+      "formats": [
+        "rgba8"
+      ],
+      "dimensions": "same"
+    },
+    "presets": [
+      {
+        "name": "default_glow",
+        "description": "Default diffused luminous bloom.",
+        "params": {
+          "threshold": 50,
+          "threshold_softness": 25,
+          "size": 25,
+          "intensity": 1,
+          "falloff": 50,
+          "width": 1,
+          "height": 1
+        }
+      },
+      {
+        "name": "green_tint",
+        "description": "Luminous bloom with an additive green Color 1/2 tint.",
+        "params": {
+          "threshold": 45,
+          "threshold_softness": 30,
+          "size": 30,
+          "intensity": 1.5,
+          "falloff": 55,
+          "saturation": 1.2,
+          "color_1": "#2bff7a",
+          "color_2": "#c8ffd9",
+          "color_strength": 65
+        }
+      },
+      {
+        "name": "vertical_spectrum",
+        "description": "Tall vertical streak bloom with blue-to-magenta tint and smooth rainbow aberration.",
+        "params": {
+          "threshold": 45,
+          "size": 28,
+          "intensity": 1.5,
+          "width": 0.35,
+          "height": 2.8,
+          "color_1": "#3a7bff",
+          "color_2": "#ff4fd8",
+          "color_strength": 55,
+          "aberration_x": 6,
+          "aberration_y": 0,
+          "red_scale": 1.2,
+          "green_scale": 0.6,
+          "blue_scale": 1,
+          "aberration_passes": 3,
+          "aberration_falloff": "Smooth",
+          "chromatic_saturation": 1.3
+        }
+      },
+      {
+        "name": "chromatic_streaks",
+        "description": "Wide anamorphic-style glow driven by Luminance with linear-falloff RGB aberration passes and light noise.",
+        "params": {
+          "input_channel": "Luminance",
+          "threshold": 45,
+          "threshold_softness": 35,
+          "size": 22,
+          "intensity": 1.8,
+          "falloff": 35,
+          "width": 1.8,
+          "height": 0.8,
+          "aberration_x": 9,
+          "aberration_y": 3,
+          "red_scale": 1.3,
+          "green_scale": 0.5,
+          "blue_scale": 1.1,
+          "aberration_passes": 4,
+          "aberration_falloff": "Linear",
+          "chromatic_saturation": 1.5,
+          "aberration_tint": "#bfe3ff",
+          "noise": 12,
+          "color_1": "#4fd2ff",
+          "color_2": "#ffffff",
+          "color_strength": 25
+        }
+      },
+      {
+        "name": "masked_spotlight",
+        "description": "Warm glow constrained to a feathered elliptical mask in the frame center.",
+        "params": {
+          "threshold": 35,
+          "threshold_softness": 40,
+          "size": 16,
+          "intensity": 1.2,
+          "falloff": 60,
+          "color_1": "#ffb347",
+          "color_2": "#fff3d6",
+          "color_strength": 50,
+          "use_mask": true,
+          "mask_shape": "Ellipse",
+          "mask_position": [
+            0.5,
+            0.5
+          ],
+          "mask_width": 36,
+          "mask_height": 36,
+          "feather_mask": 45
+        }
+      },
+      {
+        "name": "soft_diffusion",
+        "description": "Fast Draft-quality soft diffusion with low threshold, soft feather and reduced source opacity.",
+        "params": {
+          "input_channel": "Lightness",
+          "threshold": 35,
+          "threshold_softness": 60,
+          "size": 35,
+          "intensity": 0.8,
+          "falloff": 20,
+          "gamma": 1.2,
+          "glow_opacity": 80,
+          "source_opacity": 90,
+          "quality": "Draft"
+        }
+      }
+    ]
+  }
+}

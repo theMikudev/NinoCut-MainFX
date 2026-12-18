@@ -1,0 +1,145 @@
+// BCC+ Sepia - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 documentation of the controls.
+output rgba8;
+
+// Rec.709 luminance of straight RGB.
+fn lum709(ir, ig, ib) = 0.2126 * ir + 0.7152 * ig + 0.0722 * ib;
+
+// Clean-room 3-stop sepia gradient (#1a0d05 -> #8c5a2b -> #fff1d4).
+fn sepia_r(tt) = tt <= 0.5 ? mix(0.10196, 0.54902, tt * 2.0) : mix(0.54902, 1.0, tt * 2.0 - 1.0);
+fn sepia_g(tt) = tt <= 0.5 ? mix(0.05098, 0.35294, tt * 2.0) : mix(0.35294, 0.94510, tt * 2.0 - 1.0);
+fn sepia_b(tt) = tt <= 0.5 ? mix(0.01961, 0.16863, tt * 2.0) : mix(0.16863, 0.83137, tt * 2.0 - 1.0);
+
+shader {
+  let inva = (a > 0.0) ? 1.0 / a : 0.0;
+  let sr = clamp(r * inva, 0.0, 1.0);
+  let sg = clamp(g * inva, 0.0, 1.0);
+  let sb = clamp(b * inva, 0.0, 1.0);
+  let luma = clamp(lum709(sr, sg, sb), 0.0, 1.0);
+
+  let sep_r = sepia_r(luma);
+  let sep_g = sepia_g(luma);
+  let sep_b = sepia_b(luma);
+
+  // Grad mask: 1 inside the colored portion, fading to 0 toward the grad's far end.
+  let gmask = 1.0;
+  let gdsize = clamp(param("grad_size"), 0.0, 100.0) / 100.0;
+  if (gdsize > 0.0) {
+    if (!param_enum_is("view", "Grad")) {
+      let gu = (x + 0.5) / width;
+      let gv = (y + 0.5) / height;
+      let ulx = param_x("upper_left");
+      let uly = param_y("upper_left");
+      let urx = param_x("upper_right");
+      let ury = param_y("upper_right");
+      let lrx = param_x("lower_right");
+      let lry = param_y("lower_right");
+      let llx = param_x("lower_left");
+      let lly = param_y("lower_left");
+
+      // Inverse bilinear quad mapping (corner pin) via 6 fixed Newton iterations.
+      let qs = gu;
+      let qt = gv;
+      let e0x = urx - ulx;
+      let e0y = ury - uly;
+      let e1x = llx - ulx;
+      let e1y = lly - uly;
+      let e2x = ulx - urx + lrx - llx;
+      let e2y = uly - ury + lry - lly;
+      let nit = 0.0;
+      while (nit < 6.0) {
+        let fx = ulx + e0x * qs + e1x * qt + e2x * qs * qt - gu;
+        let fy = uly + e0y * qs + e1y * qt + e2y * qs * qt - gv;
+        let j00 = e0x + e2x * qt;
+        let j01 = e1x + e2x * qs;
+        let j10 = e0y + e2y * qt;
+        let j11 = e1y + e2y * qs;
+        let jdet = j00 * j11 - j01 * j10;
+        if (abs(jdet) > 0.0000001) {
+          qs = qs - (fx * j11 - fy * j01) / jdet;
+          qt = qt - (j00 * fy - j10 * fx) / jdet;
+        }
+        nit += 1.0;
+      }
+      qs = clamp(qs, 0.0, 1.0);
+      qt = clamp(qt, 0.0, 1.0);
+
+      // Pixel-offset coordinates from the quad center, then un-rotate for the grad frame.
+      let pxo = (qs - 0.5) * width;
+      let pyo = (qt - 0.5) * height;
+      let ang = radians(clamp(param("angle"), -180.0, 180.0));
+      let ca = cos(ang);
+      let sa = sin(ang);
+      let ux = pxo * ca + pyo * sa;
+      let uy = -pxo * sa + pyo * ca;
+      let nx = ux / width + 0.5;
+      let ny = uy / height + 0.5;
+
+      let gp = ny;
+      if (param_enum_is("grad_type", "Bottom-to-top")) { gp = 1.0 - ny; }
+      if (param_enum_is("grad_type", "Left-to-right")) { gp = nx; }
+      if (param_enum_is("grad_type", "Right-to-left")) { gp = 1.0 - nx; }
+      if (param_enum_is("grad_type", "Horizontal Strip")) { gp = abs(ny - 0.5) * 2.0; }
+      if (param_enum_is("grad_type", "Vertical Strip")) { gp = abs(nx - 0.5) * 2.0; }
+
+      let gt = clamp((gp - (1.0 - gdsize)) / gdsize, 0.0, 1.0);
+      gmask = 1.0 - smoothstep(0.0, 1.0, gt);
+    }
+  }
+
+  let outr = sr;
+  let outg = sg;
+  let outb = sb;
+
+  if (param_enum_is("view", "Grad")) {
+    // Diagnostic: raw sepia gradient ramp from dark stop (left) to highlight stop (right).
+    let ramp_t = clamp((x + 0.5) / width, 0.0, 1.0);
+    outr = sepia_r(ramp_t);
+    outg = sepia_g(ramp_t);
+    outb = sepia_b(ramp_t);
+  } else {
+    // Color Group: Amount mixes neutral luma gray toward the sepia gradient color.
+    let amt = clamp(param("amount"), 0.0, 100.0) / 100.0;
+    let ton_r = mix(luma, sep_r, amt);
+    let ton_g = mix(luma, sep_g, amt);
+    let ton_b = mix(luma, sep_b, amt);
+
+    // Preserve Highlights: protect near-white areas by returning toward the original source.
+    if (param_bool("preserve_highlights")) {
+      let hl = smoothstep(0.65, 1.0, luma);
+      ton_r = mix(ton_r, sr, hl);
+      ton_g = mix(ton_g, sg, hl);
+      ton_b = mix(ton_b, sb, hl);
+    }
+
+    // Exposure Compensation: gain of 2^EV on the tinted color.
+    let ev = clamp(param("exposure_compensation"), -2.0, 2.0);
+    let egain = exp2(ev);
+    ton_r = ton_r * egain;
+    ton_g = ton_g * egain;
+    ton_b = ton_b * egain;
+
+    // Grad Group: ND Brightness darkens the colored portion of the grad.
+    let nd = clamp(param("nd_brightness"), -100.0, 100.0) / 100.0;
+    let ndgain = clamp(1.0 - nd * gmask, 0.0, 4.0);
+    ton_r = clamp(ton_r * ndgain, 0.0, 1.0);
+    ton_g = clamp(ton_g * ndgain, 0.0, 1.0);
+    ton_b = clamp(ton_b * ndgain, 0.0, 1.0);
+
+    // Opacity of the sepia tinting, limited to the colored portion of the grad.
+    let opa = clamp(param("opacity"), 0.0, 100.0) / 100.0 * gmask;
+    outr = mix(sr, ton_r, opa);
+    outg = mix(sg, ton_g, opa);
+    outb = mix(sb, ton_b, opa);
+  }
+
+  // Mix with Original: 0 = effect result, 100 = original source.
+  let mx = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  let finr = clamp(mix(outr, sr, mx), 0.0, 1.0);
+  let fing = clamp(mix(outg, sg, mx), 0.0, 1.0);
+  let finb = clamp(mix(outb, sb, mx), 0.0, 1.0);
+
+  r = finr * a;
+  g = fing * a;
+  b = finb * a;
+}

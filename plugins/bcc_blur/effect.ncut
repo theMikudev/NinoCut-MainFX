@@ -1,0 +1,130 @@
+// BCC+ Blur - NinoCut MainFX (v3)
+// Clean-room shader implementing the documented Boris FX Continuum 2027 BCC+ Blur controls.
+// Two separable rgba32f passes: horizontal then vertical capped 7-tap kernel.
+output rgba8;
+
+pass blur_h : rgba32f {
+  let is_box = param_enum_is("blur_quality", "Box");
+  let is_pyr = param_enum_is("blur_quality", "Pyramid");
+  let is_smo = param_enum_is("blur_quality", "Pyramid Smoother");
+  let is_gau = param_enum_is("blur_quality", "Gaussian");
+  let is_refl = param_enum_is("edge_mode", "Reflect");
+  let is_tran = param_enum_is("edge_mode", "Transparent");
+  let raw_amt = clamp(param("blur"), 0.0, 60.0);
+  let amt_h = raw_amt * clamp(param("blur_x"), 0.0, 2.0);
+  let wrp_h = is_refl ? 2.0 : 0.0;
+  let acc_r = 0.0;
+  let acc_g = 0.0;
+  let acc_b = 0.0;
+  let acc_a = 0.0;
+  for (let k = -3.0; k <= 3.0; k += 1.0) {
+    let ak = abs(k);
+    let skip5 = (is_box || is_pyr) && (ak > 2.5);
+    if (!skip5) {
+      let fac = is_box ? 0.4 : (is_pyr ? 0.5 : 0.33333334);
+      let ofs = k * fac * amt_h;
+      let wv = 0.2;
+      if (is_pyr) {
+        if (ak < 0.5) { wv = 0.33333333; }
+        else {
+          if (ak < 1.5) { wv = 0.25; }
+          else { wv = 0.08333333; }
+        }
+      }
+      if (is_smo) {
+        if (ak < 0.5) { wv = 0.29166667; }
+        else {
+          if (ak < 1.5) { wv = 0.22916667; }
+          else {
+            if (ak < 2.5) { wv = 0.10416667; }
+            else { wv = 0.02083333; }
+          }
+        }
+      }
+      if (is_gau) { wv = exp(-0.22222222 * k * k) / 3.69437; }
+      let qx = x + ofs;
+      let inside = (qx >= 0.0) && (qx <= width - 1.0);
+      if (inside || !is_tran) {
+        acc_r += wv * input_r("source", qx, y, 1.0, wrp_h);
+        acc_g += wv * input_g("source", qx, y, 1.0, wrp_h);
+        acc_b += wv * input_b("source", qx, y, 1.0, wrp_h);
+        acc_a += wv * input_a("source", qx, y, 1.0, wrp_h);
+      }
+    }
+  }
+  r = acc_r;
+  g = acc_g;
+  b = acc_b;
+  a = acc_a;
+}
+
+pass blur_v : rgba32f {
+  let is_box = param_enum_is("blur_quality", "Box");
+  let is_pyr = param_enum_is("blur_quality", "Pyramid");
+  let is_smo = param_enum_is("blur_quality", "Pyramid Smoother");
+  let is_gau = param_enum_is("blur_quality", "Gaussian");
+  let is_refl = param_enum_is("edge_mode", "Reflect");
+  let is_tran = param_enum_is("edge_mode", "Transparent");
+  let raw_amt = clamp(param("blur"), 0.0, 60.0);
+  let amt_v = raw_amt * clamp(param("blur_y"), 0.0, 2.0);
+  let wrp_v = is_refl ? 2.0 : 0.0;
+  let acc_r = 0.0;
+  let acc_g = 0.0;
+  let acc_b = 0.0;
+  let acc_a = 0.0;
+  for (let k = -3.0; k <= 3.0; k += 1.0) {
+    let ak = abs(k);
+    let skip5 = (is_box || is_pyr) && (ak > 2.5);
+    if (!skip5) {
+      let fac = is_box ? 0.4 : (is_pyr ? 0.5 : 0.33333334);
+      let ofs = k * fac * amt_v;
+      let wv = 0.2;
+      if (is_pyr) {
+        if (ak < 0.5) { wv = 0.33333333; }
+        else {
+          if (ak < 1.5) { wv = 0.25; }
+          else { wv = 0.08333333; }
+        }
+      }
+      if (is_smo) {
+        if (ak < 0.5) { wv = 0.29166667; }
+        else {
+          if (ak < 1.5) { wv = 0.22916667; }
+          else {
+            if (ak < 2.5) { wv = 0.10416667; }
+            else { wv = 0.02083333; }
+          }
+        }
+      }
+      if (is_gau) { wv = exp(-0.22222222 * k * k) / 3.69437; }
+      let qy = y + ofs;
+      let inside = (qy >= 0.0) && (qy <= height - 1.0);
+      if (inside || !is_tran) {
+        acc_r += wv * pass_r("blur_h", 0.0, ofs, 1.0, wrp_v);
+        acc_g += wv * pass_g("blur_h", 0.0, ofs, 1.0, wrp_v);
+        acc_b += wv * pass_b("blur_h", 0.0, ofs, 1.0, wrp_v);
+        acc_a += wv * pass_a("blur_h", 0.0, ofs, 1.0, wrp_v);
+      }
+    }
+  }
+  r = acc_r;
+  g = acc_g;
+  b = acc_b;
+  a = acc_a;
+}
+
+shader {
+  let mix_pct = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  let src_r = sample_r(0.0, 0.0);
+  let src_g = sample_g(0.0, 0.0);
+  let src_b = sample_b(0.0, 0.0);
+  let src_a = sample_a(0.0, 0.0);
+  let flt_r = pass_r("blur_v", 0.0, 0.0, 0.0, 0.0);
+  let flt_g = pass_g("blur_v", 0.0, 0.0, 0.0, 0.0);
+  let flt_b = pass_b("blur_v", 0.0, 0.0, 0.0, 0.0);
+  let flt_a = pass_a("blur_v", 0.0, 0.0, 0.0, 0.0);
+  r = clamp(mix(flt_r, src_r, mix_pct), 0.0, 1.0);
+  g = clamp(mix(flt_g, src_g, mix_pct), 0.0, 1.0);
+  b = clamp(mix(flt_b, src_b, mix_pct), 0.0, 1.0);
+  a = clamp(mix(flt_a, src_a, mix_pct), 0.0, 1.0);
+}

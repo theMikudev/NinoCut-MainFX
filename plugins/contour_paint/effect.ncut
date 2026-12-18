@@ -1,0 +1,527 @@
+// Contour Paint - NinoCut MainFX (v3)
+// Clean-room implementation of the documented Contour Paint stages:
+// 1) contour/flow detection (own layer or external edge_map), flow modifications (offset, quantize,
+//    edge strength adjustment, freehand brush), 2) streamline smearing along contour flow,
+// 3) frame-average colour reduction palettes (K-Means / Median / Custom), 4) fills rendering.
+output rgba8;
+
+buffer CP_LUMA[64];
+buffer CP_SR[64];
+buffer CP_SG[64];
+buffer CP_SB[64];
+buffer CP_CENT[16];
+buffer CP_KR[16];
+buffer CP_KG[16];
+buffer CP_KB[16];
+buffer CP_MR[16];
+buffer CP_MG[16];
+buffer CP_MB[16];
+
+fn cp_luma(cr, cg, cb) = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
+fn cp_wrap(cp_av) = mod(cp_av + 3.14159265359, 6.28318530718) - 3.14159265359;
+
+// Pass 1: contour flow field.
+// r,g = gated unit tangent direction (along edges), b = strength + flags (2 = Remove stroke, 4 = Change stroke),
+// a = own-layer adjusted edge strength (used by Limit Fills and Color Reduction).
+pass cp_flow : rgba32f {
+  let cpf_clean = clamp(param("cleanliness"), 0.0, 100.0) / 100.0;
+  let cpf_sc = 1.0 + cpf_clean * 6.0;
+  let cpf_own_gx = 0.5 * (
+    cp_luma(input_r("source", x + cpf_sc, y, 1.0, 0.0), input_g("source", x + cpf_sc, y, 1.0, 0.0), input_b("source", x + cpf_sc, y, 1.0, 0.0)) -
+    cp_luma(input_r("source", x - cpf_sc, y, 1.0, 0.0), input_g("source", x - cpf_sc, y, 1.0, 0.0), input_b("source", x - cpf_sc, y, 1.0, 0.0))
+  );
+  let cpf_own_gy = 0.5 * (
+    cp_luma(input_r("source", x, y + cpf_sc, 1.0, 0.0), input_g("source", x, y + cpf_sc, 1.0, 0.0), input_b("source", x, y + cpf_sc, 1.0, 0.0)) -
+    cp_luma(input_r("source", x, y - cpf_sc, 1.0, 0.0), input_g("source", x, y - cpf_sc, 1.0, 0.0), input_b("source", x, y - cpf_sc, 1.0, 0.0))
+  );
+  let cpf_own_em = hypot(cpf_own_gx, cpf_own_gy);
+
+  let cpf_agx = cpf_own_gx;
+  let cpf_agy = cpf_own_gy;
+  let cpf_aem = cpf_own_em;
+  if (param_enum_is("take_edges_from_layer", "External Edge Layer")) {
+    let cpf_wrap = param_enum_is("edge_layer_behavior", "Tile Map") ? 1.0 : 0.0;
+    let cpf_ext_gx = 0.5 * (
+      cp_luma(input_r("edge_map", x + cpf_sc, y, 1.0, cpf_wrap), input_g("edge_map", x + cpf_sc, y, 1.0, cpf_wrap), input_b("edge_map", x + cpf_sc, y, 1.0, cpf_wrap)) -
+      cp_luma(input_r("edge_map", x - cpf_sc, y, 1.0, cpf_wrap), input_g("edge_map", x - cpf_sc, y, 1.0, cpf_wrap), input_b("edge_map", x - cpf_sc, y, 1.0, cpf_wrap))
+    );
+    let cpf_ext_gy = 0.5 * (
+      cp_luma(input_r("edge_map", x, y + cpf_sc, 1.0, cpf_wrap), input_g("edge_map", x, y + cpf_sc, 1.0, cpf_wrap), input_b("edge_map", x, y + cpf_sc, 1.0, cpf_wrap)) -
+      cp_luma(input_r("edge_map", x, y - cpf_sc, 1.0, cpf_wrap), input_g("edge_map", x, y - cpf_sc, 1.0, cpf_wrap), input_b("edge_map", x, y - cpf_sc, 1.0, cpf_wrap))
+    );
+    let cpf_ext_em = hypot(cpf_ext_gx, cpf_ext_gy);
+    if (cpf_ext_em > 0.0001) {
+      cpf_agx = cpf_ext_gx;
+      cpf_agy = cpf_ext_gy;
+      cpf_aem = cpf_ext_em;
+    }
+  }
+
+  let cpf_hasdir = 0.0;
+  if (cpf_aem > 0.00001) {
+    cpf_hasdir = 1.0;
+  }
+  let cpf_theta = (cpf_aem > 0.00001) ? atan2(cpf_agx, -cpf_agy) : 0.0;
+  let cpf_theta_off = cpf_theta + radians(param("offset_flow_angles"));
+  let cpf_qang = param("quantize_flow_angles");
+  if (cpf_qang > 0.001) {
+    let cpf_qrad = radians(cpf_qang);
+    cpf_theta_off = round(cpf_theta_off / cpf_qrad) * cpf_qrad;
+  }
+  let cpf_adj = pow(2.0, clamp(param("edge_strength_adjustment"), -100.0, 100.0) / 50.0);
+  let cpf_str = clamp(cpf_aem * cpf_adj, 0.0, 1.0);
+  let cpf_own = clamp(cpf_own_em * cpf_adj, 0.0, 1.0);
+  let cpf_flag = 0.0;
+  let cpf_pn = path_count("freehand_path");
+  let cpf_bsz = param("brush_size");
+  if ((cpf_bsz > 0.0) && (cpf_pn >= 1.0) && (!param_enum_is("freehand_tool", "Delete Strokes"))) {
+    let cpf_rad = cpf_bsz * 0.5;
+    let cpf_mind = 1000000.0;
+    if (cpf_pn < 1.5) {
+      let cpf_p0x = path_x("freehand_path", 0.0) * (width - 1.0);
+      let cpf_p0y = path_y("freehand_path", 0.0) * (height - 1.0);
+      cpf_mind = hypot(x - cpf_p0x, y - cpf_p0y);
+    } else {
+      let cpf_ax = path_x("freehand_path", 0.0) * (width - 1.0);
+      let cpf_ay = path_y("freehand_path", 0.0) * (height - 1.0);
+      for (let cpf_pi = 0.0; cpf_pi < cpf_pn - 1.0; cpf_pi += 1.0) {
+        let cpf_bx = path_x("freehand_path", cpf_pi + 1.0) * (width - 1.0);
+        let cpf_by = path_y("freehand_path", cpf_pi + 1.0) * (height - 1.0);
+        let cpf_abx = cpf_bx - cpf_ax;
+        let cpf_aby = cpf_by - cpf_ay;
+        let cpf_l2 = cpf_abx * cpf_abx + cpf_aby * cpf_aby;
+        let cpf_t = 0.0;
+        if (cpf_l2 > 0.000001) {
+          cpf_t = clamp(((x - cpf_ax) * cpf_abx + (y - cpf_ay) * cpf_aby) / cpf_l2, 0.0, 1.0);
+        }
+        let cpf_dd = hypot(x - (cpf_ax + cpf_t * cpf_abx), y - (cpf_ay + cpf_t * cpf_aby));
+        cpf_mind = min(cpf_mind, cpf_dd);
+        cpf_ax = cpf_bx;
+        cpf_ay = cpf_by;
+      }
+    }
+    let cpf_cov = (1.0 - smoothstep(0.0, max(cpf_rad, 0.001), cpf_mind)) * clamp(param("brush_pressure"), 0.0, 100.0) / 100.0;
+    if (cpf_cov > 0.001) {
+      if (param_enum_is("freehand_tool", "Change Contour Flow")) {
+        let cpf_na = radians(param("freehand_angle"));
+        cpf_theta_off = cpf_theta_off + cp_wrap(cpf_na - cpf_theta_off) * cpf_cov;
+        cpf_hasdir = 1.0;
+        cpf_flag = 4.0;
+      }
+      if (param_enum_is("freehand_tool", "Remove Contour Flow")) {
+        cpf_str = cpf_str * (1.0 - cpf_cov);
+        cpf_flag = 2.0;
+      }
+    }
+  }
+  let cpf_gate = 0.0;
+  if (cpf_hasdir > 0.5) {
+    cpf_gate = smoothstep(0.0, 0.012, cpf_str);
+  }
+  let cpf_dirx = 0.0;
+  let cpf_diry = 0.0;
+  if (cpf_gate > 0.0) {
+    cpf_dirx = cos(cpf_theta_off) * cpf_gate;
+    cpf_diry = sin(cpf_theta_off) * cpf_gate;
+  }
+  r = cpf_dirx;
+  g = cpf_diry;
+  b = clamp(cpf_str, 0.0, 1.0) + cpf_flag;
+  a = cpf_own;
+}
+
+// Pass 2: Contour Smearing - streamline trace forward/backward along the flow field.
+// Output is straight RGB (r,g,b) and alpha (a).
+pass cp_smear : rgba32f {
+  let cps_it = clamp(round(param("smear_iterations")), 1.0, 8.0);
+  let cps_sty = clamp(param("stylization"), 0.0, 100.0) / 100.0;
+  let cps_a2a = param_bool("apply_to_alpha");
+  let cps_step = 0.75 + cps_sty * 4.25;
+  let cps_ca = input_a("source", x, y, 0.0, 0.0);
+  let cps_cr = input_r("source", x, y, 0.0, 0.0);
+  let cps_cg = input_g("source", x, y, 0.0, 0.0);
+  let cps_cb = input_b("source", x, y, 0.0, 0.0);
+  let cps_cin = (cps_ca > 0.0001) ? 1.0 / cps_ca : 0.0;
+  let cps_ar = cps_cr * cps_cin;
+  let cps_ag = cps_cg * cps_cin;
+  let cps_ab = cps_cb * cps_cin;
+  let cps_ws = 1.0;
+  let cps_wa = 1.0;
+  let cps_aa = cps_ca;
+  let cps_fx = x;
+  let cps_fy = y;
+  let cps_bx = x;
+  let cps_by = y;
+  for (let cps_i = 1.0; cps_i <= cps_it; cps_i += 1.0) {
+    let cps_wt = (cps_it + 1.0 - cps_i) / (cps_it + 1.0);
+    // Forward trace step.
+    let cps_fdx = pass_r("cp_flow", cps_fx - x, cps_fy - y, 1.0, 0.0);
+    let cps_fdy = pass_g("cp_flow", cps_fx - x, cps_fy - y, 1.0, 0.0);
+    cps_fx += cps_fdx * cps_step;
+    cps_fy += cps_fdy * cps_step;
+    let cps_fta = input_a("source", cps_fx, cps_fy, 1.0, 0.0);
+    let cps_ftr = input_r("source", cps_fx, cps_fy, 1.0, 0.0);
+    let cps_ftg = input_g("source", cps_fx, cps_fy, 1.0, 0.0);
+    let cps_ftb = input_b("source", cps_fx, cps_fy, 1.0, 0.0);
+    let cps_fti = (cps_fta > 0.0001) ? 1.0 / cps_fta : 0.0;
+    if (cps_a2a) {
+      cps_ar += cps_ftr * cps_fti * cps_wt;
+      cps_ag += cps_ftg * cps_fti * cps_wt;
+      cps_ab += cps_ftb * cps_fti * cps_wt;
+      cps_aa += cps_fta * cps_wt;
+      cps_ws += cps_wt;
+      cps_wa += cps_wt;
+    } else {
+      let cps_fcw = cps_wt * clamp(cps_fta, 0.0, 1.0);
+      cps_ar += cps_ftr * cps_fti * cps_fcw;
+      cps_ag += cps_ftg * cps_fti * cps_fcw;
+      cps_ab += cps_ftb * cps_fti * cps_fcw;
+      cps_ws += cps_fcw;
+    }
+    // Backward trace step (opposite flow direction).
+    let cps_bdx = -pass_r("cp_flow", cps_bx - x, cps_by - y, 1.0, 0.0);
+    let cps_bdy = -pass_g("cp_flow", cps_bx - x, cps_by - y, 1.0, 0.0);
+    cps_bx += cps_bdx * cps_step;
+    cps_by += cps_bdy * cps_step;
+    let cps_bta = input_a("source", cps_bx, cps_by, 1.0, 0.0);
+    let cps_btr = input_r("source", cps_bx, cps_by, 1.0, 0.0);
+    let cps_btg = input_g("source", cps_bx, cps_by, 1.0, 0.0);
+    let cps_btb = input_b("source", cps_bx, cps_by, 1.0, 0.0);
+    let cps_bti = (cps_bta > 0.0001) ? 1.0 / cps_bta : 0.0;
+    if (cps_a2a) {
+      cps_ar += cps_btr * cps_bti * cps_wt;
+      cps_ag += cps_btg * cps_bti * cps_wt;
+      cps_ab += cps_btb * cps_bti * cps_wt;
+      cps_aa += cps_bta * cps_wt;
+      cps_ws += cps_wt;
+      cps_wa += cps_wt;
+    } else {
+      let cps_bcw = cps_wt * clamp(cps_bta, 0.0, 1.0);
+      cps_ar += cps_btr * cps_bti * cps_bcw;
+      cps_ag += cps_btg * cps_bti * cps_bcw;
+      cps_ab += cps_btb * cps_bti * cps_bcw;
+      cps_ws += cps_bcw;
+    }
+  }
+  let cps_inv = 1.0 / max(cps_ws, 0.000001);
+  r = clamp(cps_ar * cps_inv, 0.0, 1.0);
+  g = clamp(cps_ag * cps_inv, 0.0, 1.0);
+  b = clamp(cps_ab * cps_inv, 0.0, 1.0);
+  a = cps_a2a ? (cps_aa / max(cps_wa, 0.000001)) : cps_ca;
+}
+
+// Pass 3: frame-average palette statistics computed once at pixel (0,0) into buffers.
+// Samples an 8x8 grid of the smeared frame, runs 1D luminance K-Means (4 Lloyd iterations) with
+// cluster mean RGB colours, and builds a Median palette from luma-sorted frame samples (K equal-count bins).
+pass cp_stats : rgba32f {
+  r = 0.0;
+  g = 0.0;
+  b = 0.0;
+  a = 0.0;
+  if ((x < 0.5) && (y < 0.5) && (!param_enum_is("draw_color_fills", "None")) && (!param_enum_is("reduction_method", "Match to Nearest Custom Color"))) {
+    let cst_k = clamp(round(param("posterization_level")), 1.0, 16.0);
+    let cst_idx = 0.0;
+    for (let cst_gy = 0.0; cst_gy < 8.0; cst_gy += 1.0) {
+      for (let cst_gx = 0.0; cst_gx < 8.0; cst_gx += 1.0) {
+        let cst_qx = (cst_gx + 0.5) * (width / 8.0) - 0.5;
+        let cst_qy = (cst_gy + 0.5) * (height / 8.0) - 0.5;
+        let cst_rr = clamp(pass_r("cp_smear", cst_qx - x, cst_qy - y, 1.0, 0.0), 0.0, 1.0);
+        let cst_gg = clamp(pass_g("cp_smear", cst_qx - x, cst_qy - y, 1.0, 0.0), 0.0, 1.0);
+        let cst_bb = clamp(pass_b("cp_smear", cst_qx - x, cst_qy - y, 1.0, 0.0), 0.0, 1.0);
+        CP_SR[cst_idx] = cst_rr;
+        CP_SG[cst_idx] = cst_gg;
+        CP_SB[cst_idx] = cst_bb;
+        CP_LUMA[cst_idx] = cp_luma(cst_rr, cst_gg, cst_bb);
+        cst_idx += 1.0;
+      }
+    }
+    for (let cst_ci = 0.0; cst_ci < 16.0; cst_ci += 1.0) {
+      CP_CENT[cst_ci] = 0.0;
+      CP_KR[cst_ci] = 0.0;
+      CP_KG[cst_ci] = 0.0;
+      CP_KB[cst_ci] = 0.0;
+      if (cst_ci < cst_k) {
+        CP_CENT[cst_ci] = (cst_ci + 0.5) / cst_k;
+      }
+    }
+    // 1D luminance K-Means, 4 Lloyd iterations.
+    for (let cst_li = 0.0; cst_li < 4.0; cst_li += 1.0) {
+      for (let cst_ck = 0.0; cst_ck < cst_k; cst_ck += 1.0) {
+        let cst_sum = 0.0;
+        let cst_cnt = 0.0;
+        for (let cst_s = 0.0; cst_s < 64.0; cst_s += 1.0) {
+          let cst_l = CP_LUMA[cst_s];
+          let cst_best = 0.0;
+          let cst_bd = 1000.0;
+          for (let cst_q = 0.0; cst_q < cst_k; cst_q += 1.0) {
+            let cst_dd = abs(cst_l - CP_CENT[cst_q]);
+            if (cst_dd < cst_bd) {
+              cst_bd = cst_dd;
+              cst_best = cst_q;
+            }
+          }
+          if (cst_best == cst_ck) {
+            cst_sum += cst_l;
+            cst_cnt += 1.0;
+          }
+        }
+        if (cst_cnt > 0.5) {
+          CP_CENT[cst_ck] = cst_sum / cst_cnt;
+        }
+      }
+    }
+    // K-Means palette: mean RGB of the frame samples assigned to each centroid.
+    for (let cst_mk = 0.0; cst_mk < cst_k; cst_mk += 1.0) {
+      let cst_msr = 0.0;
+      let cst_msg = 0.0;
+      let cst_msb = 0.0;
+      let cst_mcnt = 0.0;
+      for (let cst_ms = 0.0; cst_ms < 64.0; cst_ms += 1.0) {
+        let cst_ml = CP_LUMA[cst_ms];
+        let cst_mbest = 0.0;
+        let cst_mbd = 1000.0;
+        for (let cst_mq = 0.0; cst_mq < cst_k; cst_mq += 1.0) {
+          let cst_md = abs(cst_ml - CP_CENT[cst_mq]);
+          if (cst_md < cst_mbd) {
+            cst_mbd = cst_md;
+            cst_mbest = cst_mq;
+          }
+        }
+        if (cst_mbest == cst_mk) {
+          cst_msr += CP_SR[cst_ms];
+          cst_msg += CP_SG[cst_ms];
+          cst_msb += CP_SB[cst_ms];
+          cst_mcnt += 1.0;
+        }
+      }
+      if (cst_mcnt > 0.5) {
+        CP_KR[cst_mk] = cst_msr / cst_mcnt;
+        CP_KG[cst_mk] = cst_msg / cst_mcnt;
+        CP_KB[cst_mk] = cst_msb / cst_mcnt;
+      } else {
+        CP_KR[cst_mk] = CP_CENT[cst_mk];
+        CP_KG[cst_mk] = CP_CENT[cst_mk];
+        CP_KB[cst_mk] = CP_CENT[cst_mk];
+      }
+    }
+    // Median palette: insertion-sort the 64 frame samples by luminance, take each quantile bin's median sample.
+    for (let cst_si = 1.0; cst_si < 64.0; cst_si += 1.0) {
+      let cst_key = CP_LUMA[cst_si];
+      let cst_kr = CP_SR[cst_si];
+      let cst_kg = CP_SG[cst_si];
+      let cst_kb = CP_SB[cst_si];
+      let cst_j = cst_si - 1.0;
+      while ((cst_j >= 0.0) && (CP_LUMA[cst_j] > cst_key)) {
+        let cst_jp = cst_j + 1.0;
+        CP_LUMA[cst_jp] = CP_LUMA[cst_j];
+        CP_SR[cst_jp] = CP_SR[cst_j];
+        CP_SG[cst_jp] = CP_SG[cst_j];
+        CP_SB[cst_jp] = CP_SB[cst_j];
+        cst_j = cst_j - 1.0;
+      }
+      let cst_jn = cst_j + 1.0;
+      CP_LUMA[cst_jn] = cst_key;
+      CP_SR[cst_jn] = cst_kr;
+      CP_SG[cst_jn] = cst_kg;
+      CP_SB[cst_jn] = cst_kb;
+    }
+    for (let cst_mi = 0.0; cst_mi < 16.0; cst_mi += 1.0) {
+      CP_MR[cst_mi] = 0.0;
+      CP_MG[cst_mi] = 0.0;
+      CP_MB[cst_mi] = 0.0;
+      if (cst_mi < cst_k) {
+        let cst_pick = clamp(floor((cst_mi + 0.5) * 64.0 / cst_k), 0.0, 63.0);
+        CP_MR[cst_mi] = CP_SR[cst_pick];
+        CP_MG[cst_mi] = CP_SG[cst_pick];
+        CP_MB[cst_mi] = CP_SB[cst_pick];
+      }
+    }
+  }
+}
+
+// Pass 4: fill colour buffer (straight RGB) = nearest palette colour of the smeared pixel.
+pass cp_fill : rgba32f {
+  let cfi_r = clamp(pass_r("cp_smear", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+  let cfi_g = clamp(pass_g("cp_smear", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+  let cfi_b = clamp(pass_b("cp_smear", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+  let cfi_fr = cfi_r;
+  let cfi_fg = cfi_g;
+  let cfi_fb = cfi_b;
+  if (!param_enum_is("draw_color_fills", "None")) {
+    if (param_enum_is("reduction_method", "Posterization (K-Means)")) {
+      let cfi_kk = clamp(round(param("posterization_level")), 1.0, 16.0);
+      let cfi_kbd = 1000.0;
+      let cfi_kbi = 0.0;
+      for (let cfi_ki = 0.0; cfi_ki < cfi_kk; cfi_ki += 1.0) {
+        let cfi_kdr = cfi_r - CP_KR[cfi_ki];
+        let cfi_kdg = cfi_g - CP_KG[cfi_ki];
+        let cfi_kdb = cfi_b - CP_KB[cfi_ki];
+        let cfi_kd = cfi_kdr * cfi_kdr + cfi_kdg * cfi_kdg + cfi_kdb * cfi_kdb;
+        if (cfi_kd < cfi_kbd) {
+          cfi_kbd = cfi_kd;
+          cfi_kbi = cfi_ki;
+        }
+      }
+      cfi_fr = CP_KR[cfi_kbi];
+      cfi_fg = CP_KG[cfi_kbi];
+      cfi_fb = CP_KB[cfi_kbi];
+    }
+    if (param_enum_is("reduction_method", "Posterization (Median)")) {
+      let cfi_mk = clamp(round(param("posterization_level")), 1.0, 16.0);
+      let cfi_mbd = 1000.0;
+      let cfi_mbi = 0.0;
+      for (let cfi_mi = 0.0; cfi_mi < cfi_mk; cfi_mi += 1.0) {
+        let cfi_mdr = cfi_r - CP_MR[cfi_mi];
+        let cfi_mdg = cfi_g - CP_MG[cfi_mi];
+        let cfi_mdb = cfi_b - CP_MB[cfi_mi];
+        let cfi_md = cfi_mdr * cfi_mdr + cfi_mdg * cfi_mdg + cfi_mdb * cfi_mdb;
+        if (cfi_md < cfi_mbd) {
+          cfi_mbd = cfi_md;
+          cfi_mbi = cfi_mi;
+        }
+      }
+      cfi_fr = CP_MR[cfi_mbi];
+      cfi_fg = CP_MG[cfi_mbi];
+      cfi_fb = CP_MB[cfi_mbi];
+    }
+    if (param_enum_is("reduction_method", "Match to Nearest Custom Color")) {
+      let cfi_cbd = 1000.0;
+      let cfi_csr = 0.0;
+      let cfi_csg = 0.0;
+      let cfi_csb = 0.0;
+      for (let cfi_ci = 0.0; cfi_ci < 8.0; cfi_ci += 1.0) {
+        let cfi_ct = cfi_ci / 7.0;
+        let cfi_cr = gradient_r("custom_color_set", cfi_ct);
+        let cfi_cg = gradient_g("custom_color_set", cfi_ct);
+        let cfi_cb = gradient_b("custom_color_set", cfi_ct);
+        let cfi_cdr = cfi_r - cfi_cr;
+        let cfi_cdg = cfi_g - cfi_cg;
+        let cfi_cdb = cfi_b - cfi_cb;
+        let cfi_cd2 = cfi_cdr * cfi_cdr + cfi_cdg * cfi_cdg + cfi_cdb * cfi_cdb;
+        if (cfi_cd2 < cfi_cbd) {
+          cfi_cbd = cfi_cd2;
+          cfi_csr = cfi_cr;
+          cfi_csg = cfi_cg;
+          cfi_csb = cfi_cb;
+        }
+      }
+      cfi_fr = cfi_csr;
+      cfi_fg = cfi_csg;
+      cfi_fb = cfi_csb;
+    }
+  }
+  r = clamp(cfi_fr, 0.0, 1.0);
+  g = clamp(cfi_fg, 0.0, 1.0);
+  b = clamp(cfi_fb, 0.0, 1.0);
+  a = 1.0;
+}
+
+shader {
+  let cfn_fx = pass_r("cp_flow", 0.0, 0.0, 0.0, 0.0);
+  let cfn_fy = pass_g("cp_flow", 0.0, 0.0, 0.0, 0.0);
+  let cfn_fb = pass_b("cp_flow", 0.0, 0.0, 0.0, 0.0);
+  let cfn_own = clamp(pass_a("cp_flow", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+  let cfn_flags = floor(cfn_fb + 0.00001);
+  let cfn_str = clamp(cfn_fb - cfn_flags, 0.0, 1.0);
+
+  if (param_enum_is("view", "Edge Map")) {
+    // Internal edge map: faint own-edge glow + cyan arrows whose rotation and opacity encode flow direction/magnitude.
+    let cfn_fm = hypot(cfn_fx, cfn_fy);
+    let cfn_ux = (cfn_fm > 0.0001) ? (cfn_fx / cfn_fm) : 1.0;
+    let cfn_uy = (cfn_fm > 0.0001) ? (cfn_fy / cfn_fm) : 0.0;
+    let cfn_lx = mod(x, 8.0) - 3.5;
+    let cfn_ly = mod(y, 8.0) - 3.5;
+    let cfn_al = cfn_lx * cfn_ux + cfn_ly * cfn_uy;
+    let cfn_ac = -cfn_lx * cfn_uy + cfn_ly * cfn_ux;
+    let cfn_aac = abs(cfn_ac);
+    let cfn_shaft = (1.0 - smoothstep(0.55, 1.05, cfn_aac)) * smoothstep(-3.1, -2.4, cfn_al) * (1.0 - smoothstep(1.2, 1.7, cfn_al));
+    let cfn_hw = max((3.3 - cfn_al) * 0.85, 0.0);
+    let cfn_head = smoothstep(0.9, 1.25, cfn_al) * (1.0 - smoothstep(3.05, 3.3, cfn_al)) * (1.0 - smoothstep(max(cfn_hw - 0.3, 0.0), cfn_hw + 0.15, cfn_aac));
+    let cfn_arrow = clamp(max(cfn_shaft, cfn_head), 0.0, 1.0);
+    let cfn_vis = clamp(cfn_str * 2.0, 0.0, 1.0);
+    let cfn_ar = cfn_arrow * cfn_vis;
+    let cfn_cr = 0.0;
+    let cfn_cg = 0.85;
+    let cfn_cb = 1.0;
+    if (cfn_flags > 3.5) {
+      cfn_cr = 0.25;
+      cfn_cg = 1.0;
+      cfn_cb = 0.25;
+    }
+    if ((cfn_flags > 1.5) && (cfn_flags < 3.5)) {
+      cfn_cr = 1.0;
+      cfn_cg = 0.25;
+      cfn_cb = 0.2;
+    }
+    r = clamp(cfn_cr * cfn_ar, 0.0, 1.0);
+    g = clamp(0.10 * cfn_str + cfn_cg * cfn_ar, 0.0, 1.0);
+    b = clamp(0.12 * cfn_str + cfn_cb * cfn_ar, 0.0, 1.0);
+    a = 1.0;
+  } else {
+    let cfn_sr = clamp(pass_r("cp_smear", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    let cfn_sg = clamp(pass_g("cp_smear", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    let cfn_sb = clamp(pass_b("cp_smear", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    let cfn_sa = clamp(pass_a("cp_smear", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    let cfn_orr = cfn_sr * cfn_sa;
+    let cfn_org = cfn_sg * cfn_sa;
+    let cfn_orb = cfn_sb * cfn_sa;
+    let cfn_ora = cfn_sa;
+    if (!param_enum_is("draw_color_fills", "None")) {
+      let cfn_fth = clamp(param("feathering"), 0.0, 50.0);
+      let cfn_fr = 0.0;
+      let cfn_fg = 0.0;
+      let cfn_fbld = 0.0;
+      if (cfn_fth > 0.05) {
+        let cfn_r0 = pass_r("cp_fill", 0.0, 0.0, 1.0, 0.0);
+        let cfn_rpx = pass_r("cp_fill", cfn_fth, 0.0, 1.0, 0.0);
+        let cfn_rnx = pass_r("cp_fill", -cfn_fth, 0.0, 1.0, 0.0);
+        let cfn_rpy = pass_r("cp_fill", 0.0, cfn_fth, 1.0, 0.0);
+        let cfn_rny = pass_r("cp_fill", 0.0, -cfn_fth, 1.0, 0.0);
+        cfn_fr = 0.4 * cfn_r0 + 0.15 * (cfn_rpx + cfn_rnx + cfn_rpy + cfn_rny);
+        let cfn_g0 = pass_g("cp_fill", 0.0, 0.0, 0.0, 0.0);
+        let cfn_gpx = pass_g("cp_fill", cfn_fth, 0.0, 1.0, 0.0);
+        let cfn_gnx = pass_g("cp_fill", -cfn_fth, 0.0, 1.0, 0.0);
+        let cfn_gpy = pass_g("cp_fill", 0.0, cfn_fth, 1.0, 0.0);
+        let cfn_gny = pass_g("cp_fill", 0.0, -cfn_fth, 1.0, 0.0);
+        cfn_fg = 0.4 * cfn_g0 + 0.15 * (cfn_gpx + cfn_gnx + cfn_gpy + cfn_gny);
+        let cfn_b0 = pass_b("cp_fill", 0.0, 0.0, 0.0, 0.0);
+        let cfn_bpx = pass_b("cp_fill", cfn_fth, 0.0, 1.0, 0.0);
+        let cfn_bnx = pass_b("cp_fill", -cfn_fth, 0.0, 1.0, 0.0);
+        let cfn_bpy = pass_b("cp_fill", 0.0, cfn_fth, 1.0, 0.0);
+        let cfn_bny = pass_b("cp_fill", 0.0, -cfn_fth, 1.0, 0.0);
+        cfn_fbld = 0.4 * cfn_b0 + 0.15 * (cfn_bpx + cfn_bnx + cfn_bpy + cfn_bny);
+      } else {
+        cfn_fr = pass_r("cp_fill", 0.0, 0.0, 0.0, 0.0);
+        cfn_fg = pass_g("cp_fill", 0.0, 0.0, 0.0, 0.0);
+        cfn_fbld = pass_b("cp_fill", 0.0, 0.0, 0.0, 0.0);
+      }
+      let cfn_low = clamp(param("low_strength"), 0.0, 100.0) / 100.0;
+      let cfn_high = clamp(param("high_strength"), 0.0, 100.0) / 100.0;
+      let cfn_glow = (cfn_low <= 0.0001) ? 1.0 : smoothstep(cfn_low - 0.04, cfn_low + 0.04, cfn_own);
+      let cfn_ghigh = (cfn_high >= 0.9999) ? 1.0 : (1.0 - smoothstep(cfn_high - 0.04, cfn_high + 0.04, cfn_own));
+      let cfn_op = clamp(param("opacity"), 0.0, 100.0) / 100.0;
+      let cfn_fa = clamp(cfn_op * cfn_glow * cfn_ghigh * cfn_sa, 0.0, 1.0);
+      let cfn_fr2 = clamp(cfn_fr, 0.0, 1.0);
+      let cfn_fg2 = clamp(cfn_fg, 0.0, 1.0);
+      let cfn_fb2 = clamp(cfn_fbld, 0.0, 1.0);
+      let cfn_spr = cfn_sr * cfn_sa;
+      let cfn_spg = cfn_sg * cfn_sa;
+      let cfn_spb = cfn_sb * cfn_sa;
+      if (param_enum_is("draw_color_fills", "Only")) {
+        cfn_orr = cfn_fr2 * cfn_fa;
+        cfn_org = cfn_fg2 * cfn_fa;
+        cfn_orb = cfn_fb2 * cfn_fa;
+        cfn_ora = cfn_fa;
+      } else {
+        cfn_orr = cfn_fr2 * cfn_fa + cfn_spr * (1.0 - cfn_fa);
+        cfn_org = cfn_fg2 * cfn_fa + cfn_spg * (1.0 - cfn_fa);
+        cfn_orb = cfn_fb2 * cfn_fa + cfn_spb * (1.0 - cfn_fa);
+        cfn_ora = cfn_fa + cfn_sa * (1.0 - cfn_fa);
+      }
+    }
+    r = clamp(cfn_orr, 0.0, 1.0);
+    g = clamp(cfn_org, 0.0, 1.0);
+    b = clamp(cfn_orb, 0.0, 1.0);
+    a = clamp(cfn_ora, 0.0, 1.0);
+  }
+}

@@ -1,0 +1,77 @@
+// CC Star Burst - NinoCut MainFX (v3, clean-room remake)
+output rgba8;
+
+shader {
+  let sb_spacing = clamp(param("grid_spacing"), 4.0, 200.0);
+  let sb_size = clamp(param("size"), 1.0, 100.0) / 100.0;
+  let sb_shade = clamp(param("shading"), -100.0, 100.0) / 100.0;
+  let sb_scat = clamp(param("scatter"), -90.0, 300.0);
+  let sb_spd = param("speed");
+  let sb_phase = param("phase") / 100.0;
+  let sb_blend = clamp(param("blend_with_original"), 0.0, 100.0) / 100.0;
+  let sb_cx = (width - 1.0) * 0.5;
+  let sb_cy = (height - 1.0) * 0.5;
+  let sb_r0 = max(0.5, 0.5 * sb_spacing * sb_size);
+  let sb_scale = max(0.05, 1.0 + sb_scat / 100.0);
+  let sb_rscl = min(1.0, sb_scale);
+  let sb_accr = 0.0;
+  let sb_accg = 0.0;
+  let sb_accb = 0.0;
+  let sb_acca = 0.0;
+
+  for (let sb_i = 0.0; sb_i < 8.0; sb_i += 1.0) {
+    // Eight depth layers cycling far -> near (d=0: original positions, d=1: near camera).
+    let sb_d = fract(sb_phase + sb_i * 0.125 + sb_spd * time * 0.01);
+    let sb_s = 1.0 / (1.0 - 0.875 * sb_d);
+    let sb_tx = sb_cx + (x - sb_cx) / sb_s;
+    let sb_ty = sb_cy + (y - sb_cy) / sb_s;
+    // Invert the radial Scatter zoom to find the assigned grid cell.
+    let sb_ax = sb_cx + (sb_tx - sb_cx) / sb_scale;
+    let sb_ay = sb_cy + (sb_ty - sb_cy) / sb_scale;
+    let sb_gx = floor(sb_ax / sb_spacing);
+    let sb_gy = floor(sb_ay / sb_spacing);
+    let sb_p0x = (sb_gx + 0.5) * sb_spacing;
+    let sb_p0y = (sb_gy + 0.5) * sb_spacing;
+    let sb_stx = sb_cx + (sb_p0x - sb_cx) * sb_scale * sb_s;
+    let sb_sty = sb_cy + (sb_p0y - sb_cy) * sb_scale * sb_s;
+    let sb_rad = sb_r0 * sb_rscl * sb_s;
+    let sb_nx = (x - sb_stx) / sb_rad;
+    let sb_ny = (y - sb_sty) / sb_rad;
+    let sb_anx = abs(sb_nx);
+    let sb_any = abs(sb_ny);
+    let sb_v = sqrt(sb_anx) + sqrt(sb_any);
+    let sb_rr = hypot(sb_nx, sb_ny);
+    let sb_core = max(0.0, 1.0 - sb_v);
+    let sb_spike = pow(sb_core, 1.6);
+    let sb_halo = max(0.0, 1.0 - sb_rr);
+    let sb_prof = clamp(sb_spike * 1.15 + sb_halo * sb_halo * 0.45, 0.0, 1.0);
+    // Shading: positive darkens toward the star edge, negative brightens toward it.
+    let sb_shd = clamp(1.0 - sb_shade * sb_rr, 0.0, 2.0);
+    let sb_dfade = clamp((1.0 - sb_d) / 0.15, 0.0, 1.0);
+    let sb_fac = sb_prof * sb_shd * sb_dfade;
+    if (sb_fac > 0.0005) {
+      let sb_cr = input_r("source", sb_p0x, sb_p0y, 1.0, 0.0);
+      let sb_cg = input_g("source", sb_p0x, sb_p0y, 1.0, 0.0);
+      let sb_cb = input_b("source", sb_p0x, sb_p0y, 1.0, 0.0);
+      let sb_ca = input_a("source", sb_p0x, sb_p0y, 1.0, 0.0);
+      let sb_al = clamp(sb_ca * sb_fac, 0.0, 1.0);
+      let sb_pr = clamp(sb_cr * sb_fac, 0.0, sb_al);
+      let sb_pg = clamp(sb_cg * sb_fac, 0.0, sb_al);
+      let sb_pb = clamp(sb_cb * sb_fac, 0.0, sb_al);
+      sb_accr = sb_pr + sb_accr * (1.0 - sb_al);
+      sb_accg = sb_pg + sb_accg * (1.0 - sb_al);
+      sb_accb = sb_pb + sb_accb * (1.0 - sb_al);
+      sb_acca = sb_al + sb_acca * (1.0 - sb_al);
+    }
+  }
+
+  let sb_sr = sample_r(0.0, 0.0);
+  let sb_sg = sample_g(0.0, 0.0);
+  let sb_sb = sample_b(0.0, 0.0);
+  let sb_sa = sample_a(0.0, 0.0);
+  let sb_oa = clamp(mix(sb_acca, sb_sa, sb_blend), 0.0, 1.0);
+  a = sb_oa;
+  r = clamp(mix(sb_accr, sb_sr, sb_blend), 0.0, sb_oa);
+  g = clamp(mix(sb_accg, sb_sg, sb_blend), 0.0, sb_oa);
+  b = clamp(mix(sb_accb, sb_sb, sb_blend), 0.0, sb_oa);
+}

@@ -1,0 +1,238 @@
+// GlowAura - NinoCut MainFX (v3), clean-room remake of Boris FX Sapphire GlowAura (S_GlowAura)
+output rgba8;
+
+// Combine straight base channel bb with glow channel gg (oo: 0 Mult, 1 Add, 2 Screen, 3 Difference, 4 Overlay).
+// ll = Light Background blends the combine result toward pure background lighting bb + bb * gg.
+fn ga_raw(bb, gg, oo) =
+  (oo == 0.0) ? (bb * gg) :
+  (oo == 1.0) ? (bb + gg) :
+  (oo == 2.0) ? (bb + gg - bb * gg) :
+  (oo == 3.0) ? abs(bb - gg) :
+  ((bb < 0.5) ? (2.0 * bb * clamp(gg, 0.0, 1.0)) : (1.0 - 2.0 * (1.0 - bb) * (1.0 - clamp(gg, 0.0, 1.0))));
+
+fn ga_blend(bb, gg, oo, ll) =
+  clamp(mix(ga_raw(bb, gg, oo), clamp(bb + bb * gg, 0.0, 1.0), ll), 0.0, 1.0);
+
+// Pass 1: source -> matte-scaled, thresholded emission (rgb = emission color, a = scalar emission e).
+pass aura_prep : rgba32f {
+  let pr_om = param_enum("opacity");
+  let pr_sa = clamp(a, 0.0, 1.0);
+  let pr_inva = (a > 0.00001) ? (1.0 / a) : 0.0;
+  let pr_un = (pr_om == 2.0) ? 1.0 : pr_inva;
+  let pr_a = (pr_om == 1.0) ? 1.0 : pr_sa;
+  let pr_br = clamp(r * pr_un, 0.0, 1.0);
+  let pr_bg = clamp(g * pr_un, 0.0, 1.0);
+  let pr_bb = clamp(b * pr_un, 0.0, 1.0);
+
+  // Optional matte: all-zero sample (omitted input) is treated as identity.
+  let pr_mr0 = clamp(input_r("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+  let pr_mg0 = clamp(input_g("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+  let pr_mb0 = clamp(input_b("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+  let pr_ma0 = clamp(input_a("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+  let pr_mp = (pr_mr0 + pr_mg0 + pr_mb0 + pr_ma0) > 0.0001;
+  let pr_im = param_bool("invert_matte");
+  let pr_mr = pr_mp ? (pr_im ? (1.0 - pr_mr0) : pr_mr0) : 1.0;
+  let pr_mg = pr_mp ? (pr_im ? (1.0 - pr_mg0) : pr_mg0) : 1.0;
+  let pr_mb = pr_mp ? (pr_im ? (1.0 - pr_mb0) : pr_mb0) : 1.0;
+  let pr_mav = clamp((pr_mr + pr_mg + pr_mb) / 3.0, 0.0, 1.0);
+
+  // Glow From Alpha interpolates between matte-scaled RGB and matte-gated source alpha.
+  let pr_gfa = clamp(param("glow_from_alpha"), 0.0, 1.0);
+  let pr_cr = mix(pr_br * pr_mr, pr_a * pr_mav, pr_gfa);
+  let pr_cg = mix(pr_bg * pr_mg, pr_a * pr_mav, pr_gfa);
+  let pr_cb = mix(pr_bb * pr_mb, pr_a * pr_mav, pr_gfa);
+
+  // Threshold: brightness above threshold + dot(color, threshold_add_color), normalized above threshold.
+  let pr_v = max(pr_cr, max(pr_cg, pr_cb));
+  let pr_th = clamp(param("threshold"), 0.0, 1.0);
+  let pr_tar = clamp(param_r("threshold_add_color"), 0.0, 1.0);
+  let pr_tag = clamp(param_g("threshold_add_color"), 0.0, 1.0);
+  let pr_tab = clamp(param_b("threshold_add_color"), 0.0, 1.0);
+  let pr_tadd = pr_cr * pr_tar + pr_cg * pr_tag + pr_cb * pr_tab;
+  let pr_den = max(1.0 - pr_th, 0.001);
+  let pr_e = clamp((pr_v - pr_th - pr_tadd) / pr_den, 0.0, 1.0);
+  r = pr_cr * pr_e;
+  g = pr_cg * pr_e;
+  b = pr_cb * pr_e;
+  a = pr_e;
+}
+
+// Pass 2: 12-tap radial aura gather (3 rings x 4 directions, radius factors 0.32 / 0.66 / 1.00 of R).
+pass aura_glow : rgba32f {
+  let gw_w = clamp(param("glow_width"), 0.0, 4.0);
+  let gw_rad = gw_w * min(width, height) * 0.5;
+  let gw_sub = param_bool("subpixel");
+  let gw_ob = clamp(param("outer_brightness"), 0.0, 8.0);
+  let gw_ar = 0.0;
+  let gw_ag = 0.0;
+  let gw_ab = 0.0;
+  let gw_ae = 0.0;
+  let gw_ws = 0.0;
+  for (let gw_i = 0.0; gw_i < 12.0; gw_i += 1.0) {
+    let gw_ring = floor(gw_i / 4.0);
+    let gw_q = mod(gw_i, 4.0);
+    let gw_rf = 0.32 + 0.34 * gw_ring;
+    let gw_ang = (gw_q + 0.5 * (1.0 - mod(gw_ring, 2.0))) * 1.57079632679;
+    let gw_ox = cos(gw_ang) * gw_rf * gw_rad;
+    let gw_oy = sin(gw_ang) * gw_rf * gw_rad;
+    if (!gw_sub) {
+      gw_ox = floor(gw_ox + 0.5);
+      gw_oy = floor(gw_oy + 0.5);
+    }
+    let gw_wt = exp(-2.2 * gw_rf * gw_rf) * mix(1.0, gw_ob, gw_rf);
+    gw_ws += gw_wt;
+    gw_ar += gw_wt * pass_r("aura_prep", gw_ox, gw_oy, 1.0, 0.0);
+    gw_ag += gw_wt * pass_g("aura_prep", gw_ox, gw_oy, 1.0, 0.0);
+    gw_ab += gw_wt * pass_b("aura_prep", gw_ox, gw_oy, 1.0, 0.0);
+    gw_ae += gw_wt * pass_a("aura_prep", gw_ox, gw_oy, 1.0, 0.0);
+  }
+  let gw_inv = (gw_ws > 0.00001) ? (1.0 / gw_ws) : 0.0;
+  r = gw_ar * gw_inv;
+  g = gw_ag * gw_inv;
+  b = gw_ab * gw_inv;
+  a = gw_ae * gw_inv;
+}
+
+// Final shader: aura spectrum from the glow-density gradient, colour grading, Combine and alpha compositing.
+shader {
+  let sh_src_r = r;
+  let sh_src_g = g;
+  let sh_src_b = b;
+  let sh_src_a = a;
+
+  if (param_enum_is("show", "Threshold")) {
+    r = clamp(pass_r("aura_prep", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    g = clamp(pass_g("aura_prep", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    b = clamp(pass_b("aura_prep", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    a = clamp(pass_a("aura_prep", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+  } else {
+    let sh_rad = clamp(param("glow_width"), 0.0, 4.0) * min(width, height) * 0.5;
+    let sh_step = max(1.0, sh_rad * 0.125);
+    let sh_er = max(pass_r("aura_glow", 0.0, 0.0, 0.0, 0.0), 0.0);
+    let sh_eg = max(pass_g("aura_glow", 0.0, 0.0, 0.0, 0.0), 0.0);
+    let sh_eb = max(pass_b("aura_glow", 0.0, 0.0, 0.0, 0.0), 0.0);
+    let sh_den = clamp(pass_a("aura_glow", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+
+    // Gradient of the glow density field -> direction toward the local glow peak.
+    let sh_gx = pass_a("aura_glow", sh_step, 0.0, 1.0, 0.0) - pass_a("aura_glow", -sh_step, 0.0, 1.0, 0.0);
+    let sh_gy = pass_a("aura_glow", 0.0, sh_step, 1.0, 0.0) - pass_a("aura_glow", 0.0, -sh_step, 1.0, 0.0);
+    let sh_gm = hypot(sh_gx, sh_gy);
+    let sh_ux = 1.0;
+    let sh_uy = 0.0;
+    if (sh_gm > 0.000001) {
+      sh_ux = sh_gx / sh_gm;
+      sh_uy = sh_gy / sh_gm;
+    } else {
+      // Flat field fallback: radial direction from the frame centre.
+      let sh_cx = x - (width - 1.0) * 0.5;
+      let sh_cy = y - (height - 1.0) * 0.5;
+      let sh_cm = hypot(sh_cx, sh_cy);
+      if (sh_cm > 0.000001) {
+        sh_ux = sh_cx / sh_cm;
+        sh_uy = sh_cy / sh_cm;
+      }
+    }
+    let sh_turn = atan2(sh_uy, sh_ux) / 6.28318530718;
+    let sh_freq = clamp(param("frequency"), 0.0, 64.0);
+    let sh_base = sh_turn + clamp(param("twist"), -8.0, 8.0) * 0.25 * (1.0 - sh_den);
+    let sh_ph = param("phase") + param("phase_speed") * time;
+    let sh_ur = sh_freq * clamp(param("frequency_red"), 0.0, 8.0) * sh_base + sh_ph + param("phase_red");
+    let sh_ug = sh_freq * clamp(param("frequency_green"), 0.0, 8.0) * sh_base + sh_ph + param("phase_green");
+    let sh_ub = sh_freq * clamp(param("frequency_blue"), 0.0, 8.0) * sh_base + sh_ph + param("phase_blue");
+    let sh_hr = pow(clamp(0.5 + 0.5 * sin(6.28318530718 * sh_ur), 0.0, 1.0), 2.0);
+    let sh_hg = pow(clamp(0.5 + 0.5 * sin(6.28318530718 * sh_ug), 0.0, 1.0), 2.0);
+    let sh_hb = pow(clamp(0.5 + 0.5 * sin(6.28318530718 * sh_ub), 0.0, 1.0), 2.0);
+    let sh_cr = sh_er * sh_hr;
+    let sh_cg = sh_eg * sh_hg;
+    let sh_cb = sh_eb * sh_hb;
+    let sh_lum = 0.2126 * sh_cr + 0.7152 * sh_cg + 0.0722 * sh_cb;
+    let sh_sat = clamp(param("glow_saturation"), 0.0, 4.0);
+    sh_cr = mix(sh_lum, sh_cr, sh_sat);
+    sh_cg = mix(sh_lum, sh_cg, sh_sat);
+    sh_cb = mix(sh_lum, sh_cb, sh_sat);
+    let sh_bri = clamp(param("brightness"), 0.0, 8.0);
+    let sh_glr = clamp(sh_cr * clamp(param_r("color"), 0.0, 1.0) * sh_bri, 0.0, 4.0);
+    let sh_glg = clamp(sh_cg * clamp(param_g("color"), 0.0, 1.0) * sh_bri, 0.0, 4.0);
+    let sh_glb = clamp(sh_cb * clamp(param_b("color"), 0.0, 1.0) * sh_bri, 0.0, 4.0);
+    let sh_ga = clamp(max(sh_glr, max(sh_glg, sh_glb)) * clamp(param("affect_alpha"), 0.0, 4.0), 0.0, 1.0);
+    let sh_comb = param_enum("combine");
+    let sh_lit = clamp(param("light_background"), 0.0, 1.0);
+    let sh_gus = clamp(param("glow_under_source"), 0.0, 1.0);
+    let sh_om = param_enum("opacity");
+
+    // Source layer S = source * Source Opacity (premultiplied).
+    let sh_sa_raw = clamp(sh_src_a, 0.0, 1.0);
+    let sh_sa = (sh_om == 1.0) ? 1.0 : sh_sa_raw;
+    let sh_sinv = (sh_sa_raw > 0.00001) ? (1.0 / sh_sa_raw) : 0.0;
+    let sh_sop = clamp(param("source_opacity"), 0.0, 1.0);
+    let sh_dispr = (sh_om == 1.0) ? clamp(sh_src_r * sh_sinv, 0.0, 1.0) : clamp(sh_src_r, 0.0, 1.0);
+    let sh_dispg = (sh_om == 1.0) ? clamp(sh_src_g * sh_sinv, 0.0, 1.0) : clamp(sh_src_g, 0.0, 1.0);
+    let sh_dispb = (sh_om == 1.0) ? clamp(sh_src_b * sh_sinv, 0.0, 1.0) : clamp(sh_src_b, 0.0, 1.0);
+    let sh_Sr = sh_dispr * sh_sop;
+    let sh_Sg = sh_dispg * sh_sop;
+    let sh_Sb = sh_dispb * sh_sop;
+    let sh_Sa = sh_sa * sh_sop;
+
+    // Optional background; omitted input samples as all-zero and is treated as transparent.
+    let sh_br0 = max(input_r("background", x, y, 0.0, 0.0), 0.0);
+    let sh_bg0 = max(input_g("background", x, y, 0.0, 0.0), 0.0);
+    let sh_bb0 = max(input_b("background", x, y, 0.0, 0.0), 0.0);
+    let sh_ba0 = clamp(input_a("background", x, y, 0.0, 0.0), 0.0, 1.0);
+    let sh_bgon = (sh_br0 + sh_bg0 + sh_bb0 + sh_ba0) > 0.0001;
+    let sh_bgb = clamp(param("bg_brightness"), 0.0, 8.0);
+    let sh_BGr = sh_bgon ? clamp(sh_br0 * sh_bgb, 0.0, sh_ba0) : 0.0;
+    let sh_BGg = sh_bgon ? clamp(sh_bg0 * sh_bgb, 0.0, sh_ba0) : 0.0;
+    let sh_BGb = sh_bgon ? clamp(sh_bb0 * sh_bgb, 0.0, sh_ba0) : 0.0;
+    let sh_BGa = sh_bgon ? sh_ba0 : 0.0;
+
+    // Result A (glow over base): base = Source over Background, glow combined onto the straight base.
+    let sh_absr = sh_Sr + sh_BGr * (1.0 - sh_Sa);
+    let sh_absg = sh_Sg + sh_BGg * (1.0 - sh_Sa);
+    let sh_absb = sh_Sb + sh_BGb * (1.0 - sh_Sa);
+    let sh_absa = sh_Sa + sh_BGa * (1.0 - sh_Sa);
+    let sh_ainv = (sh_absa > 0.00001) ? (1.0 / sh_absa) : 0.0;
+    let sh_astr = clamp(sh_absr * sh_ainv, 0.0, 1.0);
+    let sh_astg = clamp(sh_absg * sh_ainv, 0.0, 1.0);
+    let sh_astb = clamp(sh_absb * sh_ainv, 0.0, 1.0);
+    let sh_aor = ga_blend(sh_astr, sh_glr, sh_comb, sh_lit);
+    let sh_aog = ga_blend(sh_astg, sh_glg, sh_comb, sh_lit);
+    let sh_aob = ga_blend(sh_astb, sh_glb, sh_comb, sh_lit);
+    let sh_aoa = clamp(sh_absa + sh_ga * (1.0 - sh_absa), 0.0, 1.0);
+    let sh_apr = sh_aor * sh_aoa;
+    let sh_apg = sh_aog * sh_aoa;
+    let sh_apb = sh_aob * sh_aoa;
+
+    // Result B (glow under source): glow combined with Background, then Source composited over it.
+    let sh_bgi = (sh_BGa > 0.00001) ? (1.0 / sh_BGa) : 0.0;
+    let sh_bstr = clamp(sh_BGr * sh_bgi, 0.0, 1.0);
+    let sh_bstg = clamp(sh_BGg * sh_bgi, 0.0, 1.0);
+    let sh_bstb = clamp(sh_BGb * sh_bgi, 0.0, 1.0);
+    let sh_bur = ga_blend(sh_bstr, sh_glr, sh_comb, sh_lit);
+    let sh_bug = ga_blend(sh_bstg, sh_glg, sh_comb, sh_lit);
+    let sh_bubm = ga_blend(sh_bstb, sh_glb, sh_comb, sh_lit);
+    let sh_ua = clamp(sh_BGa + sh_ga * (1.0 - sh_BGa), 0.0, 1.0);
+    let sh_upr = sh_bur * sh_ua;
+    let sh_upg = sh_bug * sh_ua;
+    let sh_upb = sh_bubm * sh_ua;
+    let sh_bpr = sh_Sr + sh_upr * (1.0 - sh_Sa);
+    let sh_bpg = sh_Sg + sh_upg * (1.0 - sh_Sa);
+    let sh_bpb = sh_Sb + sh_upb * (1.0 - sh_Sa);
+    let sh_boa = clamp(sh_Sa + sh_ua * (1.0 - sh_Sa), 0.0, 1.0);
+
+    let sh_fa = clamp(mix(sh_aoa, sh_boa, sh_gus), 0.0, 1.0);
+    let sh_fr = mix(sh_apr, sh_bpr, sh_gus);
+    let sh_fg = mix(sh_apg, sh_bpg, sh_gus);
+    let sh_fb = mix(sh_apb, sh_bpb, sh_gus);
+    if (sh_om == 1.0) {
+      r = clamp(sh_fr, 0.0, 1.0);
+      g = clamp(sh_fg, 0.0, 1.0);
+      b = clamp(sh_fb, 0.0, 1.0);
+      a = 1.0;
+    } else {
+      r = clamp(sh_fr, 0.0, sh_fa);
+      g = clamp(sh_fg, 0.0, sh_fa);
+      b = clamp(sh_fb, 0.0, sh_fa);
+      a = sh_fa;
+    }
+  }
+}

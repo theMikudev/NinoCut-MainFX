@@ -1,0 +1,196 @@
+// EdgeDetect - NinoCut MainFX (v3)
+// Clean-room remake from public Boris FX Sapphire 2027 documentation (EdgeDetect, Edge Effects).
+// Pipeline: horizontal 5-tap Gaussian -> vertical 5-tap Gaussian -> 3x3 Sobel gradients,
+// per-channel RGB / luminance Mono / chroma-only Chroma edge magnitudes, saturation/brightness/threshold,
+// opacity handling and mask interpolation. Output is premultiplied RGBA8 with same dimensions.
+output rgba8;
+
+fn ed_luma(cr, cg, cb) = cr * 0.2126 + cg * 0.7152 + cb * 0.0722;
+
+fn ed_gw(k) = exp(-0.5 * k * k);
+
+pass ed_h : rgba32f {
+  let eh_sm = max(param("edge_smooth"), 0.0);
+  let eh_sig = eh_sm * min(width, height);
+  if (!param_bool("subpixel_smooth")) {
+    eh_sig = round(eh_sig);
+  }
+  let eh_premult = param_enum_is("opacity", "All Opaque") || param_enum_is("opacity", "As Premult");
+  let eh_wr = max(param("weight_red"), 0.0);
+  let eh_wg = max(param("weight_green"), 0.0);
+  let eh_wb = max(param("weight_blue"), 0.0);
+  let eh_use_m = param_bool("use_mask");
+  let eh_malpha = param_enum_is("mask_use", "Alpha");
+  let eh_msig = max(param("blur_mask"), 0.0) * min(width, height);
+  let eh_r = 0.0;
+  let eh_g = 0.0;
+  let eh_b = 0.0;
+  let eh_m = 0.0;
+  let eh_ksum = 0.0;
+  for (let eh_k = -2.0; eh_k <= 2.0; eh_k = eh_k + 1.0) {
+    let eh_w = ed_gw(eh_k);
+    let eh_sx = x + eh_k * eh_sig;
+    let eh_a = input_a("source", eh_sx, y, 1.0, 0.0);
+    let eh_inv = ((eh_a > 0.00001) && !eh_premult) ? (1.0 / eh_a) : 1.0;
+    let eh_sr = input_r("source", eh_sx, y, 1.0, 0.0) * eh_inv * eh_wr;
+    let eh_sg = input_g("source", eh_sx, y, 1.0, 0.0) * eh_inv * eh_wg;
+    let eh_sb = input_b("source", eh_sx, y, 1.0, 0.0) * eh_inv * eh_wb;
+    eh_r = eh_r + eh_sr * eh_w;
+    eh_g = eh_g + eh_sg * eh_w;
+    eh_b = eh_b + eh_sb * eh_w;
+    eh_ksum = eh_ksum + eh_w;
+    if (eh_use_m) {
+      let eh_mx = x + eh_k * eh_msig;
+      let eh_mv = 0.0;
+      if (eh_malpha) {
+        eh_mv = input_a("mask", eh_mx, y, 1.0, 0.0);
+      } else {
+        eh_mv = ed_luma(input_r("mask", eh_mx, y, 1.0, 0.0), input_g("mask", eh_mx, y, 1.0, 0.0), input_b("mask", eh_mx, y, 1.0, 0.0));
+      }
+      eh_m = eh_m + eh_mv * eh_w;
+    }
+  }
+  r = eh_r / eh_ksum;
+  g = eh_g / eh_ksum;
+  b = eh_b / eh_ksum;
+  a = eh_use_m ? (eh_m / eh_ksum) : 0.0;
+}
+
+pass ed_v : rgba32f {
+  let ev_sm = max(param("edge_smooth"), 0.0);
+  let ev_sig = ev_sm * min(width, height);
+  if (!param_bool("subpixel_smooth")) {
+    ev_sig = round(ev_sig);
+  }
+  let ev_use_m = param_bool("use_mask");
+  let ev_msig = max(param("blur_mask"), 0.0) * min(width, height);
+  let ev_r = 0.0;
+  let ev_g = 0.0;
+  let ev_b = 0.0;
+  let ev_m = 0.0;
+  let ev_ksum = 0.0;
+  for (let ev_k = -2.0; ev_k <= 2.0; ev_k = ev_k + 1.0) {
+    let ev_w = ed_gw(ev_k);
+    let ev_oy = ev_k * ev_sig;
+    ev_r = ev_r + pass_r("ed_h", 0.0, ev_oy, 1.0, 0.0) * ev_w;
+    ev_g = ev_g + pass_g("ed_h", 0.0, ev_oy, 1.0, 0.0) * ev_w;
+    ev_b = ev_b + pass_b("ed_h", 0.0, ev_oy, 1.0, 0.0) * ev_w;
+    if (ev_use_m) {
+      ev_m = ev_m + pass_a("ed_h", 0.0, ev_k * ev_msig, 1.0, 0.0) * ev_w;
+    }
+    ev_ksum = ev_ksum + ev_w;
+  }
+  r = ev_r / ev_ksum;
+  g = ev_g / ev_ksum;
+  b = ev_b / ev_ksum;
+  a = ev_use_m ? (ev_m / ev_ksum) : 0.0;
+}
+
+shader {
+  let ed_sm = max(param("edge_smooth"), 0.0);
+  let ed_sig = ed_sm * min(width, height);
+  if (!param_bool("subpixel_smooth")) {
+    ed_sig = round(ed_sig);
+  }
+  // Gradient normalization keeps a unit step edge near unit brightness as the Gaussian widens.
+  let ed_comp = max(1.0, 2.5066282746 * ed_sig);
+
+  let ed_gxr = 0.0;
+  let ed_gyr = 0.0;
+  let ed_gxg = 0.0;
+  let ed_gyg = 0.0;
+  let ed_gxb = 0.0;
+  let ed_gyb = 0.0;
+  let ed_ma = 0.0;
+  // 3x3 Sobel gradients (normalized by 1/8) of the smoothed weighted channels; center alpha = blurred mask.
+  for (let ed_dy = -1.0; ed_dy <= 1.0; ed_dy = ed_dy + 1.0) {
+    for (let ed_dx = -1.0; ed_dx <= 1.0; ed_dx = ed_dx + 1.0) {
+      let ed_kx = ed_dx * ((ed_dy == 0.0) ? 2.0 : 1.0) * 0.125;
+      let ed_ky = ed_dy * ((ed_dx == 0.0) ? 2.0 : 1.0) * 0.125;
+      let ed_pr = pass_r("ed_v", ed_dx, ed_dy, 1.0, 0.0);
+      let ed_pg = pass_g("ed_v", ed_dx, ed_dy, 1.0, 0.0);
+      let ed_pb = pass_b("ed_v", ed_dx, ed_dy, 1.0, 0.0);
+      ed_gxr = ed_gxr + ed_kx * ed_pr;
+      ed_gyr = ed_gyr + ed_ky * ed_pr;
+      ed_gxg = ed_gxg + ed_kx * ed_pg;
+      ed_gyg = ed_gyg + ed_ky * ed_pg;
+      ed_gxb = ed_gxb + ed_kx * ed_pb;
+      ed_gyb = ed_gyb + ed_ky * ed_pb;
+      if ((ed_dx == 0.0) && (ed_dy == 0.0)) {
+        ed_ma = pass_a("ed_v", 0.0, 0.0, 0.0, 0.0);
+      }
+    }
+  }
+
+  // Luminance gradient of the weighted field (Rec.709).
+  let ed_yrx = ed_gxr * 0.2126 + ed_gxg * 0.7152 + ed_gxb * 0.0722;
+  let ed_yry = ed_gyr * 0.2126 + ed_gyg * 0.7152 + ed_gyb * 0.0722;
+
+  // RGB Edges: full per-channel gradient magnitudes.
+  let ed_mr = hypot(ed_gxr, ed_gyr) * ed_comp;
+  let ed_mg = hypot(ed_gxg, ed_gyg) * ed_comp;
+  let ed_mb = hypot(ed_gxb, ed_gyb) * ed_comp;
+  // Mono Edges: luminance gradient magnitude only.
+  let ed_my = hypot(ed_yrx, ed_yry) * ed_comp;
+  // Chroma Edges: gradients of the chroma-only channels (channel - luma); pure luminance edges cancel.
+  let ed_mcr = hypot(ed_gxr - ed_yrx, ed_gyr - ed_yry) * ed_comp;
+  let ed_mcg = hypot(ed_gxg - ed_yrx, ed_gyg - ed_yry) * ed_comp;
+  let ed_mcb = hypot(ed_gxb - ed_yrx, ed_gyb - ed_yry) * ed_comp;
+
+  let ed_er = ed_mr;
+  let ed_eg = ed_mg;
+  let ed_eb = ed_mb;
+  if (param_enum_is("mode", "Mono Edges")) {
+    ed_er = ed_my;
+    ed_eg = ed_my;
+    ed_eb = ed_my;
+  }
+  if (param_enum_is("mode", "Chroma Edges")) {
+    ed_er = ed_mcr;
+    ed_eg = ed_mcg;
+    ed_eb = ed_mcb;
+  }
+
+  // Saturation around Rec.709 luminance, then Brightness, then Threshold subtraction.
+  let ed_sat = clamp(param("saturation"), -2.0, 10.0);
+  let ed_brt = max(param("brightness"), 0.0);
+  let ed_thr = max(param("threshold"), 0.0);
+  let ed_l = ed_luma(ed_er, ed_eg, ed_eb);
+  let ed_or = clamp((ed_l + (ed_er - ed_l) * ed_sat) * ed_brt - ed_thr, 0.0, 1.0);
+  let ed_og = clamp((ed_l + (ed_eg - ed_l) * ed_sat) * ed_brt - ed_thr, 0.0, 1.0);
+  let ed_ob = clamp((ed_l + (ed_eb - ed_l) * ed_sat) * ed_brt - ed_thr, 0.0, 1.0);
+
+  // Opacity handling. Source input is premultiplied RGBA8.
+  let ed_src_r = sample_r(0.0, 0.0);
+  let ed_src_g = sample_g(0.0, 0.0);
+  let ed_src_b = sample_b(0.0, 0.0);
+  let ed_src_a = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+  let ed_all_opaque = param_enum_is("opacity", "All Opaque");
+  let ed_as_premult = param_enum_is("opacity", "As Premult");
+  let ed_out_a = ed_all_opaque ? 1.0 : ed_src_a;
+  let ed_res_r = ed_or * ed_out_a;
+  let ed_res_g = ed_og * ed_out_a;
+  let ed_res_b = ed_ob * ed_out_a;
+  if (ed_all_opaque) {
+    ed_res_r = ed_or;
+    ed_res_g = ed_og;
+    ed_res_b = ed_ob;
+  }
+  if (ed_as_premult) {
+    ed_res_r = min(ed_or, ed_out_a);
+    ed_res_g = min(ed_og, ed_out_a);
+    ed_res_b = min(ed_ob, ed_out_a);
+  }
+
+  // Mask: off = full frame; on = white uses result, black uses source clip.
+  let ed_m = 1.0;
+  if (param_bool("use_mask")) {
+    let ed_mv = clamp(ed_ma, 0.0, 1.0);
+    ed_m = param_bool("invert_mask") ? (1.0 - ed_mv) : ed_mv;
+  }
+
+  r = clamp(mix(ed_src_r, ed_res_r, ed_m), 0.0, 1.0);
+  g = clamp(mix(ed_src_g, ed_res_g, ed_m), 0.0, 1.0);
+  b = clamp(mix(ed_src_b, ed_res_b, ed_m), 0.0, 1.0);
+  a = ed_out_a;
+}

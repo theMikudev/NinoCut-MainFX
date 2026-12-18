@@ -1,0 +1,133 @@
+// Key Cleaner - NinoCut MainFX (v3)
+// Clean-room alpha-detail recovery for an already-keyed (premultiplied RGBA) scene.
+// Pass core: 3x3 bilateral alpha analysis grid at detail_radius (9 bilinear taps):
+//   spatial weights 1 centre / 0.7 cross / 0.5 corner; bilateral weight
+//   w_j = spatial * exp(-(alpha_j - alpha)^2 / (2 * 0.12^2)).
+//   mu = sum(w_j * alpha_j) / sum(w_j)
+//   cleaned = mix(alpha, mu, compression_cleanup/100)
+//   recovered = clamp(cleaned + (detail_recovery/100) * (cleaned - mu), 0, 1)
+//   neighbor straight color F_nb = sum(w_j * alpha_j * P_j) / sum(w_j * alpha_j^2)
+//   (fallback to source straight color when the denominator is <= 0.00001).
+//   core stores (F_nb.r, F_nb.g, F_nb.b, recovered).
+// Final shader:
+//   optional 5-tap cross feather of core alpha (0.4 centre + 0.15 * 4 neighbours),
+//   soft threshold (<= t -> 0, >= t+0.1 -> unchanged, smoothstep ramp between),
+//   alpha gamma alpha^(1/alpha_gamma),
+//   straight color F_out = mix(F, F_nb, edge_color_recovery/100 * (1 - alpha)),
+//   premultiplied result = F_out * alpha with alpha, then mixed back toward the
+//   original premultiplied source by blend_with_original/100.
+// View Matte writes final alpha as opaque grayscale.
+output rgba8;
+
+pass kc_core : rgba32f {
+  let kc_pr = sample_r(0.0, 0.0);
+  let kc_pg = sample_g(0.0, 0.0);
+  let kc_pb = sample_b(0.0, 0.0);
+  let kc_ac = sample_a(0.0, 0.0);
+  let kc_inva = (kc_ac > 0.0) ? 1.0 / kc_ac : 0.0;
+  let kc_cr = clamp(kc_pr * kc_inva, 0.0, 1.0);
+  let kc_cg = clamp(kc_pg * kc_inva, 0.0, 1.0);
+  let kc_cb = clamp(kc_pb * kc_inva, 0.0, 1.0);
+  let kc_rad = clamp(param("detail_radius"), 0.5, 8.0);
+  let kc_clean_amt = clamp(param("compression_cleanup"), 0.0, 100.0) / 100.0;
+  let kc_detail_amt = clamp(param("detail_recovery"), 0.0, 100.0) / 100.0;
+  let kc_sumw = 0.0;
+  let kc_sumwa = 0.0;
+  let kc_sumwa2 = 0.0;
+  let kc_sumwap_r = 0.0;
+  let kc_sumwap_g = 0.0;
+  let kc_sumwap_b = 0.0;
+  for (let kc_gy = -1.0; kc_gy <= 1.0; kc_gy += 1.0) {
+    for (let kc_gx = -1.0; kc_gx <= 1.0; kc_gx += 1.0) {
+      let kc_px = x + kc_gx * kc_rad;
+      let kc_py = y + kc_gy * kc_rad;
+      let kc_aj = input_a("source", kc_px, kc_py, 1.0, 0.0);
+      let kc_pjr = input_r("source", kc_px, kc_py, 1.0, 0.0);
+      let kc_pjg = input_g("source", kc_px, kc_py, 1.0, 0.0);
+      let kc_pjb = input_b("source", kc_px, kc_py, 1.0, 0.0);
+      let kc_dif = kc_aj - kc_ac;
+      let kc_sp = (kc_gx == 0.0 && kc_gy == 0.0) ? 1.0 : ((kc_gx == 0.0 || kc_gy == 0.0) ? 0.7 : 0.5);
+      let kc_w = kc_sp * exp(-(kc_dif * kc_dif) / 0.0288);
+      kc_sumw += kc_w;
+      kc_sumwa += kc_w * kc_aj;
+      kc_sumwa2 += kc_w * kc_aj * kc_aj;
+      kc_sumwap_r += kc_w * kc_aj * kc_pjr;
+      kc_sumwap_g += kc_w * kc_aj * kc_pjg;
+      kc_sumwap_b += kc_w * kc_aj * kc_pjb;
+    }
+  }
+  let kc_mu = kc_sumwa / max(kc_sumw, 0.000001);
+  let kc_clean = mix(kc_ac, kc_mu, kc_clean_amt);
+  let kc_high = kc_clean - kc_mu;
+  let kc_det = clamp(kc_clean + kc_detail_amt * kc_high, 0.0, 1.0);
+  let kc_nbr_scale = (kc_sumwa2 > 0.00001) ? 1.0 / kc_sumwa2 : 0.0;
+  let kc_nbr_r = (kc_sumwa2 > 0.00001) ? clamp(kc_sumwap_r * kc_nbr_scale, 0.0, 1.0) : kc_cr;
+  let kc_nbr_g = (kc_sumwa2 > 0.00001) ? clamp(kc_sumwap_g * kc_nbr_scale, 0.0, 1.0) : kc_cg;
+  let kc_nbr_b = (kc_sumwa2 > 0.00001) ? clamp(kc_sumwap_b * kc_nbr_scale, 0.0, 1.0) : kc_cb;
+  r = kc_nbr_r;
+  g = kc_nbr_g;
+  b = kc_nbr_b;
+  a = kc_det;
+}
+
+shader {
+  let kc_pr = sample_r(0.0, 0.0);
+  let kc_pg = sample_g(0.0, 0.0);
+  let kc_pb = sample_b(0.0, 0.0);
+  let kc_sa = sample_a(0.0, 0.0);
+  let kc_inva = (kc_sa > 0.0) ? 1.0 / kc_sa : 0.0;
+  let kc_sr = clamp(kc_pr * kc_inva, 0.0, 1.0);
+  let kc_sg = clamp(kc_pg * kc_inva, 0.0, 1.0);
+  let kc_sb = clamp(kc_pb * kc_inva, 0.0, 1.0);
+  let kc_ca = clamp(pass_a("kc_core", 0.0, 0.0, 1.0, 0.0), 0.0, 1.0);
+  let kc_fr = clamp(param("edge_feather"), 0.0, 8.0);
+  let kc_fa = kc_ca;
+  if (kc_fr > 0.001) {
+    let kc_fa_l = pass_a("kc_core", -kc_fr, 0.0, 1.0, 0.0);
+    let kc_fa_r = pass_a("kc_core", kc_fr, 0.0, 1.0, 0.0);
+    let kc_fa_u = pass_a("kc_core", 0.0, -kc_fr, 1.0, 0.0);
+    let kc_fa_d = pass_a("kc_core", 0.0, kc_fr, 1.0, 0.0);
+    kc_fa = 0.4 * kc_ca + 0.15 * (kc_fa_l + kc_fa_r + kc_fa_u + kc_fa_d);
+  }
+  kc_fa = clamp(kc_fa, 0.0, 1.0);
+  let kc_thr = clamp(param("edge_threshold"), 0.0, 0.5);
+  let kc_thra = kc_fa;
+  if (kc_thr > 0.0001) {
+    let kc_knee = min(kc_thr + 0.1, 1.0);
+    if (kc_fa <= kc_thr) {
+      kc_thra = 0.0;
+    } else if (kc_fa < kc_knee) {
+      kc_thra = kc_fa * smoothstep(kc_thr, kc_knee, kc_fa);
+    } else {
+      kc_thra = kc_fa;
+    }
+  }
+  let kc_gam = max(param("alpha_gamma"), 0.05);
+  let kc_ag = clamp(pow(kc_thra, 1.0 / kc_gam), 0.0, 1.0);
+  let kc_nbr_r = clamp(pass_r("kc_core", 0.0, 0.0, 1.0, 0.0), 0.0, 1.0);
+  let kc_nbr_g = clamp(pass_g("kc_core", 0.0, 0.0, 1.0, 0.0), 0.0, 1.0);
+  let kc_nbr_b = clamp(pass_b("kc_core", 0.0, 0.0, 1.0, 0.0), 0.0, 1.0);
+  let kc_rec = clamp(param("edge_color_recovery"), 0.0, 100.0) / 100.0 * clamp(1.0 - kc_ag, 0.0, 1.0);
+  let kc_out_r = mix(kc_sr, kc_nbr_r, kc_rec);
+  let kc_out_g = mix(kc_sg, kc_nbr_g, kc_rec);
+  let kc_out_b = mix(kc_sb, kc_nbr_b, kc_rec);
+  let kc_prem_r = kc_out_r * kc_ag;
+  let kc_prem_g = kc_out_g * kc_ag;
+  let kc_prem_b = kc_out_b * kc_ag;
+  let kc_blend = clamp(param("blend_with_original"), 0.0, 100.0) / 100.0;
+  let kc_final_r = clamp(mix(kc_prem_r, kc_pr, kc_blend), 0.0, 1.0);
+  let kc_final_g = clamp(mix(kc_prem_g, kc_pg, kc_blend), 0.0, 1.0);
+  let kc_final_b = clamp(mix(kc_prem_b, kc_pb, kc_blend), 0.0, 1.0);
+  let kc_final_a = clamp(mix(kc_ag, kc_sa, kc_blend), 0.0, 1.0);
+  if (param_enum_is("view", "Matte")) {
+    r = kc_final_a;
+    g = kc_final_a;
+    b = kc_final_a;
+    a = 1.0;
+  } else {
+    r = kc_final_r;
+    g = kc_final_g;
+    b = kc_final_b;
+    a = kc_final_a;
+  }
+}

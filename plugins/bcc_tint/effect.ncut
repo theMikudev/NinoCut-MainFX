@@ -1,0 +1,191 @@
+// BCC+ Tint - NinoCut MainFX (v3)
+// Clean-room remake from public Boris FX Continuum 2027 documentation.
+output rgba8;
+
+fn bt_luma(bt_lr, bt_lg, bt_lb) = 0.2126 * bt_lr + 0.7152 * bt_lg + 0.0722 * bt_lb;
+
+fn bt_hue2rgb(bt_hp, bt_hq, bt_ht) =
+  ((bt_ht - floor(bt_ht)) < 0.16666667) ? (bt_hp + (bt_hq - bt_hp) * 6.0 * (bt_ht - floor(bt_ht))) :
+  ((bt_ht - floor(bt_ht)) < 0.5) ? bt_hq :
+  ((bt_ht - floor(bt_ht)) < 0.66666667) ? (bt_hp + (bt_hq - bt_hp) * (0.66666667 - (bt_ht - floor(bt_ht))) * 6.0) : bt_hp;
+
+shader {
+  // Premultiplied RGBA input -> straight source RGB
+  let bt_sa = clamp(a, 0.0, 1.0);
+  let bt_inva = (bt_sa > 0.0) ? 1.0 / bt_sa : 0.0;
+  let bt_sr = clamp(r * bt_inva, 0.0, 1.0);
+  let bt_sg = clamp(g * bt_inva, 0.0, 1.0);
+  let bt_sb = clamp(b * bt_inva, 0.0, 1.0);
+
+  // ---- Black and White group ----
+  let bt_bwwr = 0.2126;
+  let bt_bwwg = 0.7152;
+  let bt_bwwb = 0.0722;
+  if (param_enum_is("bw_filter", "Red")) { bt_bwwr = 0.60; bt_bwwg = 0.30; bt_bwwb = 0.10; }
+  if (param_enum_is("bw_filter", "Green")) { bt_bwwr = 0.20; bt_bwwg = 0.65; bt_bwwb = 0.15; }
+  if (param_enum_is("bw_filter", "Blue")) { bt_bwwr = 0.10; bt_bwwg = 0.25; bt_bwwb = 0.65; }
+  if (param_enum_is("bw_filter", "Yellow")) { bt_bwwr = 0.40; bt_bwwg = 0.50; bt_bwwb = 0.10; }
+  if (param_enum_is("bw_filter", "Orange")) { bt_bwwr = 0.50; bt_bwwg = 0.40; bt_bwwb = 0.10; }
+  let bt_bwl = bt_bwwr * bt_sr + bt_bwwg * bt_sg + bt_bwwb * bt_sb;
+  bt_bwl = bt_bwl + (clamp(param("bw_brightness"), -100.0, 100.0) / 100.0) * 0.5;
+  bt_bwl = (bt_bwl - 0.5) * max(1.0 + clamp(param("bw_contrast"), -100.0, 100.0) / 100.0, 0.0) + 0.5;
+  bt_bwl = clamp(bt_bwl, 0.0, 1.0);
+  let bt_gam = pow(2.0, -clamp(param("bw_gamma"), -100.0, 100.0) / 100.0);
+  bt_bwl = clamp(pow(bt_bwl, bt_gam), 0.0, 1.0);
+
+  let bt_wr = bt_sr;
+  let bt_wg = bt_sg;
+  let bt_wb = bt_sb;
+  if (param_bool("bw_enable")) {
+    bt_wr = bt_bwl;
+    bt_wg = bt_bwl;
+    bt_wb = bt_bwl;
+  }
+
+  // ---- Tint group ----
+  let bt_tr = clamp(param_r("tint_color"), 0.0, 1.0);
+  let bt_tg = clamp(param_g("tint_color"), 0.0, 1.0);
+  let bt_tb = clamp(param_b("tint_color"), 0.0, 1.0);
+  let bt_opac = clamp(param("opacity"), 0.0, 100.0) / 100.0;
+  let bt_wl = bt_luma(bt_wr, bt_wg, bt_wb);
+  let bt_tl = bt_luma(bt_tr, bt_tg, bt_tb);
+  let bt_mr = bt_wr;
+  let bt_mg = bt_wg;
+  let bt_mb = bt_wb;
+
+  if (param_enum_is("mode", "Normal")) {
+    let bt_hw = clamp(1.0 - bt_wl, 0.0, 1.0);
+    bt_mr = mix(bt_wr, bt_tr, bt_hw);
+    bt_mg = mix(bt_wg, bt_tg, bt_hw);
+    bt_mb = mix(bt_wb, bt_tb, bt_hw);
+  }
+  if (param_enum_is("mode", "Tint")) {
+    let bt_tinv = 1.0 / max(bt_tl, 0.0001);
+    bt_mr = clamp(bt_tr * bt_wl * bt_tinv, 0.0, 1.0);
+    bt_mg = clamp(bt_tg * bt_wl * bt_tinv, 0.0, 1.0);
+    bt_mb = clamp(bt_tb * bt_wl * bt_tinv, 0.0, 1.0);
+  }
+  if (param_enum_is("mode", "Hue")) {
+    let bt_smax = max(bt_wr, max(bt_wg, bt_wb));
+    let bt_smin = min(bt_wr, min(bt_wg, bt_wb));
+    let bt_sd = bt_smax - bt_smin;
+    let bt_sl = 0.5 * (bt_smax + bt_smin);
+    let bt_tmax = max(bt_tr, max(bt_tg, bt_tb));
+    let bt_tmin = min(bt_tr, min(bt_tg, bt_tb));
+    let bt_td = bt_tmax - bt_tmin;
+    if ((bt_sd > 0.00001) && (bt_td > 0.00001)) {
+      let bt_ss = bt_sd / max(1.0 - abs(2.0 * bt_sl - 1.0), 0.00001);
+      let bt_th = 0.0;
+      if (bt_tmax == bt_tr) { bt_th = mod((bt_tg - bt_tb) / bt_td, 6.0) / 6.0; }
+      else if (bt_tmax == bt_tg) { bt_th = ((bt_tb - bt_tr) / bt_td + 2.0) / 6.0; }
+      else { bt_th = ((bt_tr - bt_tg) / bt_td + 4.0) / 6.0; }
+      let bt_hq = bt_sl * (1.0 + bt_ss);
+      if (bt_sl >= 0.5) { bt_hq = bt_sl + bt_ss - bt_sl * bt_ss; }
+      let bt_hp = 2.0 * bt_sl - bt_hq;
+      bt_mr = clamp(bt_hue2rgb(bt_hp, bt_hq, bt_th + 0.33333333), 0.0, 1.0);
+      bt_mg = clamp(bt_hue2rgb(bt_hp, bt_hq, bt_th), 0.0, 1.0);
+      bt_mb = clamp(bt_hue2rgb(bt_hp, bt_hq, bt_th - 0.33333333), 0.0, 1.0);
+    }
+  }
+  if (param_enum_is("mode", "Lighten")) {
+    if (bt_wl < bt_tl) { bt_mr = bt_tr; bt_mg = bt_tg; bt_mb = bt_tb; }
+  }
+  if (param_enum_is("mode", "Darken")) {
+    if (bt_wl > bt_tl) { bt_mr = bt_tr; bt_mg = bt_tg; bt_mb = bt_tb; }
+  }
+  let bt_pr = mix(bt_wr, bt_mr, bt_opac);
+  let bt_pg = mix(bt_wg, bt_mg, bt_opac);
+  let bt_pb = mix(bt_wb, bt_mb, bt_opac);
+
+  // ---- Grad group ----
+  let bt_gain = clamp(1.0 + clamp(param("grad_nd_brightness"), -100.0, 100.0) / 100.0, 0.0, 2.0);
+  let bt_fr0 = clamp(bt_pr * bt_gain, 0.0, 1.0);
+  let bt_fg0 = clamp(bt_pg * bt_gain, 0.0, 1.0);
+  let bt_fb0 = clamp(bt_pb * bt_gain, 0.0, 1.0);
+
+  // Inverse bilinear corner-pin mapping (normalized layer coords -> quad uv), 4 Newton steps
+  let bt_px = x / max(width - 1.0, 1.0);
+  let bt_py = y / max(height - 1.0, 1.0);
+  let bt_ulx = param_x("grad_upper_left");
+  let bt_uly = param_y("grad_upper_left");
+  let bt_urx = param_x("grad_upper_right");
+  let bt_ury = param_y("grad_upper_right");
+  let bt_lrx = param_x("grad_lower_right");
+  let bt_lry = param_y("grad_lower_right");
+  let bt_llx = param_x("grad_lower_left");
+  let bt_lly = param_y("grad_lower_left");
+  let bt_ax = bt_ulx;
+  let bt_ay = bt_uly;
+  let bt_bx = bt_urx - bt_ulx;
+  let bt_by = bt_ury - bt_uly;
+  let bt_cx = bt_llx - bt_ulx;
+  let bt_cy = bt_lly - bt_uly;
+  let bt_dx = bt_lrx - bt_urx - bt_llx + bt_ulx;
+  let bt_dy = bt_lry - bt_ury - bt_lly + bt_uly;
+  let bt_qu = 0.5;
+  let bt_qv = 0.5;
+  for (let bt_it = 0.0; bt_it < 4.0; bt_it += 1.0) {
+    let bt_ex = bt_ax + bt_bx * bt_qu + bt_cx * bt_qv + bt_dx * bt_qu * bt_qv - bt_px;
+    let bt_ey = bt_ay + bt_by * bt_qu + bt_cy * bt_qv + bt_dy * bt_qu * bt_qv - bt_py;
+    let bt_j00 = bt_bx + bt_dx * bt_qv;
+    let bt_j01 = bt_cx + bt_dx * bt_qu;
+    let bt_j10 = bt_by + bt_dy * bt_qv;
+    let bt_j11 = bt_cy + bt_dy * bt_qu;
+    let bt_det = bt_j00 * bt_j11 - bt_j01 * bt_j10;
+    if (abs(bt_det) > 0.000001) {
+      bt_qu = bt_qu - (bt_ex * bt_j11 - bt_ey * bt_j01) / bt_det;
+      bt_qv = bt_qv - (bt_ey * bt_j00 - bt_ex * bt_j10) / bt_det;
+    }
+  }
+  bt_qu = clamp(bt_qu, 0.0, 1.0);
+  bt_qv = clamp(bt_qv, 0.0, 1.0);
+
+  let bt_ang = radians(clamp(param("grad_angle"), -180.0, 180.0));
+  let bt_ca = cos(bt_ang);
+  let bt_sn = sin(bt_ang);
+  let bt_du = bt_qu - 0.5;
+  let bt_dv = bt_qv - 0.5;
+  let bt_axisx = 0.0;
+  let bt_axisy = 1.0;
+  let bt_strip = 0.0;
+  if (param_enum_is("grad_type", "Top-to-bottom")) { bt_axisx = 0.0; bt_axisy = 1.0; }
+  if (param_enum_is("grad_type", "Bottom-to-top")) { bt_axisx = 0.0; bt_axisy = -1.0; }
+  if (param_enum_is("grad_type", "Left-to-right")) { bt_axisx = 1.0; bt_axisy = 0.0; }
+  if (param_enum_is("grad_type", "Right-to-left")) { bt_axisx = -1.0; bt_axisy = 0.0; }
+  if (param_enum_is("grad_type", "Horizontal Strip")) { bt_axisx = 0.0; bt_axisy = 1.0; bt_strip = 1.0; }
+  if (param_enum_is("grad_type", "Vertical Strip")) { bt_axisx = 1.0; bt_axisy = 0.0; bt_strip = 1.0; }
+  let bt_rax = bt_axisx * bt_ca - bt_axisy * bt_sn;
+  let bt_ray = bt_axisx * bt_sn + bt_axisy * bt_ca;
+  let bt_ndiv = max(abs(bt_rax) + abs(bt_ray), 0.0001);
+  let bt_proj = bt_du * bt_rax + bt_dv * bt_ray;
+  let bt_gd = clamp(0.5 + bt_proj / bt_ndiv, 0.0, 1.0);
+  if (bt_strip > 0.5) { bt_gd = clamp(abs(2.0 * bt_proj) / bt_ndiv, 0.0, 1.0); }
+  let bt_gsize = clamp(param("grad_size"), 0.0, 100.0) / 100.0;
+  let bt_gmask = 1.0;
+  if (bt_gsize < 0.9999) {
+    bt_gmask = clamp((1.0 - bt_gd) / max(1.0 - bt_gsize, 0.0001), 0.0, 1.0);
+  }
+
+  let bt_gr = mix(bt_sr, bt_fr0, bt_gmask);
+  let bt_gg = mix(bt_sg, bt_fg0, bt_gmask);
+  let bt_gb = mix(bt_sb, bt_fb0, bt_gmask);
+  let bt_mix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  let bt_or = clamp(mix(bt_gr, bt_sr, bt_mix), 0.0, 1.0);
+  let bt_og = clamp(mix(bt_gg, bt_sg, bt_mix), 0.0, 1.0);
+  let bt_ob = clamp(mix(bt_gb, bt_sb, bt_mix), 0.0, 1.0);
+
+  if (param_enum_is("view", "Grad")) {
+    let bt_vr = clamp(bt_tr * bt_gain, 0.0, 1.0);
+    let bt_vg = clamp(bt_tg * bt_gain, 0.0, 1.0);
+    let bt_vb = clamp(bt_tb * bt_gain, 0.0, 1.0);
+    r = bt_vr * bt_gmask * bt_sa;
+    g = bt_vg * bt_gmask * bt_sa;
+    b = bt_vb * bt_gmask * bt_sa;
+    a = bt_sa;
+  } else {
+    r = bt_or * bt_sa;
+    g = bt_og * bt_sa;
+    b = bt_ob * bt_sa;
+    a = bt_sa;
+  }
+}

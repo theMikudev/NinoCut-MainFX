@@ -1,0 +1,133 @@
+// Halation - NinoCut MainFX (v3), clean-room remake inspired by FilmConvert Halation
+output rgba8;
+
+fn dec_srgb(v) = (v <= 0.04045) ? (v / 12.92) : pow((v + 0.055) / 1.055, 2.4);
+fn enc_srgb(v) = (v <= 0.0031308) ? (v * 12.92) : (1.055 * pow(v, 1.0 / 2.4) - 0.055);
+fn dec_709(v) = (v < 0.081) ? (v / 4.5) : pow((v + 0.099) / 1.099, 1.0 / 0.45);
+fn enc_709(v) = (v < 0.018) ? (4.5 * v) : (1.099 * pow(v, 0.45) - 0.099);
+
+fn dec_work(v, m) =
+  (m == 1.0) ? v :
+  (m == 2.0) ? dec_709(v) :
+  (m == 3.0) ? v :
+  (m == 4.0) ? pow(max(v, 0.0), 2.6) : dec_srgb(v);
+
+fn enc_work(v, m) =
+  (m == 1.0) ? v :
+  (m == 2.0) ? enc_709(v) :
+  (m == 3.0) ? v :
+  (m == 4.0) ? pow(max(v, 0.0), 1.0 / 2.6) : enc_srgb(v);
+
+fn gauss5(k) =
+  (k == 0.0) ? 1.0 :
+  ((k == 1.0) || (k == -1.0)) ? 0.60653066 : 0.13533528;
+
+// Pass 1: decode working-space light and build the thresholded highlight energy map (scalar in r).
+pass hal_prep : rgba32f {
+  let hp_inv_a = (a > 0.0) ? (1.0 / a) : 0.0;
+  let hp_gm = param_enum("input_gamma");
+  let hp_sr = clamp(r * hp_inv_a, 0.0, 1.0);
+  let hp_sg = clamp(g * hp_inv_a, 0.0, 1.0);
+  let hp_sb = clamp(b * hp_inv_a, 0.0, 1.0);
+  let hp_lr = clamp(dec_work(hp_sr, hp_gm), 0.0, 1.0);
+  let hp_lg = clamp(dec_work(hp_sg, hp_gm), 0.0, 1.0);
+  let hp_lb = clamp(dec_work(hp_sb, hp_gm), 0.0, 1.0);
+  let hp_lum = 0.2126 * hp_lr + 0.7152 * hp_lg + 0.0722 * hp_lb;
+  let hp_thr = clamp(param("threshold"), 0.0, 1.0);
+  let hp_knee = max(param("threshold_softness"), 0.001);
+  let hp_mask = 1.0;
+  if (param_bool("highlights_only")) {
+    hp_mask = smoothstep(hp_thr, hp_thr + hp_knee, hp_lum);
+  }
+  let hp_energy = hp_mask * hp_lum * a;
+  r = hp_energy;
+  g = 0.0;
+  b = 0.0;
+  a = 0.0;
+}
+
+// Pass 2: horizontal 5-tap separable Gaussian spread of the scalar energy.
+pass hal_h : rgba32f {
+  let hh_sig = clamp(param("radius"), 0.0, 200.0) * 0.5;
+  let hh_ar = 0.0;
+  let hh_ws = 0.0;
+  if (hh_sig < 0.001) {
+    hh_ar = pass_r("hal_prep", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    for (let hh_k = -2.0; hh_k <= 2.0; hh_k = hh_k + 1.0) {
+      let hh_off = hh_k * hh_sig;
+      let hh_w = gauss5(hh_k);
+      hh_ws = hh_ws + hh_w;
+      hh_ar = hh_ar + hh_w * pass_r("hal_prep", hh_off, 0.0, 1.0, 0.0);
+    }
+    hh_ar = hh_ar / hh_ws;
+  }
+  r = max(hh_ar, 0.0);
+  g = 0.0;
+  b = 0.0;
+  a = 0.0;
+}
+
+// Pass 3: vertical 5-tap separable Gaussian spread of the scalar energy.
+pass hal_v : rgba32f {
+  let hv_sig = clamp(param("radius"), 0.0, 200.0) * 0.5;
+  let hv_ar = 0.0;
+  let hv_ws = 0.0;
+  if (hv_sig < 0.001) {
+    hv_ar = pass_r("hal_h", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    for (let hv_k = -2.0; hv_k <= 2.0; hv_k = hv_k + 1.0) {
+      let hv_off = hv_k * hv_sig;
+      let hv_w = gauss5(hv_k);
+      hv_ws = hv_ws + hv_w;
+      hv_ar = hv_ar + hv_w * pass_r("hal_h", 0.0, hv_off, 1.0, 0.0);
+    }
+    hv_ar = hv_ar / hv_ws;
+  }
+  r = max(hv_ar, 0.0);
+  g = 0.0;
+  b = 0.0;
+  a = 0.0;
+}
+
+shader {
+  let sh_sr = sample_r(0.0, 0.0);
+  let sh_sg = sample_g(0.0, 0.0);
+  let sh_sb = sample_b(0.0, 0.0);
+  let sh_sa = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+  let sh_inv_a = (sh_sa > 0.0) ? (1.0 / sh_sa) : 0.0;
+  let sh_gm = param_enum("input_gamma");
+  let sh_lr = clamp(dec_work(clamp(sh_sr * sh_inv_a, 0.0, 1.0), sh_gm), 0.0, 1.0);
+  let sh_lg = clamp(dec_work(clamp(sh_sg * sh_inv_a, 0.0, 1.0), sh_gm), 0.0, 1.0);
+  let sh_lb = clamp(dec_work(clamp(sh_sb * sh_inv_a, 0.0, 1.0), sh_gm), 0.0, 1.0);
+
+  let sh_amt = clamp(param("amount"), 0.0, 4.0) * sh_sa;
+  let sh_energy = max(pass_r("hal_v", 0.0, 0.0, 0.0, 0.0), 0.0);
+  let sh_tr = clamp(param_r("halo_color"), 0.0, 1.0);
+  let sh_tg = clamp(param_g("halo_color"), 0.0, 1.0);
+  let sh_tb = clamp(param_b("halo_color"), 0.0, 1.0);
+  let sh_gr = sh_energy * sh_tr * sh_amt;
+  let sh_gg = sh_energy * sh_tg * sh_amt;
+  let sh_gb = sh_energy * sh_tb * sh_amt;
+
+  let sh_or = 0.0;
+  let sh_og = 0.0;
+  let sh_ob = 0.0;
+  if (param_enum_is("composite", "Screen")) {
+    sh_or = sh_lr + sh_gr - sh_lr * sh_gr;
+    sh_og = sh_lg + sh_gg - sh_lg * sh_gg;
+    sh_ob = sh_lb + sh_gb - sh_lb * sh_gb;
+  } else {
+    sh_or = sh_lr + sh_gr;
+    sh_og = sh_lg + sh_gg;
+    sh_ob = sh_lb + sh_gb;
+  }
+
+  let sh_er = clamp(enc_work(clamp(sh_or, 0.0, 1.0), sh_gm), 0.0, 1.0);
+  let sh_eg = clamp(enc_work(clamp(sh_og, 0.0, 1.0), sh_gm), 0.0, 1.0);
+  let sh_eb = clamp(enc_work(clamp(sh_ob, 0.0, 1.0), sh_gm), 0.0, 1.0);
+  r = clamp(sh_er * sh_sa, 0.0, sh_sa);
+  g = clamp(sh_eg * sh_sa, 0.0, sh_sa);
+  b = clamp(sh_eb * sh_sa, 0.0, sh_sa);
+  a = sh_sa;
+}

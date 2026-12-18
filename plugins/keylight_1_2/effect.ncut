@@ -1,0 +1,170 @@
+// Keylight (1.2) - NinoCut MainFX (v3)
+// Clean-room chroma keyer. Documented controls: Screen Colour and Indeterminate Result.
+// Remaining controls/defaults/math are NinoCut clean-room choices.
+// Straight source S = premultRGB / alpha (0 when alpha = 0).
+// Screen projection t = max(dot(S,K) / max(dot(K,K), 0.0001), 0); residual R = S - t*K.
+// Dominant channel d = channel of maximum K component. Let b = screen_balance / 100.
+// Weights on the two non-dominant residual channels (first, second):
+//   red screen d=R: (G, B); green d=G: (R, B); blue d=B: (R, G).
+//   w1 = 1.5 - b on first, w2 = 0.5 + b on second, 1.0 on dominant.
+// q = sqrt(R_d^2 + w1*R_first^2 + w2*R_second^2).
+// core = clamp(q / max(key_tolerance, 0.001), 0, 1); matte = core * screen_gain/100.
+// Screen Pre-blur: analysis straight color = 0.36 center + 0.16 * four bilinear
+//   neighbours at (x +/- pb, y), (x, y +/- pb); matte uses the blurred color.
+// Shrink/Grow and Softness: 3x3 neighbour matte grid at radius max(1, |shrink|, softness):
+//   neighbour samples are bilinearly sampled source colors unpremultiplied (no pre-blur);
+//   morph = max of 9 if shrink_grow > 0, min of 9 if < 0, else base matte;
+//   softness blend = mix(morph, sum(weights=4 center, 1 others)/12, 0.75 * clamp(softness, 0, 1)).
+// Matte finishing: m = clamp(m + alpha_bias, 0, 1); remap [clip_black, clip_white] to [0, 1]
+//   (hard threshold at clip_black if clip_white <= clip_black + 0.0001).
+// Final alpha A = clamp(m * source_alpha, 0, 1).
+// Indeterminate Result: output premultiplied full source straight color S * A, no despill.
+// Otherwise despill dominant channel toward min(dominant, neutral), where
+//   neutral = mix(min(other1, other2), max(other1, other2), screen_balance/100);
+//   amount = clamp(despill_amount/100 + edge_color_correction/100 * (1 - A), 0, 1).
+// Output RGB = despilled straight color * A; alpha = A. Screen Matte view = opaque grey A.
+output rgba8;
+
+fn kl_proj(pr, pg, pb, kr, kg, kb) = max((pr * kr + pg * kg + pb * kb) / max(kr * kr + kg * kg + kb * kb, 0.0001), 0.0);
+
+fn kl_matte_r(rr, rg, rb, kr, kg, kb, mtol, mbal) =
+  clamp(sqrt(
+    (rr - kl_proj(rr, rg, rb, kr, kg, kb) * kr) * (rr - kl_proj(rr, rg, rb, kr, kg, kb) * kr)
+    + (1.5 - clamp(mbal, 0.0, 100.0) / 100.0) * (1.5 - clamp(mbal, 0.0, 100.0) / 100.0) * (rg - kl_proj(rr, rg, rb, kr, kg, kb) * kg) * (rg - kl_proj(rr, rg, rb, kr, kg, kb) * kg)
+    + (0.5 + clamp(mbal, 0.0, 100.0) / 100.0) * (0.5 + clamp(mbal, 0.0, 100.0) / 100.0) * (rb - kl_proj(rr, rg, rb, kr, kg, kb) * kb) * (rb - kl_proj(rr, rg, rb, kr, kg, kb) * kb)
+  ) / max(mtol, 0.001), 0.0, 1.0);
+
+fn kl_matte_g(gr, gg, gb, kr, kg, kb, gtol, gbal) =
+  clamp(sqrt(
+    (1.5 - clamp(gbal, 0.0, 100.0) / 100.0) * (1.5 - clamp(gbal, 0.0, 100.0) / 100.0) * (gr - kl_proj(gr, gg, gb, kr, kg, kb) * kr) * (gr - kl_proj(gr, gg, gb, kr, kg, kb) * kr)
+    + (gg - kl_proj(gr, gg, gb, kr, kg, kb) * kg) * (gg - kl_proj(gr, gg, gb, kr, kg, kb) * kg)
+    + (0.5 + clamp(gbal, 0.0, 100.0) / 100.0) * (0.5 + clamp(gbal, 0.0, 100.0) / 100.0) * (gb - kl_proj(gr, gg, gb, kr, kg, kb) * kb) * (gb - kl_proj(gr, gg, gb, kr, kg, kb) * kb)
+  ) / max(gtol, 0.001), 0.0, 1.0);
+
+fn kl_matte_b(br, bg, bb, kr, kg, kb, btol, bbal) =
+  clamp(sqrt(
+    (1.5 - clamp(bbal, 0.0, 100.0) / 100.0) * (1.5 - clamp(bbal, 0.0, 100.0) / 100.0) * (br - kl_proj(br, bg, bb, kr, kg, kb) * kr) * (br - kl_proj(br, bg, bb, kr, kg, kb) * kr)
+    + (0.5 + clamp(bbal, 0.0, 100.0) / 100.0) * (0.5 + clamp(bbal, 0.0, 100.0) / 100.0) * (bg - kl_proj(br, bg, bb, kr, kg, kb) * kg) * (bg - kl_proj(br, bg, bb, kr, kg, kb) * kg)
+    + (bb - kl_proj(br, bg, bb, kr, kg, kb) * kb) * (bb - kl_proj(br, bg, bb, kr, kg, kb) * kb)
+  ) / max(btol, 0.001), 0.0, 1.0);
+
+shader {
+  let kl_spr = sample_r(0.0, 0.0);
+  let kl_spg = sample_g(0.0, 0.0);
+  let kl_spb = sample_b(0.0, 0.0);
+  let kl_soa = sample_a(0.0, 0.0);
+  let kl_sinva = (kl_soa > 0.0) ? 1.0 / kl_soa : 0.0;
+  let kl_sr = clamp(kl_spr * kl_sinva, 0.0, 1.0);
+  let kl_sg = clamp(kl_spg * kl_sinva, 0.0, 1.0);
+  let kl_sb = clamp(kl_spb * kl_sinva, 0.0, 1.0);
+
+  let kl_kr = clamp(param_r("screen_color"), 0.0, 1.0);
+  let kl_kg = clamp(param_g("screen_color"), 0.0, 1.0);
+  let kl_kb = clamp(param_b("screen_color"), 0.0, 1.0);
+  let kl_tol = max(param("key_tolerance"), 0.001);
+  let kl_bal = param("screen_balance");
+  let kl_gain = clamp(param("screen_gain"), 0.0, 200.0) / 100.0;
+  let kl_dom = (kl_kr >= kl_kg && kl_kr >= kl_kb) ? 0.0 : ((kl_kg >= kl_kb) ? 1.0 : 2.0);
+
+  let kl_pbr = clamp(param("screen_pre_blur"), 0.0, 8.0);
+  let kl_ar = kl_sr;
+  let kl_ag = kl_sg;
+  let kl_ab = kl_sb;
+  if (kl_pbr > 0.001) {
+    let kl_sum_r = 0.36 * kl_sr;
+    let kl_sum_g = 0.36 * kl_sg;
+    let kl_sum_b = 0.36 * kl_sb;
+    for (let kl_pi = 0.0; kl_pi < 4.0; kl_pi += 1.0) {
+      let kl_ox = (kl_pi < 0.5) ? -kl_pbr : ((kl_pi < 1.5) ? kl_pbr : 0.0);
+      let kl_oy = (kl_pi >= 2.0 && kl_pi < 3.0) ? -kl_pbr : ((kl_pi >= 3.0) ? kl_pbr : 0.0);
+      let kl_na = input_a("source", x + kl_ox, y + kl_oy, 1.0, 0.0);
+      let kl_ni = (kl_na > 0.0) ? 1.0 / kl_na : 0.0;
+      let kl_nr = clamp(input_r("source", x + kl_ox, y + kl_oy, 1.0, 0.0) * kl_ni, 0.0, 1.0);
+      let kl_ng = clamp(input_g("source", x + kl_ox, y + kl_oy, 1.0, 0.0) * kl_ni, 0.0, 1.0);
+      let kl_nb = clamp(input_b("source", x + kl_ox, y + kl_oy, 1.0, 0.0) * kl_ni, 0.0, 1.0);
+      kl_sum_r += 0.16 * kl_nr;
+      kl_sum_g += 0.16 * kl_ng;
+      kl_sum_b += 0.16 * kl_nb;
+    }
+    kl_ar = kl_sum_r;
+    kl_ag = kl_sum_g;
+    kl_ab = kl_sum_b;
+  }
+
+  let kl_m0 = ((kl_dom == 0.0) ? kl_matte_r(kl_ar, kl_ag, kl_ab, kl_kr, kl_kg, kl_kb, kl_tol, kl_bal) : ((kl_dom == 1.0) ? kl_matte_g(kl_ar, kl_ag, kl_ab, kl_kr, kl_kg, kl_kb, kl_tol, kl_bal) : kl_matte_b(kl_ar, kl_ag, kl_ab, kl_kr, kl_kg, kl_kb, kl_tol, kl_bal))) * kl_gain;
+
+  let kl_sh = clamp(param("screen_shrink_grow"), -8.0, 8.0);
+  let kl_sf = clamp(param("screen_softness"), 0.0, 8.0);
+  let kl_m = kl_m0;
+  if (abs(kl_sh) > 0.001 || kl_sf > 0.001) {
+    let kl_rad = max(max(abs(kl_sh), kl_sf), 1.0);
+    let kl_sum = kl_m0 * 4.0;
+    let kl_mn = kl_m0;
+    let kl_mx = kl_m0;
+    for (let kl_gy = -1.0; kl_gy <= 1.0; kl_gy += 1.0) {
+      for (let kl_gx = -1.0; kl_gx <= 1.0; kl_gx += 1.0) {
+        if (abs(kl_gx) + abs(kl_gy) > 0.5) {
+          let kl_nx = x + kl_gx * kl_rad;
+          let kl_ny = y + kl_gy * kl_rad;
+          let kl_fa = input_a("source", kl_nx, kl_ny, 1.0, 0.0);
+          let kl_fn = (kl_fa > 0.0) ? 1.0 / kl_fa : 0.0;
+          let kl_fr = clamp(input_r("source", kl_nx, kl_ny, 1.0, 0.0) * kl_fn, 0.0, 1.0);
+          let kl_fg = clamp(input_g("source", kl_nx, kl_ny, 1.0, 0.0) * kl_fn, 0.0, 1.0);
+          let kl_fb = clamp(input_b("source", kl_nx, kl_ny, 1.0, 0.0) * kl_fn, 0.0, 1.0);
+          let kl_nm = ((kl_dom == 0.0) ? kl_matte_r(kl_fr, kl_fg, kl_fb, kl_kr, kl_kg, kl_kb, kl_tol, kl_bal) : ((kl_dom == 1.0) ? kl_matte_g(kl_fr, kl_fg, kl_fb, kl_kr, kl_kg, kl_kb, kl_tol, kl_bal) : kl_matte_b(kl_fr, kl_fg, kl_fb, kl_kr, kl_kg, kl_kb, kl_tol, kl_bal))) * kl_gain;
+          kl_sum += kl_nm;
+          kl_mn = min(kl_mn, kl_nm);
+          kl_mx = max(kl_mx, kl_nm);
+        }
+      }
+    }
+    let kl_avg = kl_sum / 12.0;
+    let kl_morph = (kl_sh > 0.001) ? kl_mx : ((kl_sh < -0.001) ? kl_mn : kl_m0);
+    let kl_sw = clamp(kl_sf, 0.0, 1.0) * 0.75;
+    kl_m = mix(kl_morph, kl_avg, kl_sw);
+  }
+
+  kl_m = clamp(kl_m + param("alpha_bias"), 0.0, 1.0);
+  let kl_cb = clamp(param("clip_black"), 0.0, 1.0);
+  let kl_cw = clamp(param("clip_white"), 0.0, 1.0);
+  if (kl_cw > kl_cb + 0.0001) {
+    kl_m = clamp((kl_m - kl_cb) / (kl_cw - kl_cb), 0.0, 1.0);
+  } else {
+    kl_m = (kl_m > kl_cb) ? 1.0 : 0.0;
+  }
+  let kl_final_a = clamp(kl_m * kl_soa, 0.0, 1.0);
+
+  let kl_ind = param_bool("indeterminate_result");
+  let kl_or = kl_sr;
+  let kl_og = kl_sg;
+  let kl_ob = kl_sb;
+  if (!kl_ind) {
+    let kl_amt = clamp(clamp(param("despill_amount"), 0.0, 100.0) / 100.0 + clamp(param("edge_color_correction"), 0.0, 100.0) / 100.0 * (1.0 - kl_final_a), 0.0, 1.0);
+    let kl_baln = clamp(kl_bal, 0.0, 100.0) / 100.0;
+    if (kl_dom == 0.0) {
+      let kl_ref_rd = mix(min(kl_sg, kl_sb), max(kl_sg, kl_sb), kl_baln);
+      let kl_tgt_rd = min(kl_sr, kl_ref_rd);
+      kl_or = mix(kl_sr, kl_tgt_rd, kl_amt);
+    } else if (kl_dom == 1.0) {
+      let kl_ref_gn = mix(min(kl_sr, kl_sb), max(kl_sr, kl_sb), kl_baln);
+      let kl_tgt_gn = min(kl_sg, kl_ref_gn);
+      kl_og = mix(kl_sg, kl_tgt_gn, kl_amt);
+    } else {
+      let kl_ref_bl = mix(min(kl_sr, kl_sg), max(kl_sr, kl_sg), kl_baln);
+      let kl_tgt_bl = min(kl_sb, kl_ref_bl);
+      kl_ob = mix(kl_sb, kl_tgt_bl, kl_amt);
+    }
+  }
+
+  if (param_enum_is("view", "Screen Matte")) {
+    r = kl_final_a;
+    g = kl_final_a;
+    b = kl_final_a;
+    a = 1.0;
+  } else {
+    r = clamp(kl_or * kl_final_a, 0.0, 1.0);
+    g = clamp(kl_og * kl_final_a, 0.0, 1.0);
+    b = clamp(kl_ob * kl_final_a, 0.0, 1.0);
+    a = kl_final_a;
+  }
+}

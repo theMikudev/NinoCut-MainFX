@@ -1,0 +1,122 @@
+// BCC HSL - NinoCut MainFX (v3), clean-room remake from public documentation.
+// Converts straight RGB to the selected color model, shifts hue, scales saturation,
+// moves lightness/brightness, converts back, mixes with the original and re-premultiplies.
+output rgba8;
+
+// Pure-hue helper: one channel 1, one channel 0, third channel x = hp_x(hp), hp in 0..6.
+fn hp_x(uh) = 1.0 - abs(mod(uh, 2.0) - 1.0);
+fn pure_r(uh) = (uh < 1.0) ? 1.0 : ((uh < 2.0) ? hp_x(uh) : ((uh < 3.0) ? 0.0 : ((uh < 4.0) ? 0.0 : ((uh < 5.0) ? hp_x(uh) : 1.0))));
+fn pure_g(uh) = (uh < 1.0) ? hp_x(uh) : ((uh < 2.0) ? 1.0 : ((uh < 3.0) ? 1.0 : ((uh < 4.0) ? hp_x(uh) : ((uh < 5.0) ? 0.0 : 0.0))));
+fn pure_b(uh) = (uh < 1.0) ? 0.0 : ((uh < 2.0) ? 0.0 : ((uh < 3.0) ? hp_x(uh) : ((uh < 4.0) ? 1.0 : ((uh < 5.0) ? 1.0 : hp_x(uh)))));
+
+shader {
+  let sa = clamp(a, 0.0, 1.0);
+  let inva = (sa > 0.000001) ? 1.0 / sa : 0.0;
+  let sr = clamp(r * inva, 0.0, 1.0);
+  let sg = clamp(g * inva, 0.0, 1.0);
+  let sb = clamp(b * inva, 0.0, 1.0);
+
+  let cmax = max(sr, max(sg, sb));
+  let cmin = min(sr, min(sg, sb));
+  let cdel = cmax - cmin;
+
+  // Shared hue in degrees 0..360.
+  let hue_deg = 0.0;
+  if (cdel > 0.000001) {
+    if (cmax == sr) { hue_deg = mod(60.0 * ((sg - sb) / cdel), 360.0); }
+    else if (cmax == sg) { hue_deg = 60.0 * ((sb - sr) / cdel) + 120.0; }
+    else { hue_deg = 60.0 * ((sr - sg) / cdel) + 240.0; }
+    hue_deg = mod(hue_deg, 360.0);
+  }
+
+  let is_hsl = param_enum_is("color_space", "HSL") || param_enum_is("color_space", "Legacy");
+  let is_hsv = param_enum_is("color_space", "HSV");
+  let is_hsi = param_enum_is("color_space", "HSI");
+  let is_hsp = param_enum_is("color_space", "HSP");
+  let is_hluma = param_enum_is("color_space", "HSLuma");
+
+  // Forward conversion: ws = saturation 0..1, wl = lightness-like brightness coordinate.
+  let ws = 0.0;
+  let wl = 0.0;
+  if (is_hsl) {
+    wl = 0.5 * (cmax + cmin);
+    let hs_den = 1.0 - abs(2.0 * wl - 1.0);
+    ws = (cdel > 0.000001) ? clamp(cdel / max(hs_den, 0.000001), 0.0, 1.0) : 0.0;
+  } else if (is_hsv) {
+    wl = cmax;
+    ws = (cmax > 0.000001) ? clamp(cdel / cmax, 0.0, 1.0) : 0.0;
+  } else if (is_hsi) {
+    let hsi_sum = sr + sg + sb;
+    wl = hsi_sum / 3.0;
+    ws = (wl > 0.000001) ? clamp(1.0 - cmin / wl, 0.0, 1.0) : 0.0;
+  } else if (is_hsp) {
+    wl = sqrt(0.299 * sr * sr + 0.587 * sg * sg + 0.114 * sb * sb);
+    ws = (cmax > 0.000001) ? clamp(cdel / cmax, 0.0, 1.0) : 0.0;
+  } else {
+    wl = 0.2126 * sr + 0.7152 * sg + 0.0722 * sb;
+    ws = (cmax > 0.000001) ? clamp(cdel / cmax, 0.0, 1.0) : 0.0;
+  }
+
+  // Hue cycle, saturation scale, lightness/brightness move.
+  let hnew = mod(hue_deg + param("hue") + param("hue_fine"), 360.0);
+  let snew = clamp(ws * param("saturation") / 100.0, 0.0, 1.0);
+  let lt = clamp(param("lightness") / 100.0, -1.0, 1.0);
+  let lnew = clamp(wl + lt * ((lt >= 0.0) ? (1.0 - wl) : wl), 0.0, 1.0);
+
+  let hp = mod(hnew, 360.0) / 60.0;
+  let pr = pure_r(hp);
+  let pg = pure_g(hp);
+  let pb = pure_b(hp);
+
+  // Inverse conversion, clamped to the RGB cube.
+  let fr = sr;
+  let fg = sg;
+  let fb = sb;
+  if (is_hsl) {
+    let hc = (1.0 - abs(2.0 * lnew - 1.0)) * snew;
+    let hm = lnew - 0.5 * hc;
+    fr = hm + hc * pr;
+    fg = hm + hc * pg;
+    fb = hm + hc * pb;
+  } else if (is_hsv) {
+    let vc = lnew * snew;
+    let vm = lnew - vc;
+    fr = vm + vc * pr;
+    fg = vm + vc * pg;
+    fb = vm + vc * pb;
+  } else if (is_hsi) {
+    let hx = pr + pg + pb - 1.0;
+    let hbase = lnew * (1.0 - snew);
+    let hgain = 3.0 * lnew * snew / (1.0 + hx);
+    fr = hbase + hgain * pr;
+    fg = hbase + hgain * pg;
+    fb = hbase + hgain * pb;
+  } else if (is_hsp) {
+    let ur = (1.0 - snew) + snew * pr;
+    let ug = (1.0 - snew) + snew * pg;
+    let ub = (1.0 - snew) + snew * pb;
+    let hp_unit = sqrt(max(0.299 * ur * ur + 0.587 * ug * ug + 0.114 * ub * ub, 0.000001));
+    let hscale = lnew / hp_unit;
+    fr = ur * hscale;
+    fg = ug * hscale;
+    fb = ub * hscale;
+  } else {
+    let lr = (1.0 - snew) + snew * pr;
+    let lg = (1.0 - snew) + snew * pg;
+    let lb = (1.0 - snew) + snew * pb;
+    let ly_unit = max(0.2126 * lr + 0.7152 * lg + 0.0722 * lb, 0.000001);
+    let lscale = lnew / ly_unit;
+    fr = lr * lscale;
+    fg = lg * lscale;
+    fb = lb * lscale;
+  }
+
+  // Mix with Original (straight RGB), clamp, re-premultiply by the untouched alpha.
+  let mxv = clamp(param("mix") / 100.0, 0.0, 1.0);
+  let orr = clamp(mix(sr, clamp(fr, 0.0, 1.0), mxv), 0.0, 1.0);
+  let org = clamp(mix(sg, clamp(fg, 0.0, 1.0), mxv), 0.0, 1.0);
+  let orb = clamp(mix(sb, clamp(fb, 0.0, 1.0), mxv), 0.0, 1.0);
+  r = orr * sa;
+  g = org * sa;
+  b = orb * sa;
+}

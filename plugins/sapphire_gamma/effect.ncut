@@ -1,0 +1,101 @@
+// Gamma - NinoCut MainFX (v3) - clean-room remake of Boris FX Sapphire 2027 S_Gamma
+output rgba8;
+
+fn sg_gw(k) = exp(-0.5 * k * k);
+
+pass gamma_mask_h : rgba32f {
+  let sg_hsig = clamp(param("blur_mask"), 0.0, 10.0) * min(width, height) * 0.25;
+  let sg_hluma = param_enum_is("mask_use", "Luma");
+  let sg_hacc = 0.0;
+  if (sg_hsig < 0.1) {
+    let sg_h0r = input_r("matte", x, y, 0.0, 0.0);
+    let sg_h0g = input_g("matte", x, y, 0.0, 0.0);
+    let sg_h0b = input_b("matte", x, y, 0.0, 0.0);
+    let sg_h0a = input_a("matte", x, y, 0.0, 0.0);
+    sg_hacc = sg_hluma ? (0.2126 * sg_h0r + 0.7152 * sg_h0g + 0.0722 * sg_h0b) : sg_h0a;
+  } else {
+    let sg_hwsum = 0.0;
+    for (let sg_hi = -2.0; sg_hi <= 2.0; sg_hi += 1.0) {
+      let sg_hw = sg_gw(sg_hi);
+      let sg_hsx = x + sg_hi * sg_hsig;
+      sg_hwsum += sg_hw;
+      let sg_h1r = input_r("matte", sg_hsx, y, 1.0, 0.0);
+      let sg_h1g = input_g("matte", sg_hsx, y, 1.0, 0.0);
+      let sg_h1b = input_b("matte", sg_hsx, y, 1.0, 0.0);
+      let sg_h1a = input_a("matte", sg_hsx, y, 1.0, 0.0);
+      let sg_h1v = sg_hluma ? (0.2126 * sg_h1r + 0.7152 * sg_h1g + 0.0722 * sg_h1b) : sg_h1a;
+      sg_hacc += sg_hw * sg_h1v;
+    }
+    sg_hacc = sg_hacc / max(sg_hwsum, 0.0001);
+  }
+  r = sg_hacc;
+  g = sg_hacc;
+  b = sg_hacc;
+  a = 1.0;
+}
+
+pass gamma_mask_v : rgba32f {
+  let sg_vsig = clamp(param("blur_mask"), 0.0, 10.0) * min(width, height) * 0.25;
+  let sg_vacc = 0.0;
+  if (sg_vsig < 0.1) {
+    sg_vacc = pass_r("gamma_mask_h", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    let sg_vwsum = 0.0;
+    for (let sg_vj = -2.0; sg_vj <= 2.0; sg_vj += 1.0) {
+      let sg_vw = sg_gw(sg_vj);
+      sg_vwsum += sg_vw;
+      sg_vacc += sg_vw * pass_r("gamma_mask_h", 0.0, sg_vj * sg_vsig, 1.0, 0.0);
+    }
+    sg_vacc = sg_vacc / max(sg_vwsum, 0.0001);
+  }
+  r = sg_vacc;
+  g = sg_vacc;
+  b = sg_vacc;
+  a = 1.0;
+}
+
+shader {
+  let sg_alpha = clamp(a, 0.0, 1.0);
+  let sg_inva = (sg_alpha > 0.00001) ? (1.0 / sg_alpha) : 0.0;
+  let sg_sr = clamp(r * sg_inva, 0.0, 1.0);
+  let sg_sg = clamp(g * sg_inva, 0.0, 1.0);
+  let sg_sb = clamp(b * sg_inva, 0.0, 1.0);
+
+  // Effective channel gamma = (Gamma ^ Gamma_c) / (From Gamma ^ From Gamma_c)
+  let sg_gm = clamp(param("gamma"), 0.1, 10.0) / clamp(param("from_gamma"), 0.1, 10.0);
+  let sg_ger = clamp(sg_gm * clamp(param("gamma_red"), 0.1, 10.0) / clamp(param("from_gamma_red"), 0.1, 10.0), 0.01, 100.0);
+  let sg_geg = clamp(sg_gm * clamp(param("gamma_green"), 0.1, 10.0) / clamp(param("from_gamma_green"), 0.1, 10.0), 0.01, 100.0);
+  let sg_geb = clamp(sg_gm * clamp(param("gamma_blue"), 0.1, 10.0) / clamp(param("from_gamma_blue"), 0.1, 10.0), 0.01, 100.0);
+
+  // Scale Lights: master x per-channel, applied after gamma
+  let sg_slm = max(param("scale_lights"), 0.0);
+  let sg_slr = sg_slm * max(param("scale_lights_red"), 0.0);
+  let sg_slg = sg_slm * max(param("scale_lights_green"), 0.0);
+  let sg_slb = sg_slm * max(param("scale_lights_blue"), 0.0);
+
+  // Offset Darks: master + per-channel pedestal, applied after Scale Lights
+  let sg_odm = clamp(param("offset_darks"), -8.0, 2.0);
+  let sg_odr = sg_odm + clamp(param("offset_darks_red"), -8.0, 2.0);
+  let sg_odg = sg_odm + clamp(param("offset_darks_green"), -8.0, 2.0);
+  let sg_odb = sg_odm + clamp(param("offset_darks_blue"), -8.0, 2.0);
+
+  let sg_er = clamp(pow(sg_sr, 1.0 / sg_ger) * sg_slr + sg_odr, 0.0, 1.0);
+  let sg_eg = clamp(pow(sg_sg, 1.0 / sg_geg) * sg_slg + sg_odg, 0.0, 1.0);
+  let sg_eb = clamp(pow(sg_sb, 1.0 / sg_geb) * sg_slb + sg_odb, 0.0, 1.0);
+
+  let sg_mask = 1.0;
+  if (param_bool("use_matte")) {
+    sg_mask = clamp(pass_r("gamma_mask_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    if (param_bool("invert_mask")) {
+      sg_mask = 1.0 - sg_mask;
+    }
+  }
+  let sg_fr = mix(sg_sr, sg_er, sg_mask);
+  let sg_fg = mix(sg_sg, sg_eg, sg_mask);
+  let sg_fb = mix(sg_sb, sg_eb, sg_mask);
+
+  r = clamp(sg_fr * sg_alpha, 0.0, 1.0);
+  g = clamp(sg_fg * sg_alpha, 0.0, 1.0);
+  b = clamp(sg_fb * sg_alpha, 0.0, 1.0);
+  a = sg_alpha;
+}

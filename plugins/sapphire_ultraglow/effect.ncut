@@ -1,0 +1,517 @@
+// UltraGlow - NinoCut MainFX (v3)
+// Clean-room 1:1 remake of the documented Boris FX Sapphire 2027 UltraGlow controls.
+// See README.md for formulas, defaults, clean-room choices and approximations.
+output rgba8;
+
+fn ua_op(base, gl, mode) =
+  (mode < 0.5) ? (base + gl - base * gl) :
+  (mode < 1.5) ? (base + gl) :
+  (mode < 2.5) ? (base * gl) :
+  (mode < 3.5) ? abs(base - gl) :
+  ((base < 0.5) ? (2.0 * base * gl) : (1.0 - 2.0 * (1.0 - base) * (1.0 - gl)));
+
+fn ua_luma(pr, pg, pb) = 0.2126 * pr + 0.7152 * pg + 0.0722 * pb;
+
+// 1. Thresholded glow source (with optional matte, pre-glow atmosphere, bias).
+pass ug_prep : rgba32f {
+  let ugp_opq = param_enum_is("opacity", "All Opaque");
+  let ugp_asp = param_enum_is("opacity", "As Premult");
+  let ugp_sa = ugp_opq ? 1.0 : clamp(a, 0.0, 1.0);
+  let ugp_inv = (ugp_opq || ugp_asp) ? 1.0 : ((ugp_sa > 0.0001) ? 1.0 / ugp_sa : 0.0);
+  let ugp_sr = clamp(r * ugp_inv, 0.0, 4.0);
+  let ugp_sg = clamp(g * ugp_inv, 0.0, 4.0);
+  let ugp_sb = clamp(b * ugp_inv, 0.0, 4.0);
+  let ugp_gfa = clamp(param("glow_from_alpha"), 0.0, 1.0);
+  let ugp_cr = mix(ugp_sr, ugp_sa, ugp_gfa);
+  let ugp_cg = mix(ugp_sg, ugp_sa, ugp_gfa);
+  let ugp_cb = mix(ugp_sb, ugp_sa, ugp_gfa);
+
+  if (param_bool("use_matte")) {
+    let ugp_ma = input_a("matte", x, y, 0.0, 0.0);
+    let ugp_mi = (ugp_ma > 0.001) ? 1.0 / ugp_ma : 0.0;
+    let ugp_mr = clamp(input_r("matte", x, y, 0.0, 0.0) * ugp_mi, 0.0, 1.0);
+    let ugp_mg = clamp(input_g("matte", x, y, 0.0, 0.0) * ugp_mi, 0.0, 1.0);
+    let ugp_mb = clamp(input_b("matte", x, y, 0.0, 0.0) * ugp_mi, 0.0, 1.0);
+    if (param_bool("invert_matte")) {
+      ugp_mr = 1.0 - ugp_mr;
+      ugp_mg = 1.0 - ugp_mg;
+      ugp_mb = 1.0 - ugp_mb;
+    }
+    ugp_cr = ugp_cr * ugp_mr;
+    ugp_cg = ugp_cg * ugp_mg;
+    ugp_cb = ugp_cb * ugp_mb;
+  }
+
+  if (param_bool("atmosphere") && param_bool("apply_pre_glow")) {
+    let ugp_fr = clamp(param("atmosphere_freq"), 0.1, 20.0);
+    let ugp_sd = max(param("atmosphere_seed"), 0.0);
+    let ugp_sp = clamp(param("atmosphere_speed"), -10.0, 10.0);
+    let ugp_dt = clamp(param("atmosphere_detail"), 0.0, 1.0);
+    let ugp_oc = 1.0 + floor(ugp_dt * 3.99);
+    let ugp_nx = (x / max(width, 1.0)) * ugp_fr + ugp_sd * 13.1;
+    let ugp_ny = (y / max(height, 1.0)) * ugp_fr + time * ugp_sp * 0.35 + ugp_sd * 7.7;
+    let ugp_n = fbm2(ugp_nx, ugp_ny, ugp_sd + 0.37, ugp_oc);
+    let ugp_li = clamp(param("atmosphere_lights"), 0.0, 4.0);
+    let ugp_dk = clamp(param("atmosphere_darks"), -2.0, 2.0);
+    let ugp_am = clamp(param("atmosphere_amp"), 0.0, 4.0);
+    let ugp_af = max(0.0, 1.0 + ugp_am * (ugp_li * (ugp_n - 0.5) + ugp_dk * 0.25));
+    ugp_cr = ugp_cr * ugp_af;
+    ugp_cg = ugp_cg * ugp_af;
+    ugp_cb = ugp_cb * ugp_af;
+  }
+
+  let ugp_th = clamp(param("threshold"), 0.0, 4.0);
+  let ugp_tr = ugp_th + clamp(param_r("threshold_add_color"), -2.0, 2.0);
+  let ugp_tg = ugp_th + clamp(param_g("threshold_add_color"), -2.0, 2.0);
+  let ugp_tb = ugp_th + clamp(param_b("threshold_add_color"), -2.0, 2.0);
+  let ugp_or = clamp(max(ugp_cr - ugp_tr, 0.0) / max(1.0 - ugp_tr, 0.01), 0.0, 1.0);
+  let ugp_og = clamp(max(ugp_cg - ugp_tg, 0.0) / max(1.0 - ugp_tg, 0.01), 0.0, 1.0);
+  let ugp_ob = clamp(max(ugp_cb - ugp_tb, 0.0) / max(1.0 - ugp_tb, 0.01), 0.0, 1.0);
+  let ugp_bi = clamp(param("glow_bias"), -3.0, 3.0);
+  let ugp_ex = exp2(-ugp_bi);
+  let ugp_hr = (ugp_or > 0.000001) ? pow(ugp_or, ugp_ex) : 0.0;
+  let ugp_hg = (ugp_og > 0.000001) ? pow(ugp_og, ugp_ex) : 0.0;
+  let ugp_hb = (ugp_ob > 0.000001) ? pow(ugp_ob, ugp_ex) : 0.0;
+  r = ugp_hr;
+  g = ugp_hg;
+  b = ugp_hb;
+  a = 0.0;
+}
+
+// 2. Primary glow: separable Gaussian, 5 taps horizontal (ug_ph) and vertical (ug_pv).
+pass ug_ph : rgba32f {
+  let ugh_fs = exp2(clamp(param("glow_falloff"), -2.0, 2.0) * 0.75);
+  let ugh_bx = clamp(param("glow_width"), 0.0, 2.0) * ugh_fs * 0.5 * max(width, 1.0) * clamp(param("width_x"), 0.0, 4.0);
+  let ugh_sub = param_bool("subpixel");
+  let ugh_sr = ugh_bx * clamp(param("width_red"), 0.0, 4.0);
+  let ugh_sg = ugh_bx * clamp(param("width_green"), 0.0, 4.0);
+  let ugh_sb = ugh_bx * clamp(param("width_blue"), 0.0, 4.0);
+  if (!ugh_sub) {
+    ugh_sr = round(ugh_sr);
+    ugh_sg = round(ugh_sg);
+    ugh_sb = round(ugh_sb);
+  }
+  let ugh_ref = param_bool("expand_borders") && param_enum_is("edge_mode", "Reflect");
+  let ugh_wrap = ugh_ref ? 2.0 : 0.0;
+  let ugh_r = 0.0;
+  let ugh_g = 0.0;
+  let ugh_b = 0.0;
+  if (ugh_sr < 0.05) {
+    ugh_r = pass_r("ug_prep", 0.0, 0.0, 1.0, ugh_wrap);
+  } else {
+  let ughor0 = -2 * ugh_sr;
+  if ((ugh_ref || ((x + ughor0 >= 0.0) && (x + ughor0 <= width - 1.0)))) { ugh_r += 0.0544887 * pass_r("ug_prep", ughor0, 0.0, 1.0, ugh_wrap); }
+  let ughor1 = -1 * ugh_sr;
+  if ((ugh_ref || ((x + ughor1 >= 0.0) && (x + ughor1 <= width - 1.0)))) { ugh_r += 0.2442013 * pass_r("ug_prep", ughor1, 0.0, 1.0, ugh_wrap); }
+  ugh_r += 0.4026193 * pass_r("ug_prep", 0.0, 0.0, 1.0, ugh_wrap);
+  let ughor3 = 1 * ugh_sr;
+  if ((ugh_ref || ((x + ughor3 >= 0.0) && (x + ughor3 <= width - 1.0)))) { ugh_r += 0.2442013 * pass_r("ug_prep", ughor3, 0.0, 1.0, ugh_wrap); }
+  let ughor4 = 2 * ugh_sr;
+  if ((ugh_ref || ((x + ughor4 >= 0.0) && (x + ughor4 <= width - 1.0)))) { ugh_r += 0.0544887 * pass_r("ug_prep", ughor4, 0.0, 1.0, ugh_wrap); }
+  }
+  if (ugh_sg < 0.05) {
+    ugh_g = pass_g("ug_prep", 0.0, 0.0, 1.0, ugh_wrap);
+  } else {
+  let ughog0 = -2 * ugh_sg;
+  if ((ugh_ref || ((x + ughog0 >= 0.0) && (x + ughog0 <= width - 1.0)))) { ugh_g += 0.0544887 * pass_g("ug_prep", ughog0, 0.0, 1.0, ugh_wrap); }
+  let ughog1 = -1 * ugh_sg;
+  if ((ugh_ref || ((x + ughog1 >= 0.0) && (x + ughog1 <= width - 1.0)))) { ugh_g += 0.2442013 * pass_g("ug_prep", ughog1, 0.0, 1.0, ugh_wrap); }
+  ugh_g += 0.4026193 * pass_g("ug_prep", 0.0, 0.0, 1.0, ugh_wrap);
+  let ughog3 = 1 * ugh_sg;
+  if ((ugh_ref || ((x + ughog3 >= 0.0) && (x + ughog3 <= width - 1.0)))) { ugh_g += 0.2442013 * pass_g("ug_prep", ughog3, 0.0, 1.0, ugh_wrap); }
+  let ughog4 = 2 * ugh_sg;
+  if ((ugh_ref || ((x + ughog4 >= 0.0) && (x + ughog4 <= width - 1.0)))) { ugh_g += 0.0544887 * pass_g("ug_prep", ughog4, 0.0, 1.0, ugh_wrap); }
+  }
+  if (ugh_sb < 0.05) {
+    ugh_b = pass_b("ug_prep", 0.0, 0.0, 1.0, ugh_wrap);
+  } else {
+  let ughob0 = -2 * ugh_sb;
+  if ((ugh_ref || ((x + ughob0 >= 0.0) && (x + ughob0 <= width - 1.0)))) { ugh_b += 0.0544887 * pass_b("ug_prep", ughob0, 0.0, 1.0, ugh_wrap); }
+  let ughob1 = -1 * ugh_sb;
+  if ((ugh_ref || ((x + ughob1 >= 0.0) && (x + ughob1 <= width - 1.0)))) { ugh_b += 0.2442013 * pass_b("ug_prep", ughob1, 0.0, 1.0, ugh_wrap); }
+  ugh_b += 0.4026193 * pass_b("ug_prep", 0.0, 0.0, 1.0, ugh_wrap);
+  let ughob3 = 1 * ugh_sb;
+  if ((ugh_ref || ((x + ughob3 >= 0.0) && (x + ughob3 <= width - 1.0)))) { ugh_b += 0.2442013 * pass_b("ug_prep", ughob3, 0.0, 1.0, ugh_wrap); }
+  let ughob4 = 2 * ugh_sb;
+  if ((ugh_ref || ((x + ughob4 >= 0.0) && (x + ughob4 <= width - 1.0)))) { ugh_b += 0.0544887 * pass_b("ug_prep", ughob4, 0.0, 1.0, ugh_wrap); }
+  }
+  r = ugh_r;
+  g = ugh_g;
+  b = ugh_b;
+  a = 0.0;
+}
+
+pass ug_pv : rgba32f {
+  let ugv_fs = exp2(clamp(param("glow_falloff"), -2.0, 2.0) * 0.75);
+  let ugv_bx = clamp(param("glow_width"), 0.0, 2.0) * ugv_fs * 0.5 * max(height, 1.0) * clamp(param("width_y"), 0.0, 4.0);
+  let ugv_sub = param_bool("subpixel");
+  let ugv_sr = ugv_bx * clamp(param("width_red"), 0.0, 4.0);
+  let ugv_sg = ugv_bx * clamp(param("width_green"), 0.0, 4.0);
+  let ugv_sb = ugv_bx * clamp(param("width_blue"), 0.0, 4.0);
+  if (!ugv_sub) {
+    ugv_sr = round(ugv_sr);
+    ugv_sg = round(ugv_sg);
+    ugv_sb = round(ugv_sb);
+  }
+  let ugv_ref = param_bool("expand_borders") && param_enum_is("edge_mode", "Reflect");
+  let ugv_wrap = ugv_ref ? 2.0 : 0.0;
+  let ugv_r = 0.0;
+  let ugv_g = 0.0;
+  let ugv_b = 0.0;
+  if (ugv_sr < 0.05) {
+    ugv_r = pass_r("ug_ph", 0.0, 0.0, 1.0, ugv_wrap);
+  } else {
+  let ugvor0 = -2 * ugv_sr;
+  if ((ugv_ref || ((y + ugvor0 >= 0.0) && (y + ugvor0 <= height - 1.0)))) { ugv_r += 0.0544887 * pass_r("ug_ph", 0.0, ugvor0, 1.0, ugv_wrap); }
+  let ugvor1 = -1 * ugv_sr;
+  if ((ugv_ref || ((y + ugvor1 >= 0.0) && (y + ugvor1 <= height - 1.0)))) { ugv_r += 0.2442013 * pass_r("ug_ph", 0.0, ugvor1, 1.0, ugv_wrap); }
+  ugv_r += 0.4026193 * pass_r("ug_ph", 0.0, 0.0, 1.0, ugv_wrap);
+  let ugvor3 = 1 * ugv_sr;
+  if ((ugv_ref || ((y + ugvor3 >= 0.0) && (y + ugvor3 <= height - 1.0)))) { ugv_r += 0.2442013 * pass_r("ug_ph", 0.0, ugvor3, 1.0, ugv_wrap); }
+  let ugvor4 = 2 * ugv_sr;
+  if ((ugv_ref || ((y + ugvor4 >= 0.0) && (y + ugvor4 <= height - 1.0)))) { ugv_r += 0.0544887 * pass_r("ug_ph", 0.0, ugvor4, 1.0, ugv_wrap); }
+  }
+  if (ugv_sg < 0.05) {
+    ugv_g = pass_g("ug_ph", 0.0, 0.0, 1.0, ugv_wrap);
+  } else {
+  let ugvog0 = -2 * ugv_sg;
+  if ((ugv_ref || ((y + ugvog0 >= 0.0) && (y + ugvog0 <= height - 1.0)))) { ugv_g += 0.0544887 * pass_g("ug_ph", 0.0, ugvog0, 1.0, ugv_wrap); }
+  let ugvog1 = -1 * ugv_sg;
+  if ((ugv_ref || ((y + ugvog1 >= 0.0) && (y + ugvog1 <= height - 1.0)))) { ugv_g += 0.2442013 * pass_g("ug_ph", 0.0, ugvog1, 1.0, ugv_wrap); }
+  ugv_g += 0.4026193 * pass_g("ug_ph", 0.0, 0.0, 1.0, ugv_wrap);
+  let ugvog3 = 1 * ugv_sg;
+  if ((ugv_ref || ((y + ugvog3 >= 0.0) && (y + ugvog3 <= height - 1.0)))) { ugv_g += 0.2442013 * pass_g("ug_ph", 0.0, ugvog3, 1.0, ugv_wrap); }
+  let ugvog4 = 2 * ugv_sg;
+  if ((ugv_ref || ((y + ugvog4 >= 0.0) && (y + ugvog4 <= height - 1.0)))) { ugv_g += 0.0544887 * pass_g("ug_ph", 0.0, ugvog4, 1.0, ugv_wrap); }
+  }
+  if (ugv_sb < 0.05) {
+    ugv_b = pass_b("ug_ph", 0.0, 0.0, 1.0, ugv_wrap);
+  } else {
+  let ugvob0 = -2 * ugv_sb;
+  if ((ugv_ref || ((y + ugvob0 >= 0.0) && (y + ugvob0 <= height - 1.0)))) { ugv_b += 0.0544887 * pass_b("ug_ph", 0.0, ugvob0, 1.0, ugv_wrap); }
+  let ugvob1 = -1 * ugv_sb;
+  if ((ugv_ref || ((y + ugvob1 >= 0.0) && (y + ugvob1 <= height - 1.0)))) { ugv_b += 0.2442013 * pass_b("ug_ph", 0.0, ugvob1, 1.0, ugv_wrap); }
+  ugv_b += 0.4026193 * pass_b("ug_ph", 0.0, 0.0, 1.0, ugv_wrap);
+  let ugvob3 = 1 * ugv_sb;
+  if ((ugv_ref || ((y + ugvob3 >= 0.0) && (y + ugvob3 <= height - 1.0)))) { ugv_b += 0.2442013 * pass_b("ug_ph", 0.0, ugvob3, 1.0, ugv_wrap); }
+  let ugvob4 = 2 * ugv_sb;
+  if ((ugv_ref || ((y + ugvob4 >= 0.0) && (y + ugvob4 <= height - 1.0)))) { ugv_b += 0.0544887 * pass_b("ug_ph", 0.0, ugvob4, 1.0, ugv_wrap); }
+  }
+  r = ugv_r;
+  g = ugv_g;
+  b = ugv_b;
+  a = 0.0;
+}
+
+pass ug_ah : rgba32f {
+  let uga_fs = exp2(clamp(param("glow_falloff"), -2.0, 2.0) * 0.75);
+  let uga_bx = clamp(param("after_glow_width"), 0.0, 2.0) * uga_fs * 0.5 * max(width, 1.0) * clamp(param("after_glow_stretch_x"), 0.0, 4.0);
+  let uga_sr = uga_bx * clamp(param("width_red"), 0.0, 4.0);
+  let uga_sg = uga_bx * clamp(param("width_green"), 0.0, 4.0);
+  let uga_sb = uga_bx * clamp(param("width_blue"), 0.0, 4.0);
+  let uga_ref = param_bool("expand_borders") && param_enum_is("edge_mode", "Reflect");
+  let uga_wrap = uga_ref ? 2.0 : 0.0;
+  let uga_r = 0.0;
+  let uga_g = 0.0;
+  let uga_b = 0.0;
+  let ugaor0 = -1 * uga_sr;
+  if ((uga_ref || ((x + ugaor0 >= 0.0) && (x + ugaor0 <= width - 1.0)))) { uga_r += 0.25 * pass_r("ug_pv", ugaor0, 0.0, 1.0, uga_wrap); }
+  uga_r += 0.5 * pass_r("ug_pv", 0.0, 0.0, 1.0, uga_wrap);
+  let ugaor2 = 1 * uga_sr;
+  if ((uga_ref || ((x + ugaor2 >= 0.0) && (x + ugaor2 <= width - 1.0)))) { uga_r += 0.25 * pass_r("ug_pv", ugaor2, 0.0, 1.0, uga_wrap); }
+  let ugaog0 = -1 * uga_sg;
+  if ((uga_ref || ((x + ugaog0 >= 0.0) && (x + ugaog0 <= width - 1.0)))) { uga_g += 0.25 * pass_g("ug_pv", ugaog0, 0.0, 1.0, uga_wrap); }
+  uga_g += 0.5 * pass_g("ug_pv", 0.0, 0.0, 1.0, uga_wrap);
+  let ugaog2 = 1 * uga_sg;
+  if ((uga_ref || ((x + ugaog2 >= 0.0) && (x + ugaog2 <= width - 1.0)))) { uga_g += 0.25 * pass_g("ug_pv", ugaog2, 0.0, 1.0, uga_wrap); }
+  let ugaob0 = -1 * uga_sb;
+  if ((uga_ref || ((x + ugaob0 >= 0.0) && (x + ugaob0 <= width - 1.0)))) { uga_b += 0.25 * pass_b("ug_pv", ugaob0, 0.0, 1.0, uga_wrap); }
+  uga_b += 0.5 * pass_b("ug_pv", 0.0, 0.0, 1.0, uga_wrap);
+  let ugaob2 = 1 * uga_sb;
+  if ((uga_ref || ((x + ugaob2 >= 0.0) && (x + ugaob2 <= width - 1.0)))) { uga_b += 0.25 * pass_b("ug_pv", ugaob2, 0.0, 1.0, uga_wrap); }
+  r = uga_r;
+  g = uga_g;
+  b = uga_b;
+  a = 0.0;
+}
+
+pass ug_av : rgba32f {
+  let ugz_fs = exp2(clamp(param("glow_falloff"), -2.0, 2.0) * 0.75);
+  let ugz_bx = clamp(param("after_glow_width"), 0.0, 2.0) * ugz_fs * 0.5 * max(height, 1.0) * clamp(param("after_glow_stretch_y"), 0.0, 4.0);
+  let ugz_sr = ugz_bx * clamp(param("width_red"), 0.0, 4.0);
+  let ugz_sg = ugz_bx * clamp(param("width_green"), 0.0, 4.0);
+  let ugz_sb = ugz_bx * clamp(param("width_blue"), 0.0, 4.0);
+  let ugz_ref = param_bool("expand_borders") && param_enum_is("edge_mode", "Reflect");
+  let ugz_wrap = ugz_ref ? 2.0 : 0.0;
+  let ugz_r = 0.0;
+  let ugz_g = 0.0;
+  let ugz_b = 0.0;
+  let ugzor0 = -1 * ugz_sr;
+  if ((ugz_ref || ((y + ugzor0 >= 0.0) && (y + ugzor0 <= height - 1.0)))) { ugz_r += 0.25 * pass_r("ug_ah", 0.0, ugzor0, 1.0, ugz_wrap); }
+  ugz_r += 0.5 * pass_r("ug_ah", 0.0, 0.0, 1.0, ugz_wrap);
+  let ugzor2 = 1 * ugz_sr;
+  if ((ugz_ref || ((y + ugzor2 >= 0.0) && (y + ugzor2 <= height - 1.0)))) { ugz_r += 0.25 * pass_r("ug_ah", 0.0, ugzor2, 1.0, ugz_wrap); }
+  let ugzog0 = -1 * ugz_sg;
+  if ((ugz_ref || ((y + ugzog0 >= 0.0) && (y + ugzog0 <= height - 1.0)))) { ugz_g += 0.25 * pass_g("ug_ah", 0.0, ugzog0, 1.0, ugz_wrap); }
+  ugz_g += 0.5 * pass_g("ug_ah", 0.0, 0.0, 1.0, ugz_wrap);
+  let ugzog2 = 1 * ugz_sg;
+  if ((ugz_ref || ((y + ugzog2 >= 0.0) && (y + ugzog2 <= height - 1.0)))) { ugz_g += 0.25 * pass_g("ug_ah", 0.0, ugzog2, 1.0, ugz_wrap); }
+  let ugzob0 = -1 * ugz_sb;
+  if ((ugz_ref || ((y + ugzob0 >= 0.0) && (y + ugzob0 <= height - 1.0)))) { ugz_b += 0.25 * pass_b("ug_ah", 0.0, ugzob0, 1.0, ugz_wrap); }
+  ugz_b += 0.5 * pass_b("ug_ah", 0.0, 0.0, 1.0, ugz_wrap);
+  let ugzob2 = 1 * ugz_sb;
+  if ((ugz_ref || ((y + ugzob2 >= 0.0) && (y + ugzob2 <= height - 1.0)))) { ugz_b += 0.25 * pass_b("ug_ah", 0.0, ugzob2, 1.0, ugz_wrap); }
+  r = ugz_r;
+  g = ugz_g;
+  b = ugz_b;
+  a = 0.0;
+}
+
+pass ug_sh : rgba32f {
+  let ugs_gw = max(clamp(param("glow_width"), 0.0, 2.0), 0.05);
+  let ugs_wx = max(clamp(param("width_x"), 0.0, 4.0), 0.05);
+  let ugs_step = ugs_gw * 0.5 * max(width, 1.0) * ugs_wx * (0.35 + clamp(param("horizontal_streaks"), 0.0, 2.0)) * 0.6;
+  let ugs_ref = param_bool("expand_borders") && param_enum_is("edge_mode", "Reflect");
+  let ugs_wrap = ugs_ref ? 2.0 : 0.0;
+  let ugs_r = 0.0;
+  let ugs_g = 0.0;
+  let ugs_b = 0.0;
+  let ugsor0 = -1 * ugs_step;
+  if ((ugs_ref || ((x + ugsor0 >= 0.0) && (x + ugsor0 <= width - 1.0)))) { ugs_r += 0.3 * pass_r("ug_pv", ugsor0, 0.0, 1.0, ugs_wrap); }
+  ugs_r += 0.4 * pass_r("ug_pv", 0.0, 0.0, 1.0, ugs_wrap);
+  let ugsor2 = 1 * ugs_step;
+  if ((ugs_ref || ((x + ugsor2 >= 0.0) && (x + ugsor2 <= width - 1.0)))) { ugs_r += 0.3 * pass_r("ug_pv", ugsor2, 0.0, 1.0, ugs_wrap); }
+  let ugsog0 = -1 * ugs_step;
+  if ((ugs_ref || ((x + ugsog0 >= 0.0) && (x + ugsog0 <= width - 1.0)))) { ugs_g += 0.3 * pass_g("ug_pv", ugsog0, 0.0, 1.0, ugs_wrap); }
+  ugs_g += 0.4 * pass_g("ug_pv", 0.0, 0.0, 1.0, ugs_wrap);
+  let ugsog2 = 1 * ugs_step;
+  if ((ugs_ref || ((x + ugsog2 >= 0.0) && (x + ugsog2 <= width - 1.0)))) { ugs_g += 0.3 * pass_g("ug_pv", ugsog2, 0.0, 1.0, ugs_wrap); }
+  let ugsob0 = -1 * ugs_step;
+  if ((ugs_ref || ((x + ugsob0 >= 0.0) && (x + ugsob0 <= width - 1.0)))) { ugs_b += 0.3 * pass_b("ug_pv", ugsob0, 0.0, 1.0, ugs_wrap); }
+  ugs_b += 0.4 * pass_b("ug_pv", 0.0, 0.0, 1.0, ugs_wrap);
+  let ugsob2 = 1 * ugs_step;
+  if ((ugs_ref || ((x + ugsob2 >= 0.0) && (x + ugsob2 <= width - 1.0)))) { ugs_b += 0.3 * pass_b("ug_pv", ugsob2, 0.0, 1.0, ugs_wrap); }
+  r = ugs_r;
+  g = ugs_g;
+  b = ugs_b;
+  a = 0.0;
+}
+
+pass ug_sv : rgba32f {
+  let ugt_gw = max(clamp(param("glow_width"), 0.0, 2.0), 0.05);
+  let ugt_wx = max(clamp(param("width_y"), 0.0, 4.0), 0.05);
+  let ugt_step = ugt_gw * 0.5 * max(height, 1.0) * ugt_wx * (0.35 + clamp(param("vertical_streaks"), 0.0, 2.0)) * 0.6;
+  let ugt_ref = param_bool("expand_borders") && param_enum_is("edge_mode", "Reflect");
+  let ugt_wrap = ugt_ref ? 2.0 : 0.0;
+  let ugt_r = 0.0;
+  let ugt_g = 0.0;
+  let ugt_b = 0.0;
+  let ugtor0 = -1 * ugt_step;
+  if ((ugt_ref || ((y + ugtor0 >= 0.0) && (y + ugtor0 <= height - 1.0)))) { ugt_r += 0.3 * pass_r("ug_pv", 0.0, ugtor0, 1.0, ugt_wrap); }
+  ugt_r += 0.4 * pass_r("ug_pv", 0.0, 0.0, 1.0, ugt_wrap);
+  let ugtor2 = 1 * ugt_step;
+  if ((ugt_ref || ((y + ugtor2 >= 0.0) && (y + ugtor2 <= height - 1.0)))) { ugt_r += 0.3 * pass_r("ug_pv", 0.0, ugtor2, 1.0, ugt_wrap); }
+  let ugtog0 = -1 * ugt_step;
+  if ((ugt_ref || ((y + ugtog0 >= 0.0) && (y + ugtog0 <= height - 1.0)))) { ugt_g += 0.3 * pass_g("ug_pv", 0.0, ugtog0, 1.0, ugt_wrap); }
+  ugt_g += 0.4 * pass_g("ug_pv", 0.0, 0.0, 1.0, ugt_wrap);
+  let ugtog2 = 1 * ugt_step;
+  if ((ugt_ref || ((y + ugtog2 >= 0.0) && (y + ugtog2 <= height - 1.0)))) { ugt_g += 0.3 * pass_g("ug_pv", 0.0, ugtog2, 1.0, ugt_wrap); }
+  let ugtob0 = -1 * ugt_step;
+  if ((ugt_ref || ((y + ugtob0 >= 0.0) && (y + ugtob0 <= height - 1.0)))) { ugt_b += 0.3 * pass_b("ug_pv", 0.0, ugtob0, 1.0, ugt_wrap); }
+  ugt_b += 0.4 * pass_b("ug_pv", 0.0, 0.0, 1.0, ugt_wrap);
+  let ugtob2 = 1 * ugt_step;
+  if ((ugt_ref || ((y + ugtob2 >= 0.0) && (y + ugtob2 <= height - 1.0)))) { ugt_b += 0.3 * pass_b("ug_pv", 0.0, ugtob2, 1.0, ugt_wrap); }
+  r = ugt_r;
+  g = ugt_g;
+  b = ugt_b;
+  a = 0.0;
+}
+
+// Final: colorize, atmosphere, combine, edges, alpha.
+shader {
+  if (param_enum_is("show", "Threshold")) {
+    r = clamp(pass_r("ug_prep", 0.0, 0.0, 1.0, 0.0), 0.0, 1.0);
+    g = clamp(pass_g("ug_prep", 0.0, 0.0, 1.0, 0.0), 0.0, 1.0);
+    b = clamp(pass_b("ug_prep", 0.0, 0.0, 1.0, 0.0), 0.0, 1.0);
+    a = 1.0;
+  } else {
+    let ugf_bri = clamp(param("brightness"), 0.0, 10.0);
+    let ugf_cr = clamp(param_r("color"), 0.0, 4.0);
+    let ugf_cg = clamp(param_g("color"), 0.0, 4.0);
+    let ugf_cb = clamp(param_b("color"), 0.0, 4.0);
+    let ugf_acr = clamp(param_r("after_glow_color"), 0.0, 4.0);
+    let ugf_acg = clamp(param_g("after_glow_color"), 0.0, 4.0);
+    let ugf_acb = clamp(param_b("after_glow_color"), 0.0, 4.0);
+    let ugf_hs = clamp(param("horizontal_streaks"), 0.0, 2.0);
+    let ugf_vs = clamp(param("vertical_streaks"), 0.0, 2.0);
+    let ugf_agate = (clamp(param("after_glow_width"), 0.0, 2.0) > 0.0001) ? 1.0 : 0.0;
+
+    let ugf_pr = pass_r("ug_pv", 0.0, 0.0, 1.0, 0.0);
+    let ugf_pg = pass_g("ug_pv", 0.0, 0.0, 1.0, 0.0);
+    let ugf_pb = pass_b("ug_pv", 0.0, 0.0, 1.0, 0.0);
+    let ugf_agr = pass_r("ug_av", 0.0, 0.0, 1.0, 0.0) * ugf_agate;
+    let ugf_agg = pass_g("ug_av", 0.0, 0.0, 1.0, 0.0) * ugf_agate;
+    let ugf_agb = pass_b("ug_av", 0.0, 0.0, 1.0, 0.0) * ugf_agate;
+    let ugf_hr = 0.0;
+    let ugf_hg = 0.0;
+    let ugf_hb = 0.0;
+    if (ugf_hs > 0.0001) {
+      ugf_hr = pass_r("ug_sh", 0.0, 0.0, 1.0, 0.0) * ugf_hs;
+      ugf_hg = pass_g("ug_sh", 0.0, 0.0, 1.0, 0.0) * ugf_hs;
+      ugf_hb = pass_b("ug_sh", 0.0, 0.0, 1.0, 0.0) * ugf_hs;
+    }
+    let ugf_vr = 0.0;
+    let ugf_vg = 0.0;
+    let ugf_vb = 0.0;
+    if (ugf_vs > 0.0001) {
+      ugf_vr = pass_r("ug_sv", 0.0, 0.0, 1.0, 0.0) * ugf_vs;
+      ugf_vg = pass_g("ug_sv", 0.0, 0.0, 1.0, 0.0) * ugf_vs;
+      ugf_vb = pass_b("ug_sv", 0.0, 0.0, 1.0, 0.0) * ugf_vs;
+    }
+
+    let ugf_glr = ugf_bri * ((ugf_pr + ugf_hr + ugf_vr) * ugf_cr + ugf_agr * ugf_acr);
+    let ugf_glg = ugf_bri * ((ugf_pg + ugf_hg + ugf_vg) * ugf_cg + ugf_agg * ugf_acg);
+    let ugf_glb = ugf_bri * ((ugf_pb + ugf_hb + ugf_vb) * ugf_cb + ugf_agb * ugf_acb);
+
+    if (param_bool("atmosphere") && !param_bool("apply_pre_glow")) {
+      let ugf_fr = clamp(param("atmosphere_freq"), 0.1, 20.0);
+      let ugf_sd = max(param("atmosphere_seed"), 0.0);
+      let ugf_sp = clamp(param("atmosphere_speed"), -10.0, 10.0);
+      let ugf_dt = clamp(param("atmosphere_detail"), 0.0, 1.0);
+      let ugf_oc = 1.0 + floor(ugf_dt * 3.99);
+      let ugf_nx = (x / max(width, 1.0)) * ugf_fr + ugf_sd * 13.1;
+      let ugf_ny = (y / max(height, 1.0)) * ugf_fr + time * ugf_sp * 0.35 + ugf_sd * 7.7;
+      let ugf_n = fbm2(ugf_nx, ugf_ny, ugf_sd + 0.37, ugf_oc);
+      let ugf_li = clamp(param("atmosphere_lights"), 0.0, 4.0);
+      let ugf_dk = clamp(param("atmosphere_darks"), -2.0, 2.0);
+      let ugf_am = clamp(param("atmosphere_amp"), 0.0, 4.0);
+      let ugf_af = max(0.0, 1.0 + ugf_am * (ugf_li * (ugf_n - 0.5) + ugf_dk * 0.25));
+      ugf_glr = ugf_glr * ugf_af;
+      ugf_glg = ugf_glg * ugf_af;
+      ugf_glb = ugf_glb * ugf_af;
+    }
+
+    let ugf_opq = param_enum_is("opacity", "All Opaque");
+    let ugf_sa0 = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+    let ugf_sa = ugf_opq ? 1.0 : ugf_sa0;
+    let ugf_so = clamp(param("source_opacity"), 0.0, 1.0);
+    let ugf_sar = ugf_sa * ugf_so;
+    let ugf_sr = sample_r(0.0, 0.0) * ugf_so;
+    let ugf_sg = sample_g(0.0, 0.0) * ugf_so;
+    let ugf_sb = sample_b(0.0, 0.0) * ugf_so;
+    let ugf_bb = clamp(param("bg_brightness"), 0.0, 4.0);
+    let ugf_bgr = input_r("background", x, y, 0.0, 0.0) * ugf_bb;
+    let ugf_bgg = input_g("background", x, y, 0.0, 0.0) * ugf_bb;
+    let ugf_bgb = input_b("background", x, y, 0.0, 0.0) * ugf_bb;
+    let ugf_bga = clamp(input_a("background", x, y, 0.0, 0.0), 0.0, 1.0);
+    let ugf_ina = 1.0 - ugf_sar;
+    let ugf_ba = clamp(ugf_sar + ugf_bga * ugf_ina, 0.0, 1.0);
+    let ugf_base_r = clamp(ugf_sr + ugf_bgr * ugf_ina, 0.0, 1.0);
+    let ugf_base_g = clamp(ugf_sg + ugf_bgg * ugf_ina, 0.0, 1.0);
+    let ugf_base_b = clamp(ugf_sb + ugf_bgb * ugf_ina, 0.0, 1.0);
+
+    let ugf_binv = (ugf_ba > 0.0001) ? 1.0 / ugf_ba : 0.0;
+    let ugf_bsr = clamp(ugf_base_r * ugf_binv, 0.0, 1.0);
+    let ugf_bsg = clamp(ugf_base_g * ugf_binv, 0.0, 1.0);
+    let ugf_bsb = clamp(ugf_base_b * ugf_binv, 0.0, 1.0);
+    let ugf_mode = param_enum("combine");
+    let ugf_glcr = clamp(ugf_glr, 0.0, 1.0);
+    let ugf_glcg = clamp(ugf_glg, 0.0, 1.0);
+    let ugf_glcb = clamp(ugf_glb, 0.0, 1.0);
+    let ugf_cr2 = ua_op(ugf_bsr, ugf_glr, ugf_mode);
+    let ugf_cg2 = ua_op(ugf_bsg, ugf_glg, ugf_mode);
+    let ugf_cb2 = ua_op(ugf_bsb, ugf_glb, ugf_mode);
+    let ugf_comb_r = clamp(ugf_cr2 * ugf_ba + ugf_glcr * (1.0 - ugf_ba), 0.0, 1.0);
+    let ugf_comb_g = clamp(ugf_cg2 * ugf_ba + ugf_glcg * (1.0 - ugf_ba), 0.0, 1.0);
+    let ugf_comb_b = clamp(ugf_cb2 * ugf_ba + ugf_glcb * (1.0 - ugf_ba), 0.0, 1.0);
+
+    let ugf_outr = ugf_comb_r;
+    let ugf_outg = ugf_comb_g;
+    let ugf_outb = ugf_comb_b;
+
+    let ugf_lb = clamp(param("light_background"), 0.0, 1.0);
+    if (ugf_lb > 0.0001) {
+      let ugf_lsr = clamp(ugf_bsr + ugf_glcr * (0.35 + ugf_bsr), 0.0, 1.0);
+      let ugf_lsg = clamp(ugf_bsg + ugf_glcg * (0.35 + ugf_bsg), 0.0, 1.0);
+      let ugf_lsb = clamp(ugf_bsb + ugf_glcb * (0.35 + ugf_bsb), 0.0, 1.0);
+      let ugf_lit_r = clamp(ugf_lsr * ugf_ba + ugf_glcr * (1.0 - ugf_ba), 0.0, 1.0);
+      let ugf_lit_g = clamp(ugf_lsg * ugf_ba + ugf_glcg * (1.0 - ugf_ba), 0.0, 1.0);
+      let ugf_lit_b = clamp(ugf_lsb * ugf_ba + ugf_glcb * (1.0 - ugf_ba), 0.0, 1.0);
+      ugf_outr = mix(ugf_comb_r, ugf_lit_r, ugf_lb);
+      ugf_outg = mix(ugf_comb_g, ugf_lit_g, ugf_lb);
+      ugf_outb = mix(ugf_comb_b, ugf_lit_b, ugf_lb);
+    }
+
+    let ugf_gus = clamp(param("glow_under_source"), 0.0, 1.0);
+    if (ugf_gus > 0.0001) {
+      let ugf_ur = clamp(ugf_sr + ugf_outr * (1.0 - ugf_sar), 0.0, 1.0);
+      let ugf_ug = clamp(ugf_sg + ugf_outg * (1.0 - ugf_sar), 0.0, 1.0);
+      let ugf_ub = clamp(ugf_sb + ugf_outb * (1.0 - ugf_sar), 0.0, 1.0);
+      ugf_outr = mix(ugf_outr, ugf_ur, ugf_gus);
+      ugf_outg = mix(ugf_outg, ugf_ug, ugf_gus);
+      ugf_outb = mix(ugf_outb, ugf_ub, ugf_gus);
+    }
+
+    let ugf_aa = clamp(param("affect_alpha"), 0.0, 4.0);
+    let ugf_gmax = max(ugf_glcr, max(ugf_glcg, ugf_glcb)) * ugf_aa;
+    let ugf_ga = clamp(ugf_gmax, 0.0, 1.0);
+    let ugf_outa = ugf_opq ? 1.0 : clamp(ugf_ba + ugf_ga * (1.0 - ugf_ba), 0.0, 1.0);
+
+    if (param_bool("edge_detect")) {
+      let ugf_es = 1.0 + clamp(param("edge_smooth"), 0.0, 20.0) * 0.5;
+      let ugf_eref = param_enum_is("edge_mode", "Reflect");
+      let ugf_ew = ugf_eref ? 2.0 : 0.0;
+      let ugf_xp = x + ugf_es;
+      let ugf_xm = x - ugf_es;
+      let ugf_yp = y + ugf_es;
+      let ugf_ym = y - ugf_es;
+      let ugf_lxp = 0.0;
+      if (ugf_eref || (ugf_xp <= width - 1.0)) {
+        ugf_lxp = ua_luma(input_r("source", ugf_xp, y, 1.0, ugf_ew), input_g("source", ugf_xp, y, 1.0, ugf_ew), input_b("source", ugf_xp, y, 1.0, ugf_ew));
+      }
+      let ugf_lxm = 0.0;
+      if (ugf_eref || (ugf_xm >= 0.0)) {
+        ugf_lxm = ua_luma(input_r("source", ugf_xm, y, 1.0, ugf_ew), input_g("source", ugf_xm, y, 1.0, ugf_ew), input_b("source", ugf_xm, y, 1.0, ugf_ew));
+      }
+      let ugf_lyp = 0.0;
+      if (ugf_eref || (ugf_yp <= height - 1.0)) {
+        ugf_lyp = ua_luma(input_r("source", x, ugf_yp, 1.0, ugf_ew), input_g("source", x, ugf_yp, 1.0, ugf_ew), input_b("source", x, ugf_yp, 1.0, ugf_ew));
+      }
+      let ugf_lym = 0.0;
+      if (ugf_eref || (ugf_ym >= 0.0)) {
+        ugf_lym = ua_luma(input_r("source", x, ugf_ym, 1.0, ugf_ew), input_g("source", x, ugf_ym, 1.0, ugf_ew), input_b("source", x, ugf_ym, 1.0, ugf_ew));
+      }
+      let ugf_gx = ugf_lxp - ugf_lxm;
+      let ugf_gy = ugf_lyp - ugf_lym;
+      let ugf_mag = clamp(sqrt(ugf_gx * ugf_gx + ugf_gy * ugf_gy) - clamp(param("edge_thin"), 0.0, 1.0), 0.0, 1.0);
+      let ugf_ecr = ugf_mag * clamp(ugf_bsr, 0.0, 1.0);
+      let ugf_ecg = ugf_mag * clamp(ugf_bsg, 0.0, 1.0);
+      let ugf_ecb = ugf_mag * clamp(ugf_bsb, 0.0, 1.0);
+      if (param_enum_is("edge_combine", "Edges Only")) {
+        ugf_outr = clamp(ugf_ecr, 0.0, 1.0);
+        ugf_outg = clamp(ugf_ecg, 0.0, 1.0);
+        ugf_outb = clamp(ugf_ecb, 0.0, 1.0);
+        ugf_outa = param_bool("edge_fill") ? 1.0 : clamp(ugf_mag, 0.0, 1.0);
+      } else {
+        if (param_enum_is("edge_combine", "Add")) {
+          ugf_outr = clamp(ugf_outr + ugf_ecr, 0.0, 1.0);
+          ugf_outg = clamp(ugf_outg + ugf_ecg, 0.0, 1.0);
+          ugf_outb = clamp(ugf_outb + ugf_ecb, 0.0, 1.0);
+        } else {
+          ugf_outr = clamp(ugf_outr + ugf_ecr * (1.0 - ugf_outr), 0.0, 1.0);
+          ugf_outg = clamp(ugf_outg + ugf_ecg * (1.0 - ugf_outg), 0.0, 1.0);
+          ugf_outb = clamp(ugf_outb + ugf_ecb * (1.0 - ugf_outb), 0.0, 1.0);
+        }
+        if (param_bool("edge_fill")) {
+          ugf_outa = clamp(max(ugf_outa, ugf_mag), 0.0, 1.0);
+        }
+      }
+    }
+
+    let ugf_fa = ugf_opq ? 1.0 : clamp(ugf_outa, 0.0, 1.0);
+    r = clamp(ugf_outr, 0.0, ugf_fa);
+    g = clamp(ugf_outg, 0.0, ugf_fa);
+    b = clamp(ugf_outb, 0.0, ugf_fa);
+    a = ugf_fa;
+  }
+}

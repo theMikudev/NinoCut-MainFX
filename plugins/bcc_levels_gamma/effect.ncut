@@ -1,0 +1,69 @@
+// BCC Levels Gamma - NinoCut MainFX (v3)
+// Clean-room implementation of the documented Continuum BCC Levels Gamma controls.
+output rgba8;
+
+// Canonical levels curve on one straight channel value:
+// t = clamp((v - input_black) / (input_white - input_black), 0, 1)
+// out = output_black + t^(1/gamma) * (output_white - output_black)
+// A degenerate input range (white == black) falls back to a hard threshold at input_black.
+fn bl_level(pv, pib, piw, pgm, pob, powh) =
+  pob + pow(
+    clamp(
+      (abs(piw - pib) > 0.000001) ? ((pv - pib) / (piw - pib)) : ((pv >= pib) ? 1.0 : 0.0),
+      0.0, 1.0
+    ),
+    1.0 / max(pgm, 0.01)
+  ) * (powh - pob);
+
+shader {
+  let bl_inva = (a > 0.0) ? 1.0 / a : 0.0;
+  let bl_sr = clamp(r * bl_inva, 0.0, 1.0);
+  let bl_sg = clamp(g * bl_inva, 0.0, 1.0);
+  let bl_sb = clamp(b * bl_inva, 0.0, 1.0);
+  let bl_sa = clamp(a, 0.0, 1.0);
+
+  let bl_ib = clamp(param("input_black"), 0.0, 1.0);
+  let bl_iw = clamp(param("input_white"), 0.0, 1.0);
+  let bl_gm = clamp(param("gamma"), 0.1, 10.0);
+  let bl_ob = clamp(param("output_black"), 0.0, 1.0);
+  let bl_ow = clamp(param("output_white"), 0.0, 1.0);
+
+  let bl_fr = bl_level(bl_sr, bl_ib, bl_iw, bl_gm, bl_ob, bl_ow);
+  let bl_fg = bl_level(bl_sg, bl_ib, bl_iw, bl_gm, bl_ob, bl_ow);
+  let bl_fb = bl_level(bl_sb, bl_ib, bl_iw, bl_gm, bl_ob, bl_ow);
+  let bl_fa = bl_level(bl_sa, bl_ib, bl_iw, bl_gm, bl_ob, bl_ow);
+
+  let bl_out_r = bl_sr;
+  let bl_out_g = bl_sg;
+  let bl_out_b = bl_sb;
+  let bl_out_a = bl_sa;
+
+  if (param_enum_is("channels", "RGB")) { bl_out_r = bl_fr; bl_out_g = bl_fg; bl_out_b = bl_fb; }
+  if (param_enum_is("channels", "Red")) { bl_out_r = bl_fr; }
+  if (param_enum_is("channels", "Green")) { bl_out_g = bl_fg; }
+  if (param_enum_is("channels", "Blue")) { bl_out_b = bl_fb; }
+  if (param_enum_is("channels", "Red and Green")) { bl_out_r = bl_fr; bl_out_g = bl_fg; }
+  if (param_enum_is("channels", "Red and Blue")) { bl_out_r = bl_fr; bl_out_b = bl_fb; }
+  if (param_enum_is("channels", "Green and Blue")) { bl_out_g = bl_fg; bl_out_b = bl_fb; }
+  if (param_enum_is("channels", "Difference")) {
+    bl_out_r = abs(bl_fr - bl_sr);
+    bl_out_g = abs(bl_fg - bl_sg);
+    bl_out_b = abs(bl_fb - bl_sb);
+  }
+  if (param_enum_is("channels", "Alpha")) { bl_out_a = bl_fa; }
+
+  let bl_cr = clamp(bl_out_r, 0.0, 1.0);
+  let bl_cg = clamp(bl_out_g, 0.0, 1.0);
+  let bl_cb = clamp(bl_out_b, 0.0, 1.0);
+  let bl_ca = clamp(bl_out_a, 0.0, 1.0);
+
+  let bl_pr = bl_cr * bl_ca;
+  let bl_pg = bl_cg * bl_ca;
+  let bl_pb = bl_cb * bl_ca;
+
+  let bl_keep = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  r = clamp(mix(bl_pr, r, bl_keep), 0.0, 1.0);
+  g = clamp(mix(bl_pg, g, bl_keep), 0.0, 1.0);
+  b = clamp(mix(bl_pb, b, bl_keep), 0.0, 1.0);
+  a = clamp(mix(bl_ca, bl_sa, bl_keep), 0.0, 1.0);
+}

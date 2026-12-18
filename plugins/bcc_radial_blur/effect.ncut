@@ -1,0 +1,137 @@
+// BCC+ Radial Blur - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 documentation of the controls.
+output rgba8;
+
+fn rb_blend(s, f, m) =
+  (m < 1.5) ? min(1.0, s + f) :
+  (m < 2.5) ? (s * f) :
+  (m < 3.5) ? (s + f - s * f) :
+  (m < 4.5) ? ((s < 0.5) ? (2.0 * s * f) : (1.0 - 2.0 * (1.0 - s) * (1.0 - f))) :
+  (m < 5.5) ? ((1.0 - 2.0 * f) * s * s + 2.0 * f * s) :
+  (m < 6.5) ? min(s, f) :
+  (m < 7.5) ? max(s, f) :
+  (m < 8.5) ? abs(s - f) :
+  (s + f - 2.0 * s * f);
+
+shader {
+  // Center and maximum radius (center to farthest corner, at least 1 px).
+  let rb_cx = param_x("center") * width;
+  let rb_cy = param_y("center") * height;
+  let rb_rmax = max(max(hypot(rb_cx, rb_cy), hypot(width - 1.0 - rb_cx, rb_cy)), max(hypot(rb_cx, height - 1.0 - rb_cy), hypot(width - 1.0 - rb_cx, height - 1.0 - rb_cy)));
+  rb_rmax = max(rb_rmax, 1.0);
+
+  // Amounts, falloff and mode selectors.
+  let rb_rad = clamp(param("radial_amount"), 0.0, 200.0);
+  let rb_rot = clamp(param("rotation_amount"), 0.0, 180.0);
+  let rb_fall = clamp(param("falloff"), 0.0, 100.0) / 100.0;
+  let rb_smooth = clamp(param("smoothness"), 0.0, 100.0);
+  let rb_kt = param_enum("blur_type");
+  let rb_edge = param_enum("edge_mode");
+  let rb_wrap = 1.0;
+  if (rb_edge < 0.5) { rb_wrap = 0.0; }
+  if (rb_edge > 1.5) { rb_wrap = 2.0; }
+
+  // Tap count: Automatic from blur extent, Manual from Smoothness; hard cap 24 taps.
+  let rb_ext = max(rb_rad, radians(rb_rot) * rb_rmax);
+  let rb_n_auto = clamp(round(6.0 + 0.18 * rb_ext), 6.0, 24.0);
+  let rb_n_man = clamp(round(4.0 + 0.20 * rb_smooth), 4.0, 24.0);
+  let rb_n = param_enum_is("smooth_mode", "Manual") ? rb_n_man : rb_n_auto;
+
+  // Falloff weight: full blur inside (1 - F) * Rmax, smooth fade to zero at Rmax.
+  let rb_dx = x - rb_cx;
+  let rb_dy = y - rb_cy;
+  let rb_rr = hypot(rb_dx, rb_dy);
+  let rb_t = clamp(rb_rr / rb_rmax, 0.0, 1.0);
+  let rb_wf = 1.0;
+  if (rb_fall > 0.001) {
+    rb_wf = 1.0 - smoothstep(1.0 - rb_fall, 1.0, rb_t);
+  }
+  let rb_dir = (rb_rr > 0.0001) ? 1.0 / rb_rr : 0.0;
+  let rb_ux = rb_dx * rb_dir;
+  let rb_uy = rb_dy * rb_dir;
+
+  // Rotation recurrence: theta_i = radians(Rotation Amount) * wf * u_i, u_i in (-1, 1).
+  let rb_rrad = radians(rb_rot);
+  let rb_th0 = -rb_rrad * rb_wf * (rb_n - 1.0) / rb_n;
+  let rb_dth = 2.0 * rb_rrad * rb_wf / rb_n;
+  let rb_cs = cos(rb_th0);
+  let rb_sn = sin(rb_th0);
+  let rb_stc = cos(rb_dth);
+  let rb_sts = sin(rb_dth);
+
+  let rb_acc_r = 0.0;
+  let rb_acc_g = 0.0;
+  let rb_acc_b = 0.0;
+  let rb_acc_a = 0.0;
+  let rb_wsum = 0.0;
+
+  for (let rb_i = 0.0; rb_i < rb_n; rb_i += 1.0) {
+    let rb_u = ((rb_i + 0.5) / rb_n) * 2.0 - 1.0;
+    let rb_au = abs(rb_u);
+
+    // Blur Type kernel: Box = 1, Pyramid = tent, Pyramid Smoother = cubic B-spline, Gaussian.
+    let rb_rw = 1.0;
+    if (rb_kt > 0.5) { rb_rw = 1.0 - rb_au; }
+    if (rb_kt > 1.5) { rb_rw = 0.6666667 - rb_u * rb_u + 0.5 * rb_au * rb_au * rb_au; }
+    if (rb_kt > 2.5) { rb_rw = exp(-0.5 * (rb_u / 0.45) * (rb_u / 0.45)); }
+
+    let rb_shift = rb_rad * rb_u * rb_wf;
+    let rb_zx = rb_dx + rb_ux * rb_shift;
+    let rb_zy = rb_dy + rb_uy * rb_shift;
+    let rb_qx = rb_cx + rb_zx * rb_cs - rb_zy * rb_sn;
+    let rb_qy = rb_cy + rb_zx * rb_sn + rb_zy * rb_cs;
+
+    let rb_inb = (rb_edge >= 0.5);
+    if (rb_edge < 0.5) {
+      rb_inb = (rb_qx >= 0.0) && (rb_qx <= width - 1.0) && (rb_qy >= 0.0) && (rb_qy <= height - 1.0);
+    }
+    if (rb_inb) {
+      rb_acc_r += rb_rw * input_r("source", rb_qx, rb_qy, 1.0, rb_wrap);
+      rb_acc_g += rb_rw * input_g("source", rb_qx, rb_qy, 1.0, rb_wrap);
+      rb_acc_b += rb_rw * input_b("source", rb_qx, rb_qy, 1.0, rb_wrap);
+      rb_acc_a += rb_rw * input_a("source", rb_qx, rb_qy, 1.0, rb_wrap);
+    }
+    rb_wsum += rb_rw;
+
+    let rb_ncs = rb_cs * rb_stc - rb_sn * rb_sts;
+    let rb_nsn = rb_cs * rb_sts + rb_sn * rb_stc;
+    rb_cs = rb_ncs;
+    rb_sn = rb_nsn;
+  }
+
+  let rb_fa = clamp(rb_acc_a / rb_wsum, 0.0, 1.0);
+  let rb_fr = clamp(rb_acc_r / rb_wsum, 0.0, 1.0);
+  let rb_fg = clamp(rb_acc_g / rb_wsum, 0.0, 1.0);
+  let rb_fb = clamp(rb_acc_b / rb_wsum, 0.0, 1.0);
+
+  // Blend Mode + Apply Mix on straight colors, re-premultiplied by filtered alpha.
+  let rb_am = clamp(param("apply_mix"), 0.0, 100.0) / 100.0;
+  let rb_bm = param_enum("blend_mode");
+  let rb_cr = rb_fr;
+  let rb_cg = rb_fg;
+  let rb_cb = rb_fb;
+  if ((rb_am > 0.0001) && (rb_bm > 0.5)) {
+    let rb_sa = clamp(a, 0.0, 1.0);
+    let rb_sinv = (rb_sa > 0.0) ? 1.0 / rb_sa : 0.0;
+    let rb_st_r = clamp(r * rb_sinv, 0.0, 1.0);
+    let rb_st_g = clamp(g * rb_sinv, 0.0, 1.0);
+    let rb_st_b = clamp(b * rb_sinv, 0.0, 1.0);
+    let rb_finv = (rb_fa > 0.0) ? 1.0 / rb_fa : 0.0;
+    let rb_ft_r = clamp(rb_fr * rb_finv, 0.0, 1.0);
+    let rb_ft_g = clamp(rb_fg * rb_finv, 0.0, 1.0);
+    let rb_ft_b = clamp(rb_fb * rb_finv, 0.0, 1.0);
+    let rb_br = rb_blend(rb_st_r, rb_ft_r, rb_bm) * rb_fa;
+    let rb_bg = rb_blend(rb_st_g, rb_ft_g, rb_bm) * rb_fa;
+    let rb_bb = rb_blend(rb_st_b, rb_ft_b, rb_bm) * rb_fa;
+    rb_cr = mix(rb_fr, rb_br, rb_am);
+    rb_cg = mix(rb_fg, rb_bg, rb_am);
+    rb_cb = mix(rb_fb, rb_bb, rb_am);
+  }
+
+  // Mix with Original: 0 = fully filtered, 100 = original source.
+  let rb_mix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  r = clamp(mix(rb_cr, r, rb_mix), 0.0, 1.0);
+  g = clamp(mix(rb_cg, g, rb_mix), 0.0, 1.0);
+  b = clamp(mix(rb_cb, b, rb_mix), 0.0, 1.0);
+  a = clamp(mix(rb_fa, a, rb_mix), 0.0, 1.0);
+}

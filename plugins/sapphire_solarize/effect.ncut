@@ -1,0 +1,116 @@
+// Solarize - NinoCut MainFX (v3)
+// Clean-room v3 remake based on public documentation of Sapphire Solarize controls.
+output rgba8;
+
+fn luma709(rc, gc, bc) = 0.2126 * rc + 0.7152 * gc + 0.0722 * bc;
+
+// 1) Build a monochrome mask from the optional Mask input (Luma or Alpha).
+pass sol_mask : rgba32f {
+  let mm_a = clamp(input_a("mask", x, y, 1.0, 0.0), 0.0, 1.0);
+  let mm_v = 0.0;
+  if (param_enum_is("mask_use", "Luma")) {
+    if (mm_a > 0.0) {
+      let mm_r = clamp(input_r("mask", x, y, 1.0, 0.0) / mm_a, 0.0, 1.0);
+      let mm_g = clamp(input_g("mask", x, y, 1.0, 0.0) / mm_a, 0.0, 1.0);
+      let mm_b = clamp(input_b("mask", x, y, 1.0, 0.0) / mm_a, 0.0, 1.0);
+      mm_v = luma709(mm_r, mm_g, mm_b);
+    }
+  } else {
+    mm_v = mm_a;
+  }
+  r = mm_v;
+  g = mm_v;
+  b = mm_v;
+  a = 1.0;
+}
+
+// 2) Separable 5-tap Gaussian blur of the mask, horizontal pass.
+pass sol_mask_h : rgba32f {
+  let mh_on = param_bool("use_mask");
+  let mh_sig = clamp(param("blur_mask"), 0.0, 1.0) * min(width, height);
+  let mh_acc = 0.0;
+  if (mh_on && (mh_sig >= 0.001)) {
+    let mh_wsum = 0.0;
+    for (let mh_k = -2.0; mh_k <= 2.0; mh_k = mh_k + 1.0) {
+      let mh_off = mh_k * mh_sig;
+      let mh_w = exp(-0.5 * mh_k * mh_k);
+      mh_wsum += mh_w;
+      mh_acc += mh_w * pass_r("sol_mask", mh_off, 0.0, 1.0, 0.0);
+    }
+    mh_acc = mh_acc / mh_wsum;
+  } else {
+    mh_acc = pass_r("sol_mask", 0.0, 0.0, 0.0, 0.0);
+  }
+  r = mh_acc;
+  g = mh_acc;
+  b = mh_acc;
+  a = 1.0;
+}
+
+// 3) Vertical pass of the mask blur.
+pass sol_mask_v : rgba32f {
+  let mv_on = param_bool("use_mask");
+  let mv_sig = clamp(param("blur_mask"), 0.0, 1.0) * min(width, height);
+  let mv_acc = 0.0;
+  if (mv_on && (mv_sig >= 0.001)) {
+    let mv_wsum = 0.0;
+    for (let mv_k = -2.0; mv_k <= 2.0; mv_k = mv_k + 1.0) {
+      let mv_off = mv_k * mv_sig;
+      let mv_w = exp(-0.5 * mv_k * mv_k);
+      mv_wsum += mv_w;
+      mv_acc += mv_w * pass_r("sol_mask_h", 0.0, mv_off, 1.0, 0.0);
+    }
+    mv_acc = mv_acc / mv_wsum;
+  } else {
+    mv_acc = pass_r("sol_mask_h", 0.0, 0.0, 0.0, 0.0);
+  }
+  r = mv_acc;
+  g = mv_acc;
+  b = mv_acc;
+  a = 1.0;
+}
+
+shader {
+  let inva = (a > 0.0) ? 1.0 / a : 0.0;
+  let sr = clamp(r * inva, 0.0, 1.0);
+  let sg = clamp(g * inva, 0.0, 1.0);
+  let sb = clamp(b * inva, 0.0, 1.0);
+
+  // Threshold fold: channels above threshold are inverted.
+  let thr = clamp(param("threshold"), 0.0, 1.0);
+  let fr = (sr > thr) ? (1.0 - sr) : sr;
+  let fg = (sg > thr) ? (1.0 - sg) : sg;
+  let fb = (sb > thr) ? (1.0 - sb) : sb;
+
+  // Saturation around Rec.709 luma.
+  let sat = param("saturation");
+  let yl = luma709(fr, fg, fb);
+  let er = yl + sat * (fr - yl);
+  let eg = yl + sat * (fg - yl);
+  let eb = yl + sat * (fb - yl);
+
+  // Optional result inversion before Brightness and Offset Darks.
+  if (param_bool("invert")) {
+    er = 1.0 - er;
+    eg = 1.0 - eg;
+    eb = 1.0 - eb;
+  }
+
+  // Brightness scale, then gray offset, then clamp to the RGBA8 range.
+  let bri = max(param("brightness"), 0.0);
+  let off = param("offset_darks");
+  let orr = clamp(er * bri + off, 0.0, 1.0);
+  let org = clamp(eg * bri + off, 0.0, 1.0);
+  let orb = clamp(eb * bri + off, 0.0, 1.0);
+
+  // Mask interpolation: white = effect result, black = source.
+  let mk = 1.0;
+  if (param_bool("use_mask")) {
+    let mb = clamp(pass_r("sol_mask_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    mk = param_bool("invert_mask") ? (1.0 - mb) : mb;
+  }
+  r = mix(r, orr * a, mk);
+  g = mix(g, org * a, mk);
+  b = mix(b, orb * a, mk);
+  a = a;
+}

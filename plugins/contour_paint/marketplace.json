@@ -1,0 +1,929 @@
+{
+  "schema": "ninocut.plugin/v3",
+  "id": "com.themikudev.mainfx.contour_paint",
+  "name": "Contour Paint",
+  "type": "effect",
+  "description": "Clean-room After Effects Contour Paint: detects contour flow along edges, modifies flow (offset, quantize, edge strength, freehand brush), smears pixels along contours, and paints frame-average palette fills (K-Means, Median, Custom Color Set) with feathering, opacity and edge-strength limits.",
+  "author": "theMikudev",
+  "license": "MIT",
+  "skills": [
+    "SKILL.md"
+  ],
+  "effect": {
+    "name": "Contour Paint",
+    "description": "Four-pass stylizer: 4-tap luminance-gradient contour flow (own layer or optional edge_map input; Offset/Quantize Flow Angles, Edge Strength Adjustment, freehand Change/Remove strokes), bounded streamline smearing (Stylization, Cleanliness scale, capped Smear Iterations, Apply to Alpha), frame-average 1D luminance K-Means and Median palettes computed on an 8x8 grid plus 8-swatch Custom Color Set matching, and fills composited None/Over/Only with 5-tap Feathering, Opacity and Limit Fills by Edge Strength. Edge Map view renders cyan flow arrows. Premultiplied RGBA8 output.",
+    "params": [
+      {
+        "name": "view",
+        "type": "enum",
+        "default": "Final Result",
+        "options": [
+          "Final Result",
+          "Edge Map"
+        ],
+        "label": "View",
+        "group": "View",
+        "animatable": false,
+        "description": "Final Result shows the finished output; Edge Map shows detected contour edges and flow direction/magnitude as cyan arrows (green = Change Contour Flow freehand area, red = Remove Contour Flow)."
+      },
+      {
+        "name": "take_edges_from_layer",
+        "type": "enum",
+        "default": "Current Layer",
+        "options": [
+          "Current Layer",
+          "External Edge Layer"
+        ],
+        "label": "Take Edges from Layer",
+        "group": "External Edge Map",
+        "animatable": false,
+        "description": "Current Layer analyses the effect layer; External Edge Layer uses the optional edge_map input to drive smearing (Color Reduction always uses own-layer edges)."
+      },
+      {
+        "name": "edge_layer_behavior",
+        "type": "enum",
+        "default": "Stretch Map to Fit",
+        "options": [
+          "Center Map",
+          "Stretch Map to Fit",
+          "Tile Map"
+        ],
+        "label": "Edge Layer Behavior",
+        "group": "External Edge Map",
+        "animatable": false,
+        "description": "How the external edge map is mapped: Center/Stretch sample at layer pixel coordinates with clamp (identical for same-size maps because the ABI exposes no input dimensions); Tile Map repeats the map with wrap."
+      },
+      {
+        "name": "offset_flow_angles",
+        "type": "float",
+        "default": 0,
+        "min": -180,
+        "max": 180,
+        "label": "Offset Flow Angles",
+        "group": "Map Modifications",
+        "unit": "deg",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Rotates every flow angle in the edge map by this many degrees."
+      },
+      {
+        "name": "quantize_flow_angles",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 180,
+        "label": "Quantize Flow Angles",
+        "group": "Map Modifications",
+        "unit": "deg",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Snaps every flow angle to the nearest increment (0 = off; notches 0, 15, 30, 45, 60, 90 degrees plus custom values)."
+      },
+      {
+        "name": "edge_strength_adjustment",
+        "type": "float",
+        "default": 0,
+        "min": -100,
+        "max": 100,
+        "label": "Edge Strength Adjustment",
+        "group": "Map Modifications",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Boosts or reduces detected edge strength values by 2^(value/50) (0.25x..4x); also changes which edges Limit Fills by Edge Strength picks up."
+      },
+      {
+        "name": "freehand_tool",
+        "type": "enum",
+        "default": "Change Contour Flow",
+        "options": [
+          "Change Contour Flow",
+          "Remove Contour Flow",
+          "Delete Strokes"
+        ],
+        "label": "Tools",
+        "group": "Freehand Flow Adjustments",
+        "animatable": false,
+        "description": "Freehand brush applied along freehand_path: Change Contour Flow blends flow angles toward freehand_angle, Remove Contour Flow reduces flow magnitude, Delete Strokes ignores the path."
+      },
+      {
+        "name": "freehand_angle",
+        "type": "float",
+        "default": 0,
+        "min": -180,
+        "max": 180,
+        "label": "Freehand Flow Angle",
+        "group": "Freehand Flow Adjustments",
+        "unit": "deg",
+        "ui": "slider",
+        "animatable": true,
+        "description": "New flow direction in degrees (0 = +x) for Change Contour Flow inside the brush."
+      },
+      {
+        "name": "brush_size",
+        "type": "float",
+        "default": 24,
+        "min": 1,
+        "max": 256,
+        "label": "Brush Size",
+        "group": "Freehand Flow Adjustments",
+        "unit": "px",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Diameter of the active freehand brush in pixels."
+      },
+      {
+        "name": "brush_pressure",
+        "type": "float",
+        "default": 100,
+        "min": 0,
+        "max": 100,
+        "label": "Brush Pressure",
+        "group": "Freehand Flow Adjustments",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Strength of the active freehand brush (blend amount for Change Contour Flow, removal amount for Remove Contour Flow)."
+      },
+      {
+        "name": "stylization",
+        "type": "float",
+        "default": 50,
+        "min": 0,
+        "max": 100,
+        "label": "Stylization",
+        "group": "Contour Smearing",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "How exaggerated the smearing looks; scales streamline step length from 0.75 px to 5 px."
+      },
+      {
+        "name": "cleanliness",
+        "type": "float",
+        "default": 30,
+        "min": 0,
+        "max": 100,
+        "label": "Cleanliness",
+        "group": "Contour Smearing",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "How much fine detail is smoothed away; widens gradient analysis scale from 1 px to 7 px."
+      },
+      {
+        "name": "smear_iterations",
+        "type": "int",
+        "default": 2,
+        "min": 1,
+        "max": 8,
+        "label": "Smear Iterations",
+        "group": "Contour Smearing",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Number of smearing iterations applied in a row along contour flow (clean-room cap 1..8 for the fuel budget)."
+      },
+      {
+        "name": "apply_to_alpha",
+        "type": "bool",
+        "default": false,
+        "label": "Apply to Alpha",
+        "group": "Contour Smearing",
+        "animatable": false,
+        "description": "Smears the alpha channel along with RGB (for text/shape layers and matted objects)."
+      },
+      {
+        "name": "draw_color_fills",
+        "type": "enum",
+        "default": "None",
+        "options": [
+          "None",
+          "Over Smeared Image",
+          "Only"
+        ],
+        "label": "Draw Color Fills",
+        "group": "Color Reduction",
+        "animatable": false,
+        "description": "None shows the smeared image; Over Smeared Image layers fills on top; Only renders the fills alone."
+      },
+      {
+        "name": "reduction_method",
+        "type": "enum",
+        "default": "Posterization (K-Means)",
+        "options": [
+          "Posterization (K-Means)",
+          "Posterization (Median)",
+          "Match to Nearest Custom Color"
+        ],
+        "label": "Reduction Method",
+        "group": "Color Reduction",
+        "animatable": false,
+        "description": "Frame-average 1D luminance K-Means with cluster mean colours, frame-average Median luma-quantile swatches, or nearest custom palette swatch."
+      },
+      {
+        "name": "posterization_level",
+        "type": "int",
+        "default": 8,
+        "min": 1,
+        "max": 16,
+        "label": "Posterization Level",
+        "group": "Color Reduction",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Number of distinct fill colours for K-Means/Median posterization (clean-room cap 1..16)."
+      },
+      {
+        "name": "custom_color_set",
+        "type": "gradient",
+        "default": [
+          {
+            "position": 0,
+            "color": "#1a1c2c"
+          },
+          {
+            "position": 0.142857,
+            "color": "#5d275d"
+          },
+          {
+            "position": 0.285714,
+            "color": "#b13e53"
+          },
+          {
+            "position": 0.428571,
+            "color": "#ef7d57"
+          },
+          {
+            "position": 0.571429,
+            "color": "#ffcd75"
+          },
+          {
+            "position": 0.714286,
+            "color": "#a7f070"
+          },
+          {
+            "position": 0.857143,
+            "color": "#38b764"
+          },
+          {
+            "position": 1,
+            "color": "#41a6f6"
+          }
+        ],
+        "label": "Custom Color Set",
+        "group": "Color Reduction",
+        "description": "Palette for Match to Nearest Custom Color: up to 8 swatches sampled at positions k/7 (place swatches at k/7 for exact colours); a swatch is used only when it is the nearest match."
+      },
+      {
+        "name": "feathering",
+        "type": "float",
+        "default": 2,
+        "min": 0,
+        "max": 50,
+        "label": "Feathering",
+        "group": "Fill Rendering",
+        "unit": "px",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Softens the edges of each colour fill: 5-tap cross average of the fill buffer at this radius."
+      },
+      {
+        "name": "opacity",
+        "type": "float",
+        "default": 100,
+        "min": 0,
+        "max": 100,
+        "label": "Opacity",
+        "group": "Fill Rendering",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Overall opacity/solidity of the colour fills."
+      },
+      {
+        "name": "low_strength",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 100,
+        "label": "Low Strength",
+        "group": "Limit Fills by Edge Strength",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Minimum own-layer edge strength needed for a fill to appear."
+      },
+      {
+        "name": "high_strength",
+        "type": "float",
+        "default": 100,
+        "min": 0,
+        "max": 100,
+        "label": "High Strength",
+        "group": "Limit Fills by Edge Strength",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Maximum own-layer edge strength allowed before a fill stops appearing."
+      },
+      {
+        "name": "freehand_path",
+        "type": "path",
+        "default": [],
+        "label": "Freehand Flow Path",
+        "group": "Freehand Flow Adjustments",
+        "description": "Normalized (0..1) polyline of the freehand stroke; brush coverage applies within brush_size/2 pixels of the path."
+      }
+    ],
+    "output": {
+      "formats": [
+        "rgba8"
+      ],
+      "dimensions": "same"
+    },
+    "inputs": [
+      {
+        "name": "edge_map",
+        "role": "map",
+        "required": false,
+        "description": "Optional external edge layer image used for contour flow when take_edges_from_layer = External Edge Layer (luminance gradient sampled with clamp or repeat wrap)."
+      }
+    ],
+    "presets": [
+      {
+        "name": "classic_smear",
+        "description": "Contour smearing only, no fills.",
+        "params": {
+          "view": "Final Result",
+          "take_edges_from_layer": "Current Layer",
+          "edge_layer_behavior": "Stretch Map to Fit",
+          "offset_flow_angles": 0,
+          "quantize_flow_angles": 0,
+          "edge_strength_adjustment": 0,
+          "freehand_tool": "Change Contour Flow",
+          "freehand_angle": 0,
+          "brush_size": 24,
+          "brush_pressure": 100,
+          "stylization": 55,
+          "cleanliness": 30,
+          "smear_iterations": 2,
+          "apply_to_alpha": false,
+          "draw_color_fills": "None",
+          "reduction_method": "Posterization (K-Means)",
+          "posterization_level": 8,
+          "custom_color_set": [
+            {
+              "position": 0,
+              "color": "#1a1c2c"
+            },
+            {
+              "position": 0.142857,
+              "color": "#5d275d"
+            },
+            {
+              "position": 0.285714,
+              "color": "#b13e53"
+            },
+            {
+              "position": 0.428571,
+              "color": "#ef7d57"
+            },
+            {
+              "position": 0.571429,
+              "color": "#ffcd75"
+            },
+            {
+              "position": 0.714286,
+              "color": "#a7f070"
+            },
+            {
+              "position": 0.857143,
+              "color": "#38b764"
+            },
+            {
+              "position": 1,
+              "color": "#41a6f6"
+            }
+          ],
+          "feathering": 2,
+          "opacity": 100,
+          "low_strength": 0,
+          "high_strength": 100,
+          "freehand_path": []
+        }
+      },
+      {
+        "name": "poster_fills",
+        "description": "K-Means frame-average fills layered over the smeared image.",
+        "params": {
+          "view": "Final Result",
+          "take_edges_from_layer": "Current Layer",
+          "edge_layer_behavior": "Stretch Map to Fit",
+          "offset_flow_angles": 0,
+          "quantize_flow_angles": 0,
+          "edge_strength_adjustment": 0,
+          "freehand_tool": "Change Contour Flow",
+          "freehand_angle": 0,
+          "brush_size": 24,
+          "brush_pressure": 100,
+          "stylization": 60,
+          "cleanliness": 40,
+          "smear_iterations": 3,
+          "apply_to_alpha": false,
+          "draw_color_fills": "Over Smeared Image",
+          "reduction_method": "Posterization (K-Means)",
+          "posterization_level": 8,
+          "custom_color_set": [
+            {
+              "position": 0,
+              "color": "#1a1c2c"
+            },
+            {
+              "position": 0.142857,
+              "color": "#5d275d"
+            },
+            {
+              "position": 0.285714,
+              "color": "#b13e53"
+            },
+            {
+              "position": 0.428571,
+              "color": "#ef7d57"
+            },
+            {
+              "position": 0.571429,
+              "color": "#ffcd75"
+            },
+            {
+              "position": 0.714286,
+              "color": "#a7f070"
+            },
+            {
+              "position": 0.857143,
+              "color": "#38b764"
+            },
+            {
+              "position": 1,
+              "color": "#41a6f6"
+            }
+          ],
+          "feathering": 2,
+          "opacity": 100,
+          "low_strength": 0,
+          "high_strength": 100,
+          "freehand_path": []
+        }
+      },
+      {
+        "name": "median_print",
+        "description": "Median frame-average palette renders only the fills for a print-like graphic.",
+        "params": {
+          "view": "Final Result",
+          "take_edges_from_layer": "Current Layer",
+          "edge_layer_behavior": "Stretch Map to Fit",
+          "offset_flow_angles": 0,
+          "quantize_flow_angles": 0,
+          "edge_strength_adjustment": 0,
+          "freehand_tool": "Change Contour Flow",
+          "freehand_angle": 0,
+          "brush_size": 24,
+          "brush_pressure": 100,
+          "stylization": 45,
+          "cleanliness": 50,
+          "smear_iterations": 2,
+          "apply_to_alpha": false,
+          "draw_color_fills": "Only",
+          "reduction_method": "Posterization (Median)",
+          "posterization_level": 6,
+          "custom_color_set": [
+            {
+              "position": 0,
+              "color": "#1a1c2c"
+            },
+            {
+              "position": 0.142857,
+              "color": "#5d275d"
+            },
+            {
+              "position": 0.285714,
+              "color": "#b13e53"
+            },
+            {
+              "position": 0.428571,
+              "color": "#ef7d57"
+            },
+            {
+              "position": 0.571429,
+              "color": "#ffcd75"
+            },
+            {
+              "position": 0.714286,
+              "color": "#a7f070"
+            },
+            {
+              "position": 0.857143,
+              "color": "#38b764"
+            },
+            {
+              "position": 1,
+              "color": "#41a6f6"
+            }
+          ],
+          "feathering": 1,
+          "opacity": 100,
+          "low_strength": 0,
+          "high_strength": 100,
+          "freehand_path": []
+        }
+      },
+      {
+        "name": "custom_palette_only",
+        "description": "Fills mapped to the custom palette and rendered alone.",
+        "params": {
+          "view": "Final Result",
+          "take_edges_from_layer": "Current Layer",
+          "edge_layer_behavior": "Stretch Map to Fit",
+          "offset_flow_angles": 0,
+          "quantize_flow_angles": 0,
+          "edge_strength_adjustment": 0,
+          "freehand_tool": "Change Contour Flow",
+          "freehand_angle": 0,
+          "brush_size": 24,
+          "brush_pressure": 100,
+          "stylization": 40,
+          "cleanliness": 35,
+          "smear_iterations": 2,
+          "apply_to_alpha": false,
+          "draw_color_fills": "Only",
+          "reduction_method": "Match to Nearest Custom Color",
+          "posterization_level": 8,
+          "custom_color_set": [
+            {
+              "position": 0,
+              "color": "#1a1c2c"
+            },
+            {
+              "position": 0.142857,
+              "color": "#5d275d"
+            },
+            {
+              "position": 0.285714,
+              "color": "#b13e53"
+            },
+            {
+              "position": 0.428571,
+              "color": "#ef7d57"
+            },
+            {
+              "position": 0.571429,
+              "color": "#ffcd75"
+            },
+            {
+              "position": 0.714286,
+              "color": "#a7f070"
+            },
+            {
+              "position": 0.857143,
+              "color": "#38b764"
+            },
+            {
+              "position": 1,
+              "color": "#41a6f6"
+            }
+          ],
+          "feathering": 1,
+          "opacity": 100,
+          "low_strength": 0,
+          "high_strength": 100,
+          "freehand_path": []
+        }
+      },
+      {
+        "name": "edge_map_arrows",
+        "description": "Internal Edge Map view with cyan flow arrows.",
+        "params": {
+          "view": "Edge Map",
+          "take_edges_from_layer": "Current Layer",
+          "edge_layer_behavior": "Stretch Map to Fit",
+          "offset_flow_angles": 0,
+          "quantize_flow_angles": 0,
+          "edge_strength_adjustment": 0,
+          "freehand_tool": "Change Contour Flow",
+          "freehand_angle": 0,
+          "brush_size": 24,
+          "brush_pressure": 100,
+          "stylization": 50,
+          "cleanliness": 30,
+          "smear_iterations": 2,
+          "apply_to_alpha": false,
+          "draw_color_fills": "None",
+          "reduction_method": "Posterization (K-Means)",
+          "posterization_level": 8,
+          "custom_color_set": [
+            {
+              "position": 0,
+              "color": "#1a1c2c"
+            },
+            {
+              "position": 0.142857,
+              "color": "#5d275d"
+            },
+            {
+              "position": 0.285714,
+              "color": "#b13e53"
+            },
+            {
+              "position": 0.428571,
+              "color": "#ef7d57"
+            },
+            {
+              "position": 0.571429,
+              "color": "#ffcd75"
+            },
+            {
+              "position": 0.714286,
+              "color": "#a7f070"
+            },
+            {
+              "position": 0.857143,
+              "color": "#38b764"
+            },
+            {
+              "position": 1,
+              "color": "#41a6f6"
+            }
+          ],
+          "feathering": 2,
+          "opacity": 100,
+          "low_strength": 0,
+          "high_strength": 100,
+          "freehand_path": []
+        }
+      },
+      {
+        "name": "external_edges_tiled",
+        "description": "Uses the external edge_map input with tiled wrap, smears and custom-colour fills.",
+        "params": {
+          "view": "Final Result",
+          "take_edges_from_layer": "External Edge Layer",
+          "edge_layer_behavior": "Tile Map",
+          "offset_flow_angles": 0,
+          "quantize_flow_angles": 0,
+          "edge_strength_adjustment": 0,
+          "freehand_tool": "Change Contour Flow",
+          "freehand_angle": 0,
+          "brush_size": 24,
+          "brush_pressure": 100,
+          "stylization": 65,
+          "cleanliness": 20,
+          "smear_iterations": 3,
+          "apply_to_alpha": false,
+          "draw_color_fills": "Over Smeared Image",
+          "reduction_method": "Match to Nearest Custom Color",
+          "posterization_level": 8,
+          "custom_color_set": [
+            {
+              "position": 0,
+              "color": "#1a1c2c"
+            },
+            {
+              "position": 0.142857,
+              "color": "#5d275d"
+            },
+            {
+              "position": 0.285714,
+              "color": "#b13e53"
+            },
+            {
+              "position": 0.428571,
+              "color": "#ef7d57"
+            },
+            {
+              "position": 0.571429,
+              "color": "#ffcd75"
+            },
+            {
+              "position": 0.714286,
+              "color": "#a7f070"
+            },
+            {
+              "position": 0.857143,
+              "color": "#38b764"
+            },
+            {
+              "position": 1,
+              "color": "#41a6f6"
+            }
+          ],
+          "feathering": 2,
+          "opacity": 100,
+          "low_strength": 0,
+          "high_strength": 100,
+          "freehand_path": []
+        }
+      },
+      {
+        "name": "limited_fills",
+        "description": "Fills only where own-layer edge strength lies between Low and High Strength, with soft feathering.",
+        "params": {
+          "view": "Final Result",
+          "take_edges_from_layer": "Current Layer",
+          "edge_layer_behavior": "Stretch Map to Fit",
+          "offset_flow_angles": 0,
+          "quantize_flow_angles": 0,
+          "edge_strength_adjustment": 0,
+          "freehand_tool": "Change Contour Flow",
+          "freehand_angle": 0,
+          "brush_size": 24,
+          "brush_pressure": 100,
+          "stylization": 50,
+          "cleanliness": 35,
+          "smear_iterations": 2,
+          "apply_to_alpha": false,
+          "draw_color_fills": "Over Smeared Image",
+          "reduction_method": "Posterization (K-Means)",
+          "posterization_level": 5,
+          "custom_color_set": [
+            {
+              "position": 0,
+              "color": "#1a1c2c"
+            },
+            {
+              "position": 0.142857,
+              "color": "#5d275d"
+            },
+            {
+              "position": 0.285714,
+              "color": "#b13e53"
+            },
+            {
+              "position": 0.428571,
+              "color": "#ef7d57"
+            },
+            {
+              "position": 0.571429,
+              "color": "#ffcd75"
+            },
+            {
+              "position": 0.714286,
+              "color": "#a7f070"
+            },
+            {
+              "position": 0.857143,
+              "color": "#38b764"
+            },
+            {
+              "position": 1,
+              "color": "#41a6f6"
+            }
+          ],
+          "feathering": 8,
+          "opacity": 100,
+          "low_strength": 15,
+          "high_strength": 85,
+          "freehand_path": []
+        }
+      },
+      {
+        "name": "freehand_flow_override",
+        "description": "A freehand rectangular stroke forces flow toward 0 degrees inside the brush.",
+        "params": {
+          "view": "Final Result",
+          "take_edges_from_layer": "Current Layer",
+          "edge_layer_behavior": "Stretch Map to Fit",
+          "offset_flow_angles": 0,
+          "quantize_flow_angles": 0,
+          "edge_strength_adjustment": 0,
+          "freehand_tool": "Change Contour Flow",
+          "freehand_angle": 0,
+          "brush_size": 16,
+          "brush_pressure": 100,
+          "stylization": 70,
+          "cleanliness": 30,
+          "smear_iterations": 4,
+          "apply_to_alpha": false,
+          "draw_color_fills": "Over Smeared Image",
+          "reduction_method": "Posterization (Median)",
+          "posterization_level": 6,
+          "custom_color_set": [
+            {
+              "position": 0,
+              "color": "#1a1c2c"
+            },
+            {
+              "position": 0.142857,
+              "color": "#5d275d"
+            },
+            {
+              "position": 0.285714,
+              "color": "#b13e53"
+            },
+            {
+              "position": 0.428571,
+              "color": "#ef7d57"
+            },
+            {
+              "position": 0.571429,
+              "color": "#ffcd75"
+            },
+            {
+              "position": 0.714286,
+              "color": "#a7f070"
+            },
+            {
+              "position": 0.857143,
+              "color": "#38b764"
+            },
+            {
+              "position": 1,
+              "color": "#41a6f6"
+            }
+          ],
+          "feathering": 2,
+          "opacity": 100,
+          "low_strength": 0,
+          "high_strength": 100,
+          "freehand_path": [
+            [
+              0.15,
+              0.2
+            ],
+            [
+              0.85,
+              0.2
+            ],
+            [
+              0.85,
+              0.8
+            ],
+            [
+              0.15,
+              0.8
+            ]
+          ]
+        }
+      },
+      {
+        "name": "alpha_smear",
+        "description": "Smears alpha along with RGB and layers K-Means fills.",
+        "params": {
+          "view": "Final Result",
+          "take_edges_from_layer": "Current Layer",
+          "edge_layer_behavior": "Stretch Map to Fit",
+          "offset_flow_angles": 0,
+          "quantize_flow_angles": 0,
+          "edge_strength_adjustment": 0,
+          "freehand_tool": "Change Contour Flow",
+          "freehand_angle": 0,
+          "brush_size": 24,
+          "brush_pressure": 100,
+          "stylization": 60,
+          "cleanliness": 30,
+          "smear_iterations": 3,
+          "apply_to_alpha": true,
+          "draw_color_fills": "Over Smeared Image",
+          "reduction_method": "Posterization (K-Means)",
+          "posterization_level": 6,
+          "custom_color_set": [
+            {
+              "position": 0,
+              "color": "#1a1c2c"
+            },
+            {
+              "position": 0.142857,
+              "color": "#5d275d"
+            },
+            {
+              "position": 0.285714,
+              "color": "#b13e53"
+            },
+            {
+              "position": 0.428571,
+              "color": "#ef7d57"
+            },
+            {
+              "position": 0.571429,
+              "color": "#ffcd75"
+            },
+            {
+              "position": 0.714286,
+              "color": "#a7f070"
+            },
+            {
+              "position": 0.857143,
+              "color": "#38b764"
+            },
+            {
+              "position": 1,
+              "color": "#41a6f6"
+            }
+          ],
+          "feathering": 3,
+          "opacity": 100,
+          "low_strength": 0,
+          "high_strength": 100,
+          "freehand_path": []
+        }
+      }
+    ]
+  }
+}

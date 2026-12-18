@@ -1,0 +1,924 @@
+// Shatter - NinoCut MainFX (v3)
+// Clean-room 2.5D remake: rotated lattice of oriented 3D box pieces, two
+// analytic force spheres with gradient/threshold timing, damped radial
+// explosion + gravity, Euler tumbling, camera/corner-pin ray tracing,
+// per-face textures, Blinn-Phong lighting and wireframe/force views.
+output rgba8;
+
+buffer sh_mem[256];
+
+shader {
+  let sh_w = width;
+  let sh_h = height;
+  let sh_hw = (sh_w - 1.0) * 0.5;
+  let sh_hh = (sh_h - 1.0) * 0.5;
+  sh_mem[0.0] =  max(sh_w, sh_h);
+  let sh_s = sh_mem[0.0] / max(param("repetitions"), 1.0);
+  let sh_spd = sh_s / 100.0;
+
+  let sh_view = param_enum("view");
+  let sh_rend = param_enum("render");
+  let sh_pat = param_enum("pattern");
+  sh_mem[1.0] =  radians(param("direction"));
+  let sh_cdir = cos(sh_mem[1.0]);
+  let sh_sdir = sin(sh_mem[1.0]);
+  let sh_cdir45 = 0.70710678 * (sh_cdir - sh_sdir);
+  let sh_sdir45 = 0.70710678 * (sh_sdir + sh_cdir);
+  let sh_ox = (param_x("origin") - 0.5) * sh_w;
+  let sh_oy = (param_y("origin") - 0.5) * sh_h;
+  let sh_hz = max(param("extrusion_depth"), 0.0) * 0.5;
+  let sh_fixw = param_bool("white_tiles_fixed");
+
+  // ---- Forces ----
+  let sh_f1x = (param_x("force1_position") - 0.5) * sh_w;
+  let sh_f1y = (param_y("force1_position") - 0.5) * sh_h;
+  let sh_f1z = param("force1_depth");
+  let sh_f1r = max(param("force1_radius"), 0.0);
+  let sh_f1st = param("force1_strength");
+  let sh_f1sl = sqrt(max(sh_f1r * sh_f1r - sh_f1z * sh_f1z, 0.0));
+  let sh_f1on = (sh_f1sl > 0.001);
+  let sh_f2x = (param_x("force2_position") - 0.5) * sh_w;
+  let sh_f2y = (param_y("force2_position") - 0.5) * sh_h;
+  let sh_f2z = param("force2_depth");
+  let sh_f2r = max(param("force2_radius"), 0.0);
+  let sh_f2st = param("force2_strength");
+  let sh_f2sl = sqrt(max(sh_f2r * sh_f2r - sh_f2z * sh_f2z, 0.0));
+  let sh_f2on = (sh_f2sl > 0.001);
+  let sh_f2hits = sh_f2on && (abs(sh_f2st) > 0.0001);
+
+  // ---- Timing / physics ----
+  let sh_thr = clamp(param("shatter_threshold"), 0.0, 100.0) / 100.0;
+  let sh_invgrad = param_bool("invert_gradient");
+  let sh_throk = (sh_thr > 0.0001);
+  let sh_needgrad = sh_throk && (sh_thr < 0.9995);
+  sh_mem[2.0] =  time + 0.12;
+  sh_mem[3.0] =  max(param("viscosity"), 0.0);
+  let sh_df = (sh_mem[3.0] > 0.0001) ? (1.0 - exp(-sh_mem[3.0] * sh_mem[2.0])) / sh_mem[3.0] : sh_mem[2.0];
+  let sh_randp = clamp(param("randomness"), 0.0, 100.0) / 100.0;
+  let sh_massv = clamp(param("mass_variance"), 0.0, 100.0) / 100.0;
+  let sh_rotsp = max(param("rotation_speed"), 0.0);
+  sh_mem[4.0] =  param_enum("tumble_axis");
+  let sh_zgate = !((sh_mem[4.0] == 4.0) && !sh_f2hits);
+  let sh_axf = (sh_mem[4.0] == 0.0) || (sh_mem[4.0] == 2.0) || (sh_mem[4.0] == 5.0) || (sh_mem[4.0] == 6.0);
+  let sh_ayf = (sh_mem[4.0] == 0.0) || (sh_mem[4.0] == 3.0) || (sh_mem[4.0] == 5.0) || (sh_mem[4.0] == 7.0);
+  let sh_azf = ((sh_mem[4.0] == 0.0) || (sh_mem[4.0] == 4.0) || (sh_mem[4.0] == 6.0) || (sh_mem[4.0] == 7.0)) && sh_zgate;
+  sh_mem[5.0] =  param("gravity");
+  sh_mem[6.0] =  radians(param("gravity_inclination"));
+  sh_mem[7.0] =  radians(param("gravity_direction"));
+  let sh_gx = sh_mem[5.0] * sh_spd * cos(sh_mem[6.0]) * cos(sh_mem[7.0]);
+  let sh_gy = sh_mem[5.0] * sh_spd * cos(sh_mem[6.0]) * sin(sh_mem[7.0]);
+  let sh_gz = sh_mem[5.0] * sh_spd * sin(sh_mem[6.0]);
+  let sh_agrav = 0.5 * sh_mem[2.0] * sh_mem[2.0];
+
+  // ---- Lighting / camera params ----
+  sh_mem[8.0] =  param_enum("light_type");
+  sh_mem[9.0] =  max(param("light_intensity"), 0.0);
+  sh_mem[10.0] =  param_r("light_color");
+  sh_mem[11.0] =  param_g("light_color");
+  sh_mem[12.0] =  param_b("light_color");
+  sh_mem[13.0] =  (param_x("light_position") - 0.5) * sh_w;
+  sh_mem[14.0] =  (param_y("light_position") - 0.5) * sh_h;
+  sh_mem[15.0] =  param("light_depth");
+  sh_mem[16.0] =  max(param("ambient_light"), 0.0);
+  sh_mem[17.0] =  max(param("diffuse_reflection"), 0.0);
+  sh_mem[18.0] =  max(param("specular_reflection"), 0.0);
+  sh_mem[19.0] =  max(param("highlight_sharpness"), 1.0);
+  sh_mem[20.0] =  param_enum("camera_system");
+  let sh_use_cam = (sh_mem[20.0] == 1.0);
+  let sh_use_pin = (sh_mem[20.0] == 2.0);
+  sh_mem[21.0] =  sh_use_cam ? radians(param("x_rotation")) : 0.0;
+  sh_mem[22.0] =  sh_use_cam ? radians(param("y_rotation")) : 0.0;
+  sh_mem[23.0] =  sh_use_cam ? radians(param("z_rotation")) : 0.0;
+  sh_mem[24.0] =  sh_use_cam ? param("x_position") : 0.0;
+  sh_mem[25.0] =  sh_use_cam ? param("y_position") : 0.0;
+  sh_mem[26.0] =  sh_use_cam ? max(param("z_position"), 1.0) : 1000.0;
+  sh_mem[27.0] =  sh_use_cam ? clamp(param("focal_length"), 1.0, 10000.0) : 100.0;
+  sh_mem[28.0] =  100.0 / sh_mem[27.0];
+
+  // Camera basis (r right, d down, f forward), rotated per Transform Order.
+  sh_mem[29.0] =  param_enum("transform_order");
+  sh_mem[30.0] =  cos(sh_mem[21.0]);
+  sh_mem[31.0] =  sin(sh_mem[21.0]);
+  sh_mem[32.0] =  cos(sh_mem[22.0]);
+  sh_mem[33.0] =  sin(sh_mem[22.0]);
+  sh_mem[34.0] =  cos(sh_mem[23.0]);
+  sh_mem[35.0] =  sin(sh_mem[23.0]);
+  sh_mem[36.0] =  (sh_mem[29.0] == 0.0 || sh_mem[29.0] == 1.0) ? sh_mem[30.0] : ((sh_mem[29.0] == 2.0 || sh_mem[29.0] == 3.0) ? sh_mem[32.0] : sh_mem[34.0]);
+  sh_mem[37.0] =  (sh_mem[29.0] == 0.0 || sh_mem[29.0] == 1.0) ? sh_mem[31.0] : ((sh_mem[29.0] == 2.0 || sh_mem[29.0] == 3.0) ? sh_mem[33.0] : sh_mem[35.0]);
+  sh_mem[38.0] =  (sh_mem[29.0] == 0.0 || sh_mem[29.0] == 5.0) ? sh_mem[32.0] : ((sh_mem[29.0] == 1.0 || sh_mem[29.0] == 3.0) ? sh_mem[34.0] : sh_mem[30.0]);
+  sh_mem[39.0] =  (sh_mem[29.0] == 0.0 || sh_mem[29.0] == 5.0) ? sh_mem[33.0] : ((sh_mem[29.0] == 1.0 || sh_mem[29.0] == 3.0) ? sh_mem[35.0] : sh_mem[31.0]);
+  sh_mem[40.0] =  (sh_mem[29.0] == 0.0 || sh_mem[29.0] == 2.0) ? sh_mem[34.0] : ((sh_mem[29.0] == 1.0 || sh_mem[29.0] == 4.0) ? sh_mem[32.0] : sh_mem[30.0]);
+  sh_mem[41.0] =  (sh_mem[29.0] == 0.0 || sh_mem[29.0] == 2.0) ? sh_mem[35.0] : ((sh_mem[29.0] == 1.0 || sh_mem[29.0] == 4.0) ? sh_mem[33.0] : sh_mem[31.0]);
+  sh_mem[42.0] =  1.0;
+  sh_mem[43.0] =  0.0;
+  sh_mem[44.0] =  0.0;
+  sh_mem[45.0] =  0.0;
+  let sh_d1 = 1.0;
+  let sh_d2 = 0.0;
+  sh_mem[46.0] =  0.0;
+  sh_mem[47.0] =  0.0;
+  sh_mem[48.0] =  -1.0;
+  // Stage 1: rotate basis around X.
+  sh_mem[49.0] =  sh_mem[43.0] * sh_mem[36.0] - sh_mem[44.0] * sh_mem[37.0];
+  sh_mem[50.0] =  sh_mem[43.0] * sh_mem[37.0] + sh_mem[44.0] * sh_mem[36.0];
+  sh_mem[43.0] = sh_mem[49.0];
+  sh_mem[44.0] = sh_mem[50.0];
+  sh_mem[51.0] =  sh_d1 * sh_mem[36.0] - sh_d2 * sh_mem[37.0];
+  sh_mem[52.0] =  sh_d1 * sh_mem[37.0] + sh_d2 * sh_mem[36.0];
+  sh_d1 = sh_mem[51.0];
+  sh_d2 = sh_mem[52.0];
+  sh_mem[53.0] =  sh_mem[47.0] * sh_mem[36.0] - sh_mem[48.0] * sh_mem[37.0];
+  sh_mem[54.0] =  sh_mem[47.0] * sh_mem[37.0] + sh_mem[48.0] * sh_mem[36.0];
+  sh_mem[47.0] = sh_mem[53.0];
+  sh_mem[48.0] = sh_mem[54.0];
+  // Stage 2: rotate basis around Y.
+  sh_mem[55.0] =  sh_mem[42.0] * sh_mem[38.0] + sh_mem[44.0] * sh_mem[39.0];
+  sh_mem[56.0] =  -sh_mem[42.0] * sh_mem[39.0] + sh_mem[44.0] * sh_mem[38.0];
+  sh_mem[42.0] = sh_mem[55.0];
+  sh_mem[44.0] = sh_mem[56.0];
+  sh_mem[57.0] =  sh_mem[45.0] * sh_mem[38.0] + sh_d2 * sh_mem[39.0];
+  sh_mem[58.0] =  -sh_mem[45.0] * sh_mem[39.0] + sh_d2 * sh_mem[38.0];
+  sh_mem[45.0] = sh_mem[57.0];
+  sh_d2 = sh_mem[58.0];
+  sh_mem[59.0] =  sh_mem[46.0] * sh_mem[38.0] + sh_mem[48.0] * sh_mem[39.0];
+  sh_mem[60.0] =  -sh_mem[46.0] * sh_mem[39.0] + sh_mem[48.0] * sh_mem[38.0];
+  sh_mem[46.0] = sh_mem[59.0];
+  sh_mem[48.0] = sh_mem[60.0];
+  // Stage 3: rotate basis around Z.
+  sh_mem[61.0] =  sh_mem[42.0] * sh_mem[40.0] - sh_mem[43.0] * sh_mem[41.0];
+  sh_mem[62.0] =  sh_mem[42.0] * sh_mem[41.0] + sh_mem[43.0] * sh_mem[40.0];
+  sh_mem[42.0] = sh_mem[61.0];
+  sh_mem[43.0] = sh_mem[62.0];
+  sh_mem[63.0] =  sh_mem[45.0] * sh_mem[40.0] - sh_d1 * sh_mem[41.0];
+  sh_mem[64.0] =  sh_mem[45.0] * sh_mem[41.0] + sh_d1 * sh_mem[40.0];
+  sh_mem[45.0] = sh_mem[63.0];
+  sh_d1 = sh_mem[64.0];
+  sh_mem[65.0] =  sh_mem[46.0] * sh_mem[40.0] - sh_mem[47.0] * sh_mem[41.0];
+  sh_mem[66.0] =  sh_mem[46.0] * sh_mem[41.0] + sh_mem[47.0] * sh_mem[40.0];
+  sh_mem[46.0] = sh_mem[65.0];
+  sh_mem[47.0] = sh_mem[66.0];
+
+  // ---- Corner pins homography (pixel -> default view coords) ----
+  sh_mem[67.0] =  1.0;
+  sh_mem[68.0] =  0.0;
+  sh_mem[69.0] =  0.0;
+  sh_mem[70.0] =  0.0;
+  sh_mem[71.0] =  1.0;
+  sh_mem[72.0] =  0.0;
+  sh_mem[73.0] =  0.0;
+  sh_mem[74.0] =  0.0;
+  sh_mem[75.0] =  1.0;
+  sh_mem[76.0] =  0.0;
+  sh_mem[77.0] =  0.0;
+  sh_mem[78.0] =  0.0;
+  sh_mem[79.0] =  1.0;
+  sh_mem[80.0] =  0.0;
+  sh_mem[81.0] =  0.0;
+  sh_mem[82.0] =  0.0;
+  sh_mem[83.0] =  1.0;
+  if (sh_use_pin) {
+    sh_mem[84.0] =  param_x("upper_left_corner") * (sh_w - 1.0);
+    sh_mem[85.0] =  param_y("upper_left_corner") * (sh_h - 1.0);
+    sh_mem[86.0] =  param_x("upper_right_corner") * (sh_w - 1.0);
+    sh_mem[87.0] =  param_y("upper_right_corner") * (sh_h - 1.0);
+    sh_mem[88.0] =  param_x("lower_right_corner") * (sh_w - 1.0);
+    sh_mem[89.0] =  param_y("lower_right_corner") * (sh_h - 1.0);
+    sh_mem[90.0] =  param_x("lower_left_corner") * (sh_w - 1.0);
+    sh_mem[91.0] =  param_y("lower_left_corner") * (sh_h - 1.0);
+    sh_mem[92.0] =  (sh_mem[86.0] - sh_mem[88.0]) * (sh_mem[91.0] - sh_mem[89.0]) - (sh_mem[87.0] - sh_mem[89.0]) * (sh_mem[90.0] - sh_mem[88.0]);
+    if (abs(sh_mem[92.0]) > 0.000001) {
+      sh_mem[93.0] =  sh_mem[84.0] - sh_mem[86.0] + sh_mem[88.0] - sh_mem[90.0];
+      sh_mem[94.0] =  sh_mem[85.0] - sh_mem[87.0] + sh_mem[89.0] - sh_mem[91.0];
+      sh_mem[95.0] =  param_bool("auto_focal_length") ? 1.0 : (100.0 / clamp(param("focal_length_corner_pins"), 1.0, 1000.0));
+      sh_mem[96.0] =  sh_mem[95.0] * (sh_mem[93.0] * (sh_mem[91.0] - sh_mem[89.0]) - sh_mem[94.0] * (sh_mem[90.0] - sh_mem[88.0])) / sh_mem[92.0];
+      sh_mem[97.0] =  sh_mem[95.0] * ((sh_mem[86.0] - sh_mem[88.0]) * sh_mem[94.0] - (sh_mem[87.0] - sh_mem[89.0]) * sh_mem[93.0]) / sh_mem[92.0];
+      sh_mem[73.0] = sh_mem[96.0];
+      sh_mem[74.0] = sh_mem[97.0];
+      sh_mem[67.0] = sh_mem[86.0] - sh_mem[84.0] + sh_mem[96.0] * sh_mem[86.0];
+      sh_mem[68.0] = sh_mem[90.0] - sh_mem[84.0] + sh_mem[97.0] * sh_mem[90.0];
+      sh_mem[69.0] = sh_mem[84.0];
+      sh_mem[70.0] = sh_mem[87.0] - sh_mem[85.0] + sh_mem[96.0] * sh_mem[87.0];
+      sh_mem[71.0] = sh_mem[91.0] - sh_mem[85.0] + sh_mem[97.0] * sh_mem[91.0];
+      sh_mem[72.0] = sh_mem[85.0];
+      sh_mem[98.0] =  sh_mem[67.0] * (sh_mem[71.0] - sh_mem[72.0] * sh_mem[74.0]) - sh_mem[68.0] * (sh_mem[70.0] - sh_mem[72.0] * sh_mem[73.0]) + sh_mem[69.0] * (sh_mem[70.0] * sh_mem[74.0] - sh_mem[71.0] * sh_mem[73.0]);
+      if (abs(sh_mem[98.0]) > 0.000000001) {
+        sh_mem[75.0] = (sh_mem[71.0] - sh_mem[72.0] * sh_mem[74.0]) / sh_mem[98.0];
+        sh_mem[76.0] = (sh_mem[69.0] * sh_mem[74.0] - sh_mem[68.0]) / sh_mem[98.0];
+        sh_mem[77.0] = (sh_mem[68.0] * sh_mem[72.0] - sh_mem[69.0] * sh_mem[71.0]) / sh_mem[98.0];
+        sh_mem[78.0] = (sh_mem[72.0] * sh_mem[73.0] - sh_mem[70.0]) / sh_mem[98.0];
+        sh_mem[79.0] = (sh_mem[67.0] - sh_mem[69.0] * sh_mem[73.0]) / sh_mem[98.0];
+        sh_mem[80.0] = (sh_mem[69.0] * sh_mem[70.0] - sh_mem[67.0] * sh_mem[72.0]) / sh_mem[98.0];
+        sh_mem[81.0] = (sh_mem[70.0] * sh_mem[74.0] - sh_mem[71.0] * sh_mem[73.0]) / sh_mem[98.0];
+        sh_mem[82.0] = (sh_mem[68.0] * sh_mem[73.0] - sh_mem[67.0] * sh_mem[74.0]) / sh_mem[98.0];
+        sh_mem[83.0] = (sh_mem[67.0] * sh_mem[71.0] - sh_mem[68.0] * sh_mem[70.0]) / sh_mem[98.0];
+      }
+    }
+  }
+
+  // ---- Per-pixel camera ray in world space (layer center = origin) ----
+  sh_mem[99.0] =  sh_mem[81.0] * x + sh_mem[82.0] * y + sh_mem[83.0];
+  sh_mem[100.0] =  (abs(sh_mem[99.0]) > 0.000001) ? sh_mem[99.0] : 1.0;
+  sh_mem[101.0] =  (sh_mem[75.0] * x + sh_mem[76.0] * y + sh_mem[77.0]) / sh_mem[100.0];
+  sh_mem[102.0] =  (sh_mem[78.0] * x + sh_mem[79.0] * y + sh_mem[80.0]) / sh_mem[100.0];
+  sh_mem[103.0] =  (sh_mem[101.0] - sh_hw) / (sh_mem[28.0] * 1000.0);
+  sh_mem[104.0] =  (sh_mem[102.0] - sh_hh) / (sh_mem[28.0] * 1000.0);
+  sh_mem[105.0] =  x - sh_hw;
+  sh_mem[106.0] =  y - sh_hh;
+  // World-space ray origin and direction.
+  let sh_rox = sh_mem[24.0];
+  let sh_roy = sh_mem[25.0];
+  let sh_roz = sh_mem[26.0];
+  let sh_rdx = sh_mem[42.0] * sh_mem[103.0] + sh_mem[45.0] * sh_mem[104.0] + sh_mem[46.0];
+  let sh_rdy = sh_mem[43.0] * sh_mem[103.0] + sh_d1 * sh_mem[104.0] + sh_mem[47.0];
+  let sh_rdz = sh_mem[44.0] * sh_mem[103.0] + sh_d2 * sh_mem[104.0] + sh_mem[48.0];
+
+  // Direction toward the light (constant for Distant Source / First Comp Light).
+  sh_mem[107.0] =  1.0 / sqrt(max(sh_mem[13.0] * sh_mem[13.0] + sh_mem[14.0] * sh_mem[14.0] + sh_mem[15.0] * sh_mem[15.0], 0.0001));
+  sh_mem[108.0] =  sh_mem[13.0] * sh_mem[107.0];
+  sh_mem[109.0] =  sh_mem[14.0] * sh_mem[107.0];
+  sh_mem[110.0] =  sh_mem[15.0] * sh_mem[107.0];
+
+  // Radial back-mapping estimate for the candidate lattice cell search.
+  sh_mem[111.0] =  sh_f1x;
+  sh_mem[112.0] =  sh_f1y;
+  sh_mem[113.0] =  sh_f1on ? sh_f1st : 0.0;
+  if (!sh_f1on) {
+    sh_mem[111.0] = sh_f2x;
+    sh_mem[112.0] = sh_f2y;
+    sh_mem[113.0] = sh_f2on ? sh_f2st : 0.0;
+  }
+  sh_mem[114.0] =  (abs(sh_mem[113.0]) * sh_df + 0.5 * sh_mem[5.0] * sh_mem[2.0] * sh_mem[2.0]) * sh_spd;
+  sh_mem[115.0] =  sh_mem[105.0];
+  sh_mem[116.0] =  sh_mem[106.0];
+  if (sh_mem[114.0] > 0.0001) {
+    sh_mem[117.0] =  sh_mem[105.0] - sh_mem[111.0];
+    sh_mem[118.0] =  sh_mem[106.0] - sh_mem[112.0];
+    sh_mem[119.0] =  sqrt(sh_mem[117.0] * sh_mem[117.0] + sh_mem[118.0] * sh_mem[118.0]);
+    if (sh_mem[119.0] > 0.0001) {
+      sh_mem[120.0] =  (sh_mem[113.0] >= 0.0) ? -1.0 : 1.0;
+      sh_mem[121.0] =  max(sh_mem[119.0] + sh_mem[120.0] * sh_mem[114.0], 0.0);
+      sh_mem[122.0] =  sh_mem[121.0] / sh_mem[119.0];
+      sh_mem[115.0] = sh_mem[111.0] + sh_mem[117.0] * sh_mem[122.0];
+      sh_mem[116.0] = sh_mem[112.0] + sh_mem[118.0] * sh_mem[122.0];
+    }
+  }
+  sh_mem[123.0] =  sh_mem[115.0] - sh_ox;
+  sh_mem[124.0] =  sh_mem[116.0] - sh_oy;
+  let sh_epu = (sh_mem[123.0] * sh_cdir + sh_mem[124.0] * sh_sdir) / sh_s;
+  sh_mem[125.0] =  (-sh_mem[123.0] * sh_sdir + sh_mem[124.0] * sh_cdir) / sh_s;
+  let sh_bi = floor(sh_epu - 0.5);
+  let sh_bj = floor(sh_mem[125.0] - 0.5);
+  if (sh_pat == 1.0) {
+    sh_bj = floor(sh_mem[125.0] * 2.0 - 0.5);
+    sh_bi = floor(sh_epu - 0.5);
+  }
+  if (sh_pat == 2.0) {
+    sh_bi = floor((sh_epu + sh_mem[125.0]) * 0.70710678 - 0.5);
+    sh_bj = floor((sh_mem[125.0] - sh_epu) * 0.70710678 - 0.5);
+  }
+  if (sh_pat == 4.0) {
+    sh_bi = floor((sh_mem[115.0] + sh_w * 0.5) / sh_s - 0.5);
+    sh_bj = floor((sh_mem[116.0] + sh_h * 0.5) / sh_s - 0.5);
+  }
+
+  // Nearest hit winner state.
+  let sh_bestt = 1000000000000.0;
+  let sh_hit = 0.0;
+  let sh_wface = 0.0;
+  let sh_wlx = 0.0;
+  let sh_wly = 0.0;
+  let sh_wlz = 0.0;
+  let sh_wm00 = 1.0;
+  let sh_wm01 = 0.0;
+  let sh_wm02 = 0.0;
+  let sh_wm10 = 0.0;
+  let sh_wm11 = 1.0;
+  let sh_wm12 = 0.0;
+  let sh_wm20 = 0.0;
+  let sh_wm21 = 0.0;
+  let sh_wm22 = 1.0;
+  let sh_wcx = 0.0;
+  let sh_wcy = 0.0;
+  let sh_wcz = 0.0;
+  let sh_wc0x = 0.0;
+  let sh_wc0y = 0.0;
+  let sh_wrcr = 1.0;
+  let sh_wrsr = 0.0;
+  let sh_whx = 1.0;
+  let sh_why = 1.0;
+  let sh_wshat = 0.0;
+
+  if (sh_view < 0.5 || sh_view == 2.0 || sh_view == 4.0) {
+  // 3x3 candidate piece loop around the back-mapped lattice cell.
+  for (let sh_di = 0.0; sh_di <= 1.0; sh_di += 1.0) {
+    for (let sh_dj = 0.0; sh_dj <= 1.0; sh_dj += 1.0) {
+      let sh_cj = sh_bj + sh_dj;
+      let sh_ci = sh_bi + sh_di;
+      if (sh_pat == 1.0) { sh_ci = floor(sh_epu + 0.5 * mod(sh_cj, 2.0) - 0.5) + sh_di; }
+      let sh_h1 = hash3(sh_ci * 12.9898 + sh_pat * 17.3 + 3.3, sh_cj * 78.233 + sh_pat * 7.1 + 9.1, 1.7);
+      let sh_h2 = hash3(sh_ci * 39.346 + sh_pat * 3.7 + 11.3, sh_cj * 11.135 + sh_pat * 5.3 + 2.9, 4.3);
+      let sh_h3 = fract(sh_h1 * 37.13 + sh_h2 * 11.71 + sh_pat * 0.37);
+      let sh_h4 = fract(sh_h2 * 53.27 + sh_h1 * 7.19 + sh_pat * 0.53);
+
+      // Piece descriptor (pattern units -> layer pixels).
+      let sh_cpu = sh_ci + 0.5;
+      let sh_cpv = sh_cj + 0.5;
+      let sh_hxu = 0.5;
+      let sh_hyu = 0.5;
+      let sh_rcos = sh_cdir;
+      let sh_rsin = sh_sdir;
+      if (sh_pat == 1.0) {
+        sh_cpu = sh_ci + 0.5 - 0.5 * mod(sh_cj, 2.0);
+        sh_cpv = (sh_cj + 0.5) * 0.5;
+        sh_hyu = 0.25;
+      }
+      if (sh_pat == 2.0) {
+        sh_cpu = (sh_ci - sh_cj) * 0.70710678;
+        sh_cpv = (sh_ci + sh_cj + 1.0) * 0.70710678;
+        sh_rcos = sh_cdir45;
+        sh_rsin = sh_sdir45;
+      }
+      if (sh_pat == 3.0) {
+        sh_cpu = sh_ci + 0.5 + (sh_h1 - 0.5) * 0.18;
+        sh_cpv = sh_cj + 0.5 + (sh_h2 - 0.5) * 0.18;
+        sh_hxu = 0.5 * (0.72 + 0.28 * sh_h3);
+        sh_hyu = 0.5 * (0.72 + 0.28 * sh_h4);
+      }
+      let sh_c0x = sh_ox + (sh_cpu * sh_cdir - sh_cpv * sh_sdir) * sh_s;
+      let sh_c0y = sh_oy + (sh_cpu * sh_sdir + sh_cpv * sh_cdir) * sh_s;
+      let sh_hx = sh_hxu * sh_s;
+      let sh_hy = sh_hyu * sh_s;
+      if (sh_pat == 4.0) {
+        sh_c0x = (sh_ci + 0.5) * sh_s - sh_w * 0.5;
+        sh_c0y = (sh_cj + 0.5) * sh_s - sh_h * 0.5;
+        sh_hx = 0.5 * sh_s;
+        sh_hy = 0.5 * sh_s;
+        sh_rcos = 1.0;
+        sh_rsin = 0.0;
+      }
+
+      // Custom map existence, 8-color class and White Tiles Fixed.
+      let sh_exists = 1.0;
+      let sh_qr = 0.0;
+      let sh_qg = 0.0;
+      let sh_qb = 0.0;
+      let sh_whitefix = (1.0 < 0.0);
+      if (sh_pat == 4.0) {
+        let sh_mlx = sh_c0x + sh_hw;
+        let sh_mly = sh_c0y + sh_hh;
+        let sh_ma = input_a("custom_map", sh_mlx, sh_mly, 1.0, 0.0);
+        let sh_mr = input_r("custom_map", sh_mlx, sh_mly, 1.0, 0.0);
+        let sh_mg = input_g("custom_map", sh_mlx, sh_mly, 1.0, 0.0);
+        let sh_mb = input_b("custom_map", sh_mlx, sh_mly, 1.0, 0.0);
+        if (sh_ma <= 0.5) { sh_exists = 0.0; }
+        sh_qr = (sh_mr > 0.5) ? 1.0 : 0.0;
+        sh_qg = (sh_mg > 0.5) ? 1.0 : 0.0;
+        sh_qb = (sh_mb > 0.5) ? 1.0 : 0.0;
+        sh_whitefix = sh_fixw && (sh_qr > 0.5) && (sh_qg > 0.5) && (sh_qb > 0.5);
+      }
+
+      // Piece mass from area relative to the base cell.
+      let sh_mfac = clamp((4.0 * sh_hx * sh_hy) / (sh_s * sh_s), 0.25, 4.0);
+      let sh_mass = mix(1.0, sh_mfac, sh_massv);
+      let sh_minv = 1.0 / sqrt(max(sh_mass, 0.01));
+      let sh_prad = sqrt(sh_hx * sh_hx + sh_hy * sh_hy);
+
+      // Force sphere slice containment (vertex-touch test).
+      let sh_in1 = sh_f1on && (sqrt((sh_c0x - sh_f1x) * (sh_c0x - sh_f1x) + (sh_c0y - sh_f1y) * (sh_c0y - sh_f1y)) <= sh_f1sl + sh_prad);
+      let sh_in2 = sh_f2on && (sqrt((sh_c0x - sh_f2x) * (sh_c0x - sh_f2x) + (sh_c0y - sh_f2y) * (sh_c0y - sh_f2y)) <= sh_f2sl + sh_prad);
+      let sh_in = sh_in1 || sh_in2;
+      let sh_gok = (1.0 > 0.0);
+      if (sh_in && sh_throk && sh_needgrad) {
+        let sh_gpx = sh_c0x + sh_hw;
+        let sh_gpy = sh_c0y + sh_hh;
+        let sh_gl = 0.2126 * input_r("gradient_layer", sh_gpx, sh_gpy, 1.0, 0.0) + 0.7152 * input_g("gradient_layer", sh_gpx, sh_gpy, 1.0, 0.0) + 0.0722 * input_b("gradient_layer", sh_gpx, sh_gpy, 1.0, 0.0);
+        let sh_gv = sh_invgrad ? (1.0 - sh_gl) : sh_gl;
+        sh_gok = ((1.0 - sh_gv) <= sh_thr + 0.002);
+      }
+      let sh_shatf = 0.0;
+      if (sh_in && sh_throk && sh_gok && !sh_whitefix) { sh_shatf = 1.0; }
+
+      // Launch velocities from Force 1 / Force 2.
+      let sh_vx = 0.0;
+      let sh_vy = 0.0;
+      let sh_vz = 0.0;
+      if (sh_shatf > 0.5) {
+        if (sh_in1) {
+          let sh_dx1 = sh_c0x - sh_f1x;
+          let sh_dy1 = sh_c0y - sh_f1y;
+          let sh_d1 = sqrt(sh_dx1 * sh_dx1 + sh_dy1 * sh_dy1);
+          let sh_u1x = (sh_d1 > 0.001) ? (sh_dx1 / sh_d1) : cos(sh_h1 * 6.28318530718);
+          let sh_u1y = (sh_d1 > 0.001) ? (sh_dy1 / sh_d1) : sin(sh_h1 * 6.28318530718);
+          let sh_j1x = sh_u1x + (sh_h4 - 0.5) * sh_randp * 2.0;
+          let sh_j1y = sh_u1y + (fract(sh_h2 * 7.31) - 0.5) * sh_randp * 2.0;
+          let sh_j1l = 1.0 / sqrt(max(sh_j1x * sh_j1x + sh_j1y * sh_j1y, 0.000001));
+          let sh_m1 = sh_f1st * sh_spd * (1.0 + (sh_h3 - 0.5) * sh_randp * 0.8) * sh_minv;
+          sh_vx += sh_j1x * sh_j1l * sh_m1;
+          sh_vy += sh_j1y * sh_j1l * sh_m1;
+          sh_vz += (sh_f1z / max(sh_f1r, 0.001)) * sh_f1st * sh_spd * sh_minv;
+        }
+        if (sh_in2) {
+          let sh_dx2 = sh_c0x - sh_f2x;
+          let sh_dy2 = sh_c0y - sh_f2y;
+          let sh_d2 = sqrt(sh_dx2 * sh_dx2 + sh_dy2 * sh_dy2);
+          let sh_u2x = (sh_d2 > 0.001) ? (sh_dx2 / sh_d2) : cos(sh_h2 * 6.28318530718);
+          let sh_u2y = (sh_d2 > 0.001) ? (sh_dy2 / sh_d2) : sin(sh_h2 * 6.28318530718);
+          let sh_j2x = sh_u2x + (fract(sh_h3 * 5.77) - 0.5) * sh_randp * 2.0;
+          let sh_j2y = sh_u2y + (fract(sh_h1 * 8.93) - 0.5) * sh_randp * 2.0;
+          let sh_j2l = 1.0 / sqrt(max(sh_j2x * sh_j2x + sh_j2y * sh_j2y, 0.000001));
+          let sh_m2 = sh_f2st * sh_spd * (1.0 + (sh_h4 - 0.5) * sh_randp * 0.8) * sh_minv;
+          sh_vx += sh_j2x * sh_j2l * sh_m2;
+          sh_vy += sh_j2y * sh_j2l * sh_m2;
+          sh_vz += (sh_f2z / max(sh_f2r, 0.001)) * sh_f2st * sh_spd * sh_minv;
+        }
+      }
+
+      // Damped displacement + gravity + tumbling (Rodrigues) angles.
+      let sh_dxw = 0.0;
+      let sh_dyw = 0.0;
+      let sh_dzw = 0.0;
+      let sh_spin = 0.0;
+      let sh_rax = 0.0;
+      let sh_ray = 0.0;
+      let sh_raz = 0.0;
+      if (sh_shatf > 0.5) {
+        sh_dxw = sh_vx * sh_df + sh_gx * sh_agrav;
+        sh_dyw = sh_vy * sh_df + sh_gy * sh_agrav;
+        sh_dzw = sh_vz * sh_df + sh_gz * sh_agrav;
+        let sh_bw = sh_rotsp * 4.0 * sh_minv;
+        let sh_wvx = sh_axf ? (((sh_h1 >= 0.5) ? 1.0 : -1.0) * (0.6 + 0.8 * fract(sh_h2 * 5.13))) : 0.0;
+        let sh_wvy = sh_ayf ? (((sh_h2 >= 0.5) ? 1.0 : -1.0) * (0.6 + 0.8 * fract(sh_h3 * 9.71))) : 0.0;
+        let sh_wvz = sh_azf ? (((sh_h3 >= 0.5) ? 1.0 : -1.0) * (0.6 + 0.8 * fract(sh_h4 * 13.37))) : 0.0;
+        let sh_wlen = sqrt(sh_wvx * sh_wvx + sh_wvy * sh_wvy + sh_wvz * sh_wvz);
+        sh_spin = sh_bw * sh_df * sh_wlen;
+        sh_rax = sh_wvx / max(sh_wlen, 0.0001);
+        sh_ray = sh_wvy / max(sh_wlen, 0.0001);
+        sh_raz = sh_wvz / max(sh_wlen, 0.0001);
+      }
+      // Piece orientation matrix M = Rp * Rz(rest); static pieces use Rz(rest).
+      let sh_m00 = sh_rcos;
+      let sh_m01 = -sh_rsin;
+      let sh_m02 = 0.0;
+      let sh_m10 = sh_rsin;
+      let sh_m11 = sh_rcos;
+      let sh_m12 = 0.0;
+      let sh_m20 = 0.0;
+      let sh_m21 = 0.0;
+      let sh_m22 = 1.0;
+      if (sh_spin > 0.00001) {
+        let sh_csp = cos(sh_spin);
+        let sh_ssp = sin(sh_spin);
+        let sh_tsp = 1.0 - sh_csp;
+        let sh_p00 = sh_tsp * sh_rax * sh_rax + sh_csp;
+        let sh_p01 = sh_tsp * sh_rax * sh_ray - sh_ssp * sh_raz;
+        let sh_p02 = sh_tsp * sh_rax * sh_raz + sh_ssp * sh_ray;
+        let sh_p10 = sh_tsp * sh_rax * sh_ray + sh_ssp * sh_raz;
+        let sh_p11 = sh_tsp * sh_ray * sh_ray + sh_csp;
+        let sh_p12 = sh_tsp * sh_ray * sh_raz - sh_ssp * sh_rax;
+        let sh_p20 = sh_tsp * sh_rax * sh_raz - sh_ssp * sh_ray;
+        let sh_p21 = sh_tsp * sh_ray * sh_raz + sh_ssp * sh_rax;
+        let sh_p22 = sh_tsp * sh_raz * sh_raz + sh_csp;
+        sh_m00 = sh_p00 * sh_rcos + sh_p01 * sh_rsin;
+        sh_m01 = -sh_p00 * sh_rsin + sh_p01 * sh_rcos;
+        sh_m02 = sh_p02;
+        sh_m10 = sh_p10 * sh_rcos + sh_p11 * sh_rsin;
+        sh_m11 = -sh_p10 * sh_rsin + sh_p11 * sh_rcos;
+        sh_m12 = sh_p12;
+        sh_m20 = sh_p20 * sh_rcos + sh_p21 * sh_rsin;
+        sh_m21 = -sh_p20 * sh_rsin + sh_p21 * sh_rcos;
+        sh_m22 = sh_p22;
+      }
+      // Ray vs oriented box in piece-local space (slab test).
+      let sh_wcxp = sh_c0x + sh_dxw;
+      let sh_wcyp = sh_c0y + sh_dyw;
+      let sh_wczp = sh_dzw;
+      let sh_vox = sh_rox - sh_wcxp;
+      let sh_voy = sh_roy - sh_wcyp;
+      let sh_voz = sh_roz - sh_wczp;
+      let sh_lox = sh_m00 * sh_vox + sh_m10 * sh_voy + sh_m20 * sh_voz;
+      let sh_loy = sh_m01 * sh_vox + sh_m11 * sh_voy + sh_m21 * sh_voz;
+      let sh_loz = sh_m02 * sh_vox + sh_m12 * sh_voy + sh_m22 * sh_voz;
+      let sh_ldx = sh_m00 * sh_rdx + sh_m10 * sh_rdy + sh_m20 * sh_rdz;
+      let sh_ldy = sh_m01 * sh_rdx + sh_m11 * sh_rdy + sh_m21 * sh_rdz;
+      let sh_ldz = sh_m02 * sh_rdx + sh_m12 * sh_rdy + sh_m22 * sh_rdz;
+      let sh_sdx = (abs(sh_ldx) < 0.00001) ? 0.00001 : sh_ldx;
+      let sh_sdy = (abs(sh_ldy) < 0.00001) ? 0.00001 : sh_ldy;
+      let sh_sdz = (abs(sh_ldz) < 0.00001) ? 0.00001 : sh_ldz;
+      let sh_ax1 = (-sh_hx - sh_lox) / sh_sdx;
+      let sh_ax2 = (sh_hx - sh_lox) / sh_sdx;
+      let sh_tx0 = min(sh_ax1, sh_ax2);
+      let sh_tx1 = max(sh_ax1, sh_ax2);
+      let sh_ay1 = (-sh_hy - sh_loy) / sh_sdy;
+      let sh_ay2 = (sh_hy - sh_loy) / sh_sdy;
+      let sh_ty0 = min(sh_ay1, sh_ay2);
+      let sh_ty1 = max(sh_ay1, sh_ay2);
+      let sh_az1 = (-sh_hz - sh_loz) / sh_sdz;
+      let sh_az2 = (sh_hz - sh_loz) / sh_sdz;
+      let sh_tz0 = min(sh_az1, sh_az2);
+      let sh_tz1 = max(sh_az1, sh_az2);
+      let sh_tin = max(sh_tx0, max(sh_ty0, sh_tz0));
+      let sh_tout = min(sh_tx1, min(sh_ty1, sh_tz1));
+      let sh_boxok = (sh_tin <= sh_tout + 0.0001) && (sh_tout > 0.0);
+      let sh_thitb = max(sh_tin, 0.0);
+      if (sh_boxok && (sh_exists > 0.5) && (sh_thitb < sh_bestt)) {
+        let sh_hlx = sh_lox + sh_ldx * sh_thitb;
+        let sh_hly = sh_loy + sh_ldy * sh_thitb;
+        let sh_hlz = sh_loz + sh_ldz * sh_thitb;
+        let sh_face = 0.0;
+        if (sh_tz0 >= sh_tx0 - 0.000001 && sh_tz0 >= sh_ty0 - 0.000001) {
+          sh_face = (sh_ldz < 0.0) ? 0.0 : 1.0;
+        } else if (sh_tx0 >= sh_ty0) {
+          sh_face = (sh_ldx < 0.0) ? 2.0 : 3.0;
+        } else {
+          sh_face = (sh_ldy < 0.0) ? 4.0 : 5.0;
+        }
+        let sh_rok = (1.0 > 0.0);
+        if (sh_view < 0.5) {
+          if (sh_rend == 1.0 && sh_shatf > 0.5) { sh_rok = (1.0 < 0.0); }
+          if (sh_rend == 2.0 && sh_shatf < 0.5) { sh_rok = (1.0 < 0.0); }
+        }
+        if (sh_rok) {
+          let sh_cok = (1.0 > 0.0);
+          if (sh_pat == 4.0 && sh_face < 1.5) {
+            let sh_mir = (sh_face == 0.0) ? 1.0 : -1.0;
+            let sh_mu = sh_hlx * sh_mir;
+            let sh_mv = sh_hly * sh_mir;
+            let sh_tpx2 = sh_c0x + sh_rcos * sh_mu - sh_rsin * sh_mv + sh_hw;
+            let sh_tpy2 = sh_c0y + sh_rsin * sh_mu + sh_rcos * sh_mv + sh_hh;
+            let sh_ca = input_a("custom_map", sh_tpx2, sh_tpy2, 1.0, 0.0);
+            let sh_cr2 = input_r("custom_map", sh_tpx2, sh_tpy2, 1.0, 0.0);
+            let sh_cg2 = input_g("custom_map", sh_tpx2, sh_tpy2, 1.0, 0.0);
+            let sh_cb2 = input_b("custom_map", sh_tpx2, sh_tpy2, 1.0, 0.0);
+            if (sh_ca <= 0.5) { sh_cok = (1.0 < 0.0); }
+            if (((sh_cr2 > 0.5) ? 1.0 : 0.0) != sh_qr) { sh_cok = (1.0 < 0.0); }
+            if (((sh_cg2 > 0.5) ? 1.0 : 0.0) != sh_qg) { sh_cok = (1.0 < 0.0); }
+            if (((sh_cb2 > 0.5) ? 1.0 : 0.0) != sh_qb) { sh_cok = (1.0 < 0.0); }
+          }
+          if (sh_cok) {
+            sh_bestt = sh_thitb;
+            sh_hit = 1.0;
+            sh_wface = sh_face;
+            sh_wlx = sh_hlx;
+            sh_wly = sh_hly;
+            sh_wlz = sh_hlz;
+            sh_wm00 = sh_m00;
+            sh_wm01 = sh_m01;
+            sh_wm02 = sh_m02;
+            sh_wm10 = sh_m10;
+            sh_wm11 = sh_m11;
+            sh_wm12 = sh_m12;
+            sh_wm20 = sh_m20;
+            sh_wm21 = sh_m21;
+            sh_wm22 = sh_m22;
+            sh_wcx = sh_wcxp;
+            sh_wcy = sh_wcyp;
+            sh_wcz = sh_wczp;
+            sh_wc0x = sh_c0x;
+            sh_wc0y = sh_c0y;
+            sh_wrcr = sh_rcos;
+            sh_wrsr = sh_rsin;
+            sh_whx = sh_hx;
+            sh_why = sh_hy;
+            sh_wshat = sh_shatf;
+          }
+        }
+      }
+    }
+  }
+
+  // ---- Shade the winning piece ----
+  sh_mem[126.0] =  0.0;
+  sh_mem[127.0] =  0.0;
+  sh_mem[128.0] =  0.0;
+  sh_mem[129.0] =  0.0;
+  sh_mem[130.0] =  0.0;
+  sh_mem[131.0] =  0.0;
+  sh_mem[132.0] =  0.0;
+  sh_mem[133.0] =  0.0;
+  if (sh_hit > 0.5) {
+    // Face group parameters: 1 front, 2 side, 3 back.
+    sh_mem[134.0] =  1.0;
+    sh_mem[135.0] =  1.0;
+    sh_mem[136.0] =  1.0;
+    sh_mem[137.0] =  1.0;
+    sh_mem[138.0] =  1.0;
+    sh_mem[139.0] =  1.0;
+    if (sh_wface == 0.0) {
+      sh_mem[134.0] = param_enum("front_mode");
+      sh_mem[135.0] = param_r("front_color");
+      sh_mem[136.0] = param_g("front_color");
+      sh_mem[137.0] = param_b("front_color");
+      sh_mem[138.0] = param("front_opacity");
+      sh_mem[139.0] = 1.0;
+    }
+    if (sh_wface == 1.0) {
+      sh_mem[134.0] = param_enum("back_mode");
+      sh_mem[135.0] = param_r("back_color");
+      sh_mem[136.0] = param_g("back_color");
+      sh_mem[137.0] = param_b("back_color");
+      sh_mem[138.0] = param("back_opacity");
+      sh_mem[139.0] = 3.0;
+    }
+    if (sh_wface >= 1.5) {
+      sh_mem[134.0] = param_enum("side_mode");
+      sh_mem[135.0] = param_r("side_color");
+      sh_mem[136.0] = param_g("side_color");
+      sh_mem[137.0] = param_b("side_color");
+      sh_mem[138.0] = param("side_opacity");
+      sh_mem[139.0] = 2.0;
+    }
+    // Texture sample point on the original layer plane (back faces mirrored).
+    let sh_mir = (sh_wface == 1.0) ? -1.0 : 1.0;
+    sh_mem[140.0] =  sh_wlx * sh_mir;
+    sh_mem[141.0] =  sh_wly * sh_mir;
+    sh_mem[142.0] =  sh_wc0x + sh_wrcr * sh_mem[140.0] - sh_wrsr * sh_mem[141.0];
+    sh_mem[143.0] =  sh_wc0y + sh_wrsr * sh_mem[140.0] + sh_wrcr * sh_mem[141.0];
+    sh_mem[144.0] =  sh_mem[142.0] + sh_hw;
+    sh_mem[145.0] =  sh_mem[143.0] + sh_hh;
+
+    let sh_iscol = (sh_mem[134.0] == 0.0) || (sh_mem[134.0] == 3.0);
+    let sh_istint = (sh_mem[134.0] == 2.0) || (sh_mem[134.0] == 5.0);
+    let sh_isop = (sh_mem[134.0] >= 3.0);
+    sh_mem[146.0] =  0.0;
+    sh_mem[147.0] =  0.0;
+    sh_mem[148.0] =  0.0;
+    sh_mem[149.0] =  1.0;
+    if (sh_iscol) {
+      sh_mem[146.0] = sh_mem[135.0];
+      sh_mem[147.0] = sh_mem[136.0];
+      sh_mem[148.0] = sh_mem[137.0];
+      sh_mem[149.0] = 1.0;
+    } else {
+      sh_mem[150.0] =  0.0;
+      sh_mem[151.0] =  0.0;
+      sh_mem[152.0] =  0.0;
+      sh_mem[153.0] =  0.0;
+      if (sh_mem[139.0] == 1.0) {
+        sh_mem[150.0] = input_r("front_layer", sh_mem[144.0], sh_mem[145.0], 1.0, 0.0);
+        sh_mem[151.0] = input_g("front_layer", sh_mem[144.0], sh_mem[145.0], 1.0, 0.0);
+        sh_mem[152.0] = input_b("front_layer", sh_mem[144.0], sh_mem[145.0], 1.0, 0.0);
+        sh_mem[153.0] = input_a("front_layer", sh_mem[144.0], sh_mem[145.0], 1.0, 0.0);
+      }
+      if (sh_mem[139.0] == 2.0) {
+        sh_mem[150.0] = input_r("side_layer", sh_mem[144.0], sh_mem[145.0], 1.0, 0.0);
+        sh_mem[151.0] = input_g("side_layer", sh_mem[144.0], sh_mem[145.0], 1.0, 0.0);
+        sh_mem[152.0] = input_b("side_layer", sh_mem[144.0], sh_mem[145.0], 1.0, 0.0);
+        sh_mem[153.0] = input_a("side_layer", sh_mem[144.0], sh_mem[145.0], 1.0, 0.0);
+      }
+      if (sh_mem[139.0] == 3.0) {
+        sh_mem[150.0] = input_r("back_layer", sh_mem[144.0], sh_mem[145.0], 1.0, 0.0);
+        sh_mem[151.0] = input_g("back_layer", sh_mem[144.0], sh_mem[145.0], 1.0, 0.0);
+        sh_mem[152.0] = input_b("back_layer", sh_mem[144.0], sh_mem[145.0], 1.0, 0.0);
+        sh_mem[153.0] = input_a("back_layer", sh_mem[144.0], sh_mem[145.0], 1.0, 0.0);
+      }
+      if ((sh_mem[153.0] <= 0.0001) && (abs(sh_mem[150.0]) + abs(sh_mem[151.0]) + abs(sh_mem[152.0]) <= 0.0001)) {
+        sh_mem[150.0] = input_r("source", sh_mem[144.0], sh_mem[145.0], 1.0, 0.0);
+        sh_mem[151.0] = input_g("source", sh_mem[144.0], sh_mem[145.0], 1.0, 0.0);
+        sh_mem[152.0] = input_b("source", sh_mem[144.0], sh_mem[145.0], 1.0, 0.0);
+        sh_mem[153.0] = input_a("source", sh_mem[144.0], sh_mem[145.0], 1.0, 0.0);
+      }
+      sh_mem[154.0] =  (sh_mem[153.0] > 0.0001) ? 1.0 / sh_mem[153.0] : 0.0;
+      sh_mem[146.0] = clamp(sh_mem[150.0] * sh_mem[154.0], 0.0, 1.0);
+      sh_mem[147.0] = clamp(sh_mem[151.0] * sh_mem[154.0], 0.0, 1.0);
+      sh_mem[148.0] = clamp(sh_mem[152.0] * sh_mem[154.0], 0.0, 1.0);
+      if (sh_istint) {
+        sh_mem[146.0] = sh_mem[146.0] * sh_mem[135.0];
+        sh_mem[147.0] = sh_mem[147.0] * sh_mem[136.0];
+        sh_mem[148.0] = sh_mem[148.0] * sh_mem[137.0];
+      }
+      sh_mem[149.0] = clamp(sh_mem[153.0], 0.0, 1.0);
+    }
+    if (sh_isop) {
+      sh_mem[149.0] = sh_mem[149.0] * clamp(sh_mem[138.0], 0.0, 1.0);
+    }
+    sh_mem[155.0] =  sh_mem[146.0] * sh_mem[149.0];
+    sh_mem[156.0] =  sh_mem[147.0] * sh_mem[149.0];
+    sh_mem[157.0] =  sh_mem[148.0] * sh_mem[149.0];
+
+    // Face normal in world space + world hit point.
+    sh_mem[158.0] =  0.0;
+    sh_mem[159.0] =  0.0;
+    sh_mem[160.0] =  0.0;
+    if (sh_wface == 0.0) { sh_mem[160.0] = 1.0; }
+    if (sh_wface == 1.0) { sh_mem[160.0] = -1.0; }
+    if (sh_wface == 2.0) { sh_mem[158.0] = 1.0; }
+    if (sh_wface == 3.0) { sh_mem[158.0] = -1.0; }
+    if (sh_wface == 4.0) { sh_mem[159.0] = 1.0; }
+    if (sh_wface == 5.0) { sh_mem[159.0] = -1.0; }
+    sh_mem[161.0] =  sh_wm00 * sh_mem[158.0] + sh_wm01 * sh_mem[159.0] + sh_wm02 * sh_mem[160.0];
+    sh_mem[162.0] =  sh_wm10 * sh_mem[158.0] + sh_wm11 * sh_mem[159.0] + sh_wm12 * sh_mem[160.0];
+    sh_mem[163.0] =  sh_wm20 * sh_mem[158.0] + sh_wm21 * sh_mem[159.0] + sh_wm22 * sh_mem[160.0];
+    sh_mem[164.0] =  sh_wcx + sh_wm00 * sh_wlx + sh_wm01 * sh_wly + sh_wm02 * sh_wlz;
+    sh_mem[165.0] =  sh_wcy + sh_wm10 * sh_wlx + sh_wm11 * sh_wly + sh_wm12 * sh_wlz;
+    sh_mem[166.0] =  sh_wcz + sh_wm20 * sh_wlx + sh_wm21 * sh_wly + sh_wm22 * sh_wlz;
+
+    // Light direction: distant from layer origin, or point from hit point.
+    sh_mem[167.0] =  sh_mem[108.0];
+    sh_mem[168.0] =  sh_mem[109.0];
+    sh_mem[169.0] =  sh_mem[110.0];
+    if (sh_mem[8.0] == 1.0) {
+      sh_mem[170.0] =  sh_mem[13.0] - sh_mem[164.0];
+      sh_mem[171.0] =  sh_mem[14.0] - sh_mem[165.0];
+      sh_mem[172.0] =  sh_mem[15.0] - sh_mem[166.0];
+      sh_mem[173.0] =  1.0 / sqrt(max(sh_mem[170.0] * sh_mem[170.0] + sh_mem[171.0] * sh_mem[171.0] + sh_mem[172.0] * sh_mem[172.0], 0.0001));
+      sh_mem[167.0] = sh_mem[170.0] * sh_mem[173.0];
+      sh_mem[168.0] = sh_mem[171.0] * sh_mem[173.0];
+      sh_mem[169.0] = sh_mem[172.0] * sh_mem[173.0];
+    }
+    sh_mem[174.0] =  max(sqrt(max(sh_mem[161.0] * sh_mem[161.0] + sh_mem[162.0] * sh_mem[162.0] + sh_mem[163.0] * sh_mem[163.0], 0.0001)), 0.0001);
+    sh_mem[175.0] =  sh_mem[161.0] / sh_mem[174.0];
+    sh_mem[176.0] =  sh_mem[162.0] / sh_mem[174.0];
+    sh_mem[177.0] =  sh_mem[163.0] / sh_mem[174.0];
+    sh_mem[178.0] =  max(sh_mem[175.0] * sh_mem[167.0] + sh_mem[176.0] * sh_mem[168.0] + sh_mem[177.0] * sh_mem[169.0], 0.0);
+    sh_mem[179.0] =  sh_mem[24.0] - sh_mem[164.0];
+    sh_mem[180.0] =  sh_mem[25.0] - sh_mem[165.0];
+    sh_mem[181.0] =  sh_mem[26.0] - sh_mem[166.0];
+    sh_mem[182.0] =  1.0 / sqrt(max(sh_mem[179.0] * sh_mem[179.0] + sh_mem[180.0] * sh_mem[180.0] + sh_mem[181.0] * sh_mem[181.0], 0.0001));
+    sh_mem[179.0] = sh_mem[179.0] * sh_mem[182.0];
+    sh_mem[180.0] = sh_mem[180.0] * sh_mem[182.0];
+    sh_mem[181.0] = sh_mem[181.0] * sh_mem[182.0];
+    sh_mem[183.0] =  sh_mem[167.0] + sh_mem[179.0];
+    sh_mem[184.0] =  sh_mem[168.0] + sh_mem[180.0];
+    sh_mem[185.0] =  sh_mem[169.0] + sh_mem[181.0];
+    sh_mem[186.0] =  1.0 / sqrt(max(sh_mem[183.0] * sh_mem[183.0] + sh_mem[184.0] * sh_mem[184.0] + sh_mem[185.0] * sh_mem[185.0], 0.0001));
+    sh_mem[187.0] =  max(sh_mem[175.0] * sh_mem[183.0] * sh_mem[186.0] + sh_mem[176.0] * sh_mem[184.0] * sh_mem[186.0] + sh_mem[177.0] * sh_mem[185.0] * sh_mem[186.0], 0.0);
+    sh_mem[188.0] =  sh_mem[9.0] * sh_mem[17.0] * sh_mem[178.0];
+    sh_mem[189.0] =  (sh_mem[178.0] > 0.0) ? (sh_mem[9.0] * sh_mem[18.0] * pow(sh_mem[187.0], sh_mem[19.0])) : 0.0;
+    sh_mem[190.0] =  sh_mem[155.0] * (sh_mem[16.0] + sh_mem[10.0] * sh_mem[188.0]) + sh_mem[10.0] * sh_mem[189.0] * sh_mem[149.0];
+    sh_mem[191.0] =  sh_mem[156.0] * (sh_mem[16.0] + sh_mem[11.0] * sh_mem[188.0]) + sh_mem[11.0] * sh_mem[189.0] * sh_mem[149.0];
+    sh_mem[192.0] =  sh_mem[157.0] * (sh_mem[16.0] + sh_mem[12.0] * sh_mem[188.0]) + sh_mem[12.0] * sh_mem[189.0] * sh_mem[149.0];
+    sh_mem[129.0] = clamp(sh_mem[149.0], 0.0, 1.0);
+    sh_mem[126.0] = clamp(sh_mem[190.0], 0.0, sh_mem[129.0]);
+    sh_mem[127.0] = clamp(sh_mem[191.0], 0.0, sh_mem[129.0]);
+    sh_mem[128.0] = clamp(sh_mem[192.0], 0.0, sh_mem[129.0]);
+  }
+  }
+  sh_mem[130.0] = sh_mem[126.0];
+  sh_mem[131.0] = sh_mem[127.0];
+  sh_mem[132.0] = sh_mem[128.0];
+  sh_mem[133.0] = sh_mem[129.0];
+
+  // ---- Wireframe views and force sphere markers ----
+  if (sh_view == 1.0 || sh_view == 3.0) {
+    sh_mem[193.0] =  0.06;
+    sh_mem[194.0] =  0.09;
+    sh_mem[195.0] =  0.16;
+    sh_mem[196.0] =  0.0;
+    sh_mem[197.0] =  0.85;
+    if (sh_pat == 4.0) {
+      sh_mem[198.0] =  (sh_mem[105.0] + sh_w * 0.5) / sh_s;
+      sh_mem[199.0] =  (sh_mem[106.0] + sh_h * 0.5) / sh_s;
+      let sh_d1 = min(fract(sh_mem[198.0]), 1.0 - fract(sh_mem[198.0])) * sh_s;
+      let sh_d2 = min(fract(sh_mem[199.0]), 1.0 - fract(sh_mem[199.0])) * sh_s;
+      if (min(sh_d1, sh_d2) < sh_mem[197.0]) { sh_mem[196.0] = 1.0; }
+    } else {
+      sh_mem[200.0] =  sh_mem[105.0] - sh_ox;
+      sh_mem[201.0] =  sh_mem[106.0] - sh_oy;
+      sh_mem[202.0] =  (sh_mem[200.0] * sh_cdir + sh_mem[201.0] * sh_sdir) / sh_s;
+      sh_mem[203.0] =  (-sh_mem[200.0] * sh_sdir + sh_mem[201.0] * sh_cdir) / sh_s;
+      sh_mem[204.0] =  sh_mem[202.0];
+      sh_mem[205.0] =  sh_mem[203.0];
+      sh_mem[206.0] =  sh_s;
+      if (sh_pat == 1.0) {
+        sh_mem[207.0] =  floor(sh_mem[203.0] * 2.0);
+        sh_mem[204.0] = sh_mem[202.0] + 0.5 * mod(sh_mem[207.0], 2.0);
+        sh_mem[205.0] = sh_mem[203.0] * 2.0;
+        sh_mem[206.0] = sh_s * 0.5;
+      }
+      if (sh_pat == 2.0) {
+        sh_mem[204.0] = (sh_mem[202.0] + sh_mem[203.0]) * 0.70710678;
+        sh_mem[205.0] = (sh_mem[203.0] - sh_mem[202.0]) * 0.70710678;
+      }
+      sh_mem[208.0] =  fract(sh_mem[204.0]);
+      sh_mem[209.0] =  fract(sh_mem[205.0]);
+      sh_mem[210.0] =  min(min(sh_mem[208.0], 1.0 - sh_mem[208.0]) * sh_s, min(sh_mem[209.0], 1.0 - sh_mem[209.0]) * sh_mem[206.0]);
+      if (sh_mem[210.0] < sh_mem[197.0]) { sh_mem[196.0] = 1.0; }
+    }
+    sh_mem[130.0] = mix(sh_mem[193.0], 1.0, sh_mem[196.0]);
+    sh_mem[131.0] = mix(sh_mem[194.0], 1.0, sh_mem[196.0]);
+    sh_mem[132.0] = mix(sh_mem[195.0], 1.0, sh_mem[196.0]);
+    sh_mem[133.0] = 1.0;
+    if (sh_view == 3.0) {
+      if (sh_f1on) {
+        sh_mem[211.0] =  sqrt((sh_mem[105.0] - sh_f1x) * (sh_mem[105.0] - sh_f1x) + (sh_mem[106.0] - sh_f1y) * (sh_mem[106.0] - sh_f1y));
+        if (sh_mem[211.0] <= sh_f1sl) {
+          sh_mem[130.0] = mix(sh_mem[130.0], 0.16, 0.35);
+          sh_mem[131.0] = mix(sh_mem[131.0], 0.38, 0.35);
+          sh_mem[132.0] = mix(sh_mem[132.0], 0.95, 0.35);
+        }
+        if (abs(sh_mem[211.0] - sh_f1sl) < 1.4) {
+          sh_mem[130.0] = 0.35;
+          sh_mem[131.0] = 0.62;
+          sh_mem[132.0] = 1.0;
+        }
+      }
+      if (sh_f2on) {
+        sh_mem[212.0] =  sqrt((sh_mem[105.0] - sh_f2x) * (sh_mem[105.0] - sh_f2x) + (sh_mem[106.0] - sh_f2y) * (sh_mem[106.0] - sh_f2y));
+        if (sh_mem[212.0] <= sh_f2sl) {
+          sh_mem[130.0] = mix(sh_mem[130.0], 0.16, 0.35);
+          sh_mem[131.0] = mix(sh_mem[131.0], 0.38, 0.35);
+          sh_mem[132.0] = mix(sh_mem[132.0], 0.95, 0.35);
+        }
+        if (abs(sh_mem[212.0] - sh_f2sl) < 1.4) {
+          sh_mem[130.0] = 0.35;
+          sh_mem[131.0] = 0.62;
+          sh_mem[132.0] = 1.0;
+        }
+      }
+    }
+  }
+  if (sh_view == 2.0 || sh_view == 4.0) {
+    sh_mem[213.0] =  0.06;
+    sh_mem[214.0] =  0.09;
+    sh_mem[215.0] =  0.16;
+    sh_mem[216.0] =  0.0;
+    if (sh_hit > 0.5) {
+      sh_mem[217.0] =  0.0;
+      if (sh_wface < 1.5) { sh_mem[217.0] = min(sh_whx - abs(sh_wlx), sh_why - abs(sh_wly)); }
+      if (sh_wface >= 1.5 && sh_wface < 3.5) { sh_mem[217.0] = min(sh_why - abs(sh_wly), max(sh_hz - abs(sh_wlz), 0.0)); }
+      if (sh_wface >= 3.5) { sh_mem[217.0] = min(sh_whx - abs(sh_wlx), max(sh_hz - abs(sh_wlz), 0.0)); }
+      if (sh_mem[217.0] < 0.75) { sh_mem[216.0] = 1.0; }
+    }
+    sh_mem[130.0] = mix(sh_mem[213.0], 1.0, sh_mem[216.0]);
+    sh_mem[131.0] = mix(sh_mem[214.0], 1.0, sh_mem[216.0]);
+    sh_mem[132.0] = mix(sh_mem[215.0], 1.0, sh_mem[216.0]);
+    sh_mem[133.0] = 1.0;
+    if (sh_view == 4.0) {
+      if (sh_f1on) {
+        sh_mem[218.0] =  sh_f1x - sh_mem[24.0];
+        sh_mem[219.0] =  sh_f1y - sh_mem[25.0];
+        sh_mem[220.0] =  sh_f1z - sh_mem[26.0];
+        sh_mem[221.0] =  sh_mem[218.0] * sh_mem[42.0] + sh_mem[219.0] * sh_mem[43.0] + sh_mem[220.0] * sh_mem[44.0];
+        sh_mem[222.0] =  sh_mem[218.0] * sh_mem[45.0] + sh_mem[219.0] * sh_d1 + sh_mem[220.0] * sh_d2;
+        sh_mem[223.0] =  sh_mem[218.0] * sh_mem[46.0] + sh_mem[219.0] * sh_mem[47.0] + sh_mem[220.0] * sh_mem[48.0];
+        if (sh_mem[223.0] > 1.0) {
+          sh_mem[224.0] =  sh_mem[28.0] * 1000.0 / sh_mem[223.0];
+          sh_mem[225.0] =  sh_mem[221.0] * sh_mem[224.0] + sh_hw;
+          sh_mem[226.0] =  sh_mem[222.0] * sh_mem[224.0] + sh_hh;
+          sh_mem[227.0] =  sh_f1r * sh_mem[224.0];
+          sh_mem[228.0] =  sh_mem[225.0];
+          sh_mem[229.0] =  sh_mem[226.0];
+          if (sh_use_pin) {
+            sh_mem[230.0] =  sh_mem[225.0] / max(sh_w - 1.0, 1.0);
+            sh_mem[231.0] =  sh_mem[226.0] / max(sh_h - 1.0, 1.0);
+            sh_mem[232.0] =  sh_mem[73.0] * sh_mem[230.0] + sh_mem[74.0] * sh_mem[231.0] + 1.0;
+            sh_mem[233.0] =  (abs(sh_mem[232.0]) > 0.000001) ? sh_mem[232.0] : 1.0;
+            sh_mem[228.0] = (sh_mem[67.0] * sh_mem[230.0] + sh_mem[68.0] * sh_mem[231.0] + sh_mem[69.0]) / sh_mem[233.0];
+            sh_mem[229.0] = (sh_mem[70.0] * sh_mem[230.0] + sh_mem[71.0] * sh_mem[231.0] + sh_mem[72.0]) / sh_mem[233.0];
+          }
+          sh_mem[234.0] =  sqrt((x - sh_mem[228.0]) * (x - sh_mem[228.0]) + (y - sh_mem[229.0]) * (y - sh_mem[229.0]));
+          if (sh_mem[234.0] <= sh_mem[227.0]) {
+            sh_mem[130.0] = mix(sh_mem[130.0], 0.16, 0.35);
+            sh_mem[131.0] = mix(sh_mem[131.0], 0.38, 0.35);
+            sh_mem[132.0] = mix(sh_mem[132.0], 0.95, 0.35);
+          }
+          if (abs(sh_mem[234.0] - sh_mem[227.0]) < 1.4) {
+            sh_mem[130.0] = 0.35;
+            sh_mem[131.0] = 0.62;
+            sh_mem[132.0] = 1.0;
+          }
+        }
+      }
+      if (sh_f2on) {
+        sh_mem[235.0] =  sh_f2x - sh_mem[24.0];
+        sh_mem[236.0] =  sh_f2y - sh_mem[25.0];
+        sh_mem[237.0] =  sh_f2z - sh_mem[26.0];
+        sh_mem[238.0] =  sh_mem[235.0] * sh_mem[42.0] + sh_mem[236.0] * sh_mem[43.0] + sh_mem[237.0] * sh_mem[44.0];
+        sh_mem[239.0] =  sh_mem[235.0] * sh_mem[45.0] + sh_mem[236.0] * sh_d1 + sh_mem[237.0] * sh_d2;
+        sh_mem[240.0] =  sh_mem[235.0] * sh_mem[46.0] + sh_mem[236.0] * sh_mem[47.0] + sh_mem[237.0] * sh_mem[48.0];
+        if (sh_mem[240.0] > 1.0) {
+          sh_mem[241.0] =  sh_mem[28.0] * 1000.0 / sh_mem[240.0];
+          sh_mem[242.0] =  sh_mem[238.0] * sh_mem[241.0] + sh_hw;
+          sh_mem[243.0] =  sh_mem[239.0] * sh_mem[241.0] + sh_hh;
+          sh_mem[244.0] =  sh_f2r * sh_mem[241.0];
+          sh_mem[245.0] =  sh_mem[242.0];
+          sh_mem[246.0] =  sh_mem[243.0];
+          if (sh_use_pin) {
+            sh_mem[247.0] =  sh_mem[242.0] / max(sh_w - 1.0, 1.0);
+            sh_mem[248.0] =  sh_mem[243.0] / max(sh_h - 1.0, 1.0);
+            sh_mem[249.0] =  sh_mem[73.0] * sh_mem[247.0] + sh_mem[74.0] * sh_mem[248.0] + 1.0;
+            sh_mem[250.0] =  (abs(sh_mem[249.0]) > 0.000001) ? sh_mem[249.0] : 1.0;
+            sh_mem[245.0] = (sh_mem[67.0] * sh_mem[247.0] + sh_mem[68.0] * sh_mem[248.0] + sh_mem[69.0]) / sh_mem[250.0];
+            sh_mem[246.0] = (sh_mem[70.0] * sh_mem[247.0] + sh_mem[71.0] * sh_mem[248.0] + sh_mem[72.0]) / sh_mem[250.0];
+          }
+          sh_mem[251.0] =  sqrt((x - sh_mem[245.0]) * (x - sh_mem[245.0]) + (y - sh_mem[246.0]) * (y - sh_mem[246.0]));
+          if (sh_mem[251.0] <= sh_mem[244.0]) {
+            sh_mem[130.0] = mix(sh_mem[130.0], 0.16, 0.35);
+            sh_mem[131.0] = mix(sh_mem[131.0], 0.38, 0.35);
+            sh_mem[132.0] = mix(sh_mem[132.0], 0.95, 0.35);
+          }
+          if (abs(sh_mem[251.0] - sh_mem[244.0]) < 1.4) {
+            sh_mem[130.0] = 0.35;
+            sh_mem[131.0] = 0.62;
+            sh_mem[132.0] = 1.0;
+          }
+        }
+      }
+    }
+  }
+
+  r = clamp(sh_mem[130.0], 0.0, 1.0);
+  g = clamp(sh_mem[131.0], 0.0, 1.0);
+  b = clamp(sh_mem[132.0], 0.0, 1.0);
+  a = clamp(sh_mem[133.0], 0.0, 1.0);
+}

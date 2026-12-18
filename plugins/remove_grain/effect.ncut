@@ -1,0 +1,494 @@
+// Remove Grain - NinoCut MainFX (v3)
+// Clean-room remake of After Effects 27.0.1 Noise & Grain > Remove Grain (catalog fx-native-remove-grain).
+// Statistical noise estimate from sample squares + deterministic edge-preserving 2-scale denoise,
+// chroma suppression, temporal filtering, unsharp mask, matte blending, color matching and viewing modes.
+output rgba8;
+
+fn rg_luma(lr, lg, lb) = 0.2126 * lr + 0.7152 * lg + 0.0722 * lb;
+
+fn rg_hue(hr, hg, hb) =
+  ((max(hr, max(hg, hb)) - min(hr, min(hg, hb))) < 0.00001) ? 0.0 :
+  ((max(hr, max(hg, hb)) == hr)
+    ? mod((hg - hb) / (max(hr, max(hg, hb)) - min(hr, min(hg, hb))), 6.0) / 6.0
+    : ((max(hr, max(hg, hb)) == hg)
+      ? ((hb - hr) / (max(hr, max(hg, hb)) - min(hr, min(hg, hb))) + 2.0) / 6.0
+      : ((hr - hg) / (max(hr, max(hg, hb)) - min(hr, min(hg, hb))) + 4.0) / 6.0));
+
+fn rg_sat(sr, sg, sb) =
+  (max(sr, max(sg, sb)) < 0.00001) ? 0.0 :
+  ((max(sr, max(sg, sb)) - min(sr, min(sg, sb))) / max(sr, max(sg, sb)));
+
+fn rg_sample_u(idx, ax, manual) =
+  (manual > 0.5)
+    ? fract(clamp(ax, 0.0, 1.0) * 0.998 + 0.001 + mod(idx * 0.7548776662, 1.0) * 0.5)
+    : fract(0.5 + (idx + 0.5) * 0.7548776662 + (ax - 0.5));
+
+fn rg_sample_v(idx, ay, manual) =
+  (manual > 0.5)
+    ? fract(clamp(ay, 0.0, 1.0) * 0.998 + 0.001 + mod(idx * 0.5698402910, 1.0) * 0.5)
+    : fract(0.5 + (idx + 0.5) * 0.5698402910 + (ay - 0.5));
+
+pass rg_fine : rgba32f {
+  let rf_sr = sample_r(0.0, 0.0);
+  let rf_sg = sample_g(0.0, 0.0);
+  let rf_sb = sample_b(0.0, 0.0);
+  let rf_sa = sample_a(0.0, 0.0);
+  let rf_single = param_enum_is("mode", "Single Channel");
+  let rf_sig2 = 2.0 * 0.07 * 0.07;
+  let rf_acc_r = 0.0;
+  let rf_acc_g = 0.0;
+  let rf_acc_b = 0.0;
+  let rf_acc_a = 0.0;
+  let rf_wsum_r = 0.0;
+  let rf_wsum_g = 0.0;
+  let rf_wsum_b = 0.0;
+  let rf_wsum_a = 0.0;
+  let rf_accm_r = 0.0;
+  let rf_accm_g = 0.0;
+  let rf_accm_b = 0.0;
+  let rf_accm_a = 0.0;
+  let rf_wsum_m = 0.0;
+  for (let rf_ky = -1.0; rf_ky <= 1.0; rf_ky += 1.0) {
+    for (let rf_kx = -1.0; rf_kx <= 1.0; rf_kx += 1.0) {
+      let rf_ws = exp(-0.5 * (rf_kx * rf_kx + rf_ky * rf_ky));
+      let rf_nr = sample_r(rf_kx, rf_ky);
+      let rf_ng = sample_g(rf_kx, rf_ky);
+      let rf_nb = sample_b(rf_kx, rf_ky);
+      let rf_na = sample_a(rf_kx, rf_ky);
+      if (rf_single) {
+        let rf_dr = rf_nr - rf_sr;
+        let rf_dg = rf_ng - rf_sg;
+        let rf_db = rf_nb - rf_sb;
+        let rf_da = rf_na - rf_sa;
+        let rf_wr = rf_ws * exp(-(rf_dr * rf_dr) / rf_sig2);
+        let rf_wg = rf_ws * exp(-(rf_dg * rf_dg) / rf_sig2);
+        let rf_wb = rf_ws * exp(-(rf_db * rf_db) / rf_sig2);
+        let rf_wa = rf_ws * exp(-(rf_da * rf_da) / rf_sig2);
+        rf_acc_r += rf_wr * rf_nr;
+        rf_acc_g += rf_wg * rf_ng;
+        rf_acc_b += rf_wb * rf_nb;
+        rf_acc_a += rf_wa * rf_na;
+        rf_wsum_r += rf_wr;
+        rf_wsum_g += rf_wg;
+        rf_wsum_b += rf_wb;
+        rf_wsum_a += rf_wa;
+      } else {
+        let rf_er = rf_nr - rf_sr;
+        let rf_eg = rf_ng - rf_sg;
+        let rf_eb = rf_nb - rf_sb;
+        let rf_ea = rf_na - rf_sa;
+        let rf_dl2 = rf_er * rf_er + rf_eg * rf_eg + rf_eb * rf_eb + rf_ea * rf_ea;
+        let rf_wm = rf_ws * exp(-rf_dl2 / rf_sig2);
+        rf_accm_r += rf_wm * rf_nr;
+        rf_accm_g += rf_wm * rf_ng;
+        rf_accm_b += rf_wm * rf_nb;
+        rf_accm_a += rf_wm * rf_na;
+        rf_wsum_m += rf_wm;
+      }
+    }
+  }
+  if (rf_single) {
+    r = rf_acc_r / max(rf_wsum_r, 0.00001);
+    g = rf_acc_g / max(rf_wsum_g, 0.00001);
+    b = rf_acc_b / max(rf_wsum_b, 0.00001);
+    a = rf_acc_a / max(rf_wsum_a, 0.00001);
+  } else {
+    r = rf_accm_r / max(rf_wsum_m, 0.00001);
+    g = rf_accm_g / max(rf_wsum_m, 0.00001);
+    b = rf_accm_b / max(rf_wsum_m, 0.00001);
+    a = rf_accm_a / max(rf_wsum_m, 0.00001);
+  }
+}
+
+pass rg_coarse : rgba32f {
+  let rc_step = clamp(round(param("passes")), 1.0, 3.0);
+  let rc_sr = pass_r("rg_fine", 0.0, 0.0, 0.0, 0.0);
+  let rc_sg = pass_g("rg_fine", 0.0, 0.0, 0.0, 0.0);
+  let rc_sb = pass_b("rg_fine", 0.0, 0.0, 0.0, 0.0);
+  let rc_sa = pass_a("rg_fine", 0.0, 0.0, 0.0, 0.0);
+  let rc_single = param_enum_is("mode", "Single Channel");
+  let rc_sig2 = 2.0 * 0.07 * 0.07;
+  let rc_acc_r = 0.0;
+  let rc_acc_g = 0.0;
+  let rc_acc_b = 0.0;
+  let rc_acc_a = 0.0;
+  let rc_wsum_r = 0.0;
+  let rc_wsum_g = 0.0;
+  let rc_wsum_b = 0.0;
+  let rc_wsum_a = 0.0;
+  let rc_accm_r = 0.0;
+  let rc_accm_g = 0.0;
+  let rc_accm_b = 0.0;
+  let rc_accm_a = 0.0;
+  let rc_wsum_m = 0.0;
+  for (let rc_ky = -1.0; rc_ky <= 1.0; rc_ky += 1.0) {
+    for (let rc_kx = -1.0; rc_kx <= 1.0; rc_kx += 1.0) {
+      let rc_ox = rc_kx * rc_step;
+      let rc_oy = rc_ky * rc_step;
+      let rc_ws = exp(-0.5 * (rc_kx * rc_kx + rc_ky * rc_ky));
+      let rc_nr = pass_r("rg_fine", rc_ox, rc_oy, 1.0, 0.0);
+      let rc_ng = pass_g("rg_fine", rc_ox, rc_oy, 1.0, 0.0);
+      let rc_nb = pass_b("rg_fine", rc_ox, rc_oy, 1.0, 0.0);
+      let rc_na = pass_a("rg_fine", rc_ox, rc_oy, 1.0, 0.0);
+      if (rc_single) {
+        let rc_dr = rc_nr - rc_sr;
+        let rc_dg = rc_ng - rc_sg;
+        let rc_db = rc_nb - rc_sb;
+        let rc_da = rc_na - rc_sa;
+        let rc_wr = rc_ws * exp(-(rc_dr * rc_dr) / rc_sig2);
+        let rc_wg = rc_ws * exp(-(rc_dg * rc_dg) / rc_sig2);
+        let rc_wb = rc_ws * exp(-(rc_db * rc_db) / rc_sig2);
+        let rc_wa = rc_ws * exp(-(rc_da * rc_da) / rc_sig2);
+        rc_acc_r += rc_wr * rc_nr;
+        rc_acc_g += rc_wg * rc_ng;
+        rc_acc_b += rc_wb * rc_nb;
+        rc_acc_a += rc_wa * rc_na;
+        rc_wsum_r += rc_wr;
+        rc_wsum_g += rc_wg;
+        rc_wsum_b += rc_wb;
+        rc_wsum_a += rc_wa;
+      } else {
+        let rc_er = rc_nr - rc_sr;
+        let rc_eg = rc_ng - rc_sg;
+        let rc_eb = rc_nb - rc_sb;
+        let rc_ea = rc_na - rc_sa;
+        let rc_dl2 = rc_er * rc_er + rc_eg * rc_eg + rc_eb * rc_eb + rc_ea * rc_ea;
+        let rc_wm = rc_ws * exp(-rc_dl2 / rc_sig2);
+        rc_accm_r += rc_wm * rc_nr;
+        rc_accm_g += rc_wm * rc_ng;
+        rc_accm_b += rc_wm * rc_nb;
+        rc_accm_a += rc_wm * rc_na;
+        rc_wsum_m += rc_wm;
+      }
+    }
+  }
+  if (rc_single) {
+    r = rc_acc_r / max(rc_wsum_r, 0.00001);
+    g = rc_acc_g / max(rc_wsum_g, 0.00001);
+    b = rc_acc_b / max(rc_wsum_b, 0.00001);
+    a = rc_acc_a / max(rc_wsum_a, 0.00001);
+  } else {
+    r = rc_accm_r / max(rc_wsum_m, 0.00001);
+    g = rc_accm_g / max(rc_wsum_m, 0.00001);
+    b = rc_accm_b / max(rc_wsum_m, 0.00001);
+    a = rc_accm_a / max(rc_wsum_m, 0.00001);
+  }
+}
+
+pass rg_matte : rgba32f {
+  let rm_sa = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+  let rm_inv = (rm_sa > 0.00001) ? (1.0 / rm_sa) : 0.0;
+  let rm_r = clamp(sample_r(0.0, 0.0) * rm_inv, 0.0, 1.0);
+  let rm_g = clamp(sample_g(0.0, 0.0) * rm_inv, 0.0, 1.0);
+  let rm_b = clamp(sample_b(0.0, 0.0) * rm_inv, 0.0, 1.0);
+  let rm_mr = clamp(param_r("matching_color"), 0.0, 1.0);
+  let rm_mg = clamp(param_g("matching_color"), 0.0, 1.0);
+  let rm_mb = clamp(param_b("matching_color"), 0.0, 1.0);
+  let rm_d = 0.0;
+  if (param_enum_is("match_color_using", "Hue")) {
+    let rm_s1 = rg_sat(rm_r, rm_g, rm_b);
+    let rm_s2 = rg_sat(rm_mr, rm_mg, rm_mb);
+    if ((rm_s1 < 0.01) && (rm_s2 < 0.01)) {
+      rm_d = 0.0;
+    } else {
+      if ((rm_s1 < 0.01) || (rm_s2 < 0.01)) {
+        rm_d = 1.0;
+      } else {
+        let rm_h1 = rg_hue(rm_r, rm_g, rm_b);
+        let rm_h2 = rg_hue(rm_mr, rm_mg, rm_mb);
+        let rm_hd = abs(rm_h1 - rm_h2);
+        rm_d = min(rm_hd, 1.0 - rm_hd) * 2.0;
+      }
+    }
+  } else {
+    if (param_enum_is("match_color_using", "Chroma")) {
+      let rm_c1 = max(rm_r, max(rm_g, rm_b)) - min(rm_r, min(rm_g, rm_b));
+      let rm_c2 = max(rm_mr, max(rm_mg, rm_mb)) - min(rm_mr, min(rm_mg, rm_mb));
+      rm_d = abs(rm_c1 - rm_c2);
+    } else {
+      let rm_dr = rm_r - rm_mr;
+      let rm_dg = rm_g - rm_mg;
+      let rm_db = rm_b - rm_mb;
+      rm_d = sqrt((rm_dr * rm_dr + rm_dg * rm_dg + rm_db * rm_db) / 3.0);
+    }
+  }
+  let rm_tol = clamp(param("matching_tolerance"), 0.0, 100.0) / 100.0;
+  let rm_soft = clamp(param("matching_softness"), 0.0, 100.0) / 100.0;
+  let rm_mc = 0.0;
+  if (rm_soft <= 0.0001) {
+    rm_mc = (rm_d <= rm_tol) ? 1.0 : 0.0;
+  } else {
+    rm_mc = 1.0 - smoothstep(rm_tol, rm_tol + rm_soft, rm_d);
+  }
+  if (param_bool("invert_match")) {
+    rm_mc = 1.0 - rm_mc;
+  }
+  let rm_m = rm_mc;
+  if (param_enum_is("mask_layer", "Mask Input")) {
+    let rm_mm = clamp(rg_luma(input_r("mask", x, y, 1.0, 0.0), input_g("mask", x, y, 1.0, 0.0), input_b("mask", x, y, 1.0, 0.0)), 0.0, 1.0);
+    if (param_enum_is("combine_match_and_mask", "Multiply")) {
+      rm_m = rm_mc * rm_mm;
+    } else {
+      rm_m = rm_mc + rm_mm - rm_mc * rm_mm;
+    }
+  }
+  rm_m = clamp(rm_m, 0.0, 1.0);
+  r = rm_m;
+  g = rm_m;
+  b = rm_m;
+  a = rm_m;
+}
+
+shader {
+  let rg_nr = clamp(param("noise_reduction"), 0.0, 2.0);
+  let rg_chan_r = clamp(param("red_noise_reduction"), 0.0, 2.0);
+  let rg_chan_g = clamp(param("green_noise_reduction"), 0.0, 2.0);
+  let rg_chan_b = clamp(param("blue_noise_reduction"), 0.0, 2.0);
+  let rg_single = param_enum_is("mode", "Single Channel");
+  let rg_chroma = clamp(param("chroma_suppression"), 0.0, 100.0) / 100.0;
+
+  let rg_src_r = sample_r(0.0, 0.0);
+  let rg_src_g = sample_g(0.0, 0.0);
+  let rg_src_b = sample_b(0.0, 0.0);
+  let rg_src_a = sample_a(0.0, 0.0);
+  let rg_fine_r = pass_r("rg_fine", 0.0, 0.0, 0.0, 0.0);
+  let rg_fine_g = pass_g("rg_fine", 0.0, 0.0, 0.0, 0.0);
+  let rg_fine_b = pass_b("rg_fine", 0.0, 0.0, 0.0, 0.0);
+  let rg_fine_a = pass_a("rg_fine", 0.0, 0.0, 0.0, 0.0);
+  let rg_coar_r = pass_r("rg_coarse", 0.0, 0.0, 0.0, 0.0);
+  let rg_coar_g = pass_g("rg_coarse", 0.0, 0.0, 0.0, 0.0);
+  let rg_coar_b = pass_b("rg_coarse", 0.0, 0.0, 0.0, 0.0);
+  let rg_coar_a = pass_a("rg_coarse", 0.0, 0.0, 0.0, 0.0);
+
+  // Sampling: deterministic luminance noise estimate from up to 4 sample squares (2x2 high-pass quads).
+  let rg_noise_rms = 0.0;
+  if (rg_nr > 0.0001) {
+    let rg_manual = param_enum_is("sample_selection", "Manual") ? 1.0 : 0.0;
+    let rg_ax = clamp(param_x("noise_sample_points"), 0.0, 1.0);
+    let rg_ay = clamp(param_y("noise_sample_points"), 0.0, 1.0);
+    let rg_ssize = clamp(round(param("sample_size")), 4.0, 64.0);
+    let rg_span = max(rg_ssize - 2.0, 0.0);
+    let rg_maxx = max(width - 2.0, 0.0);
+    let rg_maxy = max(height - 2.0, 0.0);
+    let rg_ns = clamp(round(param("number_of_samples")), 1.0, 8.0);
+    let rg_hp2 = 0.0;
+    let rg_cnt = 0.0;
+    for (let rg_i = 0.0; rg_i < 4.0; rg_i += 1.0) {
+      if (rg_i < rg_ns) {
+        let rg_u = rg_sample_u(rg_i, rg_ax, rg_manual);
+        let rg_v = rg_sample_v(rg_i, rg_ay, rg_manual);
+        let rg_hx = hash3(rg_i * 7.13 + 3.7, 1.9, rg_ax * 31.0 + 5.0);
+        let rg_hy = hash3(rg_i * 3.71 + 9.1, 8.3, rg_ay * 29.0 + 11.0);
+        let rg_qx = clamp(floor(rg_u * width + (rg_hx - 0.5) * rg_span - 0.5), 0.0, rg_maxx);
+        let rg_qy = clamp(floor(rg_v * height + (rg_hy - 0.5) * rg_span - 0.5), 0.0, rg_maxy);
+        let rg_y00 = rg_luma(input_r("source", rg_qx, rg_qy, 0.0, 0.0), input_g("source", rg_qx, rg_qy, 0.0, 0.0), input_b("source", rg_qx, rg_qy, 0.0, 0.0));
+        let rg_y10 = rg_luma(input_r("source", rg_qx + 1.0, rg_qy, 0.0, 0.0), input_g("source", rg_qx + 1.0, rg_qy, 0.0, 0.0), input_b("source", rg_qx + 1.0, rg_qy, 0.0, 0.0));
+        let rg_y01 = rg_luma(input_r("source", rg_qx, rg_qy + 1.0, 0.0, 0.0), input_g("source", rg_qx, rg_qy + 1.0, 0.0, 0.0), input_b("source", rg_qx, rg_qy + 1.0, 0.0, 0.0));
+        let rg_y11 = rg_luma(input_r("source", rg_qx + 1.0, rg_qy + 1.0, 0.0, 0.0), input_g("source", rg_qx + 1.0, rg_qy + 1.0, 0.0, 0.0), input_b("source", rg_qx + 1.0, rg_qy + 1.0, 0.0, 0.0));
+        let rg_hp = (rg_y00 + rg_y11 - rg_y10 - rg_y01) * 0.5;
+        rg_hp2 += rg_hp * rg_hp;
+        rg_cnt += 1.0;
+      }
+    }
+    rg_noise_rms = sqrt(rg_hp2 / max(rg_cnt, 1.0));
+  }
+  let rg_auto = clamp(0.25 + 18.0 * rg_noise_rms, 0.25, 1.0);
+
+  // Fine Tuning: Noise Size Bias + Clean Solid Areas.
+  let rg_biasmix = clamp(0.5 + 0.5 * clamp(param("noise_size_bias"), -100.0, 100.0) / 100.0, 0.0, 1.0);
+  let rg_den_r = mix(rg_fine_r, rg_coar_r, rg_biasmix);
+  let rg_den_g = mix(rg_fine_g, rg_coar_g, rg_biasmix);
+  let rg_den_b = mix(rg_fine_b, rg_coar_b, rg_biasmix);
+  let rg_den_a = mix(rg_fine_a, rg_coar_a, rg_biasmix);
+  let rg_detail = abs(rg_src_r - rg_den_r) + abs(rg_src_g - rg_den_g) + abs(rg_src_b - rg_den_b);
+  let rg_solid = (1.0 - smoothstep(0.015, 0.06, rg_detail)) * clamp(param("clean_solid_areas"), 0.0, 100.0) / 100.0;
+  rg_den_r = mix(rg_den_r, rg_coar_r, rg_solid);
+  rg_den_g = mix(rg_den_g, rg_coar_g, rg_solid);
+  rg_den_b = mix(rg_den_b, rg_coar_b, rg_solid);
+  rg_den_a = mix(rg_den_a, rg_coar_a, rg_solid);
+
+  // Per-channel strength.
+  let rg_kr = clamp(rg_nr * rg_auto * rg_chan_r, 0.0, 1.0);
+  let rg_kg = clamp(rg_nr * rg_auto * rg_chan_g, 0.0, 1.0);
+  let rg_kb = clamp(rg_nr * rg_auto * rg_chan_b, 0.0, 1.0);
+  let rg_ka = (rg_kr + rg_kg + rg_kb) / 3.0;
+  let rg_out_r = mix(rg_src_r, rg_den_r, rg_kr);
+  let rg_out_g = mix(rg_src_g, rg_den_g, rg_kg);
+  let rg_out_b = mix(rg_src_b, rg_den_b, rg_kb);
+  let rg_out_a = mix(rg_src_a, rg_den_a, rg_ka);
+
+  // Chroma Suppression (Multichannel only).
+  if (!rg_single) {
+    if (rg_chroma > 0.0001) {
+      let rg_yy = rg_luma(rg_out_r, rg_out_g, rg_out_b);
+      let rg_keepc = 1.0 - rg_chroma;
+      rg_out_r = rg_yy + (rg_out_r - rg_yy) * rg_keepc;
+      rg_out_g = rg_yy + (rg_out_g - rg_yy) * rg_keepc;
+      rg_out_b = rg_yy + (rg_out_b - rg_yy) * rg_keepc;
+    }
+  }
+
+  // Texture: mix RGB back toward the original source.
+  let rg_tex = clamp(param("texture"), 0.0, 100.0) / 100.0;
+  rg_out_r = mix(rg_out_r, rg_src_r, rg_tex);
+  rg_out_g = mix(rg_out_g, rg_src_g, rg_tex);
+  rg_out_b = mix(rg_out_b, rg_src_b, rg_tex);
+
+  // Temporal Filtering.
+  if (param_bool("temporal_filtering")) {
+    let rg_tamt = clamp(param("temporal_amount"), 0.0, 100.0) / 100.0;
+    if (rg_tamt > 0.0001) {
+      let rg_pr = prev_r(0.0, 0.0);
+      let rg_pg = prev_g(0.0, 0.0);
+      let rg_pb = prev_b(0.0, 0.0);
+      let rg_pa = prev_a(0.0, 0.0);
+      let rg_xr = next_r(0.0, 0.0);
+      let rg_xg = next_g(0.0, 0.0);
+      let rg_xb = next_b(0.0, 0.0);
+      let rg_xa = next_a(0.0, 0.0);
+      let rg_tau = 0.02 + 0.23 * clamp(param("temporal_motion_sensitivity"), 0.0, 100.0) / 100.0;
+      let rg_dp = (abs(rg_src_r - rg_pr) + abs(rg_src_g - rg_pg) + abs(rg_src_b - rg_pb) + abs(rg_src_a - rg_pa)) * 0.25;
+      let rg_dn = (abs(rg_src_r - rg_xr) + abs(rg_src_g - rg_xg) + abs(rg_src_b - rg_xb) + abs(rg_src_a - rg_xa)) * 0.25;
+      let rg_wp = (rg_pa > 0.0001) ? (0.5 * rg_tamt * (1.0 - smoothstep(0.5 * rg_tau, rg_tau, rg_dp))) : 0.0;
+      let rg_wn = (rg_xa > 0.0001) ? (0.5 * rg_tamt * (1.0 - smoothstep(0.5 * rg_tau, rg_tau, rg_dn))) : 0.0;
+      let rg_tsum = 1.0 + rg_wp + rg_wn;
+      rg_out_r = (rg_out_r + rg_wp * rg_pr + rg_wn * rg_xr) / rg_tsum;
+      rg_out_g = (rg_out_g + rg_wp * rg_pg + rg_wn * rg_xg) / rg_tsum;
+      rg_out_b = (rg_out_b + rg_wp * rg_pb + rg_wn * rg_xb) / rg_tsum;
+      rg_out_a = (rg_out_a + rg_wp * rg_pa + rg_wn * rg_xa) / rg_tsum;
+    }
+  }
+
+  // Unsharp Mask (blur estimate selected from the fine/coarse denoise passes).
+  let rg_ua = clamp(param("unsharp_amount"), 0.0, 500.0) / 100.0;
+  if (rg_ua > 0.0001) {
+    let rg_rad = clamp(param("unsharp_radius"), 0.1, 20.0);
+    let rg_tf = clamp(rg_rad, 0.0, 1.0);
+    let rg_tc = clamp(rg_rad - 1.0, 0.0, 1.0);
+    let rg_blur_r = mix(mix(rg_out_r, rg_fine_r, rg_tf), rg_coar_r, rg_tc * rg_tf);
+    let rg_blur_g = mix(mix(rg_out_g, rg_fine_g, rg_tf), rg_coar_g, rg_tc * rg_tf);
+    let rg_blur_b = mix(mix(rg_out_b, rg_fine_b, rg_tf), rg_coar_b, rg_tc * rg_tf);
+    let rg_udr = rg_out_r - rg_blur_r;
+    let rg_udg = rg_out_g - rg_blur_g;
+    let rg_udb = rg_out_b - rg_blur_b;
+    let rg_udl = abs(rg_luma(rg_udr, rg_udg, rg_udb));
+    let rg_th = clamp(param("unsharp_threshold"), 0.0, 255.0) / 255.0;
+    let rg_gate = smoothstep(rg_th, rg_th + 0.0039, rg_udl);
+    rg_out_r = rg_out_r + rg_ua * rg_udr * rg_gate;
+    rg_out_g = rg_out_g + rg_ua * rg_udg * rg_gate;
+    rg_out_b = rg_out_b + rg_ua * rg_udb * rg_gate;
+  }
+
+  // Blend with Original / matte.
+  let rg_mraw = clamp(pass_r("rg_matte", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+  let rg_bm = clamp(param("blur_mat"), 0.0, 100.0);
+  let rg_m = rg_mraw;
+  if (rg_bm > 0.01) {
+    let rg_b0 = pass_r("rg_matte", 0.0, 0.0, 0.0, 0.0);
+    let rg_b1 = pass_r("rg_matte", rg_bm, 0.0, 1.0, 0.0);
+    let rg_b2 = pass_r("rg_matte", -rg_bm, 0.0, 1.0, 0.0);
+    let rg_b3 = pass_r("rg_matte", 0.0, rg_bm, 1.0, 0.0);
+    let rg_b4 = pass_r("rg_matte", 0.0, -rg_bm, 1.0, 0.0);
+    rg_m = clamp(rg_b0 * 0.4 + (rg_b1 + rg_b2 + rg_b3 + rg_b4) * 0.15, 0.0, 1.0);
+  }
+  let rg_amt = clamp(param("amount"), 0.0, 100.0) / 100.0;
+  let rg_keep = clamp(rg_amt * rg_m, 0.0, 1.0);
+  let rg_fin_r = mix(rg_out_r, rg_src_r, rg_keep);
+  let rg_fin_g = mix(rg_out_g, rg_src_g, rg_keep);
+  let rg_fin_b = mix(rg_out_b, rg_src_b, rg_keep);
+  let rg_fin_a = mix(rg_out_a, rg_src_a, rg_keep);
+
+  let rg_res_r = rg_fin_r;
+  let rg_res_g = rg_fin_g;
+  let rg_res_b = rg_fin_b;
+  let rg_res_a = rg_fin_a;
+
+  // Viewing Mode: Blending Matte.
+  if (param_enum_is("viewing_mode", "Blending Matte")) {
+    rg_res_r = rg_m;
+    rg_res_g = rg_m;
+    rg_res_b = rg_m;
+    rg_res_a = 1.0;
+  }
+
+  // Viewing Mode: Preview rectangle (200x200 px by default).
+  if (param_enum_is("viewing_mode", "Preview")) {
+    let rg_pcx = clamp(param_x("preview_center"), 0.0, 1.0) * width;
+    let rg_pcy = clamp(param_y("preview_center"), 0.0, 1.0) * height;
+    let rg_phw = max(param("preview_width"), 1.0) * 0.5;
+    let rg_phh = max(param("preview_height"), 1.0) * 0.5;
+    let rg_adx = abs(x - rg_pcx);
+    let rg_ady = abs(y - rg_pcy);
+    let rg_subx = abs(rg_adx - rg_phw);
+    let rg_suby = abs(rg_ady - rg_phh);
+    let rg_in = (rg_adx <= rg_phw) && (rg_ady <= rg_phh);
+    let rg_near = (rg_adx <= rg_phw + 1.0) && (rg_ady <= rg_phh + 1.0);
+    let rg_border = rg_near && ((rg_subx <= 1.0) || (rg_suby <= 1.0));
+    let rg_pbox = param_bool("preview_show_box");
+    if (rg_pbox && rg_border) {
+      rg_res_r = clamp(param_r("preview_box_color"), 0.0, 1.0);
+      rg_res_g = clamp(param_g("preview_box_color"), 0.0, 1.0);
+      rg_res_b = clamp(param_b("preview_box_color"), 0.0, 1.0);
+      rg_res_a = 1.0;
+    } else {
+      if (rg_in) {
+        rg_res_r = rg_fin_r;
+        rg_res_g = rg_fin_g;
+        rg_res_b = rg_fin_b;
+        rg_res_a = rg_fin_a;
+      } else {
+        rg_res_r = rg_src_r;
+        rg_res_g = rg_src_g;
+        rg_res_b = rg_src_b;
+        rg_res_a = rg_src_a;
+      }
+    }
+  }
+
+  // Viewing Mode: Noise Samples (dimmed source + sample squares, up to 8).
+  if (param_enum_is("viewing_mode", "Noise Samples")) {
+    let rg_vmanual = param_enum_is("sample_selection", "Manual") ? 1.0 : 0.0;
+    let rg_vax = clamp(param_x("noise_sample_points"), 0.0, 1.0);
+    let rg_vay = clamp(param_y("noise_sample_points"), 0.0, 1.0);
+    let rg_ssize2 = clamp(round(param("sample_size")), 4.0, 64.0);
+    let rg_nshow = clamp(round(param("number_of_samples")), 1.0, 8.0);
+    let rg_box_r = clamp(param_r("sample_box_color"), 0.0, 1.0);
+    let rg_box_g = clamp(param_g("sample_box_color"), 0.0, 1.0);
+    let rg_box_b = clamp(param_b("sample_box_color"), 0.0, 1.0);
+    let rg_ov_r = rg_src_r * 0.5;
+    let rg_ov_g = rg_src_g * 0.5;
+    let rg_ov_b = rg_src_b * 0.5;
+    for (let rg_bi = 0.0; rg_bi < 8.0; rg_bi += 1.0) {
+      if (rg_bi < rg_nshow) {
+        let rg_bu = rg_sample_u(rg_bi, rg_vax, rg_vmanual);
+        let rg_bv = rg_sample_v(rg_bi, rg_vay, rg_vmanual);
+        let rg_bcx = rg_bu * width;
+        let rg_bcy = rg_bv * height;
+        let rg_bdx = abs(x - rg_bcx);
+        let rg_bdy = abs(y - rg_bcy);
+        let rg_bhalf = rg_ssize2 * 0.5;
+        if ((rg_bdx <= rg_bhalf) && (rg_bdy <= rg_bhalf)) {
+          if (max(rg_bdx, rg_bdy) >= rg_bhalf - 1.0) {
+            rg_ov_r = rg_box_r * rg_src_a;
+            rg_ov_g = rg_box_g * rg_src_a;
+            rg_ov_b = rg_box_b * rg_src_a;
+          } else {
+            rg_ov_r = mix(rg_ov_r, rg_box_r * rg_src_a, 0.2);
+            rg_ov_g = mix(rg_ov_g, rg_box_g * rg_src_a, 0.2);
+            rg_ov_b = mix(rg_ov_b, rg_box_b * rg_src_a, 0.2);
+          }
+        }
+      }
+    }
+    rg_res_r = rg_ov_r;
+    rg_res_g = rg_ov_g;
+    rg_res_b = rg_ov_b;
+    rg_res_a = rg_src_a;
+  }
+
+  let rg_final_a = clamp(rg_res_a, 0.0, 1.0);
+  r = clamp(rg_res_r, 0.0, rg_final_a);
+  g = clamp(rg_res_g, 0.0, rg_final_a);
+  b = clamp(rg_res_b, 0.0, rg_final_a);
+  a = rg_final_a;
+}

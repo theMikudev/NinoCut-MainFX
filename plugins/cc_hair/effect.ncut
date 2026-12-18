@@ -1,0 +1,232 @@
+// CC Hair - NinoCut MainFX (v3)
+output rgba8;
+
+pass hair_h : rgba32f {
+  let hh_soft = clamp(param("map_softness"), 0.0, 50.0);
+  let hh_prop = param_enum("map_property");
+  let hh_acc = 0.0;
+  for (let hh_i = -1.0; hh_i <= 1.0; hh_i += 1.0) {
+    let hh_w = (hh_i == 0.0) ? 0.5 : 0.25;
+    let hh_px = clamp(x + hh_i * hh_soft, 0.0, width - 1.0);
+    let hh_val = 0.0;
+    if (hh_prop == 0.0) {
+      hh_val = input_r("hairfall_map", hh_px, y, 1.0, 0.0);
+    } else if (hh_prop == 1.0) {
+      hh_val = input_g("hairfall_map", hh_px, y, 1.0, 0.0);
+    } else if (hh_prop == 2.0) {
+      hh_val = input_b("hairfall_map", hh_px, y, 1.0, 0.0);
+    } else if (hh_prop == 3.0) {
+      hh_val = input_a("hairfall_map", hh_px, y, 1.0, 0.0);
+    } else {
+      let hh_lr = clamp(input_r("hairfall_map", hh_px, y, 1.0, 0.0), 0.0, 1.0);
+      let hh_lg = clamp(input_g("hairfall_map", hh_px, y, 1.0, 0.0), 0.0, 1.0);
+      let hh_lb = clamp(input_b("hairfall_map", hh_px, y, 1.0, 0.0), 0.0, 1.0);
+      let hh_mx = max(hh_lr, max(hh_lg, hh_lb));
+      let hh_mn = min(hh_lr, min(hh_lg, hh_lb));
+      let hh_dv = hh_mx - hh_mn;
+      if (hh_prop == 4.0) {
+        hh_val = 0.2126 * hh_lr + 0.7152 * hh_lg + 0.0722 * hh_lb;
+      } else if (hh_prop == 5.0) {
+        hh_val = 0.5 * (hh_mx + hh_mn);
+      } else if (hh_prop == 6.0) {
+        if (hh_dv <= 0.00001) {
+          hh_val = 0.0;
+        } else if (hh_mx == hh_lr) {
+          hh_val = mod((hh_lg - hh_lb) / hh_dv, 6.0) / 6.0;
+        } else if (hh_mx == hh_lg) {
+          hh_val = ((hh_lb - hh_lr) / hh_dv + 2.0) / 6.0;
+        } else {
+          hh_val = ((hh_lr - hh_lg) / hh_dv + 4.0) / 6.0;
+        }
+      } else {
+        hh_val = (hh_mx > 0.00001) ? (hh_dv / hh_mx) : 0.0;
+      }
+    }
+    hh_acc += hh_val * hh_w;
+  }
+  r = clamp(hh_acc, 0.0, 1.0);
+  g = 0.0;
+  b = 0.0;
+  a = 1.0;
+}
+
+pass hair_v : rgba32f {
+  let hv_soft = clamp(param("map_softness"), 0.0, 50.0);
+  let hv_acc = 0.0;
+  for (let hv_j = -1.0; hv_j <= 1.0; hv_j += 1.0) {
+    let hv_w = (hv_j == 0.0) ? 0.5 : 0.25;
+    hv_acc += pass_r("hair_h", 0.0, hv_j * hv_soft, 1.0, 0.0) * hv_w;
+  }
+  r = clamp(hv_acc, 0.0, 1.0);
+  g = 0.0;
+  b = 0.0;
+  a = 1.0;
+}
+
+pass hair_flow : rgba32f {
+  let hf_n = clamp(param("add_noise"), 0.0, 100.0) / 100.0 * 1.6;
+  let hf_sc = 0.16;
+  let hf_sd = 23.0;
+  let hf_mr = pass_r("hair_v", 1.0, 0.0, 1.0, 0.0) + hf_n * (noise2((x + 1.0) * hf_sc, y * hf_sc, hf_sd) - 0.5) * 2.0;
+  let hf_ml = pass_r("hair_v", -1.0, 0.0, 1.0, 0.0) + hf_n * (noise2((x - 1.0) * hf_sc, y * hf_sc, hf_sd) - 0.5) * 2.0;
+  let hf_md = pass_r("hair_v", 0.0, 1.0, 1.0, 0.0) + hf_n * (noise2(x * hf_sc, (y + 1.0) * hf_sc, hf_sd) - 0.5) * 2.0;
+  let hf_mu = pass_r("hair_v", 0.0, -1.0, 1.0, 0.0) + hf_n * (noise2(x * hf_sc, (y - 1.0) * hf_sc, hf_sd) - 0.5) * 2.0;
+  r = clamp(-(hf_mr - hf_ml) * 0.5, -2.0, 2.0);
+  g = clamp(-(hf_md - hf_mu) * 0.5, -2.0, 2.0);
+  b = 0.0;
+  a = 1.0;
+}
+
+shader {
+  let hr_baser = r;
+  let hr_baseg = g;
+  let hr_baseb = b;
+  let hr_basea = a;
+
+  let hr_len = clamp(param("length"), 1.0, 120.0);
+  let hr_thk = clamp(param("thickness"), 0.2, 20.0);
+  let hr_wt = clamp(param("weight"), 0.0, 100.0) / 100.0;
+  let hr_cm = param_bool("constant_mass");
+  let hr_den = clamp(param("density"), 1.0, 200.0);
+  let hr_mstr = clamp(param("map_strength"), 0.0, 100.0) / 100.0;
+  let hr_inh = clamp(param("color_inheritance"), 0.0, 100.0) / 100.0;
+  let hr_op = clamp(param("opacity"), 0.0, 100.0) / 100.0;
+  let hr_amb = clamp(param("ambient"), 0.0, 100.0) / 100.0;
+  let hr_dif = clamp(param("diffuse"), 0.0, 100.0) / 100.0;
+  let hr_spc = clamp(param("specular"), 0.0, 100.0) / 100.0;
+  let hr_rgh = clamp(param("roughness"), 0.0, 100.0) / 100.0;
+  let hr_pow = 2.0 + 128.0 * (1.0 - hr_rgh) * (1.0 - hr_rgh);
+  let hr_colr = clamp(param_r("color"), 0.0, 1.0);
+  let hr_colg = clamp(param_g("color"), 0.0, 1.0);
+  let hr_colb = clamp(param_b("color"), 0.0, 1.0);
+
+  // Distant light vector (Light Direction + Light Height) and Blinn half vector.
+  let hr_ldeg = radians(clamp(param("light_direction"), -360.0, 360.0));
+  let hr_lh = clamp(param("light_height"), -500.0, 500.0) / max(1.0, 0.5 * max(width, height));
+  let hr_ll = max(0.0001, sqrt(1.0 + hr_lh * hr_lh));
+  let hr_lvx = cos(hr_ldeg) / hr_ll;
+  let hr_lvy = sin(hr_ldeg) / hr_ll;
+  let hr_lvz = hr_lh / hr_ll;
+  let hr_hvx = hr_lvx;
+  let hr_hvy = hr_lvy;
+  let hr_hvz = hr_lvz + 1.0;
+  let hr_hvn = max(0.0001, sqrt(hr_hvx * hr_hvx + hr_hvy * hr_hvy + hr_hvz * hr_hvz));
+  hr_hvx = hr_hvx / hr_hvn;
+  hr_hvy = hr_hvy / hr_hvn;
+  hr_hvz = hr_hvz / hr_hvn;
+
+  // Hair-fall flow field (softened height gradient + noise): evaluated once per pixel.
+  let hr_fx = pass_r("hair_flow", 0.0, 0.0, 1.0, 0.0) * hr_mstr * 14.0;
+  let hr_fy = pass_g("hair_flow", 0.0, 0.0, 1.0, 0.0) * hr_mstr * 14.0;
+  let hr_flm = sqrt(hr_fx * hr_fx + hr_fy * hr_fy);
+  if (hr_flm > 1.0) {
+    hr_fx = hr_fx / hr_flm;
+    hr_fy = hr_fy / hr_flm;
+  }
+
+  let hr_cell = clamp(18.0 * sqrt(50.0 / hr_den), 3.0, 64.0);
+  let hr_cx0 = floor(x / hr_cell);
+  let hr_cy0 = floor(y / hr_cell);
+
+  let hr_accr = 0.0;
+  let hr_accg = 0.0;
+  let hr_accb = 0.0;
+  let hr_acca = 0.0;
+
+  // 5x5 follicle-cell neighborhood, jittered root per cell, 4-segment curved strand test.
+  for (let hr_i = -2.0; hr_i <= 2.0; hr_i += 1.0) {
+    for (let hr_j = -2.0; hr_j <= 2.0; hr_j += 1.0) {
+      let hr_ci = hr_cx0 + hr_i;
+      let hr_cj = hr_cy0 + hr_j;
+      let hr_rx = (hr_ci + 0.15 + 0.70 * hash3(hr_ci + 3.7, hr_cj + 8.3, 11.0)) * hr_cell;
+      let hr_ry = (hr_cj + 0.15 + 0.70 * hash3(hr_ci + 19.1, hr_cj + 5.9, 37.0)) * hr_cell;
+      let hr_v1 = hash3(hr_ci + 7.1, hr_cj + 13.9, 53.0);
+      let hr_v2 = hash3(hr_ci + 29.3, hr_cj + 2.7, 71.0);
+      let hr_lenv = hr_len * (0.78 + 0.44 * hr_v1);
+      let hr_thv = hr_thk * (0.75 + 0.5 * hr_v2);
+      let hr_mv = clamp(hr_cm ? 1.0 : (hr_lenv / 30.0) * (hr_thv / 2.0), 0.1, 4.0);
+      let hr_dv = clamp(hr_wt * hr_mv * 0.9, 0.0, 1.6);
+      let hr_reach = hr_lenv * sqrt(hr_fx * hr_fx + (abs(hr_fy) + hr_dv) * (abs(hr_fy) + hr_dv)) + hr_thv + 1.0;
+      let hr_rdx = x - hr_rx;
+      let hr_rdy = y - hr_ry;
+      if (hr_rdx * hr_rdx + hr_rdy * hr_rdy <= hr_reach * hr_reach) {
+        let hr_amask = input_a("source", hr_rx, hr_ry, 0.0, 0.0);
+        let hr_mask = smoothstep(0.35, 0.65, hr_amask);
+        if (hr_mask > 0.001) {
+          let hr_ax = hr_rx;
+          let hr_ay = hr_ry;
+          let hr_bestd = 1000000.0;
+          let hr_bests = 0.0;
+          let hr_bestq = 0.0;
+          for (let hr_seg = 0.0; hr_seg <= 3.0; hr_seg += 1.0) {
+            let hr_s1 = (hr_seg + 1.0) * 0.25;
+            let hr_bx = hr_rx + hr_lenv * hr_fx * hr_s1;
+            let hr_by = hr_ry + hr_lenv * (hr_fy * hr_s1 + hr_dv * hr_s1 * hr_s1);
+            let hr_ex = hr_bx - hr_ax;
+            let hr_ey = hr_by - hr_ay;
+            let hr_el = hr_ex * hr_ex + hr_ey * hr_ey;
+            let hr_t = 0.0;
+            if (hr_el > 0.000001) {
+              hr_t = clamp(((x - hr_ax) * hr_ex + (y - hr_ay) * hr_ey) / hr_el, 0.0, 1.0);
+            }
+            let hr_cpx = hr_ax + hr_ex * hr_t;
+            let hr_cpy = hr_ay + hr_ey * hr_t;
+            let hr_pdx = x - hr_cpx;
+            let hr_pdy = y - hr_cpy;
+            let hr_pd = sqrt(hr_pdx * hr_pdx + hr_pdy * hr_pdy);
+            if (hr_pd < hr_bestd) {
+              hr_bestd = hr_pd;
+              hr_bests = (hr_seg + hr_t) * 0.25;
+              let hr_seginv = (hr_el > 0.000001) ? 1.0 / sqrt(hr_el) : 0.0;
+              hr_bestq = (hr_pdx * (-hr_ey) + hr_pdy * hr_ex) * hr_seginv;
+            }
+            hr_ax = hr_bx;
+            hr_ay = hr_by;
+          }
+          let hr_rad = max(0.25, hr_thv * 0.5 * (1.0 - 0.55 * hr_bests));
+          let hr_aa = max(0.75, hr_rad * 0.35);
+          let hr_cov = clamp((hr_rad - hr_bestd) / hr_aa + 0.5, 0.0, 1.0) * hr_mask * hr_op;
+          if (hr_cov > 0.001) {
+            let hr_q = clamp(hr_bestq / hr_rad, -1.0, 1.0);
+            let hr_tx = hr_fx;
+            let hr_ty = hr_fy + 2.0 * hr_dv * hr_bests;
+            let hr_tn = max(0.0001, sqrt(hr_tx * hr_tx + hr_ty * hr_ty));
+            hr_tx = hr_tx / hr_tn;
+            hr_ty = hr_ty / hr_tn;
+            let hr_nx = -hr_ty * hr_q;
+            let hr_ny = hr_tx * hr_q;
+            let hr_nz = sqrt(max(0.0, 1.0 - hr_q * hr_q));
+            let hr_ndl = max(0.0, hr_nx * hr_lvx + hr_ny * hr_lvy + hr_nz * hr_lvz);
+            let hr_ndh = max(0.0, hr_nx * hr_hvx + hr_ny * hr_hvy + hr_nz * hr_hvz);
+            let hr_spec = (hr_ndh > 0.0) ? hr_spc * pow(hr_ndh, hr_pow) : 0.0;
+            let hr_tr = hr_colr;
+            let hr_tg = hr_colg;
+            let hr_tb = hr_colb;
+            if (hr_inh > 0.001) {
+              let hr_ra = max(0.001, hr_amask);
+              let hr_ir = clamp(input_r("source", hr_rx, hr_ry, 0.0, 0.0) / hr_ra, 0.0, 1.0);
+              let hr_ig = clamp(input_g("source", hr_rx, hr_ry, 0.0, 0.0) / hr_ra, 0.0, 1.0);
+              let hr_ib = clamp(input_b("source", hr_rx, hr_ry, 0.0, 0.0) / hr_ra, 0.0, 1.0);
+              hr_tr = mix(hr_tr, hr_ir, hr_inh);
+              hr_tg = mix(hr_tg, hr_ig, hr_inh);
+              hr_tb = mix(hr_tb, hr_ib, hr_inh);
+            }
+            let hr_lr = clamp((hr_tr * (hr_amb + hr_dif * hr_ndl) + hr_spec * 0.65), 0.0, 1.0);
+            let hr_lg = clamp((hr_tg * (hr_amb + hr_dif * hr_ndl) + hr_spec * 0.65), 0.0, 1.0);
+            let hr_lb = clamp((hr_tb * (hr_amb + hr_dif * hr_ndl) + hr_spec * 0.65), 0.0, 1.0);
+            hr_accr = hr_lr * hr_cov + hr_accr * (1.0 - hr_cov);
+            hr_accg = hr_lg * hr_cov + hr_accg * (1.0 - hr_cov);
+            hr_accb = hr_lb * hr_cov + hr_accb * (1.0 - hr_cov);
+            hr_acca = hr_cov + hr_acca * (1.0 - hr_cov);
+          }
+        }
+      }
+    }
+  }
+
+  let hr_binv = 1.0 - clamp(hr_acca, 0.0, 1.0);
+  r = clamp(hr_accr + hr_baser * hr_binv, 0.0, 1.0);
+  g = clamp(hr_accg + hr_baseg * hr_binv, 0.0, 1.0);
+  b = clamp(hr_accb + hr_baseb * hr_binv, 0.0, 1.0);
+  a = clamp(clamp(hr_acca, 0.0, 1.0) + hr_basea * hr_binv, 0.0, 1.0);
+}

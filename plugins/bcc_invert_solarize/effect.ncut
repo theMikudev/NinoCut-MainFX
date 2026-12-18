@@ -1,0 +1,84 @@
+// BCC Invert Solarize - NinoCut MainFX (v3)
+// Clean-room implementation from public documentation only.
+output rgba8;
+
+shader {
+  // Input is premultiplied RGBA8; work on straight RGB so channel math is well defined.
+  let inva = (a > 0.0) ? 1.0 / a : 0.0;
+  let sr = clamp(r * inva, 0.0, 1.0);
+  let sg = clamp(g * inva, 0.0, 1.0);
+  let sb = clamp(b * inva, 0.0, 1.0);
+
+  let er = sr;
+  let eg = sg;
+  let eb = sb;
+  let ea = a;
+
+  // Stage 1: documented Channels inversion.
+  if (param_enum_is("channels", "RGB") || param_enum_is("channels", "RGBA") || param_enum_is("channels", "Red") || param_enum_is("channels", "Red and Green") || param_enum_is("channels", "Red and Blue")) { er = 1.0 - sr; }
+  if (param_enum_is("channels", "RGB") || param_enum_is("channels", "RGBA") || param_enum_is("channels", "Green") || param_enum_is("channels", "Red and Green") || param_enum_is("channels", "Green and Blue")) { eg = 1.0 - sg; }
+  if (param_enum_is("channels", "RGB") || param_enum_is("channels", "RGBA") || param_enum_is("channels", "Blue") || param_enum_is("channels", "Red and Blue") || param_enum_is("channels", "Green and Blue")) { eb = 1.0 - sb; }
+  if (param_enum_is("channels", "RGBA") || param_enum_is("channels", "Alpha")) { ea = 1.0 - a; }
+
+  if (param_enum_is("channels", "Luminance")) {
+    // Rec.601 luma Y -> 1 - Y; add the offset (1 - 2Y) to all channels to keep chroma.
+    let ly = 0.299 * sr + 0.587 * sg + 0.114 * sb;
+    let ld = 1.0 - 2.0 * ly;
+    er = clamp(sr + ld, 0.0, 1.0);
+    eg = clamp(sg + ld, 0.0, 1.0);
+    eb = clamp(sb + ld, 0.0, 1.0);
+  }
+
+  let is_hsl = param_enum_is("channels", "Hue") || param_enum_is("channels", "Saturation") || param_enum_is("channels", "Lightness");
+  if (is_hsl) {
+    let hmx = max(sr, max(sg, sb));
+    let hmn = min(sr, min(sg, sb));
+    let hhl = 0.5 * (hmx + hmn);
+    let had = hmx - hmn;
+    let hhh = 0.0;
+    let hss = 0.0;
+    if (had > 0.00001) {
+      hss = had / (1.0 - abs(2.0 * hhl - 1.0));
+      if (hmx == sr) { hhh = mod((sg - sb) / had, 6.0) / 6.0; }
+      else if (hmx == sg) { hhh = ((sb - sr) / had + 2.0) / 6.0; }
+      else { hhh = ((sr - sg) / had + 4.0) / 6.0; }
+    }
+    if (param_enum_is("channels", "Hue")) { hhh = mod(1.0 - hhh, 1.0); }
+    if (param_enum_is("channels", "Saturation")) { hss = 1.0 - hss; }
+    if (param_enum_is("channels", "Lightness")) { hhl = 1.0 - hhl; }
+    let hc = (1.0 - abs(2.0 * hhl - 1.0)) * hss;
+    let hp = hhh * 6.0;
+    let hx = hc * (1.0 - abs(mod(hp, 2.0) - 1.0));
+    let h1 = 0.0;
+    let h2 = 0.0;
+    let h3 = 0.0;
+    if (hp < 1.0) { h1 = hc; h2 = hx; h3 = 0.0; }
+    else if (hp < 2.0) { h1 = hx; h2 = hc; h3 = 0.0; }
+    else if (hp < 3.0) { h1 = 0.0; h2 = hc; h3 = hx; }
+    else if (hp < 4.0) { h1 = 0.0; h2 = hx; h3 = hc; }
+    else if (hp < 5.0) { h1 = hx; h2 = 0.0; h3 = hc; }
+    else { h1 = hc; h2 = 0.0; h3 = hx; }
+    let hm = hhl - 0.5 * hc;
+    er = clamp(h1 + hm, 0.0, 1.0);
+    eg = clamp(h2 + hm, 0.0, 1.0);
+    eb = clamp(h3 + hm, 0.0, 1.0);
+  }
+
+  // Stage 2: clean-room solarize extension (off by default: solarize_amount = 0).
+  let sol_amt = clamp(param("solarize_amount"), 0.0, 100.0) / 100.0;
+  if (sol_amt > 0.0) {
+    let sol_luma = 0.299 * er + 0.587 * eg + 0.114 * eb;
+    if (sol_luma > clamp(param("solarize_threshold"), 0.0, 1.0)) {
+      er = mix(er, 1.0 - er, sol_amt);
+      eg = mix(eg, 1.0 - eg, sol_amt);
+      eb = mix(eb, 1.0 - eb, sol_amt);
+    }
+  }
+
+  // Stage 3: documented Mix with Original (0 = filtered, 100 = original), premultiplied output.
+  let mix_k = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  r = mix(er * ea, r, mix_k);
+  g = mix(eg * ea, g, mix_k);
+  b = mix(eb * ea, b, mix_k);
+  a = mix(ea, a, mix_k);
+}

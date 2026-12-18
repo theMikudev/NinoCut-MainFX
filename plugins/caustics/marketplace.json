@@ -1,0 +1,496 @@
+{
+  "schema": "ninocut.plugin/v3",
+  "id": "com.themikudev.mainfx.caustics",
+  "name": "Caustics",
+  "type": "effect",
+  "description": "Caustics clean-room remake: refracts a Bottom layer through a Water Surface luminance height map (Wave Height, Smoothing, Water Depth, Refractive Index), renders lensing caustic light concentrations (Caustics Strength, Render Caustics) with shared lighting, and blends an optional distorted Sky and tinted Surface via Surface Color/Opacity, Scaling, Repeat Mode and Convergence.",
+  "author": "theMikudev",
+  "license": "MIT",
+  "skills": [
+    "SKILL.md"
+  ],
+  "effect": {
+    "name": "Caustics",
+    "description": "Caustics clean-room remake: refracts a Bottom layer through a Water Surface luminance height map (Wave Height, Smoothing, Water Depth, Refractive Index), renders lensing caustic light concentrations (Caustics Strength, Render Caustics) with shared lighting, and blends an optional distorted Sky and tinted Surface via Surface Color/Opacity, Scaling, Repeat Mode and Convergence.",
+    "params": [
+      {
+        "name": "light_type",
+        "type": "enum",
+        "default": "Distant Source",
+        "options": [
+          "Distant Source",
+          "Point Source",
+          "First Comp Light"
+        ],
+        "label": "Light Type",
+        "group": "Lighting",
+        "animatable": false,
+        "description": "Distant parallel light, point light at Light Position/Depth, or First Comp Light (clean-room: falls back to Point Source controls)."
+      },
+      {
+        "name": "light_intensity",
+        "type": "float",
+        "default": 1,
+        "min": 0,
+        "max": 10,
+        "label": "Light Intensity",
+        "group": "Lighting",
+        "unit": "x",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Power of the light; brightens bottom and surface shading."
+      },
+      {
+        "name": "light_color",
+        "type": "color",
+        "default": "#ffffff",
+        "label": "Light Color",
+        "group": "Lighting",
+        "description": "Color of the light falling on the water and bottom."
+      },
+      {
+        "name": "light_position",
+        "type": "vec2",
+        "default": [
+          0.5,
+          0.5
+        ],
+        "label": "Light Position",
+        "group": "Lighting",
+        "description": "Normalized (0..1) light position in x,y space."
+      },
+      {
+        "name": "light_depth",
+        "type": "float",
+        "default": 500,
+        "min": -10000,
+        "max": 10000,
+        "label": "Light Depth",
+        "group": "Lighting",
+        "unit": "px",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Light position in z space; negative numbers move the light behind the layer."
+      },
+      {
+        "name": "ambient_light",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 2,
+        "label": "Ambient Light",
+        "group": "Lighting",
+        "unit": "x",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Even illumination added to shading; 1 with other light terms at 0 makes the scene fully lit."
+      },
+      {
+        "name": "diffuse_reflection",
+        "type": "float",
+        "default": 1,
+        "min": 0,
+        "max": 2,
+        "label": "Diffuse Reflection",
+        "group": "Lighting",
+        "unit": "x",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Form-defining shading from the angle between the water normal and the light."
+      },
+      {
+        "name": "specular_reflection",
+        "type": "float",
+        "default": 0.25,
+        "min": 0,
+        "max": 2,
+        "label": "Specular Reflection",
+        "group": "Lighting",
+        "unit": "x",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Viewer-dependent highlight reflection of the light (animatable; raise over time for glints)."
+      },
+      {
+        "name": "highlight_sharpness",
+        "type": "float",
+        "default": 50,
+        "min": 0,
+        "max": 100,
+        "label": "Highlight Sharpness",
+        "group": "Lighting",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Shininess of the specular highlight; higher values give a tighter reflection."
+      },
+      {
+        "name": "bottom_scaling",
+        "type": "float",
+        "default": 1,
+        "min": 0.05,
+        "max": 4,
+        "label": "Scaling (Bottom)",
+        "group": "Bottom",
+        "unit": "x",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Size of the bottom layer relative to the layer; values below 1 expose tiling according to Repeat Mode."
+      },
+      {
+        "name": "bottom_repeat_mode",
+        "type": "enum",
+        "default": "Once",
+        "options": [
+          "Once",
+          "Tiles",
+          "Reflected"
+        ],
+        "label": "Repeat Mode (Bottom)",
+        "group": "Bottom",
+        "animatable": false,
+        "description": "How a scaled-down bottom layer repeats: Once clamps, Tiles repeats, Reflected mirrors at tile edges."
+      },
+      {
+        "name": "bottom_if_layer_differs",
+        "type": "enum",
+        "default": "Center",
+        "options": [
+          "Center",
+          "Stretch",
+          "Top Left"
+        ],
+        "label": "If Layer Size Differs (Bottom)",
+        "group": "Bottom",
+        "animatable": false,
+        "description": "Clean-room addressing mode: Center scales about the layer center, Stretch forces scale 1.0 filling the layer, Top Left anchors scaling at the layer corner. NinoCut cannot read input dimensions."
+      },
+      {
+        "name": "blur",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 20,
+        "label": "Blur",
+        "group": "Bottom",
+        "unit": "px",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Blur applied to the refracted bottom layer (0 = sharp); scaled by water depth. Implemented as a 5-tap weighted cross when above 0."
+      },
+      {
+        "name": "render_caustics",
+        "type": "bool",
+        "default": true,
+        "label": "Render Caustics",
+        "group": "Bottom",
+        "animatable": false,
+        "description": "Enables the caustics lighting/shading pass. Turn off to composite the distorted bottom without caustic light concentrations."
+      },
+      {
+        "name": "wave_height",
+        "type": "float",
+        "default": 1,
+        "min": 0,
+        "max": 10,
+        "label": "Wave Height",
+        "group": "Water",
+        "unit": "x",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Relative height of the waves derived from the Water Surface luminance height map; higher makes steeper waves and stronger displacement/caustics."
+      },
+      {
+        "name": "smoothing",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 100,
+        "label": "Smoothing",
+        "group": "Water",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Roundness of the waves: gradient stencil half-width d = 1 + 24*(smoothing/100) pixels, low-pass filtering the water surface."
+      },
+      {
+        "name": "water_depth",
+        "type": "float",
+        "default": 50,
+        "min": 0,
+        "max": 1000,
+        "label": "Water Depth",
+        "group": "Water",
+        "unit": "px",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Depth of the water; larger values distort the bottom and concentrate caustics much more strongly."
+      },
+      {
+        "name": "refractive_index",
+        "type": "float",
+        "default": 1.2,
+        "min": 1,
+        "max": 3,
+        "label": "Refractive Index",
+        "group": "Water",
+        "unit": "index",
+        "ui": "slider",
+        "animatable": true,
+        "description": "How strongly light bends through the liquid: 1 = no distortion, 1.2 approximates water, higher adds distortion."
+      },
+      {
+        "name": "surface_color",
+        "type": "color",
+        "default": "#2f7fa8",
+        "label": "Surface Color",
+        "group": "Water",
+        "description": "Color/tint of the water surface (clean-room default)."
+      },
+      {
+        "name": "surface_opacity",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 100,
+        "label": "Surface Opacity",
+        "group": "Water",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "How much of the bottom is hidden by the surface/sky: 0 = clear liquid showing only the distorted bottom, 100% = bottom fully hidden and sky/surface color shown, intermediate values give a milky blend."
+      },
+      {
+        "name": "caustics_strength",
+        "type": "float",
+        "default": 1,
+        "min": 0,
+        "max": 10,
+        "label": "Caustics Strength",
+        "group": "Water",
+        "unit": "x",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Intensity of the caustic light concentrations on the bottom; 0 or Render Caustics off distorts the bottom without rendering caustic lighting."
+      },
+      {
+        "name": "sky_scaling",
+        "type": "float",
+        "default": 1,
+        "min": 0.05,
+        "max": 4,
+        "label": "Scaling (Sky)",
+        "group": "Sky",
+        "unit": "x",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Size of the sky layer relative to the layer."
+      },
+      {
+        "name": "sky_repeat_mode",
+        "type": "enum",
+        "default": "Once",
+        "options": [
+          "Once",
+          "Tiles",
+          "Reflected"
+        ],
+        "label": "Repeat Mode (Sky)",
+        "group": "Sky",
+        "animatable": false,
+        "description": "How a scaled-down sky layer repeats: Once clamps, Tiles repeats, Reflected mirrors."
+      },
+      {
+        "name": "sky_if_layer_differs",
+        "type": "enum",
+        "default": "Center",
+        "options": [
+          "Center",
+          "Stretch",
+          "Top Left"
+        ],
+        "label": "If Layer Size Differs (Sky)",
+        "group": "Sky",
+        "animatable": false,
+        "description": "Clean-room sky addressing mode: Center scales about the layer center, Stretch forces scale 1.0, Top Left anchors at the corner."
+      },
+      {
+        "name": "sky_intensity",
+        "type": "float",
+        "default": 1,
+        "min": 0,
+        "max": 2,
+        "label": "Intensity (Sky)",
+        "group": "Sky",
+        "unit": "x",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Opacity/intensity of the sky layer."
+      },
+      {
+        "name": "convergence",
+        "type": "float",
+        "default": 0.5,
+        "min": 0,
+        "max": 2,
+        "label": "Convergence",
+        "group": "Sky",
+        "unit": "x",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Extent to which the waves distort the sky; 0 = undistorted sky, 1 = same refraction offset as the bottom."
+      }
+    ],
+    "output": {
+      "formats": [
+        "rgba8"
+      ],
+      "dimensions": "same"
+    },
+    "inputs": [
+      {
+        "name": "bottom",
+        "role": "image",
+        "required": false,
+        "description": "Bottom layer image distorted by refraction (--effect-input bottom=<image>). Optional: when absent or alpha 0 at a sampled point, the implicit source input is used as the bottom."
+      },
+      {
+        "name": "water_surface",
+        "role": "map",
+        "required": false,
+        "description": "Water Surface height map (--effect-input water_surface=<image>). Its luminance is the height field: white high, black low. Optional: when absent (alpha 0) a deterministic procedural wave field is used."
+      },
+      {
+        "name": "sky",
+        "role": "image",
+        "required": false,
+        "description": "Sky layer seen above/reflected by the water (--effect-input sky=<image>). Optional: when absent a procedural light-color gradient sky is used."
+      }
+    ],
+    "presets": [
+      {
+        "name": "clear_pool",
+        "description": "Clear water (Surface Opacity 0): refracted bottom with refractive index 1.33 and caustics strength 1.2.",
+        "params": {
+          "bottom_scaling": 1,
+          "bottom_repeat_mode": "Once",
+          "blur": 0,
+          "render_caustics": true,
+          "wave_height": 1,
+          "smoothing": 10,
+          "water_depth": 50,
+          "refractive_index": 1.33,
+          "surface_opacity": 0,
+          "caustics_strength": 1.2,
+          "light_type": "Distant Source",
+          "light_intensity": 1
+        }
+      },
+      {
+        "name": "sunlit_shallows",
+        "description": "Bright shallow water with a light surface tint, soft bottom blur and stronger caustic highlights.",
+        "params": {
+          "bottom_scaling": 1.1,
+          "bottom_repeat_mode": "Once",
+          "blur": 1.5,
+          "render_caustics": true,
+          "wave_height": 0.8,
+          "smoothing": 15,
+          "water_depth": 25,
+          "refractive_index": 1.2,
+          "surface_color": "#7fd4d6",
+          "surface_opacity": 12,
+          "caustics_strength": 1.6,
+          "light_type": "Distant Source",
+          "light_intensity": 1.05
+        }
+      },
+      {
+        "name": "tropical_lagoon",
+        "description": "Milky turquoise surface over a tiled, scaled-down bottom with stronger refraction and sky convergence.",
+        "params": {
+          "bottom_scaling": 0.8,
+          "bottom_repeat_mode": "Tiles",
+          "blur": 0.8,
+          "render_caustics": true,
+          "wave_height": 1.4,
+          "smoothing": 20,
+          "water_depth": 60,
+          "refractive_index": 1.4,
+          "surface_color": "#18a6b8",
+          "surface_opacity": 35,
+          "caustics_strength": 1.2,
+          "sky_intensity": 1.2,
+          "convergence": 0.8,
+          "light_type": "Point Source",
+          "light_position": [
+            0.3,
+            0.25
+          ],
+          "light_depth": 450,
+          "ambient_light": 0.08
+        }
+      },
+      {
+        "name": "rough_sea_tiles",
+        "description": "Steep waves, deep water, heavy caustics and blur over a tiled bottom under a point light.",
+        "params": {
+          "bottom_scaling": 0.65,
+          "bottom_repeat_mode": "Tiles",
+          "bottom_if_layer_differs": "Center",
+          "blur": 2.5,
+          "render_caustics": true,
+          "wave_height": 2.4,
+          "smoothing": 0,
+          "water_depth": 90,
+          "refractive_index": 1.35,
+          "surface_opacity": 0,
+          "caustics_strength": 1.8,
+          "light_type": "Point Source",
+          "light_position": [
+            0.3,
+            0.25
+          ],
+          "light_depth": 400,
+          "ambient_light": 0.08,
+          "light_color": "#fff1d6"
+        }
+      },
+      {
+        "name": "sky_reflection",
+        "description": "Opaque water surface (Surface Opacity 100%) reflecting the distorted sky with white surface color and no caustics.",
+        "params": {
+          "render_caustics": false,
+          "surface_opacity": 100,
+          "surface_color": "#ffffff",
+          "sky_scaling": 1,
+          "sky_repeat_mode": "Once",
+          "sky_intensity": 1,
+          "convergence": 1,
+          "wave_height": 1.2,
+          "smoothing": 10,
+          "water_depth": 40,
+          "refractive_index": 1.33,
+          "caustics_strength": 0,
+          "blur": 0
+        }
+      },
+      {
+        "name": "caustics_only_pass",
+        "description": "Isolated caustic shading pass (Surface Opacity 0, Render Caustics on, strength 3.0) for feeding a second Caustics effect as Bottom.",
+        "params": {
+          "render_caustics": true,
+          "surface_opacity": 0,
+          "caustics_strength": 3,
+          "wave_height": 1.8,
+          "smoothing": 5,
+          "water_depth": 80,
+          "refractive_index": 1.5,
+          "bottom_scaling": 1,
+          "blur": 0.8,
+          "light_color": "#e8f7ff",
+          "light_intensity": 1.1
+        }
+      }
+    ]
+  }
+}

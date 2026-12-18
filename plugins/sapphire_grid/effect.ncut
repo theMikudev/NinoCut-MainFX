@@ -1,0 +1,275 @@
+// Grid - NinoCut MainFX (v3)
+// Clean-room remake of the documented Boris FX Sapphire 2027 Grid effect.
+// 3 passes total (mask_h, mask_v, shader). Closed-form perspective grid math with no
+// per-pixel loops; the optional mask blur uses 5 horizontal + 5 vertical + 1 final
+// scalar taps (21 bilinear input taps in Luma mode, 11 in Alpha mode).
+output rgba8;
+
+fn sg_luma(lc_r, lc_g, lc_b) = 0.2126 * lc_r + 0.7152 * lc_g + 0.0722 * lc_b;
+
+// Exact 1D box-filter coverage of a line strip of half-width hw at pixel distance dp.
+fn sg_covf(dp, hw) = clamp(min(dp + 0.5, hw) - max(dp - 0.5, -hw), 0.0, 1.0);
+
+pass mask_h : rgba32f {
+  let mh_sig = max(param("blur_mask"), 0.0) * min(width, height) * 0.5;
+  let mh_alpha = param_enum_is("mask_use", "Alpha");
+  let mh_v = 0.0;
+  if (mh_sig <= 0.0001) {
+    if (mh_alpha) {
+      mh_v = input_a("mask", x, y, 1.0, 0.0);
+    } else {
+      mh_v = sg_luma(input_r("mask", x, y, 1.0, 0.0), input_g("mask", x, y, 1.0, 0.0), input_b("mask", x, y, 1.0, 0.0));
+    }
+  } else {
+    let mh_x0 = x - 2.0 * mh_sig;
+    let mh_x1 = x - mh_sig;
+    let mh_x2 = x;
+    let mh_x3 = x + mh_sig;
+    let mh_x4 = x + 2.0 * mh_sig;
+    let mh_v0 = 0.0;
+    let mh_v1 = 0.0;
+    let mh_v2 = 0.0;
+    let mh_v3 = 0.0;
+    let mh_v4 = 0.0;
+    if (mh_alpha) {
+      mh_v0 = input_a("mask", mh_x0, y, 1.0, 0.0);
+      mh_v1 = input_a("mask", mh_x1, y, 1.0, 0.0);
+      mh_v2 = input_a("mask", mh_x2, y, 1.0, 0.0);
+      mh_v3 = input_a("mask", mh_x3, y, 1.0, 0.0);
+      mh_v4 = input_a("mask", mh_x4, y, 1.0, 0.0);
+    } else {
+      mh_v0 = sg_luma(input_r("mask", mh_x0, y, 1.0, 0.0), input_g("mask", mh_x0, y, 1.0, 0.0), input_b("mask", mh_x0, y, 1.0, 0.0));
+      mh_v1 = sg_luma(input_r("mask", mh_x1, y, 1.0, 0.0), input_g("mask", mh_x1, y, 1.0, 0.0), input_b("mask", mh_x1, y, 1.0, 0.0));
+      mh_v2 = sg_luma(input_r("mask", mh_x2, y, 1.0, 0.0), input_g("mask", mh_x2, y, 1.0, 0.0), input_b("mask", mh_x2, y, 1.0, 0.0));
+      mh_v3 = sg_luma(input_r("mask", mh_x3, y, 1.0, 0.0), input_g("mask", mh_x3, y, 1.0, 0.0), input_b("mask", mh_x3, y, 1.0, 0.0));
+      mh_v4 = sg_luma(input_r("mask", mh_x4, y, 1.0, 0.0), input_g("mask", mh_x4, y, 1.0, 0.0), input_b("mask", mh_x4, y, 1.0, 0.0));
+    }
+    mh_v = 0.0544886845 * mh_v0 + 0.2442013420 * mh_v1 + 0.4026199469 * mh_v2 + 0.2442013420 * mh_v3 + 0.0544886845 * mh_v4;
+  }
+  let mh_c = clamp(mh_v, 0.0, 1.0);
+  r = mh_c;
+  g = mh_c;
+  b = mh_c;
+  a = mh_c;
+}
+
+pass mask_v : rgba32f {
+  let mv_sig = max(param("blur_mask"), 0.0) * min(width, height) * 0.5;
+  let mv_v = 0.0;
+  if (mv_sig <= 0.0001) {
+    mv_v = pass_r("mask_h", 0.0, 0.0, 1.0, 0.0);
+  } else {
+    let mv_v0 = pass_r("mask_h", 0.0, -2.0 * mv_sig, 1.0, 0.0);
+    let mv_v1 = pass_r("mask_h", 0.0, -mv_sig, 1.0, 0.0);
+    let mv_v2 = pass_r("mask_h", 0.0, 0.0, 1.0, 0.0);
+    let mv_v3 = pass_r("mask_h", 0.0, mv_sig, 1.0, 0.0);
+    let mv_v4 = pass_r("mask_h", 0.0, 2.0 * mv_sig, 1.0, 0.0);
+    mv_v = 0.0544886845 * mv_v0 + 0.2442013420 * mv_v1 + 0.4026199469 * mv_v2 + 0.2442013420 * mv_v3 + 0.0544886845 * mv_v4;
+  }
+  let mv_c = clamp(mv_v, 0.0, 1.0);
+  r = mv_c;
+  g = mv_c;
+  b = mv_c;
+  a = mv_c;
+}
+
+shader {
+  // ---- Documented grid controls.
+  let sg_bx = clamp(round(param("boxes_x")), 1.0, 512.0);
+  let sg_by = clamp(round(param("boxes_y")), 1.0, 512.0);
+  let sg_gs = max(param("grid_size"), 0.0);
+  let sg_gsx = max(param("grid_size_x"), 0.0);
+  let sg_gsy = max(param("grid_size_y"), 0.0);
+  let sg_shx = param_x("shift");
+  let sg_shy = param_y("shift");
+  let sg_lw = max(param("line_width"), 0.0);
+  let sg_hlw = max(param("h_line_rel_width"), 0.0);
+  let sg_vlw = max(param("v_line_rel_width"), 0.0);
+  let sg_msp = max(round(param("major_line_spacing")), 0.0);
+  let sg_mw = max(param("major_line_width"), 1.0);
+  let sg_bri = max(param("brightness"), 0.0);
+  let sg_colr = clamp(param_r("color"), 0.0, 1.0) * sg_bri;
+  let sg_colg = clamp(param_g("color"), 0.0, 1.0) * sg_bri;
+  let sg_colb = clamp(param_b("color"), 0.0, 1.0) * sg_bri;
+  let sg_go = clamp(param("grid_opacity"), 0.0, 1.0);
+  let sg_bgb = max(param("bg_brightness"), 0.0);
+  let sg_lat = clamp(param("latitude"), -89.0, 89.0);
+  let sg_swing = param("swing");
+  let sg_roll = param("roll");
+  let sg_zd = max(param("z_dist"), 0.01);
+  let sg_tele = clamp(param("tele_lens_width"), 0.2, 3.0);
+
+  // ---- Rotation R = Ry(Roll) * Rx(-Latitude) * Ry(Swing) in y-down space.
+  let sg_la = radians(sg_lat);
+  let sg_swr = radians(sg_swing);
+  let sg_ror = radians(sg_roll);
+  let sg_slat = sin(sg_la);
+  let sg_clat = cos(sg_la);
+  let sg_sswing = sin(sg_swr);
+  let sg_cswing = cos(sg_swr);
+  let sg_sroll = sin(sg_ror);
+  let sg_croll = cos(sg_ror);
+
+  // Rows of R^T used to recover local plane coordinates from a world point.
+  let sg_rux = sg_croll * sg_cswing - sg_sroll * sg_clat * sg_sswing;
+  let sg_ruy = -sg_slat * sg_sswing;
+  let sg_ruz = -sg_sroll * sg_cswing - sg_croll * sg_clat * sg_sswing;
+  let sg_rvx = -sg_sroll * sg_slat;
+  let sg_rvy = sg_clat;
+  let sg_rvz = -sg_croll * sg_slat;
+  // Plane normal = R * (0,0,1).
+  let sg_nx = sg_croll * sg_sswing + sg_sroll * sg_clat * sg_cswing;
+  let sg_ny = sg_slat * sg_cswing;
+  let sg_nz = -sg_sroll * sg_sswing + sg_croll * sg_clat * sg_cswing;
+
+  // ---- Screen-normalized coordinates (frame height spans -1..1).
+  let sg_hh = 0.5 * max(height, 1.0);
+  let sg_aspect = width / max(height, 1.0);
+  let sg_pcx = 0.5 * (width - 1.0);
+  let sg_pcy = 0.5 * (height - 1.0);
+  let sg_sx = (x - sg_pcx) / sg_hh;
+  let sg_sy = (y - sg_pcy) / sg_hh;
+  let sg_f = sg_tele;
+  let sg_d = sg_zd;
+  let sg_X = sg_sx / sg_f;
+  let sg_Y = sg_sy / sg_f;
+  let sg_den = sg_nz + sg_nx * sg_X + sg_ny * sg_Y;
+  let sg_dok = abs(sg_den) > 0.0000001;
+  let sg_den_s = sg_dok ? sg_den : 0.0000001;
+  let sg_t = (sg_d * sg_nz) / sg_den_s;
+  let sg_valid = sg_dok && (abs(sg_nz) > 0.0000001) && (sg_t > 0.0001);
+
+  // ---- Ray / plane intersection and local grid coordinates.
+  let sg_wx = sg_t * sg_X;
+  let sg_wy = sg_t * sg_Y;
+  let sg_wz = sg_t - sg_d;
+  let sg_ul = sg_rux * sg_wx + sg_ruy * sg_wy + sg_ruz * sg_wz;
+  let sg_vl = sg_rvx * sg_wx + sg_rvy * sg_wy + sg_rvz * sg_wz;
+
+  let sg_cellw = 2.0 * sg_aspect * sg_gs * sg_gsx / sg_bx;
+  let sg_cellh = 2.0 * sg_gs * sg_gsy / sg_by;
+  let sg_grid_ok = (sg_cellw > 0.000001) && (sg_cellh > 0.000001);
+  let sg_cellw_s = max(sg_cellw, 0.000001);
+  let sg_cellh_s = max(sg_cellh, 0.000001);
+  let sg_shu = sg_shx * 2.0 * sg_aspect;
+  let sg_shv = sg_shy * 2.0;
+  let sg_cu = (sg_ul - sg_shu) / sg_cellw_s;
+  let sg_cv = (sg_vl - sg_shv) / sg_cellh_s;
+
+  // ---- Analytic derivatives of (cu, cv) per output pixel (cells per pixel).
+  let sg_iden = 1.0 / sg_den_s;
+  let sg_tf = sg_t / sg_f;
+  let sg_kx = sg_nx * sg_iden;
+  let sg_ky = sg_ny * sg_iden;
+  let sg_udot = sg_rux * sg_X + sg_ruy * sg_Y + sg_ruz;
+  let sg_vdot = sg_rvx * sg_X + sg_rvy * sg_Y + sg_rvz;
+  let sg_cwd = sg_cellw_s * sg_hh;
+  let sg_chd = sg_cellh_s * sg_hh;
+  let sg_dudx = sg_tf * (sg_rux - sg_kx * sg_udot) / sg_cwd;
+  let sg_dudy = sg_tf * (sg_ruy - sg_ky * sg_udot) / sg_cwd;
+  let sg_dvdx = sg_tf * (sg_rvx - sg_kx * sg_vdot) / sg_chd;
+  let sg_dvdy = sg_tf * (sg_rvy - sg_ky * sg_vdot) / sg_chd;
+  let sg_gu = max(hypot(sg_dudx, sg_dudy), 0.000001);
+  let sg_gv = max(hypot(sg_dvdx, sg_dvdy), 0.000001);
+
+  // ---- Centered line lattice (even cell count: line at origin; odd: cell at origin).
+  let sg_offx = 0.5 * mod(sg_bx, 2.0);
+  let sg_offy = 0.5 * mod(sg_by, 2.0);
+  let sg_fu = sg_cu - sg_offx;
+  let sg_fv = sg_cv - sg_offy;
+  let sg_ku0 = floor(sg_fu);
+  let sg_ku1 = sg_ku0 + 1.0;
+  let sg_kv0 = floor(sg_fv);
+  let sg_kv1 = sg_kv0 + 1.0;
+
+  // Vertical line candidates (X cell boundaries).
+  let sg_maj_u0 = (sg_msp > 0.5) && (mod(sg_ku0, sg_msp) < 0.5);
+  let sg_maj_u1 = (sg_msp > 0.5) && (mod(sg_ku1, sg_msp) < 0.5);
+  let sg_hwu0 = 0.5 * sg_lw * sg_vlw * (sg_maj_u0 ? sg_mw : 1.0);
+  let sg_hwu1 = 0.5 * sg_lw * sg_vlw * (sg_maj_u1 ? sg_mw : 1.0);
+  let sg_du0 = abs(sg_fu - sg_ku0) / sg_gu;
+  let sg_du1 = abs(sg_ku1 - sg_fu) / sg_gu;
+  let sg_covv = max(sg_covf(sg_du0, sg_hwu0), sg_covf(sg_du1, sg_hwu1));
+
+  // Horizontal line candidates (Y cell boundaries).
+  let sg_maj_v0 = (sg_msp > 0.5) && (mod(sg_kv0, sg_msp) < 0.5);
+  let sg_maj_v1 = (sg_msp > 0.5) && (mod(sg_kv1, sg_msp) < 0.5);
+  let sg_hwv0 = 0.5 * sg_lw * sg_hlw * (sg_maj_v0 ? sg_mw : 1.0);
+  let sg_hwv1 = 0.5 * sg_lw * sg_hlw * (sg_maj_v1 ? sg_mw : 1.0);
+  let sg_dv0 = abs(sg_fv - sg_kv0) / sg_gv;
+  let sg_dv1 = abs(sg_kv1 - sg_fv) / sg_gv;
+  let sg_covh = max(sg_covf(sg_dv0, sg_hwv0), sg_covf(sg_dv1, sg_hwv1));
+
+  // Finite grid bounds: no lines outside the Boxes X x Boxes Y plane.
+  let sg_inx = abs(sg_cu) <= (sg_bx * 0.5);
+  let sg_iny = abs(sg_cv) <= (sg_by * 0.5);
+  let sg_cov = (sg_inx && sg_iny && sg_valid && sg_grid_ok) ? max(sg_covv, sg_covh) : 0.0;
+  let sg_ga = clamp(sg_cov * sg_go, 0.0, 1.0);
+  let sg_gpr = sg_colr * sg_ga;
+  let sg_gpg = sg_colg * sg_ga;
+  let sg_gpb = sg_colb * sg_ga;
+
+  // ---- Background and opacity modes.
+  let sg_sr = clamp(r, 0.0, 1.0);
+  let sg_sg = clamp(g, 0.0, 1.0);
+  let sg_sb = clamp(b, 0.0, 1.0);
+  let sg_sa = clamp(a, 0.0, 1.0);
+  let sg_all = param_enum_is("opacity", "All Opaque");
+  let sg_ap = param_enum_is("opacity", "As Premult");
+  let sg_ba = sg_all ? 1.0 : sg_sa;
+  let sg_inva = (sg_sa > 0.000001) ? (1.0 / sg_sa) : 0.0;
+  let sg_lit = sg_all || sg_ap;
+  let sg_bgs_r = (sg_lit ? sg_sr : clamp(sg_sr * sg_inva, 0.0, 1.0)) * sg_bgb;
+  let sg_bgs_g = (sg_lit ? sg_sg : clamp(sg_sg * sg_inva, 0.0, 1.0)) * sg_bgb;
+  let sg_bgs_b = (sg_lit ? sg_sb : clamp(sg_sb * sg_inva, 0.0, 1.0)) * sg_bgb;
+  let sg_bgp_m = sg_ap ? 1.0 : sg_ba;
+  let sg_bgp_r = sg_bgs_r * sg_bgp_m;
+  let sg_bgp_g = sg_bgs_g * sg_bgp_m;
+  let sg_bgp_b = sg_bgs_b * sg_bgp_m;
+
+  // ---- Combine.
+  let sg_outa = sg_ga + sg_ba * (1.0 - sg_ga);
+  let sg_outr = 0.0;
+  let sg_outg = 0.0;
+  let sg_outb = 0.0;
+  if (param_enum_is("combine", "Grid Only")) {
+    sg_outr = sg_gpr;
+    sg_outg = sg_gpg;
+    sg_outb = sg_gpb;
+    sg_outa = sg_ga;
+  } else if (param_enum_is("combine", "Exclusion")) {
+    let sg_exr = mix(sg_bgs_r, abs(sg_bgs_r - sg_colr), sg_ga);
+    let sg_exg = mix(sg_bgs_g, abs(sg_bgs_g - sg_colg), sg_ga);
+    let sg_exb = mix(sg_bgs_b, abs(sg_bgs_b - sg_colb), sg_ga);
+    sg_outr = sg_exr * sg_outa;
+    sg_outg = sg_exg * sg_outa;
+    sg_outb = sg_exb * sg_outa;
+  } else {
+    let sg_ff = 1.0 - sg_ga;
+    sg_outr = sg_gpr + sg_bgp_r * sg_ff;
+    sg_outg = sg_gpg + sg_bgp_g * sg_ff;
+    sg_outb = sg_gpb + sg_bgp_b * sg_ff;
+  }
+  if (sg_all) {
+    sg_outa = 1.0;
+  }
+
+  // ---- Optional mask input (white = effect result, black = source).
+  let sg_fr = sg_outr;
+  let sg_fg = sg_outg;
+  let sg_fb = sg_outb;
+  let sg_fa = sg_outa;
+  if (param_bool("use_mask")) {
+    let sg_mv = clamp(pass_r("mask_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    let sg_mvi = param_bool("invert_mask") ? (1.0 - sg_mv) : sg_mv;
+    sg_fr = mix(sg_sr, sg_outr, sg_mvi);
+    sg_fg = mix(sg_sg, sg_outg, sg_mvi);
+    sg_fb = mix(sg_sb, sg_outb, sg_mvi);
+    sg_fa = mix(sg_sa, sg_outa, sg_mvi);
+  }
+
+  r = clamp(sg_fr, 0.0, 1.0);
+  g = clamp(sg_fg, 0.0, 1.0);
+  b = clamp(sg_fb, 0.0, 1.0);
+  a = clamp(sg_fa, 0.0, 1.0);
+}

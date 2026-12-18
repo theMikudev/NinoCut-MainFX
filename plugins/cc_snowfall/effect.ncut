@@ -1,0 +1,217 @@
+// CC Snowfall - NinoCut MainFX (v3, clean-room remake)
+output rgba8;
+
+shader {
+  let sf_flakes = max(param("flakes"), 1.0);
+  let sf_size = max(param("size"), 0.05);
+  let sf_sizev = clamp(param("size_variation"), 0.0, 100.0) / 100.0;
+  let sf_depth = param("scene_depth");
+  let sf_speed = param("speed");
+  let sf_speedv = clamp(param("speed_variation"), 0.0, 100.0) / 100.0;
+  let sf_wind = param("wind");
+  let sf_windv = clamp(param("wind_variation"), 0.0, 100.0) / 100.0;
+  let sf_spread = clamp(param("spread"), 0.0, 200.0);
+  let sf_wamt = max(param("wiggle_amount"), 0.0);
+  let sf_wamtv = clamp(param("wiggle_amount_variation"), 0.0, 100.0) / 100.0;
+  let sf_wfreq = max(param("wiggle_frequency"), 0.0);
+  let sf_wfreqv = clamp(param("wiggle_frequency_variation"), 0.0, 100.0) / 100.0;
+  let sf_stoch = param_bool("stochastic_wiggle");
+  let sf_flat = clamp(param("flake_flatness"), 0.0, 100.0) / 100.0;
+  let sf_colr = param_r("color");
+  let sf_colg = param_g("color");
+  let sf_colb = param_b("color");
+  let sf_opac = clamp(param("opacity"), 0.0, 100.0) / 100.0;
+  let sf_infl = clamp(param("influence"), 0.0, 100.0) / 100.0;
+  let sf_sw = max(param("spread_width"), 0.0);
+  let sf_sh = max(param("spread_height"), 0.0);
+  let sf_comporig = param_bool("composite_with_original");
+  let sf_lighten = param_enum_is("transfer_mode", "Lighten");
+  let sf_embed = clamp(param("embed_depth"), 0.0, 100.0) / 100.0;
+  let sf_offx = param_x("offset");
+  let sf_offy = param_y("offset");
+  let sf_ground = clamp(param("ground_level"), 0.0, 100.0) / 100.0;
+  let sf_seed = param("random_seed");
+  let sf_tm = time;
+  let sf_k = 6.0;
+  let sf_depthamt = clamp(sf_depth / 400.0, 0.0, 1.0);
+
+  // Adaptive cell size: flake diameter stays <= ~1/6 cell; capped by the frame.
+  let sf_cs = max(6.0, sf_size * 6.0);
+  let sf_csmax = max(width, height);
+  if (sf_cs > sf_csmax) { sf_cs = sf_csmax; }
+  let sf_cells = sf_k * max(width / sf_cs, 1.0) * max(height / sf_cs, 1.0);
+  let sf_density = clamp(sf_flakes / max(sf_cells, 1.0), 0.0, 1.0);
+  let sf_groundy = height * (1.0 - 0.5 * sf_ground);
+
+  // Background illumination light (0..1 straight RGB), computed only when used.
+  let sf_lr = 1.0;
+  let sf_lg = 1.0;
+  let sf_lb = 1.0;
+  if (sf_infl > 0.001) {
+    let sf_ln = 1.0;
+    let sf_lar = sample_r(0.0, 0.0);
+    let sf_lag = sample_g(0.0, 0.0);
+    let sf_lab = sample_b(0.0, 0.0);
+    let sf_laa = sample_a(0.0, 0.0);
+    if (sf_sw > 0.5) {
+      sf_lar += input_r("source", x - sf_sw, y, 1.0, 0.0) + input_r("source", x + sf_sw, y, 1.0, 0.0);
+      sf_lag += input_g("source", x - sf_sw, y, 1.0, 0.0) + input_g("source", x + sf_sw, y, 1.0, 0.0);
+      sf_lab += input_b("source", x - sf_sw, y, 1.0, 0.0) + input_b("source", x + sf_sw, y, 1.0, 0.0);
+      sf_laa += input_a("source", x - sf_sw, y, 1.0, 0.0) + input_a("source", x + sf_sw, y, 1.0, 0.0);
+      sf_ln += 2.0;
+    }
+    if (sf_sh > 0.5) {
+      sf_lar += input_r("source", x, y - sf_sh, 1.0, 0.0) + input_r("source", x, y + sf_sh, 1.0, 0.0);
+      sf_lag += input_g("source", x, y - sf_sh, 1.0, 0.0) + input_g("source", x, y + sf_sh, 1.0, 0.0);
+      sf_lab += input_b("source", x, y - sf_sh, 1.0, 0.0) + input_b("source", x, y + sf_sh, 1.0, 0.0);
+      sf_laa += input_a("source", x, y - sf_sh, 1.0, 0.0) + input_a("source", x, y + sf_sh, 1.0, 0.0);
+      sf_ln += 2.0;
+    }
+    let sf_lna = max(sf_laa / sf_ln, 0.0001);
+    sf_lr = mix(1.0, clamp(sf_lar / sf_ln / sf_lna, 0.0, 1.0), sf_infl);
+    sf_lg = mix(1.0, clamp(sf_lag / sf_ln / sf_lna, 0.0, 1.0), sf_infl);
+    sf_lb = mix(1.0, clamp(sf_lab / sf_ln / sf_lna, 0.0, 1.0), sf_infl);
+  }
+
+  let sf_fr = 0.0;
+  let sf_fg = 0.0;
+  let sf_fb = 0.0;
+  let sf_fa = 0.0;
+  let sf_br = 0.0;
+  let sf_bg = 0.0;
+  let sf_bb = 0.0;
+  let sf_ba = 0.0;
+  for (let sf_i = 0.0; sf_i < 6.0; sf_i += 1.0) {
+    let sf_z = (sf_i + 0.5) / 6.0;
+    let sf_zi = sf_z * sf_depthamt;
+    let sf_df = mix(1.0, 0.3, sf_zi);
+    let sf_persp = mix(1.35, 0.55, sf_zi);
+    let sf_ux = (x + sf_offx + sf_wind * sf_df * sf_tm) / sf_cs + sf_i * 0.37;
+    let sf_uy = (y + sf_offy + sf_speed * sf_df * sf_tm) / sf_cs + sf_i * 0.61;
+    let sf_cx = floor(sf_ux);
+    let sf_cgy = floor(sf_uy);
+    let sf_fx = fract(sf_ux);
+    let sf_fy = fract(sf_uy);
+    let sf_ha = hash3(sf_cx + sf_i * 37.0, sf_cgy + sf_i * 19.0, sf_seed + 1.0);
+    let sf_hb = hash3(sf_cx * 1.37 + sf_i * 11.0 + 7.0, sf_cgy * 0.83 + sf_i * 5.0 + 3.0, sf_seed * 1.7 + sf_i * 7.0 + 11.0);
+    let sf_hc = hash3(sf_cx * 0.71 + sf_i * 17.0 + 13.0, sf_cgy * 1.63 + sf_i * 3.0 + 5.0, sf_seed * 2.3 + sf_i * 13.0 + 23.0);
+    let sf_hd = hash3(sf_cx * 2.09 + sf_i * 7.0 + 2.0, sf_cgy * 0.59 + sf_i * 23.0 + 9.0, sf_seed * 0.9 + sf_i * 5.0 + 41.0);
+    if (sf_hc < sf_density) {
+      let sf_lx = 0.35 + 0.30 * sf_ha;
+      let sf_ly = 0.35 + 0.30 * sf_hb;
+      let sf_wr1 = fract(sf_ha * 13.7 + 0.21);
+      let sf_wr2 = fract(sf_hb * 9.1 + 0.57);
+      let sf_wr3 = fract(sf_hc * 7.3 + 0.83);
+      let sf_flr = fract(sf_hd * 11.7 + 0.35);
+      let sf_spr = fract(sf_hb * 17.3 + 0.19);
+      let sf_spp = fract(sf_hc * 3.7 + 0.41);
+      let sf_szv = 1.0 + sf_sizev * (2.0 * sf_hd - 1.0);
+      if (sf_szv < 0.05) { sf_szv = 0.05; }
+      let sf_radpx = 0.5 * sf_size * sf_persp * sf_szv;
+      if (sf_radpx < 0.25) { sf_radpx = 0.25; }
+      if (sf_radpx > 0.225 * sf_cs) { sf_radpx = 0.225 * sf_cs; }
+      let sf_dx = 0.0;
+      let sf_dy = 0.0;
+      let sf_wamp = sf_wamt * sf_persp * (1.0 + sf_wamtv * (2.0 * sf_wr3 - 1.0));
+      if (sf_wamp > 0.0) {
+        if (sf_wamp > 0.05 * sf_cs) { sf_wamp = 0.05 * sf_cs; }
+        let sf_wampc = sf_wamp / sf_cs;
+        let sf_wfr = sf_wfreq * (1.0 + sf_wfreqv * (2.0 * sf_wr2 - 1.0));
+        if (sf_wfr < 0.0) { sf_wfr = 0.0; }
+        let sf_wph = 6.28318530718 * (sf_wfr * sf_tm + sf_wr1);
+        let sf_wxv = cos(sf_wph);
+        let sf_wyv = sin(sf_wph);
+        if (sf_stoch) {
+          sf_wxv = (sin(sf_wph) + 0.5 * sin(2.17 * sf_wph + 1.3) + 0.25 * sin(4.31 * sf_wph + 2.9)) / 1.75;
+          sf_wyv = (cos(sf_wph * 0.87 + 0.7) + 0.5 * cos(1.93 * sf_wph + 2.1) + 0.25 * cos(3.77 * sf_wph + 0.4)) / 1.75;
+        }
+        sf_dx += sf_wampc * sf_wxv;
+        sf_dy += sf_wampc * sf_wyv;
+      }
+      let sf_sam = min(sf_spread, 0.025 * sf_cs) / sf_cs;
+      if (sf_sam > 0.00001) {
+        let sf_sang = 6.28318530718 * sf_spr;
+        let sf_stri = 1.0 - 4.0 * abs(fract(sf_tm * 0.45 + sf_spp) - 0.5);
+        sf_dx += sf_sam * cos(sf_sang) * sf_stri;
+        sf_dy += sf_sam * sin(sf_sang) * sf_stri;
+      }
+      if (sf_speedv > 0.00001) {
+        let sf_vamp = 0.012 * sf_speedv * (2.0 * sf_wr1 - 1.0);
+        sf_dy += sf_vamp * sin(6.28318530718 * (0.55 * sf_tm + sf_wr2));
+      }
+      if (sf_windv > 0.00001) {
+        let sf_uamp = 0.012 * sf_windv * (2.0 * sf_wr2 - 1.0);
+        sf_dx += sf_uamp * sin(6.28318530718 * (0.3 * sf_tm + sf_wr3));
+      }
+      let sf_asp = 1.0;
+      let sf_eboost = 1.0;
+      if (sf_flat > 0.001) {
+        let sf_fang = 6.28318530718 * (sf_tm * 0.35 * (0.5 + sf_flr) + sf_flr * 2.0);
+        let sf_spin = abs(cos(sf_fang));
+        sf_asp = mix(1.0, max(0.15, sf_spin), sf_flat);
+        sf_eboost = mix(1.0, 1.0 + 0.22 * (1.0 - sf_asp), sf_flat);
+      }
+      let sf_rx = (sf_fx - (sf_lx + sf_dx)) * sf_cs;
+      let sf_ry = (sf_fy - (sf_ly + sf_dy)) * sf_cs;
+      let sf_q = hypot(sf_rx / sf_asp, sf_ry) / sf_radpx;
+      let sf_nrm = clamp((1.0 - sf_q) / 0.65, 0.0, 1.0);
+      let sf_prof = sf_nrm * sf_nrm * (3.0 - 2.0 * sf_nrm);
+      let sf_screeny = (sf_cgy + sf_ly + sf_dy - sf_i * 0.61) * sf_cs - sf_offy - sf_speed * sf_df * sf_tm;
+      let sf_gfade = clamp((sf_groundy - sf_screeny) / max(height * 0.02, 0.5), 0.0, 1.0);
+      let sf_fop = sf_opac * (0.55 + 0.45 * fract(sf_spp * 7.1 + 0.3)) * mix(1.0, 0.55, sf_zi);
+      let sf_alpha = clamp(sf_prof * sf_fop * sf_eboost * sf_gfade, 0.0, 1.0);
+      if (sf_alpha > 0.0005) {
+        let sf_litr = sf_colr * sf_lr * sf_alpha;
+        let sf_litg = sf_colg * sf_lg * sf_alpha;
+        let sf_litb = sf_colb * sf_lb * sf_alpha;
+        if (sf_z < sf_embed) {
+          sf_fr = sf_litr + sf_fr * (1.0 - sf_alpha);
+          sf_fg = sf_litg + sf_fg * (1.0 - sf_alpha);
+          sf_fb = sf_litb + sf_fb * (1.0 - sf_alpha);
+          sf_fa = sf_alpha + sf_fa * (1.0 - sf_alpha);
+        } else {
+          sf_br = sf_litr + sf_br * (1.0 - sf_alpha);
+          sf_bg = sf_litg + sf_bg * (1.0 - sf_alpha);
+          sf_bb = sf_litb + sf_bb * (1.0 - sf_alpha);
+          sf_ba = sf_alpha + sf_ba * (1.0 - sf_alpha);
+        }
+      }
+    }
+  }
+  let sf_sr = sample_r(0.0, 0.0);
+  let sf_sg = sample_g(0.0, 0.0);
+  let sf_sb = sample_b(0.0, 0.0);
+  let sf_sa = sample_a(0.0, 0.0);
+  let sf_baser = sf_br;
+  let sf_baseg = sf_bg;
+  let sf_baseb = sf_bb;
+  let sf_basea = sf_ba;
+  if (sf_comporig) {
+    // Source layer sits at the Embed Depth: back snow behind, front snow in front.
+    sf_baser = sf_sr + sf_br * (1.0 - sf_sa);
+    sf_baseg = sf_sg + sf_bg * (1.0 - sf_sa);
+    sf_baseb = sf_sb + sf_bb * (1.0 - sf_sa);
+    sf_basea = sf_sa + sf_ba * (1.0 - sf_sa);
+  }
+  let sf_oor = 0.0;
+  let sf_oog = 0.0;
+  let sf_oob = 0.0;
+  let sf_ooa = 0.0;
+  if (sf_comporig && sf_lighten) {
+    // Premultiplied Lighten: front snow lightened over (source over back snow).
+    sf_ooa = sf_fa + sf_basea * (1.0 - sf_fa);
+    sf_oor = sf_fr * (1.0 - sf_basea) + sf_baser * (1.0 - sf_fa) + max(sf_fr * sf_basea, sf_baser * sf_fa);
+    sf_oog = sf_fg * (1.0 - sf_basea) + sf_baseg * (1.0 - sf_fa) + max(sf_fg * sf_basea, sf_baseg * sf_fa);
+    sf_oob = sf_fb * (1.0 - sf_basea) + sf_baseb * (1.0 - sf_fa) + max(sf_fb * sf_basea, sf_baseb * sf_fa);
+  } else {
+    sf_oor = sf_fr + sf_baser * (1.0 - sf_fa);
+    sf_oog = sf_fg + sf_baseg * (1.0 - sf_fa);
+    sf_oob = sf_fb + sf_baseb * (1.0 - sf_fa);
+    sf_ooa = sf_fa + sf_basea * (1.0 - sf_fa);
+  }
+  let sf_cla = clamp(sf_ooa, 0.0, 1.0);
+  a = sf_cla;
+  r = clamp(sf_oor, 0.0, sf_cla);
+  g = clamp(sf_oog, 0.0, sf_cla);
+  b = clamp(sf_oob, 0.0, sf_cla);
+}

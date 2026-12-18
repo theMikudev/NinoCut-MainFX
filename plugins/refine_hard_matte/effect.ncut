@@ -1,0 +1,173 @@
+// Refine Hard Matte - NinoCut MainFX (v3)
+// Clean-room deterministic model of the documented After Effects controls:
+// feather -> optional directional motion blur -> shift edge -> reduce chatter ->
+// contrast, plus edge-color decontamination and preview maps.
+output rgba8;
+
+pass hm_feather_h : rgba32f {
+  let hm_fh_rad = clamp(param("feather"), 0.0, 20.0);
+  let hm_fh_val = 0.0;
+  if (hm_fh_rad >= 0.25) {
+    let hm_fh_st = max(1.0, hm_fh_rad / 2.0);
+    let hm_fh_acc = 0.0;
+    let hm_fh_sum = 0.0;
+    for (let hm_fh_k = -2.0; hm_fh_k <= 2.0; hm_fh_k += 1.0) {
+      let hm_fh_d = hm_fh_k * hm_fh_st;
+      let hm_fh_w = exp(-0.5 * (hm_fh_d * hm_fh_d) / (hm_fh_rad * hm_fh_rad));
+      hm_fh_acc += input_a("source", x + hm_fh_d, y, 1.0, 0.0) * hm_fh_w;
+      hm_fh_sum += hm_fh_w;
+    }
+    hm_fh_val = hm_fh_acc / hm_fh_sum;
+  } else {
+    hm_fh_val = input_a("source", x, y, 1.0, 0.0);
+  }
+  r = hm_fh_val;
+  g = hm_fh_val;
+  b = hm_fh_val;
+  a = hm_fh_val;
+}
+
+pass hm_feather_v : rgba32f {
+  let hm_fv_rad = clamp(param("feather"), 0.0, 20.0);
+  let hm_fv_val = 0.0;
+  if (hm_fv_rad >= 0.25) {
+    let hm_fv_st = max(1.0, hm_fv_rad / 2.0);
+    let hm_fv_acc = 0.0;
+    let hm_fv_sum = 0.0;
+    for (let hm_fv_k = -2.0; hm_fv_k <= 2.0; hm_fv_k += 1.0) {
+      let hm_fv_d = hm_fv_k * hm_fv_st;
+      let hm_fv_w = exp(-0.5 * (hm_fv_d * hm_fv_d) / (hm_fv_rad * hm_fv_rad));
+      hm_fv_acc += pass_a("hm_feather_h", 0.0, hm_fv_d, 1.0, 0.0) * hm_fv_w;
+      hm_fv_sum += hm_fv_w;
+    }
+    hm_fv_val = hm_fv_acc / hm_fv_sum;
+  } else {
+    hm_fv_val = pass_a("hm_feather_h", 0.0, 0.0, 1.0, 0.0);
+  }
+  r = hm_fv_val;
+  g = hm_fv_val;
+  b = hm_fv_val;
+  a = hm_fv_val;
+}
+
+pass hm_motion : rgba32f {
+  let hm_mb_on = param_bool("use_motion_blur");
+  let hm_mb_len = clamp(param("motion_blur_length"), 0.0, 50.0);
+  let hm_mb_val = 0.0;
+  if (hm_mb_on && hm_mb_len >= 0.5) {
+    let hm_mb_ang = radians(param("motion_blur_angle"));
+    let hm_mb_dx = cos(hm_mb_ang) * hm_mb_len * 0.25;
+    let hm_mb_dy = sin(hm_mb_ang) * hm_mb_len * 0.25;
+    let hm_mb_acc = 0.0;
+    for (let hm_mb_k = -2.0; hm_mb_k <= 2.0; hm_mb_k += 1.0) {
+      hm_mb_acc += pass_a("hm_feather_v", hm_mb_k * hm_mb_dx, hm_mb_k * hm_mb_dy, 1.0, 0.0);
+    }
+    hm_mb_val = hm_mb_acc * 0.2;
+  } else {
+    hm_mb_val = pass_a("hm_feather_v", 0.0, 0.0, 1.0, 0.0);
+  }
+  r = hm_mb_val;
+  g = hm_mb_val;
+  b = hm_mb_val;
+  a = hm_mb_val;
+}
+
+shader {
+  let hm_src_r = r;
+  let hm_src_g = g;
+  let hm_src_b = b;
+  let hm_src_a = a;
+  let hm_feather = clamp(param("feather"), 0.0, 20.0);
+  let hm_contrast = clamp(param("contrast"), -100.0, 100.0);
+  let hm_shift = clamp(param("shift_edge"), -100.0, 100.0);
+  let hm_mb_on = param_bool("use_motion_blur");
+  let hm_chatter = clamp(param("reduce_chatter"), 0.0, 100.0);
+  let hm_decon_on = param_bool("decontaminate_edge_colors");
+  let hm_extend = param_bool("extend_where_smoothed");
+  let hm_inc_rad = clamp(param("increase_decontamination_radius"), 0.0, 20.0);
+  let hm_view_map = param_bool("view_decontamination_map");
+  let hm_amount = clamp(param("decontamination_amount"), 0.0, 100.0) * 0.01;
+
+  // 1. Feathered (and optionally motion-blurred) matte field.
+  let hm_base = pass_a("hm_motion", 0.0, 0.0, 1.0, 0.0);
+
+  // 2. Shift Edge: move the alpha contour along its gradient normal.
+  let hm_a = hm_base;
+  if (abs(hm_shift) >= 0.001) {
+    let hm_gx = (pass_a("hm_motion", 1.0, 0.0, 1.0, 0.0) - pass_a("hm_motion", -1.0, 0.0, 1.0, 0.0)) * 0.5;
+    let hm_gy = (pass_a("hm_motion", 0.0, 1.0, 1.0, 0.0) - pass_a("hm_motion", 0.0, -1.0, 1.0, 0.0)) * 0.5;
+    let hm_gm = sqrt(hm_gx * hm_gx + hm_gy * hm_gy);
+    if (hm_gm > 0.0001) {
+      let hm_sp = hm_shift * 0.1;
+      hm_a = pass_a("hm_motion", hm_gx / hm_gm * hm_sp, hm_gy / hm_gm * hm_sp, 1.0, 0.0);
+    }
+  }
+
+  // 3. Reduce Chatter: weighted temporal average with raw neighbour mattes.
+  let hm_na_p = prev_a(0.0, 0.0);
+  let hm_na_n = next_a(0.0, 0.0);
+  let hm_avail = (hm_na_p > 0.0) || (hm_na_n > 0.0);
+  let hm_a_pre = hm_a;
+  let hm_nb_w = 0.0;
+  if (hm_avail && hm_chatter > 0.0) {
+    hm_nb_w = 0.5 * hm_chatter * 0.01;
+    if (hm_na_p > 0.0 && hm_na_n > 0.0) {
+      hm_a = mix(hm_a, (hm_na_p + hm_na_n) * 0.5, hm_nb_w);
+    } else {
+      hm_a = mix(hm_a, hm_na_p + hm_na_n, hm_nb_w);
+    }
+  }
+
+  // 4. Contrast around mid-gray alpha.
+  let hm_gain = hm_contrast >= 0.0 ? 1.0 + hm_contrast / 50.0 : max(0.05, 1.0 + hm_contrast / 100.0);
+  let hm_alpha = clamp(0.5 + (hm_a - 0.5) * hm_gain, 0.0, 1.0);
+
+  // 5. Straight source colour (premultiplied RGBA input).
+  let hm_inv_sa = 1.0 / max(hm_src_a, 0.0001);
+  let hm_own_r = hm_src_a > 0.0 ? clamp(hm_src_r * hm_inv_sa, 0.0, 1.0) : 0.0;
+  let hm_own_g = hm_src_a > 0.0 ? clamp(hm_src_g * hm_inv_sa, 0.0, 1.0) : 0.0;
+  let hm_own_b = hm_src_a > 0.0 ? clamp(hm_src_b * hm_inv_sa, 0.0, 1.0) : 0.0;
+  let hm_out_r = hm_own_r;
+  let hm_out_g = hm_own_g;
+  let hm_out_b = hm_own_b;
+
+  // 6. Edge-decontamination strength map.
+  let hm_edge = clamp(4.0 * hm_alpha * (1.0 - hm_alpha) * 1.5, 0.0, 1.0);
+  let hm_map = hm_amount * hm_edge;
+  let hm_move = clamp(abs(hm_na_p - hm_a_pre) + abs(hm_na_n - hm_a_pre), 0.0, 1.0);
+  if (hm_extend && hm_avail && hm_nb_w > 0.0) {
+    hm_map = clamp(hm_map + (1.0 - hm_map) * hm_nb_w * hm_move, 0.0, 1.0);
+  }
+
+  // 7. Edge-colour decontamination from a 4-tap axis ring.
+  if (hm_decon_on && hm_map > 0.001) {
+    let hm_mb_extra = hm_mb_on ? clamp(param("motion_blur_length"), 0.0, 50.0) * 0.25 : 0.0;
+    let hm_rad = clamp(max(1.0, hm_feather + hm_mb_extra) + hm_inc_rad, 1.0, 40.0);
+    let hm_ar1 = input_a("source", x - hm_rad, y, 1.0, 0.0);
+    let hm_ar2 = input_a("source", x + hm_rad, y, 1.0, 0.0);
+    let hm_ar3 = input_a("source", x, y - hm_rad, 1.0, 0.0);
+    let hm_ar4 = input_a("source", x, y + hm_rad, 1.0, 0.0);
+    let hm_ws = hm_ar1 * hm_ar1 + hm_ar2 * hm_ar2 + hm_ar3 * hm_ar3 + hm_ar4 * hm_ar4;
+    if (hm_ws > 0.0001) {
+      let hm_dr = (input_r("source", x - hm_rad, y, 1.0, 0.0) * hm_ar1 + input_r("source", x + hm_rad, y, 1.0, 0.0) * hm_ar2 + input_r("source", x, y - hm_rad, 1.0, 0.0) * hm_ar3 + input_r("source", x, y + hm_rad, 1.0, 0.0) * hm_ar4) / hm_ws;
+      let hm_dg = (input_g("source", x - hm_rad, y, 1.0, 0.0) * hm_ar1 + input_g("source", x + hm_rad, y, 1.0, 0.0) * hm_ar2 + input_g("source", x, y - hm_rad, 1.0, 0.0) * hm_ar3 + input_g("source", x, y + hm_rad, 1.0, 0.0) * hm_ar4) / hm_ws;
+      let hm_db = (input_b("source", x - hm_rad, y, 1.0, 0.0) * hm_ar1 + input_b("source", x + hm_rad, y, 1.0, 0.0) * hm_ar2 + input_b("source", x, y - hm_rad, 1.0, 0.0) * hm_ar3 + input_b("source", x, y + hm_rad, 1.0, 0.0) * hm_ar4) / hm_ws;
+      hm_out_r = mix(hm_own_r, clamp(hm_dr, 0.0, 1.0), hm_map);
+      hm_out_g = mix(hm_own_g, clamp(hm_dg, 0.0, 1.0), hm_map);
+      hm_out_b = mix(hm_own_b, clamp(hm_db, 0.0, 1.0), hm_map);
+    }
+  }
+
+  // 8. Output.
+  if (hm_view_map) {
+    r = hm_map;
+    g = hm_map;
+    b = hm_map;
+    a = 1.0;
+  } else {
+    r = clamp(hm_out_r, 0.0, 1.0) * hm_alpha;
+    g = clamp(hm_out_g, 0.0, 1.0) * hm_alpha;
+    b = clamp(hm_out_b, 0.0, 1.0) * hm_alpha;
+    a = hm_alpha;
+  }
+}

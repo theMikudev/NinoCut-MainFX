@@ -1,0 +1,149 @@
+// Sapphire Invert (clean-room) - NinoCut MainFX (v3)
+output rgba8;
+
+// Extract the selected monochrome matte from the optional mask input.
+pass mask_prep : rgba32f {
+  let si_use = param_bool("use_mask");
+  let si_m = 0.0;
+  if (si_use) {
+    if (param_enum_is("mask_use", "Alpha")) {
+      si_m = clamp(input_a("mask", x, y, 1.0, 0.0), 0.0, 1.0);
+    } else {
+      let si_mr = input_r("mask", x, y, 1.0, 0.0);
+      let si_mg = input_g("mask", x, y, 1.0, 0.0);
+      let si_mb = input_b("mask", x, y, 1.0, 0.0);
+      si_m = clamp(0.2126 * si_mr + 0.7152 * si_mg + 0.0722 * si_mb, 0.0, 1.0);
+    }
+  }
+  r = si_m;
+  g = 0.0;
+  b = 0.0;
+  a = 1.0;
+}
+
+// Horizontal 5-tap Gaussian blur of the matte (sigma = Blur Mask pixels, capped 16).
+pass mask_h : rgba32f {
+  let si_bm = clamp(param("blur_mask"), 0.0, 16.0);
+  let si_acc = 0.0;
+  let si_wsum = 0.0;
+  if ((!param_bool("use_mask")) || (si_bm <= 0.001)) {
+    si_acc = pass_r("mask_prep", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    for (let si_kh = -2.0; si_kh <= 2.0; si_kh += 1.0) {
+      let si_offx = si_kh * si_bm;
+      let si_w = exp(-0.5 * si_kh * si_kh);
+      si_acc = si_acc + si_w * pass_r("mask_prep", si_offx, 0.0, 1.0, 0.0);
+      si_wsum = si_wsum + si_w;
+    }
+    si_acc = si_acc / si_wsum;
+  }
+  r = si_acc;
+  g = 0.0;
+  b = 0.0;
+  a = 1.0;
+}
+
+// Vertical 5-tap Gaussian blur of the matte.
+pass mask_v : rgba32f {
+  let si_bmv = clamp(param("blur_mask"), 0.0, 16.0);
+  let si_accv = 0.0;
+  let si_wsumv = 0.0;
+  if ((!param_bool("use_mask")) || (si_bmv <= 0.001)) {
+    si_accv = pass_r("mask_h", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    for (let si_kv = -2.0; si_kv <= 2.0; si_kv += 1.0) {
+      let si_offy = si_kv * si_bmv;
+      let si_wv = exp(-0.5 * si_kv * si_kv);
+      si_accv = si_accv + si_wv * pass_r("mask_h", 0.0, si_offy, 1.0, 0.0);
+      si_wsumv = si_wsumv + si_wv;
+    }
+    si_accv = si_accv / si_wsumv;
+  }
+  r = si_accv;
+  g = 0.0;
+  b = 0.0;
+  a = 1.0;
+}
+
+shader {
+  // Source is premultiplied RGBA8: recover straight RGB.
+  let si_sa = clamp(a, 0.0, 1.0);
+  let si_ainv = (si_sa > 0.00001) ? (1.0 / si_sa) : 0.0;
+  let si_sr = clamp(r * si_ainv, 0.0, 1.0);
+  let si_sg = clamp(g * si_ainv, 0.0, 1.0);
+  let si_sb = clamp(b * si_ainv, 0.0, 1.0);
+
+  // Rec.709 luma + opponent chroma (Cb = B - Y, Cr = R - Y).
+  let si_y = 0.2126 * si_sr + 0.7152 * si_sg + 0.0722 * si_sb;
+  let si_cb = si_sb - si_y;
+  let si_cr = si_sr - si_y;
+  if (param_bool("invert_luma")) {
+    si_y = 1.0 - si_y;
+  }
+  if (param_bool("invert_chroma")) {
+    si_cb = -si_cb;
+    si_cr = -si_cr;
+  }
+  let si_r0 = si_y + si_cr;
+  let si_b0 = si_y + si_cb;
+  let si_g0 = (si_y - 0.2126 * si_r0 - 0.0722 * si_b0) / 0.7152;
+
+  // Per-channel toggles: XOR with the luma/chroma inversion result.
+  let si_r1 = param_bool("invert_red") ? (1.0 - si_r0) : si_r0;
+  let si_g1 = param_bool("invert_green") ? (1.0 - si_g0) : si_g0;
+  let si_b1 = param_bool("invert_blue") ? (1.0 - si_b0) : si_b0;
+
+  // Saturation scales chroma of the inverted result; luma is preserved.
+  let si_sat = clamp(param("saturation"), -2.0, 8.0);
+  let si_y1 = 0.2126 * si_r1 + 0.7152 * si_g1 + 0.0722 * si_b1;
+  let si_cb1 = (si_b1 - si_y1) * si_sat;
+  let si_cr1 = (si_r1 - si_y1) * si_sat;
+  let si_r2 = si_y1 + si_cr1;
+  let si_b2 = si_y1 + si_cb1;
+  let si_g2 = (si_y1 - 0.2126 * si_r2 - 0.0722 * si_b2) / 0.7152;
+
+  // Scale Lights and Tint Lights multiply the lit result.
+  let si_scale = clamp(param("scale_lights"), 0.0, 16.0);
+  let si_tlr = clamp(param_r("tint_lights"), 0.0, 1.0);
+  let si_tlg = clamp(param_g("tint_lights"), 0.0, 1.0);
+  let si_tlb = clamp(param_b("tint_lights"), 0.0, 1.0);
+  let si_r3 = si_r2 * si_scale * si_tlr;
+  let si_g3 = si_g2 * si_scale * si_tlg;
+  let si_b3 = si_b2 * si_scale * si_tlb;
+
+  // Tint Darks and Offset Darks add to darker regions, weighted by D = 1 - clamped luma.
+  let si_lum3 = clamp(0.2126 * si_r3 + 0.7152 * si_g3 + 0.0722 * si_b3, 0.0, 1.0);
+  let si_darkw = 1.0 - si_lum3;
+  let si_tdr = clamp(param_r("tint_darks"), 0.0, 1.0);
+  let si_tdg = clamp(param_g("tint_darks"), 0.0, 1.0);
+  let si_tdb = clamp(param_b("tint_darks"), 0.0, 1.0);
+  let si_off = clamp(param("offset_darks"), -8.0, 2.0);
+  let si_r4 = si_r3 + (si_tdr + si_off) * si_darkw;
+  let si_g4 = si_g3 + (si_tdg + si_off) * si_darkw;
+  let si_b4 = si_b3 + (si_tdb + si_off) * si_darkw;
+
+  // Straight corrected color and final alpha.
+  let si_out_r = clamp(si_r4, 0.0, 1.0);
+  let si_out_g = clamp(si_g4, 0.0, 1.0);
+  let si_out_b = clamp(si_b4, 0.0, 1.0);
+  let si_out_a = param_bool("invert_alpha") ? (1.0 - si_sa) : si_sa;
+
+  // Remult By Alpha: extra alpha scale on straight RGB before normal premultiplication.
+  let si_rmul = param_bool("remult_by_alpha") ? si_out_a : 1.0;
+  let si_eff_r = si_out_r * si_rmul * si_out_a;
+  let si_eff_g = si_out_g * si_rmul * si_out_a;
+  let si_eff_b = si_out_b * si_rmul * si_out_a;
+
+  // Optional matte: white uses the effect result, black keeps the source.
+  let si_mask = 1.0;
+  if (param_bool("use_mask")) {
+    si_mask = clamp(pass_r("mask_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    if (param_bool("invert_mask")) {
+      si_mask = 1.0 - si_mask;
+    }
+  }
+  r = clamp(mix(r, si_eff_r, si_mask), 0.0, 1.0);
+  g = clamp(mix(g, si_eff_g, si_mask), 0.0, 1.0);
+  b = clamp(mix(b, si_eff_b, si_mask), 0.0, 1.0);
+  a = clamp(mix(si_sa, si_out_a, si_mask), 0.0, 1.0);
+}

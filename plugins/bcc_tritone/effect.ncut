@@ -1,0 +1,109 @@
+// BCC Tritone - NinoCut MainFX (v3) - clean-room implementation
+output rgba8;
+
+shader {
+  // Unpremultiply source RGBA (input channels are premultiplied).
+  let bt_a = clamp(a, 0.0, 1.0);
+  let bt_inv = (bt_a > 0.000001) ? 1.0 / bt_a : 0.0;
+  let bt_sr = clamp(r * bt_inv, 0.0, 1.0);
+  let bt_sg = clamp(g * bt_inv, 0.0, 1.0);
+  let bt_sb = clamp(b * bt_inv, 0.0, 1.0);
+
+  // Input Channel: Rec.709 luma or one straight RGB channel, plus inverse variants.
+  let bt_v = 0.2126 * bt_sr + 0.7152 * bt_sg + 0.0722 * bt_sb;
+  if (param_enum_is("input_channel", "Red")) { bt_v = bt_sr; }
+  if (param_enum_is("input_channel", "Green")) { bt_v = bt_sg; }
+  if (param_enum_is("input_channel", "Blue")) { bt_v = bt_sb; }
+  bt_v = clamp(bt_v, 0.0, 1.0);
+  if (param_enum_is("input_channel", "Luma Inverse") || param_enum_is("input_channel", "Red Inverse") || param_enum_is("input_channel", "Green Inverse") || param_enum_is("input_channel", "Blue Inverse")) {
+    bt_v = 1.0 - bt_v;
+  }
+
+  // Repeats: phase = v * repeats / 10; 10 gives one full pass, lower fades toward Black Color.
+  let bt_rep = max(param("repeats"), 0.0);
+  let bt_ph = bt_v * bt_rep / 10.0;
+  let bt_q = mod(bt_ph, 2.0);
+  let bt_t = 0.0;
+  if (param_enum_is("repeat_mode", "Jump")) {
+    bt_t = clamp(fract(bt_ph), 0.0, 1.0);
+  } else {
+    bt_t = clamp((bt_q <= 1.0) ? bt_q : (2.0 - bt_q), 0.0, 1.0);
+  }
+
+  // Tone colors from Black Color -> Midpoint Color -> White Color.
+  let bt_bk_r = param_r("black_color");
+  let bt_bk_g = param_g("black_color");
+  let bt_bk_b = param_b("black_color");
+  let bt_mp_r = param_r("midpoint_color");
+  let bt_mp_g = param_g("midpoint_color");
+  let bt_mp_b = param_b("midpoint_color");
+  let bt_wh_r = param_r("white_color");
+  let bt_wh_g = param_g("white_color");
+  let bt_wh_b = param_b("white_color");
+
+  let bt_m = clamp(param("midpoint"), 0.0, 1.0);
+  let bt_mlo = max(bt_m, 0.0001);
+  let bt_mhi = max(1.0 - bt_m, 0.0001);
+  let bt_tr = bt_bk_r;
+  let bt_tg = bt_bk_g;
+  let bt_tb = bt_bk_b;
+
+  if (param_bool("use_midpoint_color")) {
+    if (bt_t <= bt_m) {
+      let bt_klo = clamp(bt_t / bt_mlo, 0.0, 1.0);
+      bt_tr = mix(bt_bk_r, bt_mp_r, bt_klo);
+      bt_tg = mix(bt_bk_g, bt_mp_g, bt_klo);
+      bt_tb = mix(bt_bk_b, bt_mp_b, bt_klo);
+    } else {
+      let bt_khi = clamp((bt_t - bt_m) / bt_mhi, 0.0, 1.0);
+      bt_tr = mix(bt_mp_r, bt_wh_r, bt_khi);
+      bt_tg = mix(bt_mp_g, bt_wh_g, bt_khi);
+      bt_tb = mix(bt_mp_b, bt_wh_b, bt_khi);
+    }
+  } else {
+    bt_tr = mix(bt_bk_r, bt_wh_r, bt_t);
+    bt_tg = mix(bt_bk_g, bt_wh_g, bt_t);
+    bt_tb = mix(bt_bk_b, bt_wh_b, bt_t);
+  }
+  bt_tr = clamp(bt_tr, 0.0, 1.0);
+  bt_tg = clamp(bt_tg, 0.0, 1.0);
+  bt_tb = clamp(bt_tb, 0.0, 1.0);
+
+  // Output Channels selection.
+  let bt_or = bt_sr;
+  let bt_og = bt_sg;
+  let bt_ob = bt_sb;
+  if (param_enum_is("output_channels", "RGB") || param_enum_is("output_channels", "Red") || param_enum_is("output_channels", "Red and Green") || param_enum_is("output_channels", "Red and Blue")) {
+    bt_or = bt_tr;
+  }
+  if (param_enum_is("output_channels", "RGB") || param_enum_is("output_channels", "Green") || param_enum_is("output_channels", "Red and Green") || param_enum_is("output_channels", "Green and Blue")) {
+    bt_og = bt_tg;
+  }
+  if (param_enum_is("output_channels", "RGB") || param_enum_is("output_channels", "Blue") || param_enum_is("output_channels", "Red and Blue") || param_enum_is("output_channels", "Green and Blue")) {
+    bt_ob = bt_tb;
+  }
+  if (param_enum_is("output_channels", "Difference")) {
+    bt_or = abs(bt_tr - bt_sr);
+    bt_og = abs(bt_tg - bt_sg);
+    bt_ob = abs(bt_tb - bt_sb);
+  }
+  bt_or = clamp(bt_or, 0.0, 1.0);
+  bt_og = clamp(bt_og, 0.0, 1.0);
+  bt_ob = clamp(bt_ob, 0.0, 1.0);
+
+  let bt_oa = bt_a;
+  if (param_enum_is("output_channels", "Alpha")) {
+    let bt_tl = clamp(0.2126 * bt_tr + 0.7152 * bt_tg + 0.0722 * bt_tb, 0.0, 1.0);
+    bt_oa = clamp(bt_a * bt_tl, 0.0, 1.0);
+  }
+
+  // Premultiplied filtered result, then Mix with Original (0 = filtered, 100 = original).
+  let bt_er = bt_or * bt_oa;
+  let bt_eg = bt_og * bt_oa;
+  let bt_eb = bt_ob * bt_oa;
+  let bt_mixk = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  r = clamp(mix(bt_er, r, bt_mixk), 0.0, 1.0);
+  g = clamp(mix(bt_eg, g, bt_mixk), 0.0, 1.0);
+  b = clamp(mix(bt_eb, b, bt_mixk), 0.0, 1.0);
+  a = clamp(mix(bt_oa, bt_a, bt_mixk), 0.0, 1.0);
+}

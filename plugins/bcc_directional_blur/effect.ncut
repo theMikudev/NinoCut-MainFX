@@ -1,0 +1,109 @@
+// BCC+ Directional Blur - NinoCut MainFX (v3)
+// Clean-room implementation based only on public documentation of the controls.
+output rgba8;
+
+fn db_tri(t) = max(1.0 - 2.0 * abs(t), 0.0);
+fn db_trap(t) = clamp((0.5 - abs(t)) / 0.25, 0.0, 1.0);
+fn db_gauss(t) = exp(-18.0 * t * t);
+
+shader {
+  let db_quality = param_enum("blur_quality");
+  let db_ang = radians(param("direction"));
+  let db_dx = cos(db_ang);
+  let db_dy = sin(db_ang);
+  let db_len = clamp(param("blur"), 0.0, 100.0);
+  let db_sx = clamp(param("blur_x"), 0.0, 4.0);
+  let db_sy = clamp(param("blur_y"), 0.0, 4.0);
+  let db_mr = clamp(param("blur_red"), 0.0, 4.0);
+  let db_mg = clamp(param("blur_green"), 0.0, 4.0);
+  let db_mb = clamp(param("blur_blue"), 0.0, 4.0);
+  let db_ma = clamp(param("blur_alpha"), 0.0, 4.0);
+
+  // Per-channel full extents (pixels) of the blur line along X and Y.
+  let db_exr = db_dx * db_len * db_sx * db_mr;
+  let db_eyr = db_dy * db_len * db_sy * db_mr;
+  let db_exg = db_dx * db_len * db_sx * db_mg;
+  let db_eyg = db_dy * db_len * db_sy * db_mg;
+  let db_exb = db_dx * db_len * db_sx * db_mb;
+  let db_eyb = db_dy * db_len * db_sy * db_mb;
+  let db_exa = db_dx * db_len * db_sx * db_ma;
+  let db_eya = db_dy * db_len * db_sy * db_ma;
+
+  // Edge mode: 0 Transparent, 1 Repeat (wrap 1), 2 Reflect (wrap 2 mirror).
+  let db_edge = param_enum("edge_mode");
+  let db_wrap = 1.0;
+  let db_trans = db_edge < 0.5;
+  if (db_edge < 0.5) { db_wrap = 0.0; }
+  if (db_edge > 1.5) { db_wrap = 2.0; }
+
+  // Kernel taps: Box 7, Pyramid 7, Pyramid Smoother 9, Gaussian 11.
+  let db_ntaps = 7.0;
+  if (db_quality > 1.5) { db_ntaps = 9.0; }
+  if (db_quality > 2.5) { db_ntaps = 11.0; }
+
+  let db_acc_r = input_r("source", x, y, 1.0, 0.0);
+  let db_acc_g = input_g("source", x, y, 1.0, 0.0);
+  let db_acc_b = input_b("source", x, y, 1.0, 0.0);
+  let db_acc_a = input_a("source", x, y, 1.0, 0.0);
+
+  let db_extent = abs(db_exr) + abs(db_eyr) + abs(db_exg) + abs(db_eyg) + abs(db_exb) + abs(db_eyb) + abs(db_exa) + abs(db_eya);
+  if (db_extent > 0.0001) {
+    db_acc_r = 0.0;
+    db_acc_g = 0.0;
+    db_acc_b = 0.0;
+    db_acc_a = 0.0;
+    let db_wsum = 0.0;
+    for (let db_k = 0.0; db_k < db_ntaps; db_k += 1.0) {
+      let db_t = (db_k + 0.5) / db_ntaps - 0.5;
+      let db_w = 1.0;
+      if (db_quality > 0.5) { db_w = db_tri(db_t); }
+      if (db_quality > 1.5) { db_w = db_trap(db_t); }
+      if (db_quality > 2.5) { db_w = db_gauss(db_t); }
+      db_wsum += db_w;
+
+      let db_xr = x + db_exr * db_t;
+      let db_yr = y + db_eyr * db_t;
+      let db_ok_r = !db_trans || ((db_xr >= -0.5) && (db_xr <= width - 0.5) && (db_yr >= -0.5) && (db_yr <= height - 0.5));
+      if (db_ok_r) {
+        db_acc_r += db_w * input_r("source", db_xr, db_yr, 1.0, db_wrap);
+      }
+
+      let db_xg = x + db_exg * db_t;
+      let db_yg = y + db_eyg * db_t;
+      let db_ok_g = !db_trans || ((db_xg >= -0.5) && (db_xg <= width - 0.5) && (db_yg >= -0.5) && (db_yg <= height - 0.5));
+      if (db_ok_g) {
+        db_acc_g += db_w * input_g("source", db_xg, db_yg, 1.0, db_wrap);
+      }
+
+      let db_xb = x + db_exb * db_t;
+      let db_yb = y + db_eyb * db_t;
+      let db_ok_b = !db_trans || ((db_xb >= -0.5) && (db_xb <= width - 0.5) && (db_yb >= -0.5) && (db_yb <= height - 0.5));
+      if (db_ok_b) {
+        db_acc_b += db_w * input_b("source", db_xb, db_yb, 1.0, db_wrap);
+      }
+
+      let db_xa = x + db_exa * db_t;
+      let db_ya = y + db_eya * db_t;
+      let db_ok_a = !db_trans || ((db_xa >= -0.5) && (db_xa <= width - 0.5) && (db_ya >= -0.5) && (db_ya <= height - 0.5));
+      if (db_ok_a) {
+        db_acc_a += db_w * input_a("source", db_xa, db_ya, 1.0, db_wrap);
+      }
+    }
+    let db_inv_w = 1.0 / max(db_wsum, 0.000001);
+    db_acc_r = db_acc_r * db_inv_w;
+    db_acc_g = db_acc_g * db_inv_w;
+    db_acc_b = db_acc_b * db_inv_w;
+    db_acc_a = db_acc_a * db_inv_w;
+  }
+
+  let db_mixv = clamp(param("mix_with_original"), 0.0, 1.0);
+  let db_src_r = input_r("source", x, y, 1.0, 0.0);
+  let db_src_g = input_g("source", x, y, 1.0, 0.0);
+  let db_src_b = input_b("source", x, y, 1.0, 0.0);
+  let db_src_a = input_a("source", x, y, 1.0, 0.0);
+  let db_out_a = clamp(mix(db_src_a, db_acc_a, db_mixv), 0.0, 1.0);
+  r = clamp(mix(db_src_r, db_acc_r, db_mixv), 0.0, db_out_a);
+  g = clamp(mix(db_src_g, db_acc_g, db_mixv), 0.0, db_out_a);
+  b = clamp(mix(db_src_b, db_acc_b, db_mixv), 0.0, db_out_a);
+  a = db_out_a;
+}

@@ -1,0 +1,252 @@
+// BlurDirectional - NinoCut MainFX (v3, clean-room)
+// Vendor reference: Boris FX Sapphire 2027, Blur + Sharpen (S_BlurDirectional).
+// Clean-room math: 11-tap midpoint line kernel along angle (0 = horizontal,
+// 90 = vertical, y down; 7 taps when the matte gate is active), per-channel
+// width/shift, Box/Triangle/Gauss shape, exponential Bias tilt, optional
+// matte restriction and brightness/offset-darks/mix post controls.
+output rgba8;
+
+shader {
+  // ---- Parameters ----
+  let bd_amount = clamp(param("blur_amount"), 0.0, 64.0);
+  let bd_ang = radians(param("angle"));
+  let bd_dx = cos(bd_ang);
+  let bd_dy = sin(bd_ang);
+  let bd_shift = clamp(param("shift"), -128.0, 128.0);
+  let bd_bias = clamp(param("bias"), 0.0, 1.0);
+  let bd_bred = clamp(param("blur_red"), 0.0, 4.0);
+  let bd_bgreen = clamp(param("blur_green"), 0.0, 4.0);
+  let bd_bblue = clamp(param("blur_blue"), 0.0, 4.0);
+  let bd_sred = clamp(param("shift_red"), -128.0, 128.0);
+  let bd_sgreen = clamp(param("shift_green"), -128.0, 128.0);
+  let bd_sblue = clamp(param("shift_blue"), -128.0, 128.0);
+  let bd_bright = clamp(param("brightness"), 0.0, 4.0);
+  let bd_odark = clamp(param("offset_darks"), -8.0, 2.0);
+  let bd_mix = clamp(param("mix_with_source"), 0.0, 1.0);
+
+  // Per-channel kernel width (px) and total shift (px) along +direction.
+  let bd_wr = min(bd_amount * bd_bred, 64.0);
+  let bd_wg = min(bd_amount * bd_bgreen, 64.0);
+  let bd_wb = min(bd_amount * bd_bblue, 64.0);
+  let bd_wa = min(bd_amount, 64.0);
+  let bd_hr = 0.5 * bd_wr;
+  let bd_hg = 0.5 * bd_wg;
+  let bd_hb = 0.5 * bd_wb;
+  let bd_ha = 0.5 * bd_wa;
+  let bd_shr = bd_shift + bd_sred;
+  let bd_shg = bd_shift + bd_sgreen;
+  let bd_shb = bd_shift + bd_sblue;
+  let bd_sha = bd_shift;
+
+  // ---- Modes ----
+  let bd_transparent = param_bool("soft_borders") || param_enum_is("edge_mode", "Transparent");
+  let bd_wrap = 0.0;
+  if (param_enum_is("edge_mode", "Reflect")) { bd_wrap = 2.0; }
+
+  let bd_all_opaque = param_enum_is("opacity", "All Opaque");
+  let bd_normal = param_enum_is("opacity", "Normal");
+
+  let bd_box = param_enum_is("filter", "Box");
+  let bd_tri = param_enum_is("filter", "Triangle");
+  let bd_bk = 3.0 * (2.0 * bd_bias - 1.0);
+
+  let bd_use_matte = param_bool("use_matte");
+  let bd_inv_matte = param_bool("invert_matte");
+  let bd_matte_alpha = param_enum_is("matte_use", "Alpha");
+
+  // ---- Original source pixel ----
+  let bd_src_r = sample_r(0.0, 0.0);
+  let bd_src_g = sample_g(0.0, 0.0);
+  let bd_src_b = sample_b(0.0, 0.0);
+  let bd_src_a = sample_a(0.0, 0.0);
+  let bd_sa_eff = bd_all_opaque ? 1.0 : bd_src_a;
+
+  // Output matte mask at the current pixel (1 = effect active).
+  let bd_mout = 1.0;
+  if (bd_use_matte) {
+    let bd_mr0 = input_r("matte", x, y, 0.0, 0.0);
+    let bd_mg0 = input_g("matte", x, y, 0.0, 0.0);
+    let bd_mb0 = input_b("matte", x, y, 0.0, 0.0);
+    let bd_ma0 = input_a("matte", x, y, 0.0, 0.0);
+    let bd_mv = 0.0;
+    if (bd_matte_alpha) {
+      bd_mv = clamp(bd_ma0, 0.0, 1.0);
+    } else {
+      bd_mv = clamp(0.2126 * bd_mr0 + 0.7152 * bd_mg0 + 0.0722 * bd_mb0, 0.0, 1.0);
+    }
+    if (bd_inv_matte) { bd_mv = 1.0 - bd_mv; }
+    bd_mout = bd_mv;
+  }
+
+  // ---- Directional line kernel (11 taps; 7 with matte gate) ----
+  let bd_n = 11.0;
+  if (bd_use_matte) { bd_n = 7.0; }
+  let bd_inv_n = 1.0 / bd_n;
+  let bd_acc_r = 0.0;
+  let bd_acc_g = 0.0;
+  let bd_acc_b = 0.0;
+  let bd_acc_a = 0.0;
+  let bd_ws_r = 0.0;
+  let bd_ws_g = 0.0;
+  let bd_ws_b = 0.0;
+  let bd_ws_a = 0.0;
+
+  for (let k = 0.0; k < bd_n; k += 1.0) {
+    let bd_u = ((k + 0.5) * bd_inv_n) * 2.0 - 1.0;
+    let bd_shape = 1.0;
+    if (bd_tri) { bd_shape = 1.0 - abs(bd_u); }
+    if (!bd_box && !bd_tri) { bd_shape = exp(-2.0 * bd_u * bd_u); }
+    let bd_w = bd_shape * exp(bd_bk * bd_u);
+
+    // Shared matte gate at the base kernel path (alpha width/shift).
+    let bd_om = bd_sha + bd_u * bd_ha;
+    let bd_qxm = x - bd_dx * bd_om;
+    let bd_qym = y - bd_dy * bd_om;
+    let bd_inm = (bd_qxm >= 0.0) && (bd_qxm <= width - 1.0) && (bd_qym >= 0.0) && (bd_qym <= height - 1.0);
+    let bd_mt = 1.0;
+    if (bd_use_matte && (!bd_transparent || bd_inm)) {
+      if (bd_matte_alpha) {
+        bd_mt = clamp(input_a("matte", bd_qxm, bd_qym, 1.0, bd_wrap), 0.0, 1.0);
+      } else {
+        let bd_rgm = input_r("matte", bd_qxm, bd_qym, 1.0, bd_wrap);
+        let bd_ggm = input_g("matte", bd_qxm, bd_qym, 1.0, bd_wrap);
+        let bd_bgm = input_b("matte", bd_qxm, bd_qym, 1.0, bd_wrap);
+        bd_mt = clamp(0.2126 * bd_rgm + 0.7152 * bd_ggm + 0.0722 * bd_bgm, 0.0, 1.0);
+      }
+      if (bd_inv_matte) { bd_mt = 1.0 - bd_mt; }
+    }
+    let bd_wt = bd_w * bd_mt;
+
+    // Red channel path
+    let bd_or = bd_shr + bd_u * bd_hr;
+    let bd_qxr = x - bd_dx * bd_or;
+    let bd_qyr = y - bd_dy * bd_or;
+    let bd_inr = (bd_qxr >= 0.0) && (bd_qxr <= width - 1.0) && (bd_qyr >= 0.0) && (bd_qyr <= height - 1.0);
+    if (bd_transparent && !bd_inr) {
+      bd_ws_r = bd_ws_r + bd_w;
+    } else {
+      bd_ws_r = bd_ws_r + bd_wt;
+      if (bd_normal) {
+        let bd_arr = input_a("source", bd_qxr, bd_qyr, 1.0, bd_wrap);
+        if (bd_arr > 0.0001) {
+          bd_acc_r = bd_acc_r + bd_wt * (input_r("source", bd_qxr, bd_qyr, 1.0, bd_wrap) / bd_arr);
+        }
+      } else {
+        bd_acc_r = bd_acc_r + bd_wt * input_r("source", bd_qxr, bd_qyr, 1.0, bd_wrap);
+      }
+    }
+
+    // Green channel path
+    let bd_og = bd_shg + bd_u * bd_hg;
+    let bd_qxg = x - bd_dx * bd_og;
+    let bd_qyg = y - bd_dy * bd_og;
+    let bd_ing = (bd_qxg >= 0.0) && (bd_qxg <= width - 1.0) && (bd_qyg >= 0.0) && (bd_qyg <= height - 1.0);
+    if (bd_transparent && !bd_ing) {
+      bd_ws_g = bd_ws_g + bd_w;
+    } else {
+      bd_ws_g = bd_ws_g + bd_wt;
+      if (bd_normal) {
+        let bd_ag = input_a("source", bd_qxg, bd_qyg, 1.0, bd_wrap);
+        if (bd_ag > 0.0001) {
+          bd_acc_g = bd_acc_g + bd_wt * (input_g("source", bd_qxg, bd_qyg, 1.0, bd_wrap) / bd_ag);
+        }
+      } else {
+        bd_acc_g = bd_acc_g + bd_wt * input_g("source", bd_qxg, bd_qyg, 1.0, bd_wrap);
+      }
+    }
+
+    // Blue channel path
+    let bd_ob = bd_shb + bd_u * bd_hb;
+    let bd_qxb = x - bd_dx * bd_ob;
+    let bd_qyb = y - bd_dy * bd_ob;
+    let bd_inb = (bd_qxb >= 0.0) && (bd_qxb <= width - 1.0) && (bd_qyb >= 0.0) && (bd_qyb <= height - 1.0);
+    if (bd_transparent && !bd_inb) {
+      bd_ws_b = bd_ws_b + bd_w;
+    } else {
+      bd_ws_b = bd_ws_b + bd_wt;
+      if (bd_normal) {
+        let bd_ab = input_a("source", bd_qxb, bd_qyb, 1.0, bd_wrap);
+        if (bd_ab > 0.0001) {
+          bd_acc_b = bd_acc_b + bd_wt * (input_b("source", bd_qxb, bd_qyb, 1.0, bd_wrap) / bd_ab);
+        }
+      } else {
+        bd_acc_b = bd_acc_b + bd_wt * input_b("source", bd_qxb, bd_qyb, 1.0, bd_wrap);
+      }
+    }
+
+    // Alpha channel path (width = Blur Amount, shift = Shift; skipped for All Opaque)
+    if (!bd_all_opaque) {
+      let bd_oa = bd_sha + bd_u * bd_ha;
+      let bd_qxa = x - bd_dx * bd_oa;
+      let bd_qya = y - bd_dy * bd_oa;
+      let bd_ina = (bd_qxa >= 0.0) && (bd_qxa <= width - 1.0) && (bd_qya >= 0.0) && (bd_qya <= height - 1.0);
+      if (bd_transparent && !bd_ina) {
+        bd_ws_a = bd_ws_a + bd_w;
+      } else {
+        bd_ws_a = bd_ws_a + bd_wt;
+        bd_acc_a = bd_acc_a + bd_wt * input_a("source", bd_qxa, bd_qya, 1.0, bd_wrap);
+      }
+    }
+  }
+
+  // ---- Normalize blurred channels ----
+  let bd_alpha_res = 1.0;
+  if (!bd_all_opaque) {
+    if (bd_ws_a > 0.000001) {
+      bd_alpha_res = bd_acc_a / bd_ws_a;
+    } else {
+      bd_alpha_res = bd_src_a;
+    }
+  }
+  let bd_res_r = bd_src_r;
+  let bd_res_g = bd_src_g;
+  let bd_res_b = bd_src_b;
+  let bd_res_a = bd_alpha_res;
+  if (bd_normal) {
+    if (bd_ws_r > 0.000001) {
+      let bd_sr_out = bd_acc_r / bd_ws_r;
+      bd_res_r = bd_sr_out * bd_alpha_res;
+    }
+    if (bd_ws_g > 0.000001) {
+      let bd_sg_out = bd_acc_g / bd_ws_g;
+      bd_res_g = bd_sg_out * bd_alpha_res;
+    }
+    if (bd_ws_b > 0.000001) {
+      let bd_sb_out = bd_acc_b / bd_ws_b;
+      bd_res_b = bd_sb_out * bd_alpha_res;
+    }
+  } else {
+    if (bd_ws_r > 0.000001) { bd_res_r = bd_acc_r / bd_ws_r; }
+    if (bd_ws_g > 0.000001) { bd_res_g = bd_acc_g / bd_ws_g; }
+    if (bd_ws_b > 0.000001) { bd_res_b = bd_acc_b / bd_ws_b; }
+  }
+
+  // ---- Matte blend: outside the matte the original source passes through ----
+  let bd_mb_r = mix(bd_res_r, bd_src_r, 1.0 - bd_mout);
+  let bd_mb_g = mix(bd_res_g, bd_src_g, 1.0 - bd_mout);
+  let bd_mb_b = mix(bd_res_b, bd_src_b, 1.0 - bd_mout);
+  let bd_mb_a = mix(bd_res_a, bd_sa_eff, 1.0 - bd_mout);
+
+  // ---- Brightness ----
+  let bd_b_r = bd_mb_r * bd_bright;
+  let bd_b_g = bd_mb_g * bd_bright;
+  let bd_b_b = bd_mb_b * bd_bright;
+
+  // ---- Offset Darks: add offset * (1 - clamped Rec.709 luma) to all channels ----
+  let bd_luma = clamp(0.2126 * bd_b_r + 0.7152 * bd_b_g + 0.0722 * bd_b_b, 0.0, 1.0);
+  let bd_dark = 1.0 - bd_luma;
+  let bd_d_r = bd_b_r + bd_odark * bd_dark;
+  let bd_d_g = bd_b_g + bd_odark * bd_dark;
+  let bd_d_b = bd_b_b + bd_odark * bd_dark;
+
+  // ---- Mix With Source ----
+  let bd_fin_r = mix(bd_d_r, bd_src_r, bd_mix);
+  let bd_fin_g = mix(bd_d_g, bd_src_g, bd_mix);
+  let bd_fin_b = mix(bd_d_b, bd_src_b, bd_mix);
+  let bd_fin_a = mix(bd_mb_a, bd_sa_eff, bd_mix);
+
+  r = clamp(bd_fin_r, 0.0, 1.0);
+  g = clamp(bd_fin_g, 0.0, 1.0);
+  b = clamp(bd_fin_b, 0.0, 1.0);
+  a = clamp(bd_fin_a, 0.0, 1.0);
+}

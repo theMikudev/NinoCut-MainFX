@@ -1,0 +1,301 @@
+// Blur - NinoCut MainFX (v3)
+// Clean-room remake of the Boris FX Sapphire 2027 "Blur" (S_Blur) control set from public docs.
+output rgba8;
+
+fn sb_u(k, kmax) = k / kmax;
+
+fn sb_w(k, u, filt, kmax) =
+  (filt > 1.5) ? exp(-4.5 * u * u) :
+  (filt < 0.5) ? ((abs(k) > kmax - 0.5) ? 0.5 : 1.0) :
+  max(1.0 - abs(u), 0.0);
+
+fn sb_norm(filt, kmax) =
+  (filt > 1.5) ? ((kmax > 3.5) ? 3.3403211492 : 2.5059498790) :
+  (filt < 0.5) ? (2.0 * kmax) : kmax;
+
+fn sb_matte_raw(qx, qy, use_alpha) =
+  clamp((use_alpha > 0.5) ? input_a("matte", qx, qy, 1.0, 0.0)
+                          : (0.2126 * input_r("matte", qx, qy, 1.0, 0.0) + 0.7152 * input_g("matte", qx, qy, 1.0, 0.0) + 0.0722 * input_b("matte", qx, qy, 1.0, 0.0)),
+        0.0, 1.0);
+
+// Pass 1: horizontal matte-weighted convolution of the working RGBA channels.
+pass blur_h : rgba32f {
+  let h_amt = clamp(param("blur_amount"), 0.0, 4.0);
+  let h_rx = clamp(param_x("blur_rel"), 0.0, 4.0);
+  let h_rad = 0.5 * min(h_amt * h_rx, 4.0) * width;
+  let h_filt = param_enum("filter");
+  let h_use = param_bool("use_matte");
+  let h_kmax = h_use ? 3.0 : 4.0;
+  let h_norm = sb_norm(h_filt, h_kmax);
+  let h_sub = param_bool("subpixel");
+  let h_soft = param_bool("soft_borders");
+  let h_ua = param_enum("matte_use");
+  let h_inv = param_bool("invert_matte");
+  let h_mono = param_enum_is("mode", "Blur Mono");
+  let h_pre = param_enum_is("opacity", "As Premult");
+  let h_allop = param_enum_is("opacity", "All Opaque");
+  let h_ar = 0.0;
+  let h_ag = 0.0;
+  let h_ab = 0.0;
+  let h_aa = 0.0;
+  for (let h_k = -h_kmax; h_k <= h_kmax; h_k = h_k + 1.0) {
+    let h_u = sb_u(h_k, h_kmax);
+    let h_off = h_u * h_rad;
+    if (!h_sub) {
+      h_off = round(h_off);
+    }
+    let h_qx = x + h_off;
+    let h_ok = (1 == 1);
+    if (h_soft) {
+      h_ok = (h_qx >= 0.0) && (h_qx <= width - 1.0);
+    }
+    if (h_ok) {
+      let h_wt = sb_w(h_k, h_u, h_filt, h_kmax) / h_norm;
+      let h_mu = 1.0;
+      if (h_use) {
+        h_mu = sb_matte_raw(h_qx, y, h_ua);
+        if (h_inv) {
+          h_mu = 1.0 - h_mu;
+        }
+      }
+      let h_w = h_wt * h_mu;
+      let h_pa = clamp(input_a("source", h_qx, y, 1.0, 0.0), 0.0, 1.0);
+      let h_pr = input_r("source", h_qx, y, 1.0, 0.0);
+      let h_pg = input_g("source", h_qx, y, 1.0, 0.0);
+      let h_pb = input_b("source", h_qx, y, 1.0, 0.0);
+      let h_sa = h_pa;
+      let h_sr = h_pr;
+      let h_sg = h_pg;
+      let h_sb = h_pb;
+      if (h_allop) {
+        let h_ia = (h_pa > 0.00001) ? (1.0 / h_pa) : 0.0;
+        h_sr = clamp(h_pr * h_ia, 0.0, 1.0);
+        h_sg = clamp(h_pg * h_ia, 0.0, 1.0);
+        h_sb = clamp(h_pb * h_ia, 0.0, 1.0);
+        h_sa = 1.0;
+      } else if (!h_pre) {
+        let h_ia2 = (h_pa > 0.00001) ? (1.0 / h_pa) : 0.0;
+        h_sr = clamp(h_pr * h_ia2, 0.0, 1.0);
+        h_sg = clamp(h_pg * h_ia2, 0.0, 1.0);
+        h_sb = clamp(h_pb * h_ia2, 0.0, 1.0);
+      }
+      if (h_mono) {
+        let h_lum = 0.2126 * h_sr + 0.7152 * h_sg + 0.0722 * h_sb;
+        h_sr = h_lum;
+        h_sg = h_lum;
+        h_sb = h_lum;
+      }
+      h_ar = h_ar + h_w * h_sr;
+      h_ag = h_ag + h_w * h_sg;
+      h_ab = h_ab + h_w * h_sb;
+      h_aa = h_aa + h_w * h_sa;
+    }
+  }
+  r = h_ar;
+  g = h_ag;
+  b = h_ab;
+  a = h_aa;
+}
+
+// Pass 2: horizontal matte weight (R) and horizontal in-frame coverage (G).
+pass matte_h : rgba32f {
+  let m_amt = clamp(param("blur_amount"), 0.0, 4.0);
+  let m_rx = clamp(param_x("blur_rel"), 0.0, 4.0);
+  let m_rad = 0.5 * min(m_amt * m_rx, 4.0) * width;
+  let m_filt = param_enum("filter");
+  let m_use = param_bool("use_matte");
+  let m_kmax = m_use ? 3.0 : 4.0;
+  let m_norm = sb_norm(m_filt, m_kmax);
+  let m_sub = param_bool("subpixel");
+  let m_soft = param_bool("soft_borders");
+  let m_ua = param_enum("matte_use");
+  let m_inv = param_bool("invert_matte");
+  let m_hm = 0.0;
+  let m_cx = 0.0;
+  for (let m_k = -m_kmax; m_k <= m_kmax; m_k = m_k + 1.0) {
+    let m_u = sb_u(m_k, m_kmax);
+    let m_off = m_u * m_rad;
+    if (!m_sub) {
+      m_off = round(m_off);
+    }
+    let m_qx = x + m_off;
+    let m_ok = (1 == 1);
+    if (m_soft) {
+      m_ok = (m_qx >= 0.0) && (m_qx <= width - 1.0);
+    }
+    if (m_ok) {
+      let m_wt = sb_w(m_k, m_u, m_filt, m_kmax) / m_norm;
+      m_cx = m_cx + m_wt;
+      let m_mu = 1.0;
+      if (m_use) {
+        m_mu = sb_matte_raw(m_qx, y, m_ua);
+        if (m_inv) {
+          m_mu = 1.0 - m_mu;
+        }
+      }
+      m_hm = m_hm + m_wt * m_mu;
+    }
+  }
+  r = m_hm;
+  g = m_cx;
+  b = 0.0;
+  a = 0.0;
+}
+
+// Pass 3: vertical convolution of the horizontal color pass.
+pass blur_v : rgba32f {
+  let v_amt = clamp(param("blur_amount"), 0.0, 4.0);
+  let v_ry = clamp(param_y("blur_rel"), 0.0, 4.0);
+  let v_rad = 0.5 * min(v_amt * v_ry, 4.0) * height;
+  let v_filt = param_enum("filter");
+  let v_kmax = param_bool("use_matte") ? 3.0 : 4.0;
+  let v_norm = sb_norm(v_filt, v_kmax);
+  let v_sub = param_bool("subpixel");
+  let v_soft = param_bool("soft_borders");
+  let v_ar = 0.0;
+  let v_ag = 0.0;
+  let v_ab = 0.0;
+  let v_aa = 0.0;
+  for (let v_k = -v_kmax; v_k <= v_kmax; v_k = v_k + 1.0) {
+    let v_u = sb_u(v_k, v_kmax);
+    let v_off = v_u * v_rad;
+    if (!v_sub) {
+      v_off = round(v_off);
+    }
+    let v_qy = y + v_off;
+    let v_ok = (1 == 1);
+    if (v_soft) {
+      v_ok = (v_qy >= 0.0) && (v_qy <= height - 1.0);
+    }
+    if (v_ok) {
+      let v_wt = sb_w(v_k, v_u, v_filt, v_kmax) / v_norm;
+      v_ar = v_ar + v_wt * pass_r("blur_h", 0.0, v_off, 1.0, 0.0);
+      v_ag = v_ag + v_wt * pass_g("blur_h", 0.0, v_off, 1.0, 0.0);
+      v_ab = v_ab + v_wt * pass_b("blur_h", 0.0, v_off, 1.0, 0.0);
+      v_aa = v_aa + v_wt * pass_a("blur_h", 0.0, v_off, 1.0, 0.0);
+    }
+  }
+  r = v_ar;
+  g = v_ag;
+  b = v_ab;
+  a = v_aa;
+}
+
+// Pass 4: vertical matte weight (R) and 2D in-frame coverage (G).
+pass matte_v : rgba32f {
+  let n_amt = clamp(param("blur_amount"), 0.0, 4.0);
+  let n_ry = clamp(param_y("blur_rel"), 0.0, 4.0);
+  let n_rad = 0.5 * min(n_amt * n_ry, 4.0) * height;
+  let n_filt = param_enum("filter");
+  let n_kmax = param_bool("use_matte") ? 3.0 : 4.0;
+  let n_norm = sb_norm(n_filt, n_kmax);
+  let n_sub = param_bool("subpixel");
+  let n_soft = param_bool("soft_borders");
+  let n_cx = pass_g("matte_h", 0.0, 0.0, 0.0, 0.0);
+  let n_hm = 0.0;
+  let n_cov = 0.0;
+  for (let n_k = -n_kmax; n_k <= n_kmax; n_k = n_k + 1.0) {
+    let n_u = sb_u(n_k, n_kmax);
+    let n_off = n_u * n_rad;
+    if (!n_sub) {
+      n_off = round(n_off);
+    }
+    let n_qy = y + n_off;
+    let n_ok = (1 == 1);
+    if (n_soft) {
+      n_ok = (n_qy >= 0.0) && (n_qy <= height - 1.0);
+    }
+    if (n_ok) {
+      let n_wt = sb_w(n_k, n_u, n_filt, n_kmax) / n_norm;
+      n_hm = n_hm + n_wt * pass_r("matte_h", 0.0, n_off, 1.0, 0.0);
+      n_cov = n_cov + n_wt * n_cx;
+    }
+  }
+  r = n_hm;
+  g = n_cov;
+  b = 0.0;
+  a = 0.0;
+}
+
+shader {
+  let f_den = pass_r("matte_v", 0.0, 0.0, 0.0, 0.0);
+  let f_cov = clamp(pass_g("matte_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+  let f_invd = (f_den > 0.000001) ? (1.0 / f_den) : 0.0;
+  let f_br = clamp(pass_r("blur_v", 0.0, 0.0, 0.0, 0.0) * f_invd, 0.0, 1.0);
+  let f_bg = clamp(pass_g("blur_v", 0.0, 0.0, 0.0, 0.0) * f_invd, 0.0, 1.0);
+  let f_bb = clamp(pass_b("blur_v", 0.0, 0.0, 0.0, 0.0) * f_invd, 0.0, 1.0);
+  let f_ba = clamp(pass_a("blur_v", 0.0, 0.0, 0.0, 0.0) * f_invd, 0.0, 1.0);
+
+  let f_sr = clamp(r, 0.0, 1.0);
+  let f_sg = clamp(g, 0.0, 1.0);
+  let f_sb = clamp(b, 0.0, 1.0);
+  let f_sa = clamp(a, 0.0, 1.0);
+
+  let f_mul = 1.0;
+  if (param_bool("use_matte")) {
+    let f_ua = param_enum("matte_use");
+    f_mul = sb_matte_raw(x, y, f_ua);
+    if (param_bool("invert_matte")) {
+      f_mul = 1.0 - f_mul;
+    }
+  }
+
+  let f_bright = clamp(param("brightness"), 0.0, 4.0);
+  let f_sop = clamp(param("scale_opacity"), 0.0, 4.0);
+  let f_od = clamp(param("offset_darks"), -1.0, 1.0);
+  let f_mixs = clamp(param("mix_with_source"), 0.0, 1.0);
+  let f_allop = param_enum_is("opacity", "All Opaque");
+  let f_pre = param_enum_is("opacity", "As Premult");
+
+  let f_or = 0.0;
+  let f_og = 0.0;
+  let f_ob = 0.0;
+  let f_oa = 0.0;
+
+  if (f_pre) {
+    let p_r = clamp(f_br * f_cov * f_bright, 0.0, 4.0);
+    let p_g = clamp(f_bg * f_cov * f_bright, 0.0, 4.0);
+    let p_b = clamp(f_bb * f_cov * f_bright, 0.0, 4.0);
+    p_r = p_r + f_od * max(1.0 - p_r, 0.0);
+    p_g = p_g + f_od * max(1.0 - p_g, 0.0);
+    p_b = p_b + f_od * max(1.0 - p_b, 0.0);
+    let p_a = clamp(f_ba * f_cov * f_sop, 0.0, 1.0);
+    f_or = clamp(p_r, 0.0, p_a);
+    f_og = clamp(p_g, 0.0, p_a);
+    f_ob = clamp(p_b, 0.0, p_a);
+    f_oa = p_a;
+  } else {
+    let s_r = clamp(f_br * f_bright, 0.0, 4.0);
+    let s_g = clamp(f_bg * f_bright, 0.0, 4.0);
+    let s_b = clamp(f_bb * f_bright, 0.0, 4.0);
+    if (f_allop) {
+      s_r = s_r * f_cov;
+      s_g = s_g * f_cov;
+      s_b = s_b * f_cov;
+    }
+    s_r = clamp(s_r + f_od * max(1.0 - s_r, 0.0), 0.0, 1.0);
+    s_g = clamp(s_g + f_od * max(1.0 - s_g, 0.0), 0.0, 1.0);
+    s_b = clamp(s_b + f_od * max(1.0 - s_b, 0.0), 0.0, 1.0);
+    let s_a0 = f_allop ? 1.0 : (f_ba * f_cov);
+    let s_ao = clamp(s_a0 * f_sop, 0.0, 1.0);
+    f_or = clamp(s_r, 0.0, 1.0) * s_ao;
+    f_og = clamp(s_g, 0.0, 1.0) * s_ao;
+    f_ob = clamp(s_b, 0.0, 1.0) * s_ao;
+    f_oa = s_ao;
+  }
+
+  let g_r = mix(f_or, f_sr, f_mixs);
+  let g_g = mix(f_og, f_sg, f_mixs);
+  let g_b = mix(f_ob, f_sb, f_mixs);
+  let g_a = mix(f_oa, f_sa, f_mixs);
+
+  let o_r = mix(f_sr, g_r, f_mul);
+  let o_g = mix(f_sg, g_g, f_mul);
+  let o_b = mix(f_sb, g_b, f_mul);
+  let o_a = clamp(mix(f_sa, g_a, f_mul), 0.0, 1.0);
+
+  r = clamp(o_r, 0.0, o_a);
+  g = clamp(o_g, 0.0, o_a);
+  b = clamp(o_b, 0.0, o_a);
+  a = o_a;
+}
