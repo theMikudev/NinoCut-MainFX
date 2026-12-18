@@ -1,0 +1,79 @@
+// Set Matte - NinoCut MainFX (v3)
+output rgba8;
+
+shader {
+  // Matte layer sampled from the required "matte" input (premultiplied RGBA8).
+  let sm_ma = clamp(input_a("matte", x, y, 1.0, 0.0), 0.0, 1.0);
+  let sm_mrp = input_r("matte", x, y, 1.0, 0.0);
+  let sm_mgp = input_g("matte", x, y, 1.0, 0.0);
+  let sm_mbp = input_b("matte", x, y, 1.0, 0.0);
+  let sm_inv = (sm_ma > 0.0) ? 1.0 / sm_ma : 0.0;
+  let sm_pm = param_bool("premultiply_matte_layer");
+  // Premultiply Matte Layer on: stored (premultiplied) RGB. Off: unpremultiplied (straight) RGB.
+  let sm_mr = sm_pm ? clamp(sm_mrp, 0.0, 1.0) : clamp(sm_mrp * sm_inv, 0.0, 1.0);
+  let sm_mg = sm_pm ? clamp(sm_mgp, 0.0, 1.0) : clamp(sm_mgp * sm_inv, 0.0, 1.0);
+  let sm_mb = sm_pm ? clamp(sm_mbp, 0.0, 1.0) : clamp(sm_mbp * sm_inv, 0.0, 1.0);
+
+  // HSL of the working matte RGB (H, L, S in 0..1) for Hue / Lightness / Saturation.
+  let sm_mx = max(sm_mr, max(sm_mg, sm_mb));
+  let sm_mn = min(sm_mr, min(sm_mg, sm_mb));
+  let sm_d = sm_mx - sm_mn;
+  let sm_l = 0.5 * (sm_mx + sm_mn);
+  let sm_s = 0.0;
+  if (sm_d > 0.000001) {
+    sm_s = sm_d / (1.0 - abs(2.0 * sm_l - 1.0));
+  }
+  let sm_h = 0.0;
+  if (sm_d > 0.000001) {
+    if (sm_mx == sm_mr) {
+      sm_h = mod((sm_mg - sm_mb) / sm_d, 6.0) / 6.0;
+    } else if (sm_mx == sm_mg) {
+      sm_h = ((sm_mb - sm_mr) / sm_d + 2.0) / 6.0;
+    } else {
+      sm_h = ((sm_mr - sm_mg) / sm_d + 4.0) / 6.0;
+    }
+  }
+
+  // Use For Matte channel selection.
+  let sm_m = sm_ma;
+  if (param_enum_is("use_for_matte", "Red")) {
+    sm_m = sm_mr;
+  } else if (param_enum_is("use_for_matte", "Green")) {
+    sm_m = sm_mg;
+  } else if (param_enum_is("use_for_matte", "Blue")) {
+    sm_m = sm_mb;
+  } else if (param_enum_is("use_for_matte", "Luminance")) {
+    sm_m = 0.2126 * sm_mr + 0.7152 * sm_mg + 0.0722 * sm_mb;
+  } else if (param_enum_is("use_for_matte", "Hue")) {
+    sm_m = sm_h;
+  } else if (param_enum_is("use_for_matte", "Lightness")) {
+    sm_m = sm_l;
+  } else if (param_enum_is("use_for_matte", "Saturation")) {
+    sm_m = sm_s;
+  }
+
+  let sm_matte = clamp(sm_m, 0.0, 1.0);
+  if (param_bool("invert_matte")) {
+    sm_matte = 1.0 - sm_matte;
+  }
+
+  // Source straight color and original alpha.
+  let sm_sa = clamp(a, 0.0, 1.0);
+  let sm_invs = (sm_sa > 0.0) ? 1.0 / sm_sa : 0.0;
+  let sm_sr = clamp(r * sm_invs, 0.0, 1.0);
+  let sm_sg = clamp(g * sm_invs, 0.0, 1.0);
+  let sm_sb = clamp(b * sm_invs, 0.0, 1.0);
+
+  // Replace alpha with the matte, or composite (multiply) with the original alpha.
+  let sm_out_a = sm_matte;
+  if (param_bool("composite_matte_with_original")) {
+    sm_out_a = sm_sa * sm_matte;
+  }
+  sm_out_a = clamp(sm_out_a, 0.0, 1.0);
+
+  // Re-premultiply the straight source color by the new alpha.
+  r = clamp(sm_sr * sm_out_a, 0.0, 1.0);
+  g = clamp(sm_sg * sm_out_a, 0.0, 1.0);
+  b = clamp(sm_sb * sm_out_a, 0.0, 1.0);
+  a = sm_out_a;
+}

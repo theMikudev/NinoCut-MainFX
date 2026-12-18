@@ -1,0 +1,74 @@
+// Noise HLS - NinoCut MainFX (v3)
+output rgba8;
+
+fn nh_hash_u(ux, uy, up, useed) =
+  hash3(ux * 0.731 + useed * 3.17 + 5.0, uy * 0.613 + useed * 1.73 + 11.0, up + useed * 0.5);
+
+fn nh_raw(rx, ry, rp, rseed, rgrain, rgs) =
+  (rgrain > 0.5)
+  ? (0.65 * noise3(rx / rgs + rseed * 0.31, ry / rgs + rseed * 0.57, rp * 0.5 + rseed * 0.17, 3.0)
+     + 0.35 * noise3(rx * 2.0 / rgs + 17.3 + rseed * 0.31, ry * 2.0 / rgs + 9.1 + rseed * 0.57, rp * 0.5 + rseed * 0.17, 7.0))
+  : nh_hash_u(rx, ry, rp, rseed);
+
+shader {
+  let nh_inva = (a > 0.0) ? 1.0 / a : 0.0;
+  let nh_sr = clamp(r * nh_inva, 0.0, 1.0);
+  let nh_sg = clamp(g * nh_inva, 0.0, 1.0);
+  let nh_sb = clamp(b * nh_inva, 0.0, 1.0);
+
+  let nh_mx = max(nh_sr, max(nh_sg, nh_sb));
+  let nh_mn = min(nh_sr, min(nh_sg, nh_sb));
+  let nh_hl = 0.5 * (nh_mx + nh_mn);
+  let nh_hd = nh_mx - nh_mn;
+  let nh_hh = 0.0;
+  let nh_hs = 0.0;
+  if (nh_hd > 0.00001) {
+    nh_hs = nh_hd / max(1.0 - abs(2.0 * nh_hl - 1.0), 0.00001);
+    if (nh_mx == nh_sr) { nh_hh = mod((nh_sg - nh_sb) / nh_hd, 6.0) / 6.0; }
+    else if (nh_mx == nh_sg) { nh_hh = ((nh_sb - nh_sr) / nh_hd + 2.0) / 6.0; }
+    else { nh_hh = ((nh_sr - nh_sg) / nh_hd + 4.0) / 6.0; }
+  }
+
+  let nh_gtype = param_enum_is("noise", "Grain") ? 1.0 : 0.0;
+  let nh_sqd = param_enum_is("noise", "Squared") ? 1.0 : 0.0;
+  let nh_gs = max(param("grain_size"), 0.25);
+  let nh_ph = param("noise_phase");
+
+  let nh_nh = nh_raw(x, y, nh_ph, 1.0, nh_gtype, nh_gs);
+  let nh_nl = nh_raw(x, y, nh_ph, 2.0, nh_gtype, nh_gs);
+  let nh_ns = nh_raw(x, y, nh_ph, 3.0, nh_gtype, nh_gs);
+  let nh_vh = nh_nh * 2.0 - 1.0;
+  let nh_vl = nh_nl * 2.0 - 1.0;
+  let nh_vs = nh_ns * 2.0 - 1.0;
+  if (nh_sqd > 0.5) {
+    nh_vh = sign(nh_vh) * sqrt(abs(nh_vh));
+    nh_vl = sign(nh_vl) * sqrt(abs(nh_vl));
+    nh_vs = sign(nh_vs) * sqrt(abs(nh_vs));
+  }
+
+  let nh_wh = clamp(param("hue"), 0.0, 100.0) / 100.0;
+  let nh_wl = clamp(param("lightness"), 0.0, 100.0) / 100.0;
+  let nh_ws = clamp(param("saturation"), 0.0, 100.0) / 100.0;
+
+  let nh_h2 = mod(nh_hh + nh_vh * nh_wh * 0.5, 1.0);
+  let nh_l2 = clamp(nh_hl + nh_vl * nh_wl * 0.5, 0.0, 1.0);
+  let nh_s2 = clamp(nh_hs + nh_vs * nh_ws * 0.5, 0.0, 1.0);
+
+  let nh_c = (1.0 - abs(2.0 * nh_l2 - 1.0)) * nh_s2;
+  let nh_hp = nh_h2 * 6.0;
+  let nh_x = nh_c * (1.0 - abs(mod(nh_hp, 2.0) - 1.0));
+  let nh_r1 = 0.0;
+  let nh_g1 = 0.0;
+  let nh_b1 = 0.0;
+  if (nh_hp < 1.0) { nh_r1 = nh_c; nh_g1 = nh_x; nh_b1 = 0.0; }
+  else if (nh_hp < 2.0) { nh_r1 = nh_x; nh_g1 = nh_c; nh_b1 = 0.0; }
+  else if (nh_hp < 3.0) { nh_r1 = 0.0; nh_g1 = nh_c; nh_b1 = nh_x; }
+  else if (nh_hp < 4.0) { nh_r1 = 0.0; nh_g1 = nh_x; nh_b1 = nh_c; }
+  else if (nh_hp < 5.0) { nh_r1 = nh_x; nh_g1 = 0.0; nh_b1 = nh_c; }
+  else { nh_r1 = nh_c; nh_g1 = 0.0; nh_b1 = nh_x; }
+  let nh_m = nh_l2 - 0.5 * nh_c;
+
+  r = clamp(nh_r1 + nh_m, 0.0, 1.0) * a;
+  g = clamp(nh_g1 + nh_m, 0.0, 1.0) * a;
+  b = clamp(nh_b1 + nh_m, 0.0, 1.0) * a;
+}

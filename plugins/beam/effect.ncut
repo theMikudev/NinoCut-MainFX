@@ -1,0 +1,96 @@
+// Beam - NinoCut MainFX (v3)
+output rgba8;
+
+fn mfx_blend_chan(fb, fs, fm) = (fm < 1.5) ? fs : ((fm < 2.5) ? min(1.0, fb + fs) : ((fm < 3.5) ? (fb + fs - fb * fs) : ((fm < 4.5) ? (fb * fs) : ((fm < 5.5) ? ((fb < 0.5) ? (2.0 * fb * fs) : (1.0 - 2.0 * (1.0 - fb) * (1.0 - fs))) : ((fm < 6.5) ? min(fb, fs) : max(fb, fs))))));
+
+shader {
+  let bm_sx = param_x("start") * width;
+  let bm_sy = param_y("start") * height;
+  let bm_ex = param_x("end") * width;
+  let bm_ey = param_y("end") * height;
+  let bm_vx = bm_ex - bm_sx;
+  let bm_vy = bm_ey - bm_sy;
+  let bm_ltot = max(hypot(bm_vx, bm_vy), 0.0001);
+  let bm_ux = bm_vx / bm_ltot;
+  let bm_uy = bm_vy / bm_ltot;
+
+  // Travel head h in 0..1; envelope peaks at Time 50%; visible half-length = 0.5 * Length * envelope of the path.
+  let bm_h = clamp(param("time"), 0.0, 100.0) / 100.0;
+  let bm_env = 1.0 - abs(2.0 * bm_h - 1.0);
+  let bm_half = 0.5 * (clamp(param("length"), 0.0, 100.0) / 100.0) * bm_env;
+  let bm_u0 = clamp(bm_h - bm_half, 0.0, 1.0);
+  let bm_u1 = clamp(bm_h + bm_half, 0.0, 1.0);
+  let bm_uc = 0.5 * (bm_u0 + bm_u1);
+  let bm_hl = 0.5 * (bm_u1 - bm_u0) * bm_ltot;
+  let bm_ax = bm_sx + bm_ux * (bm_uc * bm_ltot - bm_hl);
+  let bm_ay = bm_sy + bm_uy * (bm_uc * bm_ltot - bm_hl);
+  let bm_bx = bm_sx + bm_ux * (bm_uc * bm_ltot + bm_hl);
+  let bm_by = bm_sy + bm_uy * (bm_uc * bm_ltot + bm_hl);
+
+  // Closest point on the visible beam segment A..B.
+  let bm_abx = bm_bx - bm_ax;
+  let bm_aby = bm_by - bm_ay;
+  let bm_ab2 = bm_abx * bm_abx + bm_aby * bm_aby;
+  let bm_t = 0.0;
+  if (bm_ab2 > 0.00000001) {
+    bm_t = clamp(((x - bm_ax) * bm_abx + (y - bm_ay) * bm_aby) / bm_ab2, 0.0, 1.0);
+  }
+  let bm_clx = bm_ax + bm_abx * bm_t;
+  let bm_cly = bm_ay + bm_aby * bm_t;
+  let bm_dist = hypot(x - bm_clx, y - bm_cly);
+  let bm_u = bm_u0 + bm_t * (bm_u1 - bm_u0);
+  let bm_hth = 0.5 * mix(max(param("start_thickness"), 0.0), max(param("end_thickness"), 0.0), clamp(bm_u, 0.0, 1.0));
+  let bm_soft = clamp(param("softness"), 0.0, 1024.0);
+
+  // Core coverage (inside color) and total coverage (core + outer glow rim).
+  let bm_core = clamp(0.5 + bm_hth - bm_dist, 0.0, 1.0);
+  let bm_tot = bm_core;
+  if (bm_soft > 0.0001) {
+    bm_core = clamp(0.5 + (bm_hth - bm_dist) / bm_soft, 0.0, 1.0);
+    bm_tot = clamp((bm_hth + bm_soft - bm_dist) / bm_soft, 0.0, 1.0);
+  }
+  let bm_rim = max(bm_tot - bm_core, 0.0);
+
+  let bm_ia = clamp(param_a("inside_color"), 0.0, 1.0);
+  let bm_oa = clamp(param_a("outside_color"), 0.0, 1.0);
+  let bm_ir = clamp(param_r("inside_color"), 0.0, 1.0) * bm_ia;
+  let bm_ig = clamp(param_g("inside_color"), 0.0, 1.0) * bm_ia;
+  let bm_ib = clamp(param_b("inside_color"), 0.0, 1.0) * bm_ia;
+  let bm_or = clamp(param_r("outside_color"), 0.0, 1.0) * bm_oa;
+  let bm_og = clamp(param_g("outside_color"), 0.0, 1.0) * bm_oa;
+  let bm_ob = clamp(param_b("outside_color"), 0.0, 1.0) * bm_oa;
+
+  let bm_gr = bm_core * bm_ir + bm_rim * bm_or;
+  let bm_gg = bm_core * bm_ig + bm_rim * bm_og;
+  let bm_gb = bm_core * bm_ib + bm_rim * bm_ob;
+  let bm_ga = clamp(bm_core * bm_ia + bm_rim * bm_oa, 0.0, 1.0);
+  let bm_safe = max(bm_ga, 0.00001);
+  let bm_cr = clamp(bm_gr / bm_safe, 0.0, 1.0);
+  let bm_cg = clamp(bm_gg / bm_safe, 0.0, 1.0);
+  let bm_cb = clamp(bm_gb / bm_safe, 0.0, 1.0);
+
+  if (param_enum_is("blending_mode", "None")) {
+    r = clamp(bm_gr, 0.0, 1.0);
+    g = clamp(bm_gg, 0.0, 1.0);
+    b = clamp(bm_gb, 0.0, 1.0);
+    a = bm_ga;
+  } else {
+    let bm_mode = param_enum("blending_mode");
+    let bm_sr = clamp(sample_r(0.0, 0.0), 0.0, 1.0);
+    let bm_sg = clamp(sample_g(0.0, 0.0), 0.0, 1.0);
+    let bm_sb = clamp(sample_b(0.0, 0.0), 0.0, 1.0);
+    let bm_sa = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+    let bm_safea = max(bm_sa, 0.00001);
+    let bm_br = clamp(bm_sr / bm_safea, 0.0, 1.0);
+    let bm_bg = clamp(bm_sg / bm_safea, 0.0, 1.0);
+    let bm_bb = clamp(bm_sb / bm_safea, 0.0, 1.0);
+    let bm_blr = mfx_blend_chan(bm_br, bm_cr, bm_mode);
+    let bm_blg = mfx_blend_chan(bm_bg, bm_cg, bm_mode);
+    let bm_blb = mfx_blend_chan(bm_bb, bm_cb, bm_mode);
+    let bm_ao = bm_ga + bm_sa * (1.0 - bm_ga);
+    r = clamp(bm_gr * (1.0 - bm_sa) + bm_sr * (1.0 - bm_ga) + bm_ga * bm_sa * bm_blr, 0.0, 1.0);
+    g = clamp(bm_gg * (1.0 - bm_sa) + bm_sg * (1.0 - bm_ga) + bm_ga * bm_sa * bm_blg, 0.0, 1.0);
+    b = clamp(bm_gb * (1.0 - bm_sa) + bm_sb * (1.0 - bm_ga) + bm_ga * bm_sa * bm_blb, 0.0, 1.0);
+    a = clamp(bm_ao, 0.0, 1.0);
+  }
+}

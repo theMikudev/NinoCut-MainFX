@@ -1,0 +1,126 @@
+// Magnify - NinoCut MainFX (v3)
+output rgba8;
+
+shader {
+  let mg_cx = param_x("center") * width;
+  let mg_cy = param_y("center") * height;
+  let mg_mag = clamp(param("magnification"), 1.0, 1000.0) / 100.0;
+  let mg_size = max(param("size"), 0.0);
+  let mg_feather = max(param("feather"), 0.0);
+  let mg_opac = clamp(param("opacity"), 0.0, 100.0) / 100.0;
+  let mg_rad = mg_size;
+  let mg_fth = mg_feather;
+  if (param_enum_is("link", "Size To Magnification")) {
+    mg_rad = mg_size * mg_mag;
+  }
+  if (param_enum_is("link", "Size & Feather To Magnification")) {
+    mg_rad = mg_size * mg_mag;
+    mg_fth = mg_feather * mg_mag;
+  }
+  let mg_dx = x - mg_cx;
+  let mg_dy = y - mg_cy;
+  let mg_dist = 0.0;
+  if (param_enum_is("shape", "Square")) {
+    mg_dist = max(abs(mg_dx), abs(mg_dy));
+  } else {
+    mg_dist = hypot(mg_dx, mg_dy);
+  }
+  let mg_cov = 0.0;
+  if ((mg_rad > 0.00001) && (mg_dist <= mg_rad)) {
+    if (mg_fth > 0.00001) {
+      let mg_inner = max(mg_rad - mg_fth, 0.0);
+      if (mg_inner >= mg_rad - 0.00001) {
+        mg_cov = 1.0;
+      } else {
+        mg_cov = 1.0 - smoothstep(mg_inner, mg_rad, mg_dist);
+      }
+    } else {
+      mg_cov = 1.0;
+    }
+  }
+  let mg_mapx = x;
+  let mg_mapy = y;
+  if (mg_cov > 0.0) {
+    mg_mapx = mg_cx + mg_dx / mg_mag;
+    mg_mapy = mg_cy + mg_dy / mg_mag;
+    if (param_enum_is("scaling", "Scatter")) {
+      let mg_sj = max(mg_mag - 1.0, 0.0) * 1.5;
+      let mg_hx = hash2(x * 0.731 + 13.0, y * 0.731 + 7.0) - 0.5;
+      let mg_hy = hash2(x * 0.731 + 53.0, y * 0.731 + 29.0) - 0.5;
+      mg_mapx = mg_mapx + mg_hx * 2.0 * mg_sj;
+      mg_mapy = mg_mapy + mg_hy * 2.0 * mg_sj;
+    }
+  }
+  let mg_valid = (mg_mapx >= 0.0) && (mg_mapx <= width - 1.0) && (mg_mapy >= 0.0) && (mg_mapy <= height - 1.0);
+  let mg_filt = 0.0;
+  if (param_enum_is("scaling", "Soft")) {
+    mg_filt = 2.0;
+  }
+  let mg_sx = clamp(mg_mapx, 0.0, width - 1.0);
+  let mg_sy = clamp(mg_mapy, 0.0, height - 1.0);
+  let mg_mr = 0.0;
+  let mg_mg = 0.0;
+  let mg_mb = 0.0;
+  let mg_ma = 0.0;
+  if (mg_valid && (mg_cov > 0.0)) {
+    mg_mr = input_r("source", mg_sx, mg_sy, mg_filt, 0.0);
+    mg_mg = input_g("source", mg_sx, mg_sy, mg_filt, 0.0);
+    mg_mb = input_b("source", mg_sx, mg_sy, mg_filt, 0.0);
+    mg_ma = input_a("source", mg_sx, mg_sy, mg_filt, 0.0);
+  }
+  let mg_w = mg_cov * mg_opac;
+  let mg_outr = 0.0;
+  let mg_outg = 0.0;
+  let mg_outb = 0.0;
+  let mg_outa = 0.0;
+  if (param_enum_is("blending_mode", "None")) {
+    mg_outr = mg_mr * mg_w;
+    mg_outg = mg_mg * mg_w;
+    mg_outb = mg_mb * mg_w;
+    mg_outa = mg_ma * mg_w;
+  } else {
+    let mg_br = sample_r(0.0, 0.0);
+    let mg_bg = sample_g(0.0, 0.0);
+    let mg_bb = sample_b(0.0, 0.0);
+    let mg_ba = sample_a(0.0, 0.0);
+    let mg_eps = 0.000001;
+    let mg_cbr = clamp(mg_br / max(mg_ba, mg_eps), 0.0, 1.0);
+    let mg_cbg = clamp(mg_bg / max(mg_ba, mg_eps), 0.0, 1.0);
+    let mg_cbb = clamp(mg_bb / max(mg_ba, mg_eps), 0.0, 1.0);
+    let mg_csr = clamp(mg_mr / max(mg_ma, mg_eps), 0.0, 1.0);
+    let mg_csg = clamp(mg_mg / max(mg_ma, mg_eps), 0.0, 1.0);
+    let mg_csb = clamp(mg_mb / max(mg_ma, mg_eps), 0.0, 1.0);
+    let mg_as = mg_ma * mg_w;
+    let mg_blr = mg_csr;
+    let mg_blg = mg_csg;
+    let mg_blb = mg_csb;
+    if (param_enum_is("blending_mode", "Multiply")) {
+      mg_blr = mg_cbr * mg_csr;
+      mg_blg = mg_cbg * mg_csg;
+      mg_blb = mg_cbb * mg_csb;
+    }
+    if (param_enum_is("blending_mode", "Screen")) {
+      mg_blr = mg_cbr + mg_csr - mg_cbr * mg_csr;
+      mg_blg = mg_cbg + mg_csg - mg_cbg * mg_csg;
+      mg_blb = mg_cbb + mg_csb - mg_cbb * mg_csb;
+    }
+    if (param_enum_is("blending_mode", "Overlay")) {
+      mg_blr = (mg_cbr < 0.5) ? (2.0 * mg_cbr * mg_csr) : (1.0 - 2.0 * (1.0 - mg_cbr) * (1.0 - mg_csr));
+      mg_blg = (mg_cbg < 0.5) ? (2.0 * mg_cbg * mg_csg) : (1.0 - 2.0 * (1.0 - mg_cbg) * (1.0 - mg_csg));
+      mg_blb = (mg_cbb < 0.5) ? (2.0 * mg_cbb * mg_csb) : (1.0 - 2.0 * (1.0 - mg_cbb) * (1.0 - mg_csb));
+    }
+    if (param_enum_is("blending_mode", "Add")) {
+      mg_blr = min(mg_cbr + mg_csr, 1.0);
+      mg_blg = min(mg_cbg + mg_csg, 1.0);
+      mg_blb = min(mg_cbb + mg_csb, 1.0);
+    }
+    mg_outr = mg_as * (1.0 - mg_ba) * mg_csr + mg_as * mg_ba * mg_blr + (1.0 - mg_as) * mg_br;
+    mg_outg = mg_as * (1.0 - mg_ba) * mg_csg + mg_as * mg_ba * mg_blg + (1.0 - mg_as) * mg_bg;
+    mg_outb = mg_as * (1.0 - mg_ba) * mg_csb + mg_as * mg_ba * mg_blb + (1.0 - mg_as) * mg_bb;
+    mg_outa = mg_as + mg_ba * (1.0 - mg_as);
+  }
+  r = clamp(mg_outr, 0.0, 1.0);
+  g = clamp(mg_outg, 0.0, 1.0);
+  b = clamp(mg_outb, 0.0, 1.0);
+  a = clamp(mg_outa, 0.0, 1.0);
+}

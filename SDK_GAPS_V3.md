@@ -11,13 +11,13 @@ Catalog totals (inventory/effects.json):
 
 | Status | Count | Meaning |
 | --- | --- | --- |
-| implemented | 55 | Native AE effects ported, built with SDK 1.5.1, installed and smoke-tested with NinoCut CLI 1.5.1. |
+| implemented | 105 | Native AE effects ported, built with SDK 1.5.1, installed and smoke-tested with NinoCut CLI 1.5.1. |
 | skipped | 94 | Native AE effects genuinely blocked by a missing SDK/host capability (or external proprietary engine/data). Recorded below with gap codes. |
-| deferred | 154 | Native AE effects expressible with SDK v3 (not blocked by a missing SDK feature) but not ported in this pass. Recorded below as the v3 backlog. |
+| deferred | 104 | Native AE effects expressible with SDK v3 (not blocked by a missing SDK feature) but not ported in this pass. Recorded below as the v3 backlog. |
 | pending | 858 | Third-party catalog effects (Sapphire, Continuum, Universe, etc.) not yet audited. |
 | total catalog | 1161 | 1,161 entries from AFTER_EFFECTS_EFFECT_CATALOG.md. |
 
-Native After Effects 27.0.1 triage: **303 = 55 implemented + 94 skipped + 154 deferred**. Of the implementation set, 5 effects existed before (upgraded to v3) and 50 are new ports.
+Native After Effects 27.0.1 triage: **303 = 105 implemented + 94 skipped + 104 deferred**. Of the implementation set, 5 effects existed before (upgraded to v3) and 100 are new ports.
 
 ## 2. What SDK v3 unblocked
 
@@ -26,12 +26,13 @@ Native After Effects 27.0.1 triage: **303 = 55 implemented + 94 skipped + 154 de
 - Up to 8 passes, buffers, functions, loops/if, full math (trig, pow, exp, log, hypot, smoothstep, mod), deterministic hash/noise/RNG.
 - Bilinear/bicubic sampling with clamp/repeat/mirror addressing, previous/next frame sampling, and plugin SKILL.md files delivered via --get-skills.
 
-## 3. Implemented effects (55)
+## 3. Implemented effects (105)
 
-### Blur & Sharpen (8)
+### Blur & Sharpen (9)
 
 | Directory | After Effects effect | Catalog ID | Params | Presets | Extra inputs |
 | --- | --- | --- | --- | --- | --- |
+| plugins/cc_cross_blur | CC Cross Blur | fx-native-cc-cross-blur | 4 | 7 | — |
 | plugins/cc_radial_fast_blur | CC Radial Fast Blur | fx-native-cc-radial-fast-blur | 3 | 3 | — |
 | plugins/channel_blur | Channel Blur | fx-native-channel-blur | 6 | 3 | — |
 | plugins/directional_blur | Directional Blur | fx-native-directional-blur | 2 | 2 | — |
@@ -41,72 +42,117 @@ Native After Effects 27.0.1 triage: **303 = 55 implemented + 94 skipped + 154 de
 | plugins/sharpen | Sharpen | fx-native-sharpen | 1 | 2 | — |
 | plugins/unsharp_mask | Unsharp Mask | fx-native-unsharp-mask | 3 | 3 | — |
 
-### Channel (4)
+### Channel (9)
 
 | Directory | After Effects effect | Catalog ID | Params | Presets | Extra inputs |
 | --- | --- | --- | --- | --- | --- |
+| plugins/arithmetic | Arithmetic | fx-native-arithmetic | 5 | 8 | — |
+| plugins/blend | Blend | fx-native-blend | 3 | 7 | blend_with:image |
 | plugins/invert | Invert | fx-native-invert | 2 | 2 | — |
+| plugins/minimax | Minimax | fx-native-minimax | 3 | 6 | — |
 | plugins/remove_color_matte | Remove Color Matting | fx-native-remove-color-matting | 2 | 4 | — |
 | plugins/set_channels | Set Channels | fx-native-set-channels | 8 | 4 | red_source:image, green_source:image, blue_source:image, alpha_source:image |
+| plugins/set_matte | Set Matte | fx-native-set-matte | 5 | 7 | matte:matte |
 | plugins/shift_channels | Shift Channels | fx-native-shift-channels | 4 | 3 | — |
+| plugins/solid_composite | Solid Composite | fx-native-solid-composite | 4 | 7 | — |
 
-### Color Correction (12)
+### Color Correction (22)
 
 | Directory | After Effects effect | Catalog ID | Params | Presets | Extra inputs |
 | --- | --- | --- | --- | --- | --- |
+| plugins/black_white | Black & White | fx-native-black-white | 8 | 5 | — |
 | plugins/brightness_contrast | Brightness & Contrast | fx-native-brightness-contrast | 2 | 2 | — |
+| plugins/broadcast_colors | Broadcast Colors | fx-native-broadcast-colors | 3 | 7 | — |
+| plugins/cc_color_neutralizer | CC Color Neutralizer | fx-native-cc-color-neutralizer | 17 | 7 | — |
+| plugins/cc_color_offset | CC Color Offset | fx-native-cc-color-offset | 4 | 4 | — |
 | plugins/cc_toner | CC Toner | fx-native-cc-toner | 7 | 2 | — |
+| plugins/change_color | Change Color | fx-native-change-color | 9 | 5 | — |
 | plugins/channel_mixer | Channel Mixer | fx-native-channel-mixer | 13 | 2 | — |
+| plugins/color_balance | Color Balance | fx-native-color-balance | 10 | 5 | — |
 | plugins/color_balance_hls | Color Balance (HLS) | fx-native-color-balance-hls | 3 | 0 | — |
+| plugins/curves | Curves | fx-native-curves | 4 | 6 | — |
 | plugins/exposure | Exposure | fx-native-exposure | 13 | 0 | — |
 | plugins/gamma_pedestal_gain | Gamma/Pedestal/Gain | fx-native-gamma-pedestal-gain | 13 | 0 | — |
 | plugins/hue_saturation | Hue/Saturation | fx-native-hue-saturation | 25 | 3 | — |
+| plugins/leave_color | Leave Color | fx-native-leave-color | 5 | 4 | — |
+| plugins/levels | Levels | fx-native-levels | 8 | 7 | — |
 | plugins/levels_individual_controls | Levels (Individual Controls) | fx-native-levels-individual-controls | 27 | 0 | — |
 | plugins/photo_filter | Photo Filter | fx-native-photo-filter | 4 | 2 | — |
 | plugins/tint | Tint | fx-native-tint | 4 | 2 | — |
 | plugins/tritone | Tritone | fx-native-tritone | 4 | 1 | — |
 | plugins/vibrance | Vibrance | fx-native-vibrance | 2 | 2 | — |
+| plugins/video_limiter | Video Limiter | fx-native-video-limiter | 6 | 5 | — |
 
-### Distort (7)
+### Distort (17)
 
 | Directory | After Effects effect | Catalog ID | Params | Presets | Extra inputs |
 | --- | --- | --- | --- | --- | --- |
+| plugins/bulge | Bulge | fx-native-bulge | 6 | 5 | — |
+| plugins/cc_lens | CC Lens | fx-native-cc-lens | 3 | 5 | — |
+| plugins/cc_power_pin | CC Power Pin | fx-native-cc-power-pin | 10 | 8 | — |
+| plugins/cc_slant | CC Slant | fx-native-cc-slant | 6 | 6 | — |
+| plugins/cc_tiler | CC Tiler | fx-native-cc-tiler | 3 | 7 | — |
 | plugins/corner_pin | Corner Pin | fx-native-corner-pin | 4 | 4 | — |
+| plugins/displacement_map | Displacement Map | fx-native-displacement-map | 5 | 6 | map:map |
+| plugins/magnify | Magnify | fx-native-magnify | 10 | 6 | — |
 | plugins/mirror | Mirror | fx-native-mirror | 2 | 2 | — |
 | plugins/offset | Offset | fx-native-offset | 2 | 2 | — |
 | plugins/optics_compensation | Optics Compensation | fx-native-optics-compensation | 6 | 5 | — |
 | plugins/polar_coordinates | Polar Coordinates | fx-native-polar-coordinates | 2 | 3 | — |
+| plugins/ripple | Ripple | fx-native-ripple | 7 | 5 | — |
+| plugins/spherize | Spherize | fx-native-spherize | 3 | 5 | — |
+| plugins/turbulent_displace | Turbulent Displace | fx-native-turbulent-displace | 11 | 8 | — |
 | plugins/twirl | Twirl | fx-native-twirl | 3 | 2 | — |
 | plugins/wave_warp | Wave Warp | fx-native-wave-warp | 8 | 5 | — |
 
-### Generate (4)
+### Generate (9)
 
 | Directory | After Effects effect | Catalog ID | Params | Presets | Extra inputs |
 | --- | --- | --- | --- | --- | --- |
+| plugins/4_color_gradient | 4-Color Gradient | fx-native-4-color-gradient | 12 | 5 | — |
+| plugins/beam | Beam | fx-native-beam | 10 | 5 | — |
+| plugins/cc_light_sweep | CC Light Sweep | fx-native-cc-light-sweep | 9 | 6 | — |
+| plugins/cell_pattern | Cell Pattern | fx-native-cell-pattern | 16 | 10 | — |
 | plugins/checkerboard | Checkerboard | fx-native-checkerboard | 9 | 6 | — |
 | plugins/circle | Circle | fx-native-circle | 8 | 6 | — |
+| plugins/ellipse | Ellipse | fx-native-ellipse | 9 | 6 | — |
 | plugins/gradient_ramp | Gradient Ramp | fx-native-gradient-ramp | 7 | 2 | — |
 | plugins/grid | Grid | fx-native-grid | 11 | 6 | — |
 
-### Keying (1)
+### Keying (5)
 
 | Directory | After Effects effect | Catalog ID | Params | Presets | Extra inputs |
 | --- | --- | --- | --- | --- | --- |
+| plugins/advanced_spill_suppressor | Advanced Spill Suppressor | fx-native-advanced-spill-suppressor | 3 | 6 | — |
+| plugins/difference_matte | Difference Matte | fx-native-difference-matte | 5 | 5 | difference:image |
 | plugins/extract | Extract | fx-native-extract | 5 | 3 | — |
+| plugins/linear_color_key | Linear Color Key | fx-native-linear-color-key | 6 | 7 | — |
+| plugins/unmult | Unmult | fx-native-unmult | 6 | 6 | — |
 
-### Noise & Grain (1)
+### Matte (1)
+
+| Directory | After Effects effect | Catalog ID | Params | Presets | Extra inputs |
+| --- | --- | --- | --- | --- | --- |
+| plugins/simple_choker | Simple Choker | fx-native-simple-choker | 2 | 5 | — |
+
+### Noise & Grain (3)
 
 | Directory | After Effects effect | Catalog ID | Params | Presets | Extra inputs |
 | --- | --- | --- | --- | --- | --- |
 | plugins/noise | Noise | fx-native-noise | 3 | 2 | — |
+| plugins/noise_alpha | Noise Alpha | fx-native-noise-alpha | 8 | 6 | — |
+| plugins/noise_hls | Noise HLS | fx-native-noise-hls | 6 | 6 | — |
 
-### Obsolete (3)
+### Obsolete (6)
 
 | Directory | After Effects effect | Catalog ID | Params | Presets | Extra inputs |
 | --- | --- | --- | --- | --- | --- |
 | plugins/color_key | Color Key | fx-native-color-key | 4 | 3 | — |
 | plugins/fast_blur | Fast Blur | fx-native-fast-blur | 3 | 4 | — |
+| plugins/gaussian_blur_legacy | Gaussian Blur (Legacy) | fx-native-gaussian-blur-legacy | 3 | 5 | — |
 | plugins/luma_key | Luma Key | fx-native-luma-key | 5 | 3 | — |
+| plugins/reduce_interlace_flicker | Reduce Interlace Flicker | fx-native-reduce-interlace-flicker | 1 | 4 | — |
+| plugins/spill_suppressor | Spill Suppressor | fx-native-spill-suppressor | 4 | 6 | — |
 
 ### Perspective (1)
 
@@ -114,29 +160,43 @@ Native After Effects 27.0.1 triage: **303 = 55 implemented + 94 skipped + 154 de
 | --- | --- | --- | --- | --- | --- |
 | plugins/drop_shadow | Drop Shadow | fx-native-drop-shadow | 6 | 3 | — |
 
-### Stylize (9)
+### Stylize (11)
 
 | Directory | After Effects effect | Catalog ID | Params | Presets | Extra inputs |
 | --- | --- | --- | --- | --- | --- |
 | plugins/cc_threshold | CC Threshold | fx-native-cc-threshold | 4 | 0 | — |
 | plugins/cc_threshold_rgb | CC Threshold RGB | fx-native-cc-threshold-rgb | 7 | 0 | — |
+| plugins/cc_vignette | CC Vignette | fx-native-cc-vignette | 4 | 5 | — |
 | plugins/color_emboss | Color Emboss | fx-native-color-emboss | 4 | 2 | — |
 | plugins/emboss | Emboss | fx-native-emboss | 4 | 2 | — |
 | plugins/find_edges | Find Edges | fx-native-find-edges | 2 | 2 | — |
 | plugins/glow | Glow | fx-native-glow | 14 | 3 | — |
 | plugins/mosaic | Mosaic | fx-native-mosaic | 3 | 2 | — |
+| plugins/motion_tile | Motion Tile | fx-native-motion-tile | 8 | 5 | — |
 | plugins/posterize | Posterize | fx-native-posterize | 1 | 2 | — |
 | plugins/threshold | Threshold | fx-native-threshold | 1 | 3 | — |
 
-### Transition (5)
+### Transition (11)
 
 | Directory | After Effects effect | Catalog ID | Params | Presets | Extra inputs |
 | --- | --- | --- | --- | --- | --- |
 | plugins/block_dissolve | Block Dissolve | fx-native-block-dissolve | 3 | 3 | to:image |
+| plugins/cc_grid_wipe | CC Grid Wipe | fx-native-cc-grid-wipe | 7 | 5 | to:image |
+| plugins/cc_image_wipe | CC Image Wipe | fx-native-cc-image-wipe | 6 | 6 | to:image, layer:map |
+| plugins/cc_jaws | CC Jaws | fx-native-cc-jaws | 7 | 7 | to:image |
+| plugins/cc_light_wipe | CC Light Wipe | fx-native-cc-light-wipe | 8 | 5 | to:image |
+| plugins/cc_line_sweep | CC Line Sweep | fx-native-cc-line-sweep | 5 | 5 | to:image |
+| plugins/gradient_wipe | Gradient Wipe | fx-native-gradient-wipe | 6 | 5 | to:image, gradient:map |
 | plugins/iris_wipe | Iris Wipe | fx-native-iris-wipe | 5 | 3 | to:image |
 | plugins/linear_wipe | Linear Wipe | fx-native-linear-wipe | 3 | 3 | to:image |
 | plugins/radial_wipe | Radial Wipe | fx-native-radial-wipe | 5 | 2 | to:image |
 | plugins/venetian_blinds | Venetian Blinds | fx-native-venetian-blinds | 3 | 3 | to:image |
+
+### Utility (1)
+
+| Directory | After Effects effect | Catalog ID | Params | Presets | Extra inputs |
+| --- | --- | --- | --- | --- | --- |
+| plugins/cineon_converter | Cineon Converter | fx-native-cineon-converter | 7 | 6 | — |
 
 ## 4. Still skipped — true SDK / host gaps (94)
 
@@ -363,96 +423,65 @@ Skipped effects (full list):
 | HDR Compander | fx-native-hdr-compander | HDR-INPUT | Compresses/expands >1.0 HDR values around LDR effects; requires float source input, v3 inputs are RGBA8. |
 | HDR Highlight Compression | fx-native-hdr-highlight-compression | HDR-INPUT | Compresses HDR (>1.0) highlights into the 0-1 range; requires float/HDR input unavailable in v3. |
 
-## 5. Deferred — v3-expressible backlog, not ported in this pass (154)
+## 5. Deferred — v3-expressible backlog, not ported in this pass (104)
 
 These effects are **not** missing an SDK feature under v3. They are deferred because this pass focused on a first broad, validated implementation batch; each entry records why it is feasible and what complexity remains.
 
-### Blur & Sharpen (7)
+### Blur & Sharpen (6)
 
 | Effect | Catalog ID | Feasibility / deferral note |
 | --- | --- | --- |
 | Bilateral Blur | fx-native-bilateral-blur | Edge-aware bilateral gathering via neighborhood loops; feasible, cost scales with radius. |
 | Camera Lens Blur | fx-native-camera-lens-blur | Iris-shaped disc blur with highlight bokeh/diffraction and optional depth-map layer; gather loops plus image/map input feasible but expensive. |
-| CC Cross Blur | fx-native-cc-cross-blur | Separate X/Y directional blurs combined by transfer mode; expressible with horizontal+vertical passes. |
 | CC Radial Blur | fx-native-cc-radial-blur | Zoom/rotate radial blur types around center; expressible with radial sampling loops. |
 | CC Vector Blur | fx-native-cc-vector-blur | Blur along vector field derived from map layer with type/property/softness; feasible with image input and loops. |
 | Compound Blur | fx-native-compound-blur | Blur radius driven by control-layer luminance; feasible with map input and variable-radius loops. |
 | Smart Blur | fx-native-smart-blur | Radius/threshold edge-preserving blur with mode; expressible with neighbor loops. |
 
-### Channel (8)
+### Channel (3)
 
 | Effect | Catalog ID | Feasibility / deferral note |
 | --- | --- | --- |
-| Arithmetic | fx-native-arithmetic | Per-pixel channel operators (bitwise/arithmetic/threshold/screen) with clip; expressible with math. |
-| Blend | fx-native-blend | Blends source with second-layer image input via colorize/tint/darken/lighten/crossfade modes; expressible with extra image input. |
 | Calculations | fx-native-calculations | Combines source channel with second-layer channel (invert/opacity/stretch); expressible with extra image input and math. |
 | Channel Combiner | fx-native-channel-combiner | Channel extraction/remap and optional second-layer source; expressible with sampling/math and extra image input. |
 | Compound Arithmetic | fx-native-compound-arithmetic | Legacy per-pixel arithmetic between layer and second input; expressible with math. |
-| Minimax | fx-native-minimax | Neighborhood min/max per channel along direction/radius; expressible with loops (cost grows with radius). |
-| Set Matte | fx-native-set-matte | Replaces alpha with channel from matte input (invert/stretch/combine/premultiply); expressible with matte/image input. |
-| Solid Composite | fx-native-solid-composite | Solid color behind source with opacity and blend mode; expressible per-pixel. |
 
-### Color Correction (15)
+### Color Correction (5)
 
 | Effect | Catalog ID | Feasibility / deferral note |
 | --- | --- | --- |
-| Black & White | fx-native-black-white | Per-color-component grayscale mix with optional tint; expressible per-pixel with math. |
-| Broadcast Colors | fx-native-broadcast-colors | Per-pixel RGB/IRE legal-range clipping with key-out views; expressible with v3 math. |
-| CC Color Neutralizer | fx-native-cc-color-neutralizer | Shadow/midtone/highlight color unbalance with pinning and blend; expressible per-pixel with math. |
-| CC Color Offset | fx-native-cc-color-offset | Per-channel phase rotation with wrap/clamp/soft overflow; expressible with trig/math. |
 | CC Kernel | fx-native-cc-kernel | 3x3 convolution kernel with divider/absolute/blend; expressible by sampling neighbors in a pass. |
-| Change Color | fx-native-change-color | Per-pixel color-range matching plus HLS transforms and correction-mask view; expressible with math. |
 | Change to Color | fx-native-change-to-color | Per-pixel From/To color match with tolerance/softness and HLS change modes; expressible with math. |
-| Color Balance | fx-native-color-balance | Per-pixel shadow/midtone/highlight RGB adjustments with luminosity preservation; expressible with math. |
 | Colorama | fx-native-colorama | Palette-cycle remap expressible with lut/gradient params and phase math; 64-triangle palette approximated by 64-entry lut. |
-| Curves | fx-native-curves | Tone curve mapping expressible via curve params (2-16 points) and curve_eval per channel; approximate vs 256-point editor. |
-| Leave Color | fx-native-leave-color | Selective desaturation by color tolerance and RGB/HSB match; expressible per-pixel with math. |
-| Levels | fx-native-levels | Per-pixel channel remap with input/output levels, gamma and clipping; expressible with math (individual-controls variant already exists). |
 | Lumetri Color | fx-native-lumetri-color | Complex multi-group grading; an approximate subset (RGB/HSL curves, wheels, sliders) fits params/curves, but Lumetri Looks files and full 2D curve editors are not ported. |
 | Selective Color | fx-native-selective-color | CMYK process-color adjustments per color range with relative/absolute methods; expressible with math. |
-| Video Limiter | fx-native-video-limiter | Per-pixel luma/chroma legal-range clipping; expressible with math. |
 
-### Distort (23)
+### Distort (13)
 
 | Effect | Catalog ID | Feasibility / deferral note |
 | --- | --- | --- |
 | Bezier Warp | fx-native-bezier-warp | 4-segment boundary Bezier warp with 12 animatable control points; inverse-mapping solve feasible with vec2 params and loops. |
-| Bulge | fx-native-bulge | Elliptical bulge distortion with taper and pin-edges; expressible with sampling math. |
 | CC Bend It | fx-native-cc-bend-it | Bend between Start/End points with prestart/distort modes; expressible with inverse warp math. |
 | CC Bender | fx-native-cc-bender | Bend between two points with Bend/Marilyn/Sharp/Boxer styles; expressible with sampling math. |
 | CC Blobbylize | fx-native-cc-blobbylize | Channel-driven blob stencil with softening, cut-away and shading; feasible with map input and own light math (AE Lights mode not linkable). |
 | CC Flo Motion | fx-native-cc-flo-motion | Two-knot vortex pull/push with edge tiling and falloff; expressible with loops/math. |
 | CC Griddler | fx-native-cc-griddler | Tiled squares with per-tile scale/rotation/cut; expressible with tiling inverse mapping. |
-| CC Lens | fx-native-cc-lens | Radial fisheye convergence distortion around center/size; expressible with math. |
 | CC Page Turn | fx-native-cc-page-turn | 3D page-curl with fold geometry, lighting and back-page/paper options; complex but deterministic, feasible approximation with extra image input. |
-| CC Power Pin | fx-native-cc-power-pin | Four-corner perspective pin with unstretch/expansion; expressible with projective inverse mapping. |
-| CC Slant | fx-native-cc-slant | Horizontal skew with floor/baseline/height/set-color; expressible with affine math. |
 | CC Smear | fx-native-cc-smear | From/To two-point radial smear with reach/radius; expressible with warp math. |
 | CC Split | fx-native-cc-split | Opens a split between two points; expressible with piecewise displacement math. |
 | CC Split 2 | fx-native-cc-split-2 | Split with independent side amounts and custom profile curve; expressible with curve param and math. |
-| CC Tiler | fx-native-cc-tiler | Scaled repeated source tiling with center and blend; expressible with repeat/mirror sampling. |
 | Detail-preserving Upscale | fx-native-detail-preserving-upscale | Complex edge-directed upscale/sharpen algorithm; approximation with multi-pass bicubic plus detail enhancement feasible, scale >100% clipped to layer bounds. |
-| Displacement Map | fx-native-displacement-map | Displaces source by map input channel with stretch/tile/wrap options; expressible with extra image input. |
-| Magnify | fx-native-magnify | Lens/shape magnification region with soft/scatter scaling and blend; expressible with sampling math (Resize Layer bounds growth clipped). |
-| Ripple | fx-native-ripple | Analytic concentric radial wave displacement with wave speed/width/height; expressible with math/time. |
-| Spherize | fx-native-spherize | Sphere-wrap distortion with quality-based sampling; expressible with bilinear/bicubic sampling math. |
 | Transform | fx-native-transform | 2D anchor/position/rotation/scale/skew/opacity transform via inverse sampling; feasible (independent shutter-angle motion blur needs host subframes). |
-| Turbulent Displace | fx-native-turbulent-displace | Fractal-noise-driven displacement with pinning/evolution/cycle; expressible with fbm2 and warped sampling. |
 | Warp | fx-native-warp | Predefined analytic warp styles (bend/arc/etc.) expressible with sampling math; underdocumented controls approximated. |
 
-### Generate (12)
+### Generate (7)
 
 | Effect | Catalog ID | Feasibility / deferral note |
 | --- | --- | --- |
-| 4-Color Gradient | fx-native-4-color-gradient | Four-point blended color gradient with jitter/opacity/blend mode; expressible per-pixel with noise dither. |
 | Advanced Lightning | fx-native-advanced-lightning | Procedural fractal lightning bolt with forking/glow; artistic approximation feasible with hash/fbm and segment loops (alpha-obstacle routing approximate). |
-| Beam | fx-native-beam | Procedural beam between start/end with length/time/thickness/colors; expressible with SDF math. |
 | CC Light Burst 2.5 | fx-native-cc-light-burst-2-5 | Radial zoom-burst blur with halo alpha/replace color; expressible with radial sampling loops. |
 | CC Light Rays | fx-native-cc-light-rays | Radial light streaks with shape/warp softness/color/transfer; expressible with loops/math. |
-| CC Light Sweep | fx-native-cc-light-sweep | Linear streak with shape/width and alpha edge emboss; expressible with math and neighbor sampling. |
 | CC Threads | fx-native-cc-threads | Interleaved woven-thread pattern with overlap/shadowing/texture; procedural math/noise feasible. |
-| Cell Pattern | fx-native-cell-pattern | Cellular/Worley pattern with tiling/disperse/evolution/overflow; expressible with worley2/hash and loops. |
-| Ellipse | fx-native-ellipse | Procedural ellipse shape with thickness/softness/colors; expressible with SDF math. |
 | Eyedropper Fill | fx-native-eyedropper-fill | Samples local average color around Sample Point and fills layer; feasible with source sampling loops. |
 | Fractal | fx-native-fractal | Mandelbrot/Julia per-pixel escape-time with palettes/overlay/oversampling; expressible with while loops and params. |
 | Lens Flare | fx-native-lens-flare | Procedural lens flare (flare center/brightness/type/blend); artistic approximation feasible with math/loops. |
@@ -472,30 +501,25 @@ These effects are **not** missing an SDK feature under v3. They are deferred bec
 | VR Rotate Sphere | fx-native-vr-rotate-sphere | Rotates spherical view by tilt/pan/roll with layout/FOV; expressible with spherical reprojection. |
 | VR Sharpen | fx-native-vr-sharpen | Spherical sharpen of VR footage (0-100); expressible with spherical unsharp mask loops. |
 
-### Keying (9)
+### Keying (5)
 
 | Effect | Catalog ID | Feasibility / deferral note |
 | --- | --- | --- |
-| Advanced Spill Suppressor | fx-native-advanced-spill-suppressor | Per-pixel Standard/Ultra spill suppression from key color; expressible with color math. |
 | CC Simple Wire Removal | fx-native-cc-simple-wire-removal | Two-point wire removal (fade/displace/mirror/horizontal/prev-next frame); feasible with local sampling and prev/next inputs (Frame Offset beyond +/-1 limited). |
 | Color Difference Key | fx-native-color-difference-key | Per-pixel partial-matte A/B color difference keying with black/white/gamma levels; expressible with math. |
 | Color Range | fx-native-color-range | Lab/YUV/RGB color-space range keying with fuzziness and min/max per axis; expressible with matrix math. |
-| Difference Matte | fx-native-difference-matte | Compares source with difference-layer image input using tolerance/softness/blur; expressible with extra image input and passes. |
 | Key Cleaner | fx-native-key-cleaner | Undocumented edge/matte detail recovery keyer post-process; approximate edge-aware matte refinement feasible with loops/passes. |
 | Keylight (1.2) | fx-native-keylight-1-2 | Per-pixel color-difference keying with despill/indeterminate result; approximate key/spill math feasible (full undocumented Keylight controls approximated). |
-| Linear Color Key | fx-native-linear-color-key | Per-pixel RGB/hue/chroma key with tolerance/softness and keep-colors mode; expressible with math. |
-| Unmult | fx-native-unmult | Black/white background unmultiply with levels/softness/color-matting removal and HDR clip; expressible per-pixel. |
 
-### Matte (4)
+### Matte (3)
 
 | Effect | Catalog ID | Feasibility / deferral note |
 | --- | --- | --- |
 | Matte Choker | fx-native-matte-choker | Iterative choke/spread stages expressible via blur/threshold passes and loops; not ported in this pass. |
 | Refine Hard Matte | fx-native-refine-hard-matte | Spatial feather/contrast/shift-edge and edge-color decontamination feasible with passes/loops; temporal Reduce Chatter/Motion Blur only approximable from +/-1 prev/next. |
 | Refine Soft Matte | fx-native-refine-soft-matte | Spatial matte refinement and decontamination feasible with passes/loops; chatter/motion-blur temporal refinement only approximable from +/-1 prev/next. |
-| Simple Choker | fx-native-simple-choker | Choke/expand via blur and threshold passes is feasible with v3; not ported in this pass. |
 
-### Noise & Grain (12)
+### Noise & Grain (10)
 
 | Effect | Catalog ID | Feasibility / deferral note |
 | --- | --- | --- |
@@ -506,21 +530,16 @@ These effects are **not** missing an SDK feature under v3. They are deferred bec
 | Match Grain | fx-native-match-grain | Samples grain from noise-source layer input and synthesizes matched grain; approximation feasible with map input, hash/noise and sampling controls. |
 | Median | fx-native-median | Neighborhood median per channel within radius; expressible with selection loops (cost grows with radius). |
 | Median (Legacy) | fx-native-median-legacy | Legacy median filter with optional alpha operation; expressible with selection loops. |
-| Noise Alpha | fx-native-noise-alpha | Hash noise added to alpha with original-alpha modes/overflow/phase/cycle; expressible. |
-| Noise HLS | fx-native-noise-hls | Noise added independently to H/S/L with grain size/phase; expressible with hash/noise and HSL math. |
 | Noise HLS Auto | fx-native-noise-hls-auto | Same as Noise HLS with frame-driven animated noise speed; deterministic time-seeded hash noise expressible. |
 | Remove Grain | fx-native-remove-grain | Complex statistical grain removal with sampling model, spatial passes and temporal filtering; approximation feasible using passes plus prev/next inputs. |
 | Turbulent Noise | fx-native-turbulent-noise | Modern fractal/turbulent noise with types/transform/complexity/evolution/turbulence factor; expressible with fbm2. |
 
-### Obsolete (5)
+### Obsolete (2)
 
 | Effect | Catalog ID | Feasibility / deferral note |
 | --- | --- | --- |
 | Basic 3D | fx-native-basic-3d | Legacy swivel/tilt/distance with specular highlight and perspective; expressible with 3D projection math/sampling. |
-| Gaussian Blur (Legacy) | fx-native-gaussian-blur-legacy | Classic separable Gaussian blur with legacy rounding; expressible via horizontal+vertical passes. |
 | Lightning | fx-native-lightning | Animated fractal bolt between start/end points with branches/glow/blending; procedural approximation feasible with hash/fbm and loops. |
-| Reduce Interlace Flicker | fx-native-reduce-interlace-flicker | Slight vertical blur controlled by Softness; expressible with a vertical pass. |
-| Spill Suppressor | fx-native-spill-suppressor | Per-pixel key-color spill suppression (faster/better accuracy); expressible with color math. |
 
 ### Perspective (7)
 
@@ -551,7 +570,7 @@ These effects are **not** missing an SDK feature under v3. They are deferred bec
 | CC Star Burst | fx-native-cc-star-burst | Grid stars flying toward viewer with speed/phase/scatter/shading; expressible with grid/star math. |
 | Shatter | fx-native-shatter | Extruded 3D shards from pattern/map with force spheres, gradient timing, textures and lighting; deterministic analytic motion so approximation feasible but heavy 3D rasterization/z-sort. |
 
-### Stylize (17)
+### Stylize (15)
 
 | Effect | Catalog ID | Feasibility / deferral note |
 | --- | --- | --- |
@@ -565,36 +584,22 @@ These effects are **not** missing an SDK feature under v3. They are deferred bec
 | CC Mr. Smoothie | fx-native-cc-mr-smoothie | Gradient between Sample A/B mapped through flow-layer channel with smoothness blur; feasible with image input, passes and sampling. |
 | CC Plastic | fx-native-cc-plastic | Bump-map lit plastic shading with cut min/max and dust/specular; Effect Light mode feasible, AE Lights linkage not available. |
 | CC RepeTile | fx-native-cc-repetile | 16 tiling/orientation patterns with border blending and expand extents; feasible with sampling math (extents clipped to layer bounds). |
-| CC Vignette | fx-native-cc-vignette | Lens vignetting darken/brighten with view angle/center/pin highlights; expressible per-pixel. |
 | Contour Paint | fx-native-contour-paint | Edge-flow detection, contour smearing and palette posterization approximation feasible with passes/loops; interactive freehand flow-stroke tools and frame-average palette reduction not representable. |
-| Motion Tile | fx-native-motion-tile | Tiled replication with tile/output percentages, mirror/phase; expressible with sampling math (placement motion blur needs host subframes). |
 | Roughen Edges | fx-native-roughen-edges | Fractal-noise alpha edge roughening and edge coloring (rusty/roughen/photocopy); feasible with fbm and sampling loops. |
 | Scatter | fx-native-scatter | Hash-based pixel scatter within grain region with optional per-frame randomize; expressible. |
 | Strobe Light | fx-native-strobe-light | Time/period/duration/probability-driven strobe transparency or channel op; expressible with frame/time and hash. |
 | Texturize | fx-native-texturize | Relief texture from texture-layer image input with light direction/contrast/placement; expressible with extra input and neighbor shading. |
 
-### Transition (12)
+### Transition (6)
 
 | Effect | Catalog ID | Feasibility / deferral note |
 | --- | --- | --- |
 | Card Wipe | fx-native-card-wipe | Grid cards flip in 3D to reveal Back Layer (image input) with camera/corner pins/lights/jitter; complex deterministic card rendering feasible approximation. |
 | CC Glass Wipe | fx-native-cc-glass-wipe | Gradient-layer input luminance drives displacement and reveal with softness; expressible with extra image input and loops. |
-| CC Grid Wipe | fx-native-cc-grid-wipe | Grid of squares wiped outward by shape (Doors/Radial/Rectangle); expressible with math. |
-| CC Image Wipe | fx-native-cc-image-wipe | Wipe follows selectable gradient channel of an image layer input with border softness/invert/blur; expressible. |
-| CC Jaws | fx-native-cc-jaws | Tooth-shaped split wipe with four tooth styles; expressible with SDF math. |
-| CC Light Wipe | fx-native-cc-light-wipe | Light-shape wipe (Doors/Radial/Rectangular) with color/center/direction/reverse; expressible with math. |
-| CC Line Sweep | fx-native-cc-line-sweep | Line-by-line wipe with thickness/slant/direction; expressible with math. |
 | CC Radial ScaleWipe | fx-native-cc-radial-scalewipe | Radial scale/fold wipe from center with reverse; expressible with math. |
 | CC Scale Wipe | fx-native-cc-scale-wipe | Directional scale/stretch wipe around center; expressible with sampling math. |
 | CC Twister | fx-native-cc-twister | Twisting transition revealing Backside layer input with shading; expressible with inverse twist mapping. |
 | CC WarpoMatic | fx-native-cc-warpomatic | Reactor-driven (brightness/contrast/local difference) warp transition to reveal layer input; feasible with extra image input, blur passes and warp math. |
-| Gradient Wipe | fx-native-gradient-wipe | Gradient-layer input luminance wipe with softness/placement/invert; expressible with extra image input. |
-
-### Utility (1)
-
-| Effect | Catalog ID | Feasibility / deferral note |
-| --- | --- | --- |
-| Cineon Converter | fx-native-cineon-converter | Cineon log black/white/gamma/rolloff tone conversion expressible with v3 math and rgba32f output. |
 
 ## 6. Third-party catalog backlog (858, pending audit)
 
@@ -622,7 +627,7 @@ These effects are **not** missing an SDK feature under v3. They are deferred bec
 
 These are runtime/platform constraints, not missing effect features:
 
-- **HOST-FUEL-BUDGET (per-frame WASM fuel = 200M):** NinoCut 1.5.1 resets 200,000,000 fuel units per process_v2 call; consumption scales with width x height. Early blur shaders (Gaussian blur +/-3 sigma adaptive tap loops, Glow, Unsharp Mask wide radius, Channel Blur, Fast Box Blur, Mosaic per-pixel averaging) exhausted fuel at 64x64. They were rewritten with fuel-bounded kernels: 5-tap separable Gaussian kernels (weights 0.1353, 0.6065, 1.0, 0.6065, 0.1353 at -2*sigma..+2*sigma), 5-tap first/3-tap later Fast Box iterations, 2x2 stratified Mosaic averaging, 16-direction circular key edge thinning, 17-sample directional blur, 25-sample CC Radial Fast Blur, 32-sample Radial Blur with rotation recurrence, and 4-point CC Radial Fast Blur cap. All 55 plugins pass local install and preset renders at 64x64. At 128x128 most pass, but max-cost presets (e.g. Gaussian Blur strong_20 / Fast Box Blur triple_30) and maximum edge keying settings still exhaust 200M fuel; at HD resolutions even a few bilinear samples per pixel cannot fit. There is no fuel override in the v1.5.1 manifest schema or render CLI; this needs a host/SDK change (per-pixel/adaptive fuel budget or tiled effect invocation) for HD multi-tap effects.
+- **HOST-FUEL-BUDGET (per-frame WASM fuel = 200M):** NinoCut 1.5.1 resets 200,000,000 fuel units per process_v2 call; consumption scales with width x height. Early blur shaders (Gaussian blur +/-3 sigma adaptive tap loops, Glow, Unsharp Mask wide radius, Channel Blur, Fast Box Blur, Mosaic per-pixel averaging) exhausted fuel at 64x64. They were rewritten with fuel-bounded kernels: 5-tap separable Gaussian kernels (weights 0.1353, 0.6065, 1.0, 0.6065, 0.1353 at -2*sigma..+2*sigma), 5-tap first/3-tap later Fast Box iterations, 2x2 stratified Mosaic averaging, 16-direction circular key edge thinning, 17-sample directional blur, 25-sample CC Radial Fast Blur, 32-sample Radial Blur with rotation recurrence, and 4-point CC Radial Fast Blur cap. 105 plugins pass local install and 444 preset/default renders at 64x64. At 128x128 most pass, but max-cost presets (e.g. Gaussian Blur strong_20 / Fast Box Blur triple_30) and maximum edge keying settings still exhaust 200M fuel; at HD resolutions even a few bilinear samples per pixel cannot fit. There is no fuel override in the v1.5.1 manifest schema or render CLI; this needs a host/SDK change (per-pixel/adaptive fuel budget or tiled effect invocation) for HD multi-tap effects.
 - **Output dimensions:** host ABI renders layer-sized output; effects that grow bounds or change dimensions (Grow Bounds, CC RepeTile expand, Magnify resize, Optics Compensation resize layout) are skipped or implemented within the same frame (documented per effect).
 - **HDR input:** source and declared image inputs are RGBA8 premultiplied; rgba32f only applies to passes/output. Effects requiring >1.0 source HDR input remain skipped (HDR-INPUT).
 - **External files/fonts/audio/3D/EXR/host tracking/masks/expression controllers:** outside the effect ABI; see gap codes above.

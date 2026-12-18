@@ -1,0 +1,60 @@
+// Leave Color - NinoCut MainFX (v3)
+output rgba8;
+
+fn hue01(ir, ig, ib) = ((max(ir, max(ig, ib)) - min(ir, min(ig, ib))) <= 0.000001) ? 0.0 : (((max(ir, max(ig, ib)) == ir) ? (mod((ig - ib) / (max(ir, max(ig, ib)) - min(ir, min(ig, ib))), 6.0) / 6.0) : ((max(ir, max(ig, ib)) == ig) ? ((((ib - ir) / (max(ir, max(ig, ib)) - min(ir, min(ig, ib)))) + 2.0) / 6.0) : ((((ir - ig) / (max(ir, max(ig, ib)) - min(ir, min(ig, ib)))) + 4.0) / 6.0))));
+fn hsv_sat(ir, ig, ib) = (max(ir, max(ig, ib)) > 0.000001) ? ((max(ir, max(ig, ib)) - min(ir, min(ig, ib))) / max(ir, max(ig, ib))) : 0.0;
+fn hsv_val(ir, ig, ib) = max(ir, max(ig, ib));
+
+shader {
+  let inva = (a > 0.0) ? 1.0 / a : 0.0;
+  let sr = clamp(r * inva, 0.0, 1.0);
+  let sg = clamp(g * inva, 0.0, 1.0);
+  let sb = clamp(b * inva, 0.0, 1.0);
+  let tr = param_r("color_to_leave");
+  let tg = param_g("color_to_leave");
+  let tb = param_b("color_to_leave");
+
+  let dist = 0.0;
+  if (param_enum_is("match_colors", "Using RGB")) {
+    // RGB distance: strict, luminance differences count fully.
+    let dr = sr - tr;
+    let dg = sg - tg;
+    let db = sb - tb;
+    dist = sqrt((dr * dr + dg * dg + db * db) / 3.0);
+  } else {
+    // HSB distance: hue-dominated, so different shades of the target hue match.
+    let hs = hue01(sr, sg, sb);
+    let ht = hue01(tr, tg, tb);
+    let ss = hsv_sat(sr, sg, sb);
+    let st = hsv_sat(tr, tg, tb);
+    let vs = hsv_val(sr, sg, sb);
+    let vt = hsv_val(tr, tg, tb);
+    let hraw = abs(hs - ht);
+    let hdel = 2.0 * min(hraw, 1.0 - hraw);
+    let cw = clamp(2.0 * min(ss, st), 0.0, 1.0);
+    dist = 0.75 * cw * hdel + 0.125 * abs(ss - st) + 0.125 * abs(vs - vt);
+  }
+
+  // Matching mask: 1 inside tolerance, smooth falloff to 0 at outer.
+  let tol = clamp(param("tolerance"), 0.0, 100.0) / 100.0;
+  let soft = clamp(param("edge_softness"), 0.0, 100.0) / 100.0;
+  let outer = min(1.0, tol + soft * (1.0 - tol));
+  let mask = 1.0;
+  if (outer > tol + 0.00001) {
+    mask = 1.0 - smoothstep(tol, outer, dist);
+  } else {
+    mask = (dist <= tol) ? 1.0 : 0.0;
+  }
+
+  // keep = 1 -> original color, keep = 0 -> full Rec.709 luminance gray.
+  let amt = clamp(param("amount_to_decolor"), 0.0, 100.0) / 100.0;
+  let keep = 1.0 - amt * (1.0 - mask);
+  let lum = 0.2126 * sr + 0.7152 * sg + 0.0722 * sb;
+  let orr = lum + (sr - lum) * keep;
+  let org = lum + (sg - lum) * keep;
+  let orb = lum + (sb - lum) * keep;
+
+  r = clamp(orr, 0.0, 1.0) * a;
+  g = clamp(org, 0.0, 1.0) * a;
+  b = clamp(orb, 0.0, 1.0) * a;
+}

@@ -1,0 +1,111 @@
+// Change Color - NinoCut MainFX (v3)
+output rgba8;
+
+shader {
+  let inva = (a > 0.0) ? 1.0 / a : 0.0;
+  let sr = clamp(r * inva, 0.0, 1.0);
+  let sg = clamp(g * inva, 0.0, 1.0);
+  let sb = clamp(b * inva, 0.0, 1.0);
+  let tr = param_r("color_to_change");
+  let tg = param_g("color_to_change");
+  let tb = param_b("color_to_change");
+
+  // Distance to Color To Change in the selected matching space (0..1).
+  let dist = 0.0;
+  if (param_enum_is("match_colors", "RGB")) {
+    let dr = sr - tr;
+    let dg = sg - tg;
+    let db = sb - tb;
+    dist = sqrt((dr * dr + dg * dg + db * db) / 3.0);
+  } else if (param_enum_is("match_colors", "Hue")) {
+    let smax = max(sr, max(sg, sb));
+    let smin = min(sr, min(sg, sb));
+    let sdel = smax - smin;
+    let shue = 0.0;
+    if (sdel > 0.00001) {
+      if (smax == sr) { shue = mod((sg - sb) / sdel, 6.0) / 6.0; }
+      else if (smax == sg) { shue = ((sb - sr) / sdel + 2.0) / 6.0; }
+      else { shue = ((sr - sg) / sdel + 4.0) / 6.0; }
+    }
+    let tmax = max(tr, max(tg, tb));
+    let tmin = min(tr, min(tg, tb));
+    let tdel = tmax - tmin;
+    let thue = 0.0;
+    if (tdel > 0.00001) {
+      if (tmax == tr) { thue = mod((tg - tb) / tdel, 6.0) / 6.0; }
+      else if (tmax == tg) { thue = ((tb - tr) / tdel + 2.0) / 6.0; }
+      else { thue = ((tr - tg) / tdel + 4.0) / 6.0; }
+    }
+    let hraw = abs(shue - thue);
+    dist = 2.0 * min(hraw, 1.0 - hraw);
+  } else {
+    // Chroma: compare Rec.709 Cb/Cr, ignoring luminance.
+    let sy = 0.2126 * sr + 0.7152 * sg + 0.0722 * sb;
+    let scb = (sb - sy) / 1.8556;
+    let scr = (sr - sy) / 1.5748;
+    let ty = 0.2126 * tr + 0.7152 * tg + 0.0722 * tb;
+    let tcb = (tb - ty) / 1.8556;
+    let tcr = (tr - ty) / 1.5748;
+    dist = clamp(hypot(scb - tcb, scr - tcr) / 1.41421356, 0.0, 1.0);
+  }
+
+  // Matching mask: 1 inside tolerance, smooth proportional falloff over softness.
+  let tol = clamp(param("matching_tolerance"), 0.0, 100.0) / 100.0;
+  let soft = clamp(param("matching_softness"), 0.0, 100.0) / 100.0;
+  let outer = min(1.0, tol + soft * (1.0 - tol));
+  let mask = 1.0;
+  if (outer > tol + 0.00001) {
+    mask = 1.0 - smoothstep(tol, outer, dist);
+  } else {
+    mask = (dist <= tol) ? 1.0 : 0.0;
+  }
+  if (param_bool("invert_color_correction_mask")) {
+    mask = 1.0 - mask;
+  }
+
+  if (param_enum_is("view", "Color Correction Mask")) {
+    // Grayscale correction matte: white = changed most, dark = changed least.
+    r = clamp(mask, 0.0, 1.0) * a;
+    g = clamp(mask, 0.0, 1.0) * a;
+    b = clamp(mask, 0.0, 1.0) * a;
+  } else {
+    // HSL transform of straight RGB.
+    let mx = max(sr, max(sg, sb));
+    let mn = min(sr, min(sg, sb));
+    let hl = 0.5 * (mx + mn);
+    let hd = mx - mn;
+    let hh = 0.0;
+    let hs = 0.0;
+    if (hd > 0.00001) {
+      hs = hd / (1.0 - abs(2.0 * hl - 1.0));
+      if (mx == sr) { hh = mod((sg - sb) / hd, 6.0) / 6.0; }
+      else if (mx == sg) { hh = ((sb - sr) / hd + 2.0) / 6.0; }
+      else { hh = ((sr - sg) / hd + 4.0) / 6.0; }
+    }
+    let hnew = mod(hh + param("hue_transform") / 360.0, 1.0);
+    let snew = clamp(hs * (1.0 + param("saturation_transform") / 100.0), 0.0, 1.0);
+    let ltf = param("lightness_transform") / 100.0;
+    let lnew = clamp(hl + ltf * ((ltf >= 0.0) ? (1.0 - hl) : hl), 0.0, 1.0);
+
+    let hc = (1.0 - abs(2.0 * lnew - 1.0)) * snew;
+    let hp = hnew * 6.0;
+    let hx = hc * (1.0 - abs(mod(hp, 2.0) - 1.0));
+    let c1 = 0.0;
+    let c2 = 0.0;
+    let c3 = 0.0;
+    if (hp < 1.0) { c1 = hc; c2 = hx; c3 = 0.0; }
+    else if (hp < 2.0) { c1 = hx; c2 = hc; c3 = 0.0; }
+    else if (hp < 3.0) { c1 = 0.0; c2 = hc; c3 = hx; }
+    else if (hp < 4.0) { c1 = 0.0; c2 = hx; c3 = hc; }
+    else if (hp < 5.0) { c1 = hx; c2 = 0.0; c3 = hc; }
+    else { c1 = hc; c2 = 0.0; c3 = hx; }
+    let cm = lnew - 0.5 * hc;
+    let rgb_r = clamp(c1 + cm, 0.0, 1.0);
+    let rgb_g = clamp(c2 + cm, 0.0, 1.0);
+    let rgb_b = clamp(c3 + cm, 0.0, 1.0);
+
+    r = clamp(mix(sr, rgb_r, mask), 0.0, 1.0) * a;
+    g = clamp(mix(sg, rgb_g, mask), 0.0, 1.0) * a;
+    b = clamp(mix(sb, rgb_b, mask), 0.0, 1.0) * a;
+  }
+}

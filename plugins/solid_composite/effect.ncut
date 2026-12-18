@@ -1,0 +1,130 @@
+// Solid Composite - NinoCut MainFX (v3)
+output rgba8;
+
+fn sc_lum(rr, gg, bb) = 0.3 * rr + 0.59 * gg + 0.11 * bb;
+
+fn sc_clipc(cc, ll, nn, xx) =
+  (nn < 0.0) ? (ll + ((cc - ll) * ll) / (ll - nn)) :
+  ((xx > 1.0) ? (ll + ((cc - ll) * (1.0 - ll)) / (xx - ll)) : cc);
+
+fn sc_setsat(c, mx, mn, s) =
+  ((mx - mn) > 0.000001) ? ((c >= mx) ? s : ((c <= mn) ? 0.0 : (c - mn) * s / (mx - mn))) : 0.0;
+
+fn sc_softlight(cb, cs) =
+  (cs <= 0.5) ? (cb - (1.0 - 2.0 * cs) * cb * (1.0 - cb)) :
+  ((cb <= 0.25) ? (cb + (2.0 * cs - 1.0) * ((((16.0 * cb - 12.0) * cb + 4.0) * cb) - cb)) :
+  (cb + (2.0 * cs - 1.0) * (sqrt(cb) - cb)));
+
+fn sc_sb(cb, cs, m) =
+  (m == 0.0) ? cs :
+  ((m == 1.0) ? min(cb, cs) :
+  ((m == 2.0) ? cb * cs :
+  ((m == 3.0) ? ((cb >= 1.0) ? 1.0 : ((cs <= 0.0) ? 0.0 : 1.0 - min(1.0, (1.0 - cb) / cs))) :
+  ((m == 4.0) ? max(0.0, cb + cs - 1.0) :
+  ((m == 5.0) ? max(cb, cs) :
+  ((m == 6.0) ? cb + cs - cb * cs :
+  ((m == 7.0) ? ((cb <= 0.0) ? 0.0 : ((cs >= 1.0) ? 1.0 : min(1.0, cb / (1.0 - cs)))) :
+  ((m == 8.0) ? min(1.0, cb + cs) :
+  ((m == 9.0) ? ((cb <= 0.5) ? 2.0 * cb * cs : 1.0 - 2.0 * (1.0 - cb) * (1.0 - cs)) :
+  ((m == 10.0) ? sc_softlight(cb, cs) :
+  ((m == 11.0) ? ((cs <= 0.5) ? 2.0 * cb * cs : 1.0 - 2.0 * (1.0 - cb) * (1.0 - cs)) :
+  ((m == 12.0) ? abs(cb - cs) :
+  ((m == 13.0) ? cb + cs - 2.0 * cb * cs :
+  max(0.0, cb - cs))))))))))))));
+
+shader {
+  // Source straight color and source alpha after Source Opacity.
+  let sc_sa = clamp(a, 0.0, 1.0);
+  let sc_invs = (sc_sa > 0.0) ? 1.0 / sc_sa : 0.0;
+  let sc_fr = clamp(r * sc_invs, 0.0, 1.0);
+  let sc_fg = clamp(g * sc_invs, 0.0, 1.0);
+  let sc_fb = clamp(b * sc_invs, 0.0, 1.0);
+  let sc_asrc = sc_sa * clamp(param("source_opacity"), 0.0, 100.0) / 100.0;
+
+  // Solid layer (backdrop Cb = solid color, alpha = solid Opacity).
+  let sc_cr = clamp(param_r("color"), 0.0, 1.0);
+  let sc_cg = clamp(param_g("color"), 0.0, 1.0);
+  let sc_cb = clamp(param_b("color"), 0.0, 1.0);
+  let sc_asol = clamp(param("opacity"), 0.0, 100.0) / 100.0;
+  let sc_mode = param_enum("blending_mode");
+
+  // Separable blend B(Cb, Cs) between solid backdrop and source top layer.
+  let sc_br = sc_sb(sc_cr, sc_fr, sc_mode);
+  let sc_bg = sc_sb(sc_cg, sc_fg, sc_mode);
+  let sc_bb = sc_sb(sc_cb, sc_fb, sc_mode);
+
+  // Non-separable blend modes 15..18 (Hue, Saturation, Color, Luminosity).
+  if (sc_mode > 14.5) {
+    if (sc_mode == 15.0) {
+      // Hue(Cb, Cs) = SetLum(SetSat(Cs, Sat(Cb)), Lum(Cb))
+      let sc_h_sat = max(sc_cr, max(sc_cg, sc_cb)) - min(sc_cr, min(sc_cg, sc_cb));
+      let sc_h_mx = max(sc_fr, max(sc_fg, sc_fb));
+      let sc_h_mn = min(sc_fr, min(sc_fg, sc_fb));
+      let sc_h_pr = sc_setsat(sc_fr, sc_h_mx, sc_h_mn, sc_h_sat);
+      let sc_h_pg = sc_setsat(sc_fg, sc_h_mx, sc_h_mn, sc_h_sat);
+      let sc_h_pb = sc_setsat(sc_fb, sc_h_mx, sc_h_mn, sc_h_sat);
+      let sc_h_ll = sc_lum(sc_cr, sc_cg, sc_cb);
+      let sc_h_d = sc_h_ll - sc_lum(sc_h_pr, sc_h_pg, sc_h_pb);
+      let sc_h_rr = sc_h_pr + sc_h_d;
+      let sc_h_gg = sc_h_pg + sc_h_d;
+      let sc_h_zz = sc_h_pb + sc_h_d;
+      let sc_h_nn = min(sc_h_rr, min(sc_h_gg, sc_h_zz));
+      let sc_h_xx = max(sc_h_rr, max(sc_h_gg, sc_h_zz));
+      sc_br = sc_clipc(sc_h_rr, sc_h_ll, sc_h_nn, sc_h_xx);
+      sc_bg = sc_clipc(sc_h_gg, sc_h_ll, sc_h_nn, sc_h_xx);
+      sc_bb = sc_clipc(sc_h_zz, sc_h_ll, sc_h_nn, sc_h_xx);
+    } else if (sc_mode == 16.0) {
+      // Saturation(Cb, Cs) = SetLum(SetSat(Cb, Sat(Cs)), Lum(Cb))
+      let sc_s_sat = max(sc_fr, max(sc_fg, sc_fb)) - min(sc_fr, min(sc_fg, sc_fb));
+      let sc_s_mx = max(sc_cr, max(sc_cg, sc_cb));
+      let sc_s_mn = min(sc_cr, min(sc_cg, sc_cb));
+      let sc_s_pr = sc_setsat(sc_cr, sc_s_mx, sc_s_mn, sc_s_sat);
+      let sc_s_pg = sc_setsat(sc_cg, sc_s_mx, sc_s_mn, sc_s_sat);
+      let sc_s_pb = sc_setsat(sc_cb, sc_s_mx, sc_s_mn, sc_s_sat);
+      let sc_s_ll = sc_lum(sc_cr, sc_cg, sc_cb);
+      let sc_s_d = sc_s_ll - sc_lum(sc_s_pr, sc_s_pg, sc_s_pb);
+      let sc_s_rr = sc_s_pr + sc_s_d;
+      let sc_s_gg = sc_s_pg + sc_s_d;
+      let sc_s_zz = sc_s_pb + sc_s_d;
+      let sc_s_nn = min(sc_s_rr, min(sc_s_gg, sc_s_zz));
+      let sc_s_xx = max(sc_s_rr, max(sc_s_gg, sc_s_zz));
+      sc_br = sc_clipc(sc_s_rr, sc_s_ll, sc_s_nn, sc_s_xx);
+      sc_bg = sc_clipc(sc_s_gg, sc_s_ll, sc_s_nn, sc_s_xx);
+      sc_bb = sc_clipc(sc_s_zz, sc_s_ll, sc_s_nn, sc_s_xx);
+    } else if (sc_mode == 17.0) {
+      // Color(Cb, Cs) = SetLum(Cs, Lum(Cb))
+      let sc_c_ll = sc_lum(sc_cr, sc_cg, sc_cb);
+      let sc_c_d = sc_c_ll - sc_lum(sc_fr, sc_fg, sc_fb);
+      let sc_c_rr = sc_fr + sc_c_d;
+      let sc_c_gg = sc_fg + sc_c_d;
+      let sc_c_zz = sc_fb + sc_c_d;
+      let sc_c_nn = min(sc_c_rr, min(sc_c_gg, sc_c_zz));
+      let sc_c_xx = max(sc_c_rr, max(sc_c_gg, sc_c_zz));
+      sc_br = sc_clipc(sc_c_rr, sc_c_ll, sc_c_nn, sc_c_xx);
+      sc_bg = sc_clipc(sc_c_gg, sc_c_ll, sc_c_nn, sc_c_xx);
+      sc_bb = sc_clipc(sc_c_zz, sc_c_ll, sc_c_nn, sc_c_xx);
+    } else {
+      // Luminosity(Cb, Cs) = SetLum(Cb, Lum(Cs))
+      let sc_l_ll = sc_lum(sc_fr, sc_fg, sc_fb);
+      let sc_l_d = sc_l_ll - sc_lum(sc_cr, sc_cg, sc_cb);
+      let sc_l_rr = sc_cr + sc_l_d;
+      let sc_l_gg = sc_cg + sc_l_d;
+      let sc_l_zz = sc_cb + sc_l_d;
+      let sc_l_nn = min(sc_l_rr, min(sc_l_gg, sc_l_zz));
+      let sc_l_xx = max(sc_l_rr, max(sc_l_gg, sc_l_zz));
+      sc_br = sc_clipc(sc_l_rr, sc_l_ll, sc_l_nn, sc_l_xx);
+      sc_bg = sc_clipc(sc_l_gg, sc_l_ll, sc_l_nn, sc_l_xx);
+      sc_bb = sc_clipc(sc_l_zz, sc_l_ll, sc_l_nn, sc_l_xx);
+    }
+  }
+
+  // Source (top) over solid (backdrop), premultiplied:
+  // As*(1-Ao)*s + As*Ao*B + (1-As)*Ao*C, alpha = As + Ao*(1-As).
+  let sc_ws = sc_asrc * (1.0 - sc_asol);
+  let sc_wb = sc_asrc * sc_asol;
+  let sc_wc = (1.0 - sc_asrc) * sc_asol;
+  r = clamp(sc_ws * sc_fr + sc_wb * sc_br + sc_wc * sc_cr, 0.0, 1.0);
+  g = clamp(sc_ws * sc_fg + sc_wb * sc_bg + sc_wc * sc_cg, 0.0, 1.0);
+  b = clamp(sc_ws * sc_fb + sc_wb * sc_bb + sc_wc * sc_cb, 0.0, 1.0);
+  a = clamp(sc_asrc + sc_asol * (1.0 - sc_asrc), 0.0, 1.0);
+}

@@ -1,0 +1,81 @@
+// CC Light Sweep - NinoCut MainFX (v3)
+output rgba8;
+
+shader {
+  let ls_cx = param_x("center") * width;
+  let ls_cy = param_y("center") * height;
+  let ls_ang = radians(param("direction"));
+  let ls_dx = cos(ls_ang);
+  let ls_dy = sin(ls_ang);
+  let ls_px = x - ls_cx;
+  let ls_py = y - ls_cy;
+  // Perpendicular distance to the beam axis through Center along Direction.
+  let ls_dperp = abs(ls_px * ls_dy - ls_py * ls_dx);
+  let ls_halfw = max(param("width"), 0.0) * 0.5;
+  let ls_t = 1.0;
+  if (ls_halfw > 0.00001) {
+    ls_t = clamp(ls_dperp / ls_halfw, 0.0, 1.0);
+  }
+  let ls_prof = 0.0;
+  if (ls_halfw > 0.00001) {
+    if (param_enum_is("shape", "Linear")) {
+      ls_prof = 1.0 - ls_t;
+    }
+    if (param_enum_is("shape", "Smooth")) {
+      ls_prof = 0.5 + 0.5 * cos(3.14159265359 * ls_t);
+    }
+    if (param_enum_is("shape", "Sharp")) {
+      ls_prof = pow(1.0 - ls_t, 4.0);
+    }
+  }
+
+  // Emboss: directional derivative of source alpha along Direction, sampled +/- max(Edge Thickness, 1) / 2 px.
+  let ls_et = max(param("edge_thickness"), 0.0);
+  let ls_off = max(ls_et, 1.0) * 0.5;
+  let ls_ap = input_a("source", x + ls_dx * ls_off, y + ls_dy * ls_off, 1.0, 0.0);
+  let ls_am = input_a("source", x - ls_dx * ls_off, y - ls_dy * ls_off, 1.0, 0.0);
+  let ls_grad = ls_ap - ls_am;
+  let ls_si = clamp(param("sweep_intensity"), 0.0, 500.0) / 100.0;
+  let ls_ei = clamp(param("edge_intensity"), 0.0, 500.0) / 100.0;
+  let ls_ll = max(ls_si * ls_prof + ls_ei * ls_grad * ls_prof, 0.0);
+
+  let ls_lca = clamp(param_a("light_color"), 0.0, 1.0);
+  let ls_lcr = clamp(param_r("light_color"), 0.0, 1.0);
+  let ls_lcg = clamp(param_g("light_color"), 0.0, 1.0);
+  let ls_lcb = clamp(param_b("light_color"), 0.0, 1.0);
+  let ls_la = clamp(ls_ll * ls_lca, 0.0, 1.0);
+  let ls_lr = ls_lcr * ls_la;
+  let ls_lg = ls_lcg * ls_la;
+  let ls_lb = ls_lcb * ls_la;
+
+  let ls_sr = clamp(sample_r(0.0, 0.0), 0.0, 1.0);
+  let ls_sg = clamp(sample_g(0.0, 0.0), 0.0, 1.0);
+  let ls_sb = clamp(sample_b(0.0, 0.0), 0.0, 1.0);
+  let ls_sa = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+
+  if (param_enum_is("light_reception", "Composite")) {
+    // Normal alpha-composite of light over the source layer.
+    let ls_ao_c = clamp(ls_la + ls_sa * (1.0 - ls_la), 0.0, 1.0);
+    r = clamp(ls_lr + ls_sr * (1.0 - ls_la), 0.0, ls_ao_c);
+    g = clamp(ls_lg + ls_sg * (1.0 - ls_la), 0.0, ls_ao_c);
+    b = clamp(ls_lb + ls_sb * (1.0 - ls_la), 0.0, ls_ao_c);
+    a = ls_ao_c;
+  } else {
+    if (param_enum_is("light_reception", "Cutout")) {
+      // The beam acts as a cutout matte that removes the source where light shines.
+      let ls_keep = 1.0 - ls_la;
+      let ls_ao_k = clamp(ls_sa * ls_keep, 0.0, 1.0);
+      r = clamp(ls_sr * ls_keep, 0.0, ls_ao_k);
+      g = clamp(ls_sg * ls_keep, 0.0, ls_ao_k);
+      b = clamp(ls_sb * ls_keep, 0.0, ls_ao_k);
+      a = ls_ao_k;
+    } else {
+      // Add: light is added onto the source.
+      let ls_ao_a = clamp(ls_sa + ls_la * (1.0 - ls_sa), 0.0, 1.0);
+      r = clamp(ls_sr + ls_lr, 0.0, ls_ao_a);
+      g = clamp(ls_sg + ls_lg, 0.0, ls_ao_a);
+      b = clamp(ls_sb + ls_lb, 0.0, ls_ao_a);
+      a = ls_ao_a;
+    }
+  }
+}

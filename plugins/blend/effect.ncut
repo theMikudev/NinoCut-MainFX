@@ -1,0 +1,96 @@
+// Blend - NinoCut MainFX (v3)
+output rgba8;
+
+fn bl_lum(rr, gg, bb) = 0.3 * rr + 0.59 * gg + 0.11 * bb;
+
+fn bl_clipc(cc, ll, nn, xx) =
+  (nn < 0.0) ? (ll + ((cc - ll) * ll) / (ll - nn)) :
+  ((xx > 1.0) ? (ll + ((cc - ll) * (1.0 - ll)) / (xx - ll)) : cc);
+
+shader {
+  // Source layer, straight color.
+  let bl_sa = clamp(a, 0.0, 1.0);
+  let bl_invs = (bl_sa > 0.0) ? 1.0 / bl_sa : 0.0;
+  let bl_sr = clamp(r * bl_invs, 0.0, 1.0);
+  let bl_sg = clamp(g * bl_invs, 0.0, 1.0);
+  let bl_sb = clamp(b * bl_invs, 0.0, 1.0);
+  // Control layer (extra image input "blend_with"), straight color.
+  let bl_ca = clamp(input_a("blend_with", x, y, 1.0, 0.0), 0.0, 1.0);
+  let bl_cr = input_r("blend_with", x, y, 1.0, 0.0);
+  let bl_cg = input_g("blend_with", x, y, 1.0, 0.0);
+  let bl_cb = input_b("blend_with", x, y, 1.0, 0.0);
+  let bl_invc = (bl_ca > 0.0) ? 1.0 / bl_ca : 0.0;
+  let bl_tr = clamp(bl_cr * bl_invc, 0.0, 1.0);
+  let bl_tg = clamp(bl_cg * bl_invc, 0.0, 1.0);
+  let bl_tb = clamp(bl_cb * bl_invc, 0.0, 1.0);
+
+  // Effect strength w = 1 - Blend With Original / 100.
+  let bl_w = 1.0 - clamp(param("blend_with_original"), 0.0, 100.0) / 100.0;
+  let bl_mode = param_enum("mode");
+
+  let bl_out_r = 0.0;
+  let bl_out_g = 0.0;
+  let bl_out_b = 0.0;
+  let bl_out_a = bl_sa;
+
+  if (bl_mode == 4.0) {
+    // Crossfade: linear interpolation in premultiplied RGBA (proper crossfade).
+    bl_out_r = mix(r, bl_cr, bl_w);
+    bl_out_g = mix(g, bl_cg, bl_w);
+    bl_out_b = mix(b, bl_cb, bl_w);
+    bl_out_a = mix(bl_sa, bl_ca, bl_w);
+  } else {
+    // SetLum(control, Lum(source)): control hue/saturation with source luminosity.
+    let bl_ls = bl_lum(bl_sr, bl_sg, bl_sb);
+    let bl_d = bl_ls - bl_lum(bl_tr, bl_tg, bl_tb);
+    let bl_xr = bl_tr + bl_d;
+    let bl_xg = bl_tg + bl_d;
+    let bl_xb = bl_tb + bl_d;
+    let bl_n = min(bl_xr, min(bl_xg, bl_xb));
+    let bl_x = max(bl_xr, max(bl_xg, bl_xb));
+    let bl_col_r = bl_clipc(bl_xr, bl_ls, bl_n, bl_x);
+    let bl_col_g = bl_clipc(bl_xg, bl_ls, bl_n, bl_x);
+    let bl_col_b = bl_clipc(bl_xb, bl_ls, bl_n, bl_x);
+
+    // Source is "already colored" when its channel range (saturation) is non-zero.
+    let bl_sat = max(bl_sr, max(bl_sg, bl_sb)) - min(bl_sr, min(bl_sg, bl_sb));
+    let bl_colored = bl_sat > 0.0001;
+
+    let bl_er = bl_sr;
+    let bl_eg = bl_sg;
+    let bl_eb = bl_sb;
+    if (bl_mode == 0.0) {
+      // Color Only.
+      bl_er = mix(bl_sr, bl_col_r, bl_ca);
+      bl_eg = mix(bl_sg, bl_col_g, bl_ca);
+      bl_eb = mix(bl_sb, bl_col_b, bl_ca);
+    } else if (bl_mode == 1.0) {
+      // Tint Only: colorize only pixels that already carry color.
+      if (bl_colored) {
+        bl_er = mix(bl_sr, bl_col_r, bl_ca);
+        bl_eg = mix(bl_sg, bl_col_g, bl_ca);
+        bl_eb = mix(bl_sb, bl_col_b, bl_ca);
+      }
+    } else if (bl_mode == 2.0) {
+      // Darken Only.
+      bl_er = mix(bl_sr, min(bl_sr, bl_tr), bl_ca);
+      bl_eg = mix(bl_sg, min(bl_sg, bl_tg), bl_ca);
+      bl_eb = mix(bl_sb, min(bl_sb, bl_tb), bl_ca);
+    } else {
+      // Lighten Only.
+      bl_er = mix(bl_sr, max(bl_sr, bl_tr), bl_ca);
+      bl_eg = mix(bl_sg, max(bl_sg, bl_tg), bl_ca);
+      bl_eb = mix(bl_sb, max(bl_sb, bl_tb), bl_ca);
+    }
+    // Mix the original source with the effect result; source alpha is preserved.
+    bl_out_r = mix(r, bl_er * bl_sa, bl_w);
+    bl_out_g = mix(g, bl_eg * bl_sa, bl_w);
+    bl_out_b = mix(b, bl_eb * bl_sa, bl_w);
+    bl_out_a = bl_sa;
+  }
+
+  r = clamp(bl_out_r, 0.0, 1.0);
+  g = clamp(bl_out_g, 0.0, 1.0);
+  b = clamp(bl_out_b, 0.0, 1.0);
+  a = clamp(bl_out_a, 0.0, 1.0);
+}

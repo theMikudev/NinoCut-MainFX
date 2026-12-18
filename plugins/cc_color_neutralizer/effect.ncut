@@ -1,0 +1,155 @@
+// CC Color Neutralizer - NinoCut MainFX (v3)
+output rgba8;
+
+fn luma709(ir, ig, ib) = 0.2126 * ir + 0.7152 * ig + 0.0722 * ib;
+
+shader {
+  let inva = (a > 0.0) ? 1.0 / a : 0.0;
+  let sr = clamp(r * inva, 0.0, 1.0);
+  let sg = clamp(g * inva, 0.0, 1.0);
+  let sb = clamp(b * inva, 0.0, 1.0);
+
+  // Zone RGB adds (percent -> normalized).
+  let asr = param("shadows_r") / 100.0;
+  let asg = param("shadows_g") / 100.0;
+  let asb = param("shadows_b") / 100.0;
+  let amr = param("midtones_r") / 100.0;
+  let amg = param("midtones_g") / 100.0;
+  let amb = param("midtones_b") / 100.0;
+  let ahr = param("highlights_r") / 100.0;
+  let ahg = param("highlights_g") / 100.0;
+  let ahb = param("highlights_b") / 100.0;
+
+  // Unbalance pull vectors: 2 * (color - 0.5); neutral #808080 -> 0.
+  let bsr = 2.0 * (param_r("shadows_unbalance") - 0.5);
+  let bsg = 2.0 * (param_g("shadows_unbalance") - 0.5);
+  let bsb = 2.0 * (param_b("shadows_unbalance") - 0.5);
+  let bmr = 2.0 * (param_r("midtones_unbalance") - 0.5);
+  let bmg = 2.0 * (param_g("midtones_unbalance") - 0.5);
+  let bmb = 2.0 * (param_b("midtones_unbalance") - 0.5);
+  let bhr = 2.0 * (param_r("highlights_unbalance") - 0.5);
+  let bhg = 2.0 * (param_g("highlights_unbalance") - 0.5);
+  let bhb = 2.0 * (param_b("highlights_unbalance") - 0.5);
+
+  let bpoint = clamp(param("black_point"), 0.0, 1.0);
+  let wpoint = clamp(param("white_point"), 0.0, 1.0);
+  let span = max(wpoint - bpoint, 0.0001);
+  let luma_in = luma709(sr, sg, sb);
+  let tpos = clamp((luma_in - bpoint) / span, 0.0, 1.0);
+
+  // Partition-of-unity lightness zones: shadows at 0, midtones at 0.5, highlights at 1.
+  let ws = 1.0 - smoothstep(0.0, 0.5, tpos);
+  let wh = smoothstep(0.5, 1.0, tpos);
+  let wm = 1.0 - ws - wh;
+
+  // Pinning: fade correction to zero at black and white over a band of width 0.5*pin.
+  let pin = clamp(param("pinning"), 0.0, 100.0) / 100.0;
+  let pinw = 1.0;
+  if (pin > 0.00001) {
+    let pedge = 0.5 * pin;
+    pinw = smoothstep(0.0, pedge, tpos) * (1.0 - smoothstep(1.0 - pedge, 1.0, tpos));
+  }
+
+  let add_wr = pinw * (ws * asr + wm * amr + wh * ahr);
+  let add_wg = pinw * (ws * asg + wm * amg + wh * ahg);
+  let add_wb = pinw * (ws * asb + wm * amb + wh * ahb);
+  let unb_wr = -pinw * (ws * bsr + wm * bmr + wh * bhr);
+  let unb_wg = -pinw * (ws * bsg + wm * bmg + wh * bhg);
+  let unb_wb = -pinw * (ws * bsb + wm * bmb + wh * bhb);
+
+  // Unbalance correction is projected to zero luma so it removes tint while
+  // preserving the original lightness as closely as possible.
+  let unb_l = luma709(unb_wr, unb_wg, unb_wb);
+  let corr_r = clamp(sr + add_wr + unb_wr - unb_l, 0.0, 1.0);
+  let corr_g = clamp(sg + add_wg + unb_wg - unb_l, 0.0, 1.0);
+  let corr_b = clamp(sb + add_wb + unb_wb - unb_l, 0.0, 1.0);
+
+  if (param_enum_is("view", "Final Result")) {
+    let bk = clamp(param("blend_with_original"), 0.0, 100.0) / 100.0;
+    r = mix(corr_r * a, r, bk);
+    g = mix(corr_g * a, g, bk);
+    b = mix(corr_b * a, b, bk);
+  } else {
+    // Diagnostic view: opaque layout using normalized pixel coordinates.
+    let ux = (width > 1.0) ? x / (width - 1.0) : 0.0;
+    let vy = (height > 1.0) ? y / (height - 1.0) : 0.0;
+
+    // Corrected neutral gray ramp at input ux.
+    let gt = clamp((ux - bpoint) / span, 0.0, 1.0);
+    let gws = 1.0 - smoothstep(0.0, 0.5, gt);
+    let gwh = smoothstep(0.5, 1.0, gt);
+    let gwm = 1.0 - gws - gwh;
+    let gpinw = 1.0;
+    if (pin > 0.00001) {
+      let gpedge = 0.5 * pin;
+      gpinw = smoothstep(0.0, gpedge, gt) * (1.0 - smoothstep(1.0 - gpedge, 1.0, gt));
+    }
+    let gadd_r = gpinw * (gws * asr + gwm * amr + gwh * ahr);
+    let gadd_g = gpinw * (gws * asg + gwm * amg + gwh * ahg);
+    let gadd_b = gpinw * (gws * asb + gwm * amb + gwh * ahb);
+    let gunb_r = -gpinw * (gws * bsr + gwm * bmr + gwh * bhr);
+    let gunb_g = -gpinw * (gws * bsg + gwm * bmg + gwh * bhg);
+    let gunb_b = -gpinw * (gws * bsb + gwm * bmb + gwh * bhb);
+    let gunb_l = luma709(gunb_r, gunb_g, gunb_b);
+    let gr = clamp(ux + gadd_r + gunb_r - gunb_l, 0.0, 1.0);
+    let gg = clamp(ux + gadd_g + gunb_g - gunb_l, 0.0, 1.0);
+    let gb = clamp(ux + gadd_b + gunb_b - gunb_l, 0.0, 1.0);
+
+    let out_r = ux;
+    let out_g = ux;
+    let out_b = ux;
+    if (vy < 0.10) {
+      // Reference black-to-white ramp at the top.
+      out_r = ux; out_g = ux; out_b = ux;
+    } else if (vy < 0.18) {
+      // Neutral grey strip.
+      out_r = 0.5; out_g = 0.5; out_b = 0.5;
+    } else if (vy < 0.5) {
+      // Shifted values of the black-to-white ramp.
+      out_r = gr; out_g = gg; out_b = gb;
+    } else if (param_enum_is("view", "View Correction B to W")) {
+      // Lower half: RGB transfer curves, horizontal input = ux, vertical output = 0..1.
+      let gcy = 1.0 - (vy - 0.5) / 0.5;
+      let lr = 1.0 - smoothstep(0.0, 0.03, abs(gcy - gr));
+      let lg = 1.0 - smoothstep(0.0, 0.03, abs(gcy - gg));
+      let lb = 1.0 - smoothstep(0.0, 0.03, abs(gcy - gb));
+      out_r = 0.06 + 0.94 * lr;
+      out_g = 0.06 + 0.94 * lg;
+      out_b = 0.06 + 0.94 * lb;
+    } else {
+      // View Correction Stair: 8-step stair, black at lower left, white at upper right.
+      let qidx = min(floor(ux * 8.0), 7.0);
+      let qx = (qidx + 0.5) / 8.0;
+      let step_h = qidx / 7.0;
+      let qt = clamp((qx - bpoint) / span, 0.0, 1.0);
+      let qws = 1.0 - smoothstep(0.0, 0.5, qt);
+      let qwh = smoothstep(0.5, 1.0, qt);
+      let qwm = 1.0 - qws - qwh;
+      let qpinw = 1.0;
+      if (pin > 0.00001) {
+        let qpedge = 0.5 * pin;
+        qpinw = smoothstep(0.0, qpedge, qt) * (1.0 - smoothstep(1.0 - qpedge, 1.0, qt));
+      }
+      let qadd_r = qpinw * (qws * asr + qwm * amr + qwh * ahr);
+      let qadd_g = qpinw * (qws * asg + qwm * amg + qwh * ahg);
+      let qadd_b = qpinw * (qws * asb + qwm * amb + qwh * ahb);
+      let qunb_r = -qpinw * (qws * bsr + qwm * bmr + qwh * bhr);
+      let qunb_g = -qpinw * (qws * bsg + qwm * bmg + qwh * bhg);
+      let qunb_b = -qpinw * (qws * bsb + qwm * bmb + qwh * bhb);
+      let qunb_l = luma709(qunb_r, qunb_g, qunb_b);
+      let qr = clamp(qx + qadd_r + qunb_r - qunb_l, 0.0, 1.0);
+      let qg = clamp(qx + qadd_g + qunb_g - qunb_l, 0.0, 1.0);
+      let qb = clamp(qx + qadd_b + qunb_b - qunb_l, 0.0, 1.0);
+      let qgy = 1.0 - (vy - 0.5) / 0.5;
+      if (qgy <= step_h + 0.02) {
+        out_r = qr; out_g = qg; out_b = qb;
+      } else {
+        out_r = 0.04; out_g = 0.04; out_b = 0.04;
+      }
+    }
+    r = out_r;
+    g = out_g;
+    b = out_b;
+    a = 1.0;
+  }
+}

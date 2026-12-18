@@ -1,0 +1,70 @@
+// Spill Suppressor - NinoCut MainFX (v3)
+output rgba8;
+
+fn sp_luma(ccr, ccg, ccb, cs601) =
+  (cs601 > 0.5) ? (0.299 * ccr + 0.587 * ccg + 0.114 * ccb)
+                : (0.2126 * ccr + 0.7152 * ccg + 0.0722 * ccb);
+
+fn sp_wr(cs601) = (cs601 > 0.5) ? 0.299 : 0.2126;
+fn sp_wg(cs601) = (cs601 > 0.5) ? 0.587 : 0.7152;
+fn sp_wb(cs601) = (cs601 > 0.5) ? 0.114 : 0.0722;
+
+shader {
+  let sp_inva = (a > 0.0) ? 1.0 / a : 0.0;
+  let sp_sr = clamp(r * sp_inva, 0.0, 1.0);
+  let sp_sg = clamp(g * sp_inva, 0.0, 1.0);
+  let sp_sb = clamp(b * sp_inva, 0.0, 1.0);
+
+  let sp_kr = clamp(param_r("color_to_suppress"), 0.0, 1.0);
+  let sp_kg = clamp(param_g("color_to_suppress"), 0.0, 1.0);
+  let sp_kb = clamp(param_b("color_to_suppress"), 0.0, 1.0);
+  let sp_sup = clamp(param("suppression"), 0.0, 2.0);
+  let sp_601 = param_enum_is("color_space", "Rec.601") ? 1.0 : 0.0;
+
+  let sp_orr = sp_sr;
+  let sp_org = sp_sg;
+  let sp_orb = sp_sb;
+
+  if (param_enum_is("color_accuracy", "Better")) {
+    let sp_yk = sp_luma(sp_kr, sp_kg, sp_kb, sp_601);
+    let sp_kcb = sp_kb - sp_yk;
+    let sp_kcr = sp_kr - sp_yk;
+    let sp_klen = hypot(sp_kcb, sp_kcr);
+    if (sp_klen > 0.0001) {
+      let sp_yp = sp_luma(sp_sr, sp_sg, sp_sb, sp_601);
+      let sp_pcb = sp_sb - sp_yp;
+      let sp_pcr = sp_sr - sp_yp;
+      let sp_ub = sp_kcb / sp_klen;
+      let sp_ur = sp_kcr / sp_klen;
+      let sp_proj = sp_pcb * sp_ub + sp_pcr * sp_ur;
+      let sp_rem = max(sp_proj, 0.0) * sp_sup;
+      let sp_pcb2 = sp_pcb - sp_rem * sp_ub;
+      let sp_pcr2 = sp_pcr - sp_rem * sp_ur;
+      let sp_nr = sp_yp + sp_pcr2;
+      let sp_nb = sp_yp + sp_pcb2;
+      let sp_wgv = sp_wg(sp_601);
+      let sp_ng = (sp_yp - sp_wr(sp_601) * sp_nr - sp_wb(sp_601) * sp_nb) / sp_wgv;
+      sp_orr = clamp(sp_nr, 0.0, 1.0);
+      sp_org = clamp(sp_ng, 0.0, 1.0);
+      sp_orb = clamp(sp_nb, 0.0, 1.0);
+    }
+  } else {
+    if ((sp_kr >= sp_kg) && (sp_kr >= sp_kb)) {
+      let sp_limr = max(sp_sg, sp_sb);
+      let sp_exr = max(sp_sr - sp_limr, 0.0);
+      sp_orr = clamp(sp_sr - sp_sup * sp_exr, 0.0, 1.0);
+    } else if (sp_kg >= sp_kb) {
+      let sp_limg = max(sp_sr, sp_sb);
+      let sp_exg = max(sp_sg - sp_limg, 0.0);
+      sp_org = clamp(sp_sg - sp_sup * sp_exg, 0.0, 1.0);
+    } else {
+      let sp_limb = max(sp_sr, sp_sg);
+      let sp_exb = max(sp_sb - sp_limb, 0.0);
+      sp_orb = clamp(sp_sb - sp_sup * sp_exb, 0.0, 1.0);
+    }
+  }
+
+  r = clamp(sp_orr, 0.0, 1.0) * a;
+  g = clamp(sp_org, 0.0, 1.0) * a;
+  b = clamp(sp_orb, 0.0, 1.0) * a;
+}

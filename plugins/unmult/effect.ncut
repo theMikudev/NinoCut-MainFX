@@ -1,0 +1,68 @@
+// Unmult - NinoCut MainFX (v3)
+output rgba8;
+
+shader {
+  // Source straight color and original alpha.
+  let um_sa = clamp(a, 0.0, 1.0);
+  let um_inv = (um_sa > 0.0) ? 1.0 / um_sa : 0.0;
+  let um_sr = clamp(r * um_inv, 0.0, 1.0);
+  let um_sg = clamp(g * um_inv, 0.0, 1.0);
+  let um_sb = clamp(b * um_inv, 0.0, 1.0);
+
+  let um_white = param_enum_is("background_color", "White");
+  let um_soft = clamp(param("softness"), 0.0, 1.0);
+  let um_matte = 0.0;
+
+  if (um_white) {
+    // White background: brightness signal is the darkest channel (min RGB).
+    let um_wlev = clamp(param("white_level"), 0.0, 1.0);
+    let um_wv = min(um_sr, min(um_sg, um_sb));
+    if (um_soft <= 0.0001) {
+      um_matte = (um_wv < um_wlev) ? 1.0 : 0.0;
+    } else {
+      um_matte = 1.0 - smoothstep(um_wlev - um_soft, um_wlev, um_wv);
+    }
+  } else {
+    // Black background: brightness signal is the brightest channel (max RGB).
+    let um_blev = clamp(param("black_level"), 0.0, 1.0);
+    let um_bv = max(um_sr, max(um_sg, um_sb));
+    if (um_soft <= 0.0001) {
+      um_matte = (um_bv > um_blev) ? 1.0 : 0.0;
+    } else {
+      um_matte = smoothstep(um_blev, um_blev + um_soft, um_bv);
+    }
+  }
+
+  let um_m = clamp(um_matte, 0.0, 1.0);
+  let um_out_a = clamp(um_sa * um_m, 0.0, 1.0);
+
+  // Straight color preserved: output RGB = straight color * new alpha.
+  let um_or = um_sr * um_out_a;
+  let um_og = um_sg * um_out_a;
+  let um_ob = um_sb * um_out_a;
+
+  let um_remove = param_bool("remove_color_matting");
+  let um_clip = param_bool("clip_hdr_results");
+  if (um_remove) {
+    // Recover straight foreground F = (s - (1 - m) * B) / m, B = white 1 or black 0.
+    let um_bg = um_white ? 1.0 : 0.0;
+    let um_den = (um_m > 0.000001) ? 1.0 / um_m : 0.0;
+    let um_fr = (um_sr - (1.0 - um_m) * um_bg) * um_den;
+    let um_fg = (um_sg - (1.0 - um_m) * um_bg) * um_den;
+    let um_fb = (um_sb - (1.0 - um_m) * um_bg) * um_den;
+    if (um_clip) {
+      um_fr = clamp(um_fr, 0.0, 1.0);
+      um_fg = clamp(um_fg, 0.0, 1.0);
+      um_fb = clamp(um_fb, 0.0, 1.0);
+    }
+    um_or = um_fr * um_out_a;
+    um_og = um_fg * um_out_a;
+    um_ob = um_fb * um_out_a;
+  }
+
+  let um_unclipped = um_remove && !um_clip;
+  r = um_unclipped ? um_or : clamp(um_or, 0.0, 1.0);
+  g = um_unclipped ? um_og : clamp(um_og, 0.0, 1.0);
+  b = um_unclipped ? um_ob : clamp(um_ob, 0.0, 1.0);
+  a = um_out_a;
+}

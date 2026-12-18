@@ -1,0 +1,79 @@
+// Arithmetic - NinoCut MainFX (v3)
+output rgba8;
+
+fn ar_wrap(v) = ((v >= 0.0) && (v <= 1.0)) ? v : (v - floor(v));
+
+fn ar_bitop(ba, bb, op) = (op == 0.0) ? (ba * bb) : ((op == 1.0) ? max(ba, bb) : abs(ba - bb));
+
+fn ar_calc(v, p, op) =
+  (op == 3.0) ? (v + p) :
+  ((op == 4.0) ? (v - p) :
+  ((op == 5.0) ? (v * p) :
+  ((op == 6.0) ? abs(v - p) :
+  ((op == 7.0) ? max(v, p) :
+  ((op == 8.0) ? min(v, p) :
+  ((op == 9.0) ? ((v > p) ? 0.0 : v) :
+  ((op == 10.0) ? ((v < p) ? 0.0 : v) :
+  ((op == 11.0) ? ((v > p) ? 1.0 : 0.0) :
+  (1.0 - (1.0 - v) * (1.0 - p))))))))));
+
+shader {
+  // Operator index: 0 And, 1 Or, 2 Xor, 3 Add, 4 Subtract, 5 Multiply, 6 Difference,
+  // 7 Max, 8 Min, 9 Block Above, 10 Block Below, 11 Slice, 12 Screen.
+  let ar_op = param_enum("operator");
+  let ar_pv_r = clamp(param("red_value"), 0.0, 1.0);
+  let ar_pv_g = clamp(param("green_value"), 0.0, 1.0);
+  let ar_pv_b = clamp(param("blue_value"), 0.0, 1.0);
+  let ar_in_r = clamp(r, 0.0, 1.0);
+  let ar_in_g = clamp(g, 0.0, 1.0);
+  let ar_in_b = clamp(b, 0.0, 1.0);
+  let ar_out_r = 0.0;
+  let ar_out_g = 0.0;
+  let ar_out_b = 0.0;
+
+  if (ar_op < 2.5) {
+    // And / Or / Xor: bitwise on 8-bit quantized stored channel values.
+    let ar_qa_r = floor(ar_in_r * 255.0 + 0.5);
+    let ar_qa_g = floor(ar_in_g * 255.0 + 0.5);
+    let ar_qa_b = floor(ar_in_b * 255.0 + 0.5);
+    let ar_qb_r = floor(ar_pv_r * 255.0 + 0.5);
+    let ar_qb_g = floor(ar_pv_g * 255.0 + 0.5);
+    let ar_qb_b = floor(ar_pv_b * 255.0 + 0.5);
+    let ar_acc_r = 0.0;
+    let ar_acc_g = 0.0;
+    let ar_acc_b = 0.0;
+    let ar_pw = 1.0;
+    for (let ar_k = 0.0; ar_k < 8.0; ar_k = ar_k + 1.0) {
+      let ar_bit_r = ar_bitop(mod(ar_qa_r, 2.0), mod(ar_qb_r, 2.0), ar_op);
+      let ar_bit_g = ar_bitop(mod(ar_qa_g, 2.0), mod(ar_qb_g, 2.0), ar_op);
+      let ar_bit_b = ar_bitop(mod(ar_qa_b, 2.0), mod(ar_qb_b, 2.0), ar_op);
+      ar_acc_r += ar_bit_r * ar_pw;
+      ar_acc_g += ar_bit_g * ar_pw;
+      ar_acc_b += ar_bit_b * ar_pw;
+      ar_qa_r = floor(ar_qa_r / 2.0);
+      ar_qa_g = floor(ar_qa_g / 2.0);
+      ar_qa_b = floor(ar_qa_b / 2.0);
+      ar_qb_r = floor(ar_qb_r / 2.0);
+      ar_qb_g = floor(ar_qb_g / 2.0);
+      ar_qb_b = floor(ar_qb_b / 2.0);
+      ar_pw *= 2.0;
+    }
+    ar_out_r = ar_acc_r / 255.0;
+    ar_out_g = ar_acc_g / 255.0;
+    ar_out_b = ar_acc_b / 255.0;
+  } else {
+    ar_out_r = ar_calc(ar_in_r, ar_pv_r, ar_op);
+    ar_out_g = ar_calc(ar_in_g, ar_pv_g, ar_op);
+    ar_out_b = ar_calc(ar_in_b, ar_pv_b, ar_op);
+  }
+
+  if (param_bool("clip_result_values")) {
+    r = clamp(ar_out_r, 0.0, 1.0);
+    g = clamp(ar_out_g, 0.0, 1.0);
+    b = clamp(ar_out_b, 0.0, 1.0);
+  } else {
+    r = ar_wrap(ar_out_r);
+    g = ar_wrap(ar_out_g);
+    b = ar_wrap(ar_out_b);
+  }
+}

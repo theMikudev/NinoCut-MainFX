@@ -1,0 +1,63 @@
+// Advanced Spill Suppressor - NinoCut MainFX (v3)
+output rgba8;
+
+fn asp_luma(ccr, ccg, ccb, cs601) =
+  (cs601 > 0.5) ? (0.299 * ccr + 0.587 * ccg + 0.114 * ccb)
+                : (0.2126 * ccr + 0.7152 * ccg + 0.0722 * ccb);
+
+fn asp_wr(cs601) = (cs601 > 0.5) ? 0.299 : 0.2126;
+fn asp_wg(cs601) = (cs601 > 0.5) ? 0.587 : 0.7152;
+fn asp_wb(cs601) = (cs601 > 0.5) ? 0.114 : 0.0722;
+
+shader {
+  let asp_inva = (a > 0.0) ? 1.0 / a : 0.0;
+  let asp_sr = clamp(r * asp_inva, 0.0, 1.0);
+  let asp_sg = clamp(g * asp_inva, 0.0, 1.0);
+  let asp_sb = clamp(b * asp_inva, 0.0, 1.0);
+
+  let asp_kr = clamp(param_r("key_color"), 0.0, 1.0);
+  let asp_kg = clamp(param_g("key_color"), 0.0, 1.0);
+  let asp_kb = clamp(param_b("key_color"), 0.0, 1.0);
+  let asp_601 = param_enum_is("color_space", "Rec.601") ? 1.0 : 0.0;
+
+  let asp_orr = asp_sr;
+  let asp_org = asp_sg;
+  let asp_orb = asp_sb;
+
+  if (param_enum_is("method", "Ultra")) {
+    let asp_yk = asp_luma(asp_kr, asp_kg, asp_kb, asp_601);
+    let asp_kcb = asp_kb - asp_yk;
+    let asp_kcr = asp_kr - asp_yk;
+    let asp_klen = hypot(asp_kcb, asp_kcr);
+    if (asp_klen > 0.0001) {
+      let asp_yp = asp_luma(asp_sr, asp_sg, asp_sb, asp_601);
+      let asp_pcb = asp_sb - asp_yp;
+      let asp_pcr = asp_sr - asp_yp;
+      let asp_ub = asp_kcb / asp_klen;
+      let asp_ur = asp_kcr / asp_klen;
+      let asp_proj = asp_pcb * asp_ub + asp_pcr * asp_ur;
+      let asp_excess = max(asp_proj, 0.0);
+      let asp_pcb2 = asp_pcb - asp_excess * asp_ub;
+      let asp_pcr2 = asp_pcr - asp_excess * asp_ur;
+      let asp_nr = asp_yp + asp_pcr2;
+      let asp_nb = asp_yp + asp_pcb2;
+      let asp_wgv = asp_wg(asp_601);
+      let asp_ng = (asp_yp - asp_wr(asp_601) * asp_nr - asp_wb(asp_601) * asp_nb) / asp_wgv;
+      asp_orr = clamp(asp_nr, 0.0, 1.0);
+      asp_org = clamp(asp_ng, 0.0, 1.0);
+      asp_orb = clamp(asp_nb, 0.0, 1.0);
+    }
+  } else {
+    if ((asp_kr >= asp_kg) && (asp_kr >= asp_kb)) {
+      asp_orr = min(asp_sr, max(asp_sg, asp_sb));
+    } else if (asp_kg >= asp_kb) {
+      asp_org = min(asp_sg, max(asp_sr, asp_sb));
+    } else {
+      asp_orb = min(asp_sb, max(asp_sr, asp_sg));
+    }
+  }
+
+  r = clamp(asp_orr, 0.0, 1.0) * a;
+  g = clamp(asp_org, 0.0, 1.0) * a;
+  b = clamp(asp_orb, 0.0, 1.0) * a;
+}

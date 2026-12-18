@@ -1,0 +1,94 @@
+// Ellipse - NinoCut MainFX (v3)
+output rgba8;
+
+fn mfx_blend_chan(fb, fs, fm) = (fm < 1.5) ? fs : ((fm < 2.5) ? min(1.0, fb + fs) : ((fm < 3.5) ? (fb + fs - fb * fs) : ((fm < 4.5) ? (fb * fs) : ((fm < 5.5) ? ((fb < 0.5) ? (2.0 * fb * fs) : (1.0 - 2.0 * (1.0 - fb) * (1.0 - fs))) : ((fm < 6.5) ? min(fb, fs) : max(fb, fs))))));
+
+// Coverage of the region signed_distance < edge with a linear ramp of width fw centered on edge; hard 1px box when fw = 0.
+fn mfx_edge_cov(sd, edge, fw) = (fw > 0.0001) ? clamp((edge - sd) / fw + 0.5, 0.0, 1.0) : clamp(edge - sd + 0.5, 0.0, 1.0);
+
+shader {
+  let el_cx = param_x("center") * width;
+  let el_cy = param_y("center") * height;
+  let el_rx = max(param_x("size") * width, 0.0001);
+  let el_ry = max(param_y("size") * height, 0.0001);
+  let el_dx = x - el_cx;
+  let el_dy = y - el_cy;
+  let el_qx = el_dx / el_rx;
+  let el_qy = el_dy / el_ry;
+  let el_f = el_qx * el_qx + el_qy * el_qy;
+  let el_gx = el_dx / (el_rx * el_rx);
+  let el_gy = el_dy / (el_ry * el_ry);
+  let el_gmag = 2.0 * sqrt(el_gx * el_gx + el_gy * el_gy);
+  // First-order signed distance in pixels: negative inside the ellipse, positive outside.
+  let el_sd = (el_gmag > 0.000001) ? ((el_f - 1.0) / el_gmag) : -min(el_rx, el_ry);
+
+  let el_soft = clamp(param("softness"), 0.0, 512.0);
+  let el_th = max(param("thickness"), 0.0);
+  let el_lo = -el_th * 0.5;
+  let el_hi = el_th * 0.5;
+  if (param_enum_is("inside_outside", "Inside")) {
+    el_lo = -el_th;
+    el_hi = 0.0;
+  }
+  if (param_enum_is("inside_outside", "Outside")) {
+    el_lo = 0.0;
+    el_hi = el_th;
+  }
+
+  let el_inner = mfx_edge_cov(el_sd, 0.0, el_soft);
+  let el_band = 0.0;
+  if (el_th > 0.0001) {
+    el_band = clamp(mfx_edge_cov(el_sd, el_hi, el_soft) - mfx_edge_cov(el_sd, el_lo, el_soft), 0.0, 1.0);
+  }
+  let el_cin = el_inner * (1.0 - el_band);
+  let el_cout = (1.0 - el_inner) * (1.0 - el_band);
+  let el_cst = el_band;
+
+  let el_ia = clamp(param_a("inside_color"), 0.0, 1.0);
+  let el_oa = clamp(param_a("outside_color"), 0.0, 1.0);
+  let el_sta = clamp(param_a("stroke_color"), 0.0, 1.0);
+  let el_ir = clamp(param_r("inside_color"), 0.0, 1.0) * el_ia;
+  let el_ig = clamp(param_g("inside_color"), 0.0, 1.0) * el_ia;
+  let el_ib = clamp(param_b("inside_color"), 0.0, 1.0) * el_ia;
+  let el_or = clamp(param_r("outside_color"), 0.0, 1.0) * el_oa;
+  let el_og = clamp(param_g("outside_color"), 0.0, 1.0) * el_oa;
+  let el_ob = clamp(param_b("outside_color"), 0.0, 1.0) * el_oa;
+  let el_str = clamp(param_r("stroke_color"), 0.0, 1.0) * el_sta;
+  let el_stg = clamp(param_g("stroke_color"), 0.0, 1.0) * el_sta;
+  let el_stb = clamp(param_b("stroke_color"), 0.0, 1.0) * el_sta;
+
+  // Generated layer (premultiplied) = inside fill + outside fill + outline band.
+  let el_gr = el_cin * el_ir + el_cout * el_or + el_cst * el_str;
+  let el_gg = el_cin * el_ig + el_cout * el_og + el_cst * el_stg;
+  let el_gb = el_cin * el_ib + el_cout * el_ob + el_cst * el_stb;
+  let el_ga = clamp(el_cin * el_ia + el_cout * el_oa + el_cst * el_sta, 0.0, 1.0);
+  let el_safe = max(el_ga, 0.00001);
+  let el_cr = clamp(el_gr / el_safe, 0.0, 1.0);
+  let el_cg = clamp(el_gg / el_safe, 0.0, 1.0);
+  let el_cb = clamp(el_gb / el_safe, 0.0, 1.0);
+
+  if (param_enum_is("blending_mode", "None")) {
+    r = clamp(el_gr, 0.0, 1.0);
+    g = clamp(el_gg, 0.0, 1.0);
+    b = clamp(el_gb, 0.0, 1.0);
+    a = el_ga;
+  } else {
+    let el_mode = param_enum("blending_mode");
+    let el_sr = clamp(sample_r(0.0, 0.0), 0.0, 1.0);
+    let el_sg = clamp(sample_g(0.0, 0.0), 0.0, 1.0);
+    let el_sb = clamp(sample_b(0.0, 0.0), 0.0, 1.0);
+    let el_sa = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+    let el_safea = max(el_sa, 0.00001);
+    let el_br = clamp(el_sr / el_safea, 0.0, 1.0);
+    let el_bg = clamp(el_sg / el_safea, 0.0, 1.0);
+    let el_bb = clamp(el_sb / el_safea, 0.0, 1.0);
+    let el_blr = mfx_blend_chan(el_br, el_cr, el_mode);
+    let el_blg = mfx_blend_chan(el_bg, el_cg, el_mode);
+    let el_blb = mfx_blend_chan(el_bb, el_cb, el_mode);
+    let el_ao = el_ga + el_sa * (1.0 - el_ga);
+    r = clamp(el_gr * (1.0 - el_sa) + el_sr * (1.0 - el_ga) + el_ga * el_sa * el_blr, 0.0, 1.0);
+    g = clamp(el_gg * (1.0 - el_sa) + el_sg * (1.0 - el_ga) + el_ga * el_sa * el_blg, 0.0, 1.0);
+    b = clamp(el_gb * (1.0 - el_sa) + el_sb * (1.0 - el_ga) + el_ga * el_sa * el_blb, 0.0, 1.0);
+    a = clamp(el_ao, 0.0, 1.0);
+  }
+}

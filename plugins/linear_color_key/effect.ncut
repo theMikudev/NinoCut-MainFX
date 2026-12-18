@@ -1,0 +1,117 @@
+// Linear Color Key - NinoCut MainFX (v3)
+// Single key color. Match distance d in 0..1:
+//   RGB    = Euclid(straight RGB, key RGB) / sqrt(3)
+//   Hue    = 2 * shortest hue difference (hues in 0..1)
+//   Chroma = |(max-min of source RGB) - (max-min of key RGB)|
+// Tolerance T = matching_tolerance/100, softness S = matching_softness/100.
+// T<=0 -> keep matte 1 (opaque); T>=1 -> keep matte 0 (transparent);
+// S<=0 -> hard step at T; else linear ramp from T to T + S*(1-T).
+output rgba8;
+
+pass lck_calc : rgba32f {
+  let inva = (a > 0.0) ? 1.0 / a : 0.0;
+  let sr = clamp(r * inva, 0.0, 1.0);
+  let sg = clamp(g * inva, 0.0, 1.0);
+  let sb = clamp(b * inva, 0.0, 1.0);
+  let kr = clamp(param_r("key_color"), 0.0, 1.0);
+  let kg = clamp(param_g("key_color"), 0.0, 1.0);
+  let kb = clamp(param_b("key_color"), 0.0, 1.0);
+
+  let dist = 0.0;
+  if (param_enum_is("match_colors", "Hue")) {
+    let smx = max(sr, max(sg, sb));
+    let smn = min(sr, min(sg, sb));
+    let sdel = smx - smn;
+    let shue = 0.0;
+    if (sdel > 0.00001) {
+      if (smx == sr) {
+        shue = mod((sg - sb) / sdel, 6.0);
+      } else if (smx == sg) {
+        shue = (sb - sr) / sdel + 2.0;
+      } else {
+        shue = (sr - sg) / sdel + 4.0;
+      }
+      shue = shue / 6.0;
+    }
+    let kmx = max(kr, max(kg, kb));
+    let kmn = min(kr, min(kg, kb));
+    let kdel = kmx - kmn;
+    let khue = 0.0;
+    if (kdel > 0.00001) {
+      if (kmx == kr) {
+        khue = mod((kg - kb) / kdel, 6.0);
+      } else if (kmx == kg) {
+        khue = (kb - kr) / kdel + 2.0;
+      } else {
+        khue = (kr - kg) / kdel + 4.0;
+      }
+      khue = khue / 6.0;
+    }
+    let hd = abs(shue - khue);
+    hd = min(hd, 1.0 - hd);
+    dist = hd * 2.0;
+  } else if (param_enum_is("match_colors", "Chroma")) {
+    let smx2 = max(sr, max(sg, sb));
+    let smn2 = min(sr, min(sg, sb));
+    let kmx2 = max(kr, max(kg, kb));
+    let kmn2 = min(kr, min(kg, kb));
+    dist = abs((smx2 - smn2) - (kmx2 - kmn2));
+  } else {
+    let dr = sr - kr;
+    let dg = sg - kg;
+    let db = sb - kb;
+    dist = sqrt(dr * dr + dg * dg + db * db) / 1.7320508;
+  }
+
+  let tol = clamp(param("matching_tolerance"), 0.0, 100.0) / 100.0;
+  let sf = clamp(param("matching_softness"), 0.0, 100.0) / 100.0;
+  let matte = 1.0;
+  if (tol <= 0.0001) {
+    matte = 1.0;
+  } else if (tol >= 0.9999) {
+    matte = 0.0;
+  } else if (sf <= 0.0001) {
+    matte = (dist > tol) ? 1.0 : 0.0;
+  } else {
+    let band = sf * (1.0 - tol);
+    matte = clamp((dist - tol) / band, 0.0, 1.0);
+  }
+  r = matte;
+  g = matte;
+  b = matte;
+  a = 1.0;
+}
+
+shader {
+  let src_r = sample_r(0.0, 0.0);
+  let src_g = sample_g(0.0, 0.0);
+  let src_b = sample_b(0.0, 0.0);
+  let key_keep = clamp(pass_r("lck_calc", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+  let out_m = 1.0;
+  if (param_enum_is("key_operation", "Keep Colors")) {
+    out_m = 1.0 - key_keep;
+  } else {
+    out_m = key_keep;
+  }
+  if (param_enum_is("view", "Source Only")) {
+    r = src_r;
+    g = src_g;
+    b = src_b;
+    a = a;
+  } else if (param_enum_is("view", "Matte Only")) {
+    r = out_m;
+    g = out_m;
+    b = out_m;
+    a = 1.0;
+  } else {
+    let inva = (a > 0.0) ? 1.0 / a : 0.0;
+    let st_r = clamp(src_r * inva, 0.0, 1.0);
+    let st_g = clamp(src_g * inva, 0.0, 1.0);
+    let st_b = clamp(src_b * inva, 0.0, 1.0);
+    let oa = a * out_m;
+    r = st_r * oa;
+    g = st_g * oa;
+    b = st_b * oa;
+    a = oa;
+  }
+}

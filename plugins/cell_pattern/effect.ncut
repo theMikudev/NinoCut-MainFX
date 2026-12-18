@@ -1,0 +1,167 @@
+// Cell Pattern - NinoCut MainFX (v3)
+output rgba8;
+
+fn mfx_blend_chan(fb, fs, fm) = (fm < 1.5) ? fs : ((fm < 2.5) ? min(1.0, fb + fs) : ((fm < 3.5) ? (fb + fs - fb * fs) : ((fm < 4.5) ? (fb * fs) : ((fm < 5.5) ? ((fb < 0.5) ? (2.0 * fb * fs) : (1.0 - 2.0 * (1.0 - fb) * (1.0 - fs))) : ((fm < 6.5) ? min(fb, fs) : max(fb, fs))))));
+
+shader {
+  let cp_mode = param_enum("cell_pattern");
+  let cp_hq = (cp_mode >= 8.5) ? 1.0 : 0.0;
+  let cp_kind = cp_mode - cp_hq * 8.0;
+  let cp_size = max(param("size"), 4.0);
+  let cp_offset_x = param_x("offset");
+  let cp_offset_y = param_y("offset");
+  let cp_disperse = clamp(param("disperse"), 0.0, 2.0);
+  let cp_seed = param("random_seed");
+  let cp_ev_use = param("evolution");
+  if (param_bool("cycle_evolution")) {
+    cp_ev_use = mod(cp_ev_use, max(param("cycle"), 0.01));
+  }
+  let cp_cs = clamp(param("contrast_sharpness"), 0.0, 100.0) / 100.0;
+  let cp_gain = pow(2.0, (cp_cs - 0.5) * 4.0);
+  let cp_tiling = param_bool("enable_tiling");
+  let cp_ch = max(round(param("cells_horizontal")), 1.0);
+  let cp_cv = max(round(param("cells_vertical")), 1.0);
+
+  let cp_v0 = 0.0;
+  let cp_v1 = 0.0;
+
+  // Octave 0: cell size; octave 1 (HQ only): half cell size for extra definition.
+  for (let cp_oct = 0.0; cp_oct <= cp_hq; cp_oct += 1.0) {
+    let cp_scale = cp_size * pow(2.0, -cp_oct);
+    let cp_fu = x / cp_scale + cp_offset_x;
+    let cp_fv = y / cp_scale + cp_offset_y;
+    let cp_bx = floor(cp_fu);
+    let cp_by = floor(cp_fv);
+    let cp_f1 = 1000000.0;
+    let cp_f2 = 1000000.0;
+    let cp_id = 0.0;
+
+    // 3x3 Worley search: F1 (nearest feature), F2 (second nearest) and nearest cell id hash.
+    for (let cp_nx = -1.0; cp_nx <= 1.0; cp_nx += 1.0) {
+      for (let cp_ny = -1.0; cp_ny <= 1.0; cp_ny += 1.0) {
+        let cp_cx = cp_bx + cp_nx;
+        let cp_cy = cp_by + cp_ny;
+        let cp_wx = cp_cx;
+        let cp_wy = cp_cy;
+        if (cp_tiling) {
+          cp_wx = mod(cp_cx + cp_ch, cp_ch);
+          cp_wy = mod(cp_cy + cp_cv, cp_cv);
+        }
+        let cp_h1 = hash3(cp_wx * 1.31 + cp_seed * 0.173 + 11.7, cp_wy * 1.73 + cp_seed * 0.291 + 3.1, cp_oct * 7.3 + 0.5);
+        let cp_h2 = hash3(cp_wx * 2.17 + cp_seed * 0.311 + 5.3, cp_wy * 0.91 + cp_seed * 0.127 + 17.9, cp_oct * 3.7 + 9.1);
+        let cp_h3 = hash3(cp_wx * 0.77 + cp_seed * 0.431 + 1.9, cp_wy * 1.59 + cp_seed * 0.223 + 8.3, cp_oct * 5.1 + 21.3);
+        let cp_ang = 6.28318530718 * (cp_ev_use + cp_h2);
+        let cp_rad = cp_disperse * 0.5 * (0.55 + 0.45 * cp_h1);
+        let cp_fx = cp_cx + 0.5 + cp_rad * cos(cp_ang);
+        let cp_fy = cp_cy + 0.5 + cp_rad * sin(cp_ang);
+        let cp_ddx = cp_fu - cp_fx;
+        let cp_ddy = cp_fv - cp_fy;
+        let cp_dd = sqrt(cp_ddx * cp_ddx + cp_ddy * cp_ddy);
+        if (cp_dd < cp_f1) {
+          cp_f2 = cp_f1;
+          cp_f1 = cp_dd;
+          cp_id = cp_h3;
+        } else {
+          if (cp_dd < cp_f2) {
+            cp_f2 = cp_dd;
+          }
+        }
+      }
+    }
+
+    let cp_edge = max(cp_f2 - cp_f1, 0.0);
+    let cp_bub = pow(clamp(1.0 - cp_f1 * 1.35, 0.0, 1.0), 0.7);
+    let cp_crline = clamp(1.0 - cp_edge * 2.8, 0.0, 1.0);
+    let cp_cry = clamp(pow(cp_crline, 0.75) + 0.3 * cp_id * (1.0 - cp_crline), 0.0, 1.0);
+    let cp_pbase = clamp(1.0 - cp_f1 * 1.05, 0.0, 1.0);
+    let cp_pil = cp_pbase * cp_pbase * (3.0 - 2.0 * cp_pbase);
+    let cp_mix = clamp(0.5 * cp_cry + 0.5 * cp_pil, 0.0, 1.0);
+    let cp_tub = pow(clamp(1.0 - abs(cp_f1 - 0.33) / 0.30, 0.0, 1.0), 0.8);
+
+    let cp_val = 0.0;
+    if (cp_kind < 0.5) { cp_val = cp_bub; }
+    if ((cp_kind >= 0.5) && (cp_kind < 1.5)) { cp_val = cp_cry; }
+    if ((cp_kind >= 1.5) && (cp_kind < 2.5)) { cp_val = cp_pil; }
+    if ((cp_kind >= 2.5) && (cp_kind < 3.5)) { cp_val = cp_mix; }
+    if ((cp_kind >= 3.5) && (cp_kind < 4.5)) { cp_val = cp_tub; }
+
+    if (cp_kind >= 4.5) {
+      // Sharpness-based patterns (Plates, Static Plates, Crystallize): Overflow is not applied.
+      if (cp_kind < 5.5) {
+        // Plates: bright plates, dark seams, per-cell lightness shifts with Evolution.
+        let cp_ps = mix(0.5, 0.005, cp_cs);
+        let cp_lum = 0.72 + 0.28 * fract(cp_id + cp_ev_use);
+        cp_val = clamp(smoothstep(0.0, cp_ps, cp_edge) * cp_lum, 0.0, 1.0);
+      }
+      if ((cp_kind >= 5.5) && (cp_kind < 6.5)) {
+        // Static Plates: same geometry, uniform lightness regardless of Evolution.
+        let cp_ps2 = mix(0.5, 0.005, cp_cs);
+        cp_val = clamp(smoothstep(0.0, cp_ps2, cp_edge), 0.0, 1.0);
+      }
+      if (cp_kind >= 6.5) {
+        // Crystallize: faceted cells with Sharpness-controlled face hardness.
+        let cp_ps3 = mix(0.42, 0.004, cp_cs);
+        let cp_face = smoothstep(0.0, cp_ps3, cp_edge);
+        cp_val = clamp(pow(cp_face, 1.6 - 0.8 * cp_cs) * (0.6 + 0.4 * cp_id), 0.0, 1.0);
+      }
+    } else {
+      // Contrast-based patterns: Contrast gain then Overflow remap outside 0..1.
+      cp_val = (cp_val - 0.5) * cp_gain + 0.5;
+      if (param_enum_is("overflow", "Soft Clamp")) {
+        cp_val = 0.5 + 0.5 * tanh((cp_val - 0.5) * 2.5);
+      } else {
+        if (param_enum_is("overflow", "Wrap Back")) {
+          let cp_wrap = mod(cp_val, 2.0);
+          cp_val = (cp_wrap > 1.0) ? (2.0 - cp_wrap) : cp_wrap;
+        } else {
+          cp_val = clamp(cp_val, 0.0, 1.0);
+        }
+      }
+    }
+
+    if (cp_oct < 0.5) {
+      cp_v0 = cp_val;
+    } else {
+      cp_v1 = cp_val;
+    }
+  }
+
+  let cp_final = cp_v0;
+  if (cp_hq > 0.5) {
+    cp_final = clamp(cp_v0 * 0.68 + cp_v1 * 0.32, 0.0, 1.0);
+  }
+  if (param_bool("invert")) {
+    cp_final = 1.0 - cp_final;
+  }
+  let cp_op = clamp(param("opacity"), 0.0, 100.0) / 100.0;
+  let cp_pa = clamp(cp_op, 0.0, 1.0);
+  let cp_gray = clamp(cp_final, 0.0, 1.0);
+  let cp_pr = cp_gray * cp_pa;
+  let cp_pg = cp_gray * cp_pa;
+  let cp_pb = cp_gray * cp_pa;
+
+  if (param_enum_is("blending_mode", "None")) {
+    r = cp_pr;
+    g = cp_pg;
+    b = cp_pb;
+    a = cp_pa;
+  } else {
+    let cp_bmode = param_enum("blending_mode");
+    let cp_sr = clamp(sample_r(0.0, 0.0), 0.0, 1.0);
+    let cp_sg = clamp(sample_g(0.0, 0.0), 0.0, 1.0);
+    let cp_sb = clamp(sample_b(0.0, 0.0), 0.0, 1.0);
+    let cp_sa = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+    let cp_safe = max(cp_sa, 0.00001);
+    let cp_br = clamp(cp_sr / cp_safe, 0.0, 1.0);
+    let cp_bg = clamp(cp_sg / cp_safe, 0.0, 1.0);
+    let cp_bb = clamp(cp_sb / cp_safe, 0.0, 1.0);
+    let cp_blr = mfx_blend_chan(cp_br, cp_gray, cp_bmode);
+    let cp_blg = mfx_blend_chan(cp_bg, cp_gray, cp_bmode);
+    let cp_blb = mfx_blend_chan(cp_bb, cp_gray, cp_bmode);
+    let cp_ao = cp_pa + cp_sa * (1.0 - cp_pa);
+    r = clamp(cp_pr * (1.0 - cp_sa) + cp_sr * (1.0 - cp_pa) + cp_pa * cp_sa * cp_blr, 0.0, 1.0);
+    g = clamp(cp_pg * (1.0 - cp_sa) + cp_sg * (1.0 - cp_pa) + cp_pa * cp_sa * cp_blg, 0.0, 1.0);
+    b = clamp(cp_pb * (1.0 - cp_sa) + cp_sb * (1.0 - cp_pa) + cp_pa * cp_sa * cp_blb, 0.0, 1.0);
+    a = clamp(cp_ao, 0.0, 1.0);
+  }
+}

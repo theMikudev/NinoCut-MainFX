@@ -1,0 +1,71 @@
+// 4-Color Gradient - NinoCut MainFX (v3)
+output rgba8;
+
+fn mfx_blend_chan(fb, fs, fm) = (fm < 1.5) ? fs : ((fm < 2.5) ? min(1.0, fb + fs) : ((fm < 3.5) ? (fb + fs - fb * fs) : ((fm < 4.5) ? (fb * fs) : ((fm < 5.5) ? ((fb < 0.5) ? (2.0 * fb * fs) : (1.0 - 2.0 * (1.0 - fb) * (1.0 - fs))) : ((fm < 6.5) ? min(fb, fs) : max(fb, fs))))));
+
+shader {
+  let fg_p1x = param_x("point1_position") * width;
+  let fg_p1y = param_y("point1_position") * height;
+  let fg_p2x = param_x("point2_position") * width;
+  let fg_p2y = param_y("point2_position") * height;
+  let fg_p3x = param_x("point3_position") * width;
+  let fg_p3y = param_y("point3_position") * height;
+  let fg_p4x = param_x("point4_position") * width;
+  let fg_p4y = param_y("point4_position") * height;
+  let fg_d1 = hypot(x - fg_p1x, y - fg_p1y);
+  let fg_d2 = hypot(x - fg_p2x, y - fg_p2y);
+  let fg_d3 = hypot(x - fg_p3x, y - fg_p3y);
+  let fg_d4 = hypot(x - fg_p4x, y - fg_p4y);
+
+  // Inverse-distance (Shepard) blend of four color circles; Blend lowers the exponent 3.0 -> 1.0.
+  let fg_bl = clamp(param("blend"), 0.0, 100.0) / 100.0;
+  let fg_exp = 3.0 - 2.0 * fg_bl;
+  let fg_w1 = 1.0 / pow(fg_d1 * fg_d1 + 0.0001, fg_exp * 0.5);
+  let fg_w2 = 1.0 / pow(fg_d2 * fg_d2 + 0.0001, fg_exp * 0.5);
+  let fg_w3 = 1.0 / pow(fg_d3 * fg_d3 + 0.0001, fg_exp * 0.5);
+  let fg_w4 = 1.0 / pow(fg_d4 * fg_d4 + 0.0001, fg_exp * 0.5);
+  let fg_ws = fg_w1 + fg_w2 + fg_w3 + fg_w4;
+
+  let fg_gr0 = (fg_w1 * clamp(param_r("point1_color"), 0.0, 1.0) + fg_w2 * clamp(param_r("point2_color"), 0.0, 1.0) + fg_w3 * clamp(param_r("point3_color"), 0.0, 1.0) + fg_w4 * clamp(param_r("point4_color"), 0.0, 1.0)) / fg_ws;
+  let fg_gg0 = (fg_w1 * clamp(param_g("point1_color"), 0.0, 1.0) + fg_w2 * clamp(param_g("point2_color"), 0.0, 1.0) + fg_w3 * clamp(param_g("point3_color"), 0.0, 1.0) + fg_w4 * clamp(param_g("point4_color"), 0.0, 1.0)) / fg_ws;
+  let fg_gb0 = (fg_w1 * clamp(param_b("point1_color"), 0.0, 1.0) + fg_w2 * clamp(param_b("point2_color"), 0.0, 1.0) + fg_w3 * clamp(param_b("point3_color"), 0.0, 1.0) + fg_w4 * clamp(param_b("point4_color"), 0.0, 1.0)) / fg_ws;
+
+  let fg_jit = clamp(param("jitter"), 0.0, 100.0) / 100.0;
+  if (fg_jit > 0.0) {
+    let fg_dith = (hash3(x * 0.917 + 1.3, y * 0.731 + 5.9, frame * 3.17 + 2.0) - 0.5) * fg_jit * 0.5;
+    fg_gr0 = clamp(fg_gr0 + fg_dith, 0.0, 1.0);
+    fg_gg0 = clamp(fg_gg0 + fg_dith, 0.0, 1.0);
+    fg_gb0 = clamp(fg_gb0 + fg_dith, 0.0, 1.0);
+  }
+
+  let fg_op = clamp(param("opacity"), 0.0, 100.0) / 100.0;
+  let fg_sr = clamp(sample_r(0.0, 0.0), 0.0, 1.0);
+  let fg_sg = clamp(sample_g(0.0, 0.0), 0.0, 1.0);
+  let fg_sb = clamp(sample_b(0.0, 0.0), 0.0, 1.0);
+  let fg_sa = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+  let fg_pa = clamp(fg_op * fg_sa, 0.0, 1.0);
+  let fg_pr = fg_gr0 * fg_pa;
+  let fg_pg = fg_gg0 * fg_pa;
+  let fg_pb = fg_gb0 * fg_pa;
+
+  if (param_enum_is("blending_mode", "None")) {
+    r = fg_pr;
+    g = fg_pg;
+    b = fg_pb;
+    a = fg_pa;
+  } else {
+    let fg_mode = param_enum("blending_mode");
+    let fg_safe = max(fg_sa, 0.00001);
+    let fg_br = clamp(fg_sr / fg_safe, 0.0, 1.0);
+    let fg_bg = clamp(fg_sg / fg_safe, 0.0, 1.0);
+    let fg_bb = clamp(fg_sb / fg_safe, 0.0, 1.0);
+    let fg_blr = mfx_blend_chan(fg_br, fg_gr0, fg_mode);
+    let fg_blg = mfx_blend_chan(fg_bg, fg_gg0, fg_mode);
+    let fg_blb = mfx_blend_chan(fg_bb, fg_gb0, fg_mode);
+    let fg_ao = fg_pa + fg_sa * (1.0 - fg_pa);
+    r = clamp(fg_pr * (1.0 - fg_sa) + fg_sr * (1.0 - fg_pa) + fg_pa * fg_sa * fg_blr, 0.0, 1.0);
+    g = clamp(fg_pg * (1.0 - fg_sa) + fg_sg * (1.0 - fg_pa) + fg_pa * fg_sa * fg_blg, 0.0, 1.0);
+    b = clamp(fg_pb * (1.0 - fg_sa) + fg_sb * (1.0 - fg_pa) + fg_pa * fg_sa * fg_blb, 0.0, 1.0);
+    a = clamp(fg_ao, 0.0, 1.0);
+  }
+}

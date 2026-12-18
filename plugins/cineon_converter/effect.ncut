@@ -1,0 +1,47 @@
+// Cineon Converter - NinoCut MainFX (v3)
+output rgba8;
+
+fn cn_e(cv, wp) = pow(10.0, (cv - wp) / 300.0);
+
+fn cn_shoulder(sy, sroll) =
+  (sroll > 0.0001)
+  ? ((sy > sroll / (1.0 + sroll))
+     ? (sroll / (1.0 + sroll) + (1.0 / (1.0 + sroll)) * (1.0 - exp(-(sy - sroll / (1.0 + sroll)) * (1.0 + sroll))))
+     : sy)
+  : sy;
+
+fn cn_raw(rv, rb10, rw10, rbi, rwi, rmode) =
+  (rmode < 0.5)
+  ? (rbi + (rwi - rbi) * max((cn_e(clamp(rv, 0.0, 1.0) * 1023.0, rw10) - cn_e(rb10, rw10)) / max(1.0 - cn_e(rb10, rw10), 0.0001), 0.0))
+  : ((rmode < 1.5)
+     ? ((rw10 + 300.0 * log10(max(cn_e(rb10, rw10) + max((clamp(rv, 0.0, 1.0) - rbi) / max(rwi - rbi, 0.0001), 0.0) * max(1.0 - cn_e(rb10, rw10), 0.0001), 1000000000.0))) / 1023.0)
+     : (rbi + (rwi - rbi) * ((clamp(rv, 0.0, 1.0) * 1023.0 - rb10) / max(rw10 - rb10, 1.0))));
+
+shader {
+  let cc_inva = (a > 0.0) ? 1.0 / a : 0.0;
+  let cc_sr = clamp(r * cc_inva, 0.0, 1.0);
+  let cc_sg = clamp(g * cc_inva, 0.0, 1.0);
+  let cc_sb = clamp(b * cc_inva, 0.0, 1.0);
+
+  let cc_b10 = clamp(param("ten_bit_black_point"), 0.0, 1023.0);
+  let cc_w10 = clamp(param("ten_bit_white_point"), 0.0, 1023.0);
+  let cc_bi = clamp(param("internal_black_point"), -1.0, 1.0);
+  let cc_wi = clamp(param("internal_white_point"), 0.01, 4.0);
+  let cc_gamma = clamp(param("gamma"), 0.05, 10.0);
+  let cc_roll = clamp(param("highlight_rolloff"), 0.0, 20.0);
+  let cc_mode = 0.0;
+  if (param_enum_is("conversion_type", "Linear To Log")) { cc_mode = 1.0; }
+  if (param_enum_is("conversion_type", "Log To Log")) { cc_mode = 2.0; }
+
+  let cc_r = cn_raw(cc_sr, cc_b10, cc_w10, cc_bi, cc_wi, cc_mode);
+  let cc_g = cn_raw(cc_sg, cc_b10, cc_w10, cc_bi, cc_wi, cc_mode);
+  let cc_b = cn_raw(cc_sb, cc_b10, cc_w10, cc_bi, cc_wi, cc_mode);
+
+  cc_r = cn_shoulder(pow(max(cc_r, 0.0), 1.0 / cc_gamma), cc_roll);
+  cc_g = cn_shoulder(pow(max(cc_g, 0.0), 1.0 / cc_gamma), cc_roll);
+  cc_b = cn_shoulder(pow(max(cc_b, 0.0), 1.0 / cc_gamma), cc_roll);
+
+  r = clamp(cc_r, 0.0, 1.0) * a;
+  g = clamp(cc_g, 0.0, 1.0) * a;
+  b = clamp(cc_b, 0.0, 1.0) * a;
+}

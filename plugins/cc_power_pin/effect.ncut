@@ -1,0 +1,134 @@
+// CC Power Pin - NinoCut MainFX (v3)
+output rgba8;
+
+shader {
+  let pp_tlx = param_x("top_left");
+  let pp_tly = param_y("top_left");
+  let pp_trx = param_x("top_right");
+  let pp_try = param_y("top_right");
+  let pp_blx = param_x("bottom_left");
+  let pp_bly = param_y("bottom_left");
+  let pp_brx = param_x("bottom_right");
+  let pp_bry = param_y("bottom_right");
+  let pp_persp = clamp(param("perspective"), 0.0, 100.0) / 100.0;
+  let pp_unstretch = param_bool("unstretch");
+  let pp_lt = clamp(param("expansion_left"), -100.0, 500.0) / 100.0;
+  let pp_rt = clamp(param("expansion_right"), -100.0, 500.0) / 100.0;
+  let pp_tt = clamp(param("expansion_top"), -100.0, 500.0) / 100.0;
+  let pp_bt = clamp(param("expansion_bottom"), -100.0, 500.0) / 100.0;
+
+  // Unit square -> pin quad homography H = [[a, b, c], [d, e, f], [g, h, 1]].
+  let pp_a1 = pp_trx - pp_brx;
+  let pp_b1 = pp_blx - pp_brx;
+  let pp_c1 = pp_tlx - pp_trx - pp_blx + pp_brx;
+  let pp_a2 = pp_try - pp_bry;
+  let pp_b2 = pp_bly - pp_bry;
+  let pp_c2 = pp_tly - pp_try - pp_bly + pp_bry;
+  let pp_det2 = pp_a1 * pp_b2 - pp_a2 * pp_b1;
+  let pp_g = 0.0;
+  let pp_h = 0.0;
+  if (abs(pp_det2) > 0.000000000001) {
+    pp_g = (pp_c1 * pp_b2 - pp_c2 * pp_b1) / pp_det2;
+    pp_h = (pp_a1 * pp_c2 - pp_a2 * pp_c1) / pp_det2;
+  }
+  let pp_a = pp_trx * (pp_g + 1.0) - pp_tlx;
+  let pp_b = pp_blx * (pp_h + 1.0) - pp_tlx;
+  let pp_c = pp_tlx;
+  let pp_d = pp_try * (pp_g + 1.0) - pp_tly;
+  let pp_e = pp_bly * (pp_h + 1.0) - pp_tly;
+  let pp_f = pp_tly;
+
+  // Adjugate/inverse coefficients of H.
+  let pp_i00 = pp_e - pp_f * pp_h;
+  let pp_i01 = pp_c * pp_h - pp_b;
+  let pp_i02 = pp_b * pp_f - pp_c * pp_e;
+  let pp_i10 = pp_f * pp_g - pp_d;
+  let pp_i11 = pp_a - pp_c * pp_g;
+  let pp_i12 = pp_c * pp_d - pp_a * pp_f;
+  let pp_i20 = pp_d * pp_h - pp_e * pp_g;
+  let pp_i21 = pp_b * pp_g - pp_a * pp_h;
+  let pp_i22 = pp_a * pp_e - pp_b * pp_d;
+  let pp_det = pp_a * pp_i00 + pp_b * pp_i10 + pp_c * pp_i20;
+
+  let pp_spanx = 1.0 + pp_lt + pp_rt;
+  let pp_spany = 1.0 + pp_tt + pp_bt;
+  let pp_pn = x / max(width - 1.0, 1.0);
+  let pp_qn = y / max(height - 1.0, 1.0);
+  let pp_u = pp_pn;
+  let pp_v = pp_qn;
+  let pp_ok = (pp_spanx > 0.0001) && (pp_spany > 0.0001) && (abs(pp_det) > 0.000000000001);
+
+  if (pp_ok && pp_unstretch) {
+    let pp_dx = -pp_lt + pp_spanx * pp_pn;
+    let pp_dy = -pp_tt + pp_spany * pp_qn;
+    let pp_fwden = pp_g * pp_dx + pp_h * pp_dy + 1.0;
+    let pp_fux = -1000.0;
+    let pp_fuy = -1000.0;
+    if (abs(pp_fwden) > 0.000001) {
+      pp_fux = (pp_a * pp_dx + pp_b * pp_dy + pp_c) / pp_fwden;
+      pp_fuy = (pp_d * pp_dx + pp_e * pp_dy + pp_f) / pp_fwden;
+    }
+    let pp_omv = 1.0 - pp_dy;
+    let pp_omu = 1.0 - pp_dx;
+    let pp_bux = pp_omu * pp_omv * pp_tlx + pp_dx * pp_omv * pp_trx + pp_omu * pp_dy * pp_blx + pp_dx * pp_dy * pp_brx;
+    let pp_buy = pp_omu * pp_omv * pp_tly + pp_dx * pp_omv * pp_try + pp_omu * pp_dy * pp_bly + pp_dx * pp_dy * pp_bry;
+    pp_u = mix(pp_bux, pp_fux, pp_persp);
+    pp_v = mix(pp_buy, pp_fuy, pp_persp);
+  }
+  if (pp_ok && !pp_unstretch) {
+    if (pp_persp >= 0.999999) {
+      let pp_w0 = pp_i20 * pp_pn + pp_i21 * pp_qn + pp_i22;
+      if (abs(pp_w0) > 0.000000001) {
+        let pp_pux0 = (pp_i00 * pp_pn + pp_i01 * pp_qn + pp_i02) / pp_w0;
+        let pp_puy0 = (pp_i10 * pp_pn + pp_i11 * pp_qn + pp_i12) / pp_w0;
+        pp_u = (pp_pux0 + pp_lt) / pp_spanx;
+        pp_v = (pp_puy0 + pp_tt) / pp_spany;
+      } else {
+        pp_ok = (1.0 < 0.0);
+      }
+    } else {
+      let pp_w1 = pp_i20 * pp_pn + pp_i21 * pp_qn + pp_i22;
+      let pp_pux1 = -1000.0;
+      let pp_puy1 = -1000.0;
+      if (abs(pp_w1) > 0.000000001) {
+        pp_pux1 = (pp_i00 * pp_pn + pp_i01 * pp_qn + pp_i02) / pp_w1;
+        pp_puy1 = (pp_i10 * pp_pn + pp_i11 * pp_qn + pp_i12) / pp_w1;
+      }
+      let pp_nu = pp_pn;
+      let pp_nv = pp_qn;
+      for (let pp_it = 0.0; pp_it < 8.0; pp_it += 1.0) {
+        let pp_omv2 = 1.0 - pp_nv;
+        let pp_omu2 = 1.0 - pp_nu;
+        let pp_fx = pp_omu2 * pp_omv2 * pp_tlx + pp_nu * pp_omv2 * pp_trx + pp_omu2 * pp_nv * pp_blx + pp_nu * pp_nv * pp_brx - pp_pn;
+        let pp_fy = pp_omu2 * pp_omv2 * pp_tly + pp_nu * pp_omv2 * pp_try + pp_omu2 * pp_nv * pp_bly + pp_nu * pp_nv * pp_bry - pp_qn;
+        let pp_j11 = pp_omv2 * (pp_trx - pp_tlx) + pp_nv * (pp_brx - pp_blx);
+        let pp_j12 = pp_omu2 * (pp_blx - pp_tlx) + pp_nu * (pp_brx - pp_trx);
+        let pp_j21 = pp_omv2 * (pp_try - pp_tly) + pp_nv * (pp_bry - pp_bly);
+        let pp_j22 = pp_omu2 * (pp_bly - pp_tly) + pp_nu * (pp_bry - pp_try);
+        let pp_jdet = pp_j11 * pp_j22 - pp_j12 * pp_j21;
+        if (abs(pp_jdet) > 0.0000001) {
+          pp_nu = pp_nu - (pp_j22 * pp_fx - pp_j12 * pp_fy) / pp_jdet;
+          pp_nv = pp_nv - (-pp_j21 * pp_fx + pp_j11 * pp_fy) / pp_jdet;
+        }
+      }
+      let pp_bux2 = mix(pp_nu, pp_pux1, pp_persp);
+      let pp_buy2 = mix(pp_nv, pp_puy1, pp_persp);
+      pp_u = (pp_bux2 + pp_lt) / pp_spanx;
+      pp_v = (pp_buy2 + pp_tt) / pp_spany;
+    }
+  }
+  let pp_inside = (pp_u >= -0.0005) && (pp_u <= 1.0005) && (pp_v >= -0.0005) && (pp_v <= 1.0005);
+  if (pp_ok && pp_inside) {
+    let pp_sx = clamp(pp_u, 0.0, 1.0) * (width - 1.0);
+    let pp_sy = clamp(pp_v, 0.0, 1.0) * (height - 1.0);
+    r = input_r("source", pp_sx, pp_sy, 1.0, 0.0);
+    g = input_g("source", pp_sx, pp_sy, 1.0, 0.0);
+    b = input_b("source", pp_sx, pp_sy, 1.0, 0.0);
+    a = input_a("source", pp_sx, pp_sy, 1.0, 0.0);
+  } else {
+    r = 0.0;
+    g = 0.0;
+    b = 0.0;
+    a = 0.0;
+  }
+}

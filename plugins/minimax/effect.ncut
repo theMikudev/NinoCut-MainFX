@@ -1,0 +1,185 @@
+// Minimax - NinoCut MainFX (v3)
+// Bounded separable min/max morphology, radius 0..10.
+// Single operations (Minimum/Maximum): step = max(1, radius/4), at most 9 taps per
+// axis pass (4 per side + center) -> at most 18 taps per channel per pixel for H&V.
+// Sequential operations: stage 1 uses step = max(1, radius/2) and stage 2 always uses
+// step = max(1, radius/2), at most 5 taps per axis pass -> 4 axis passes x 5 = 20 taps
+// per channel per pixel for H&V (4 x 5 x 4 channels = 80 bilinear taps).
+// Horizontal and vertical passes are separable, so minimum/maximum over the rectangular
+// box neighborhood is exact at integer steps and sampled along the axis at fractional steps.
+output rgba8;
+
+pass mm1_h : rgba32f {
+  let is_max = param_enum_is("operation", "Maximum") || param_enum_is("operation", "Maximum Then Minimum");
+  let is_seq = param_enum_is("operation", "Minimum Then Maximum") || param_enum_is("operation", "Maximum Then Minimum");
+  let rad = clamp(round(param("radius")), 0.0, 10.0);
+  let no_axis = param_enum_is("direction", "Vertical") || rad < 0.5;
+  let ar = 0.0;
+  let ag = 0.0;
+  let ab = 0.0;
+  let aa = 0.0;
+  if (no_axis) {
+    ar = input_r("source", x, y, 0.0, 0.0);
+    ag = input_g("source", x, y, 0.0, 0.0);
+    ab = input_b("source", x, y, 0.0, 0.0);
+    aa = input_a("source", x, y, 0.0, 0.0);
+  } else {
+    let st = max(1.0, rad / (is_seq ? 2.0 : 4.0));
+    let nt = ceil(rad / st);
+    ar = input_r("source", x, y, 1.0, 0.0);
+    ag = input_g("source", x, y, 1.0, 0.0);
+    ab = input_b("source", x, y, 1.0, 0.0);
+    aa = input_a("source", x, y, 1.0, 0.0);
+    for (let k = -nt; k <= nt; k += 1.0) {
+      let off = k * st;
+      let qx = x + off;
+      if ((qx >= 0.0) && (qx <= width - 1.0)) {
+        let vr = input_r("source", qx, y, 1.0, 0.0);
+        let vg = input_g("source", qx, y, 1.0, 0.0);
+        let vb = input_b("source", qx, y, 1.0, 0.0);
+        let va = input_a("source", qx, y, 1.0, 0.0);
+        ar = is_max ? max(ar, vr) : min(ar, vr);
+        ag = is_max ? max(ag, vg) : min(ag, vg);
+        ab = is_max ? max(ab, vb) : min(ab, vb);
+        aa = is_max ? max(aa, va) : min(aa, va);
+      }
+    }
+  }
+  r = clamp(ar, 0.0, 1.0);
+  g = clamp(ag, 0.0, 1.0);
+  b = clamp(ab, 0.0, 1.0);
+  a = clamp(aa, 0.0, 1.0);
+}
+
+pass mm1_v : rgba32f {
+  let is_max = param_enum_is("operation", "Maximum") || param_enum_is("operation", "Maximum Then Minimum");
+  let is_seq = param_enum_is("operation", "Minimum Then Maximum") || param_enum_is("operation", "Maximum Then Minimum");
+  let rad = clamp(round(param("radius")), 0.0, 10.0);
+  let no_axis = param_enum_is("direction", "Horizontal") || rad < 0.5;
+  let ar = 0.0;
+  let ag = 0.0;
+  let ab = 0.0;
+  let aa = 0.0;
+  if (no_axis) {
+    ar = pass_r("mm1_h", 0.0, 0.0, 0.0, 0.0);
+    ag = pass_g("mm1_h", 0.0, 0.0, 0.0, 0.0);
+    ab = pass_b("mm1_h", 0.0, 0.0, 0.0, 0.0);
+    aa = pass_a("mm1_h", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    let st = max(1.0, rad / (is_seq ? 2.0 : 4.0));
+    let nt = ceil(rad / st);
+    ar = pass_r("mm1_h", 0.0, 0.0, 1.0, 0.0);
+    ag = pass_g("mm1_h", 0.0, 0.0, 1.0, 0.0);
+    ab = pass_b("mm1_h", 0.0, 0.0, 1.0, 0.0);
+    aa = pass_a("mm1_h", 0.0, 0.0, 1.0, 0.0);
+    for (let k = -nt; k <= nt; k += 1.0) {
+      let off = k * st;
+      let qy = y + off;
+      if ((qy >= 0.0) && (qy <= height - 1.0)) {
+        let vr = pass_r("mm1_h", 0.0, qy - y, 1.0, 0.0);
+        let vg = pass_g("mm1_h", 0.0, qy - y, 1.0, 0.0);
+        let vb = pass_b("mm1_h", 0.0, qy - y, 1.0, 0.0);
+        let va = pass_a("mm1_h", 0.0, qy - y, 1.0, 0.0);
+        ar = is_max ? max(ar, vr) : min(ar, vr);
+        ag = is_max ? max(ag, vg) : min(ag, vg);
+        ab = is_max ? max(ab, vb) : min(ab, vb);
+        aa = is_max ? max(aa, va) : min(aa, va);
+      }
+    }
+  }
+  r = clamp(ar, 0.0, 1.0);
+  g = clamp(ag, 0.0, 1.0);
+  b = clamp(ab, 0.0, 1.0);
+  a = clamp(aa, 0.0, 1.0);
+}
+
+pass mm2_h : rgba32f {
+  let seq = param_enum_is("operation", "Minimum Then Maximum") || param_enum_is("operation", "Maximum Then Minimum");
+  let is_max2 = param_enum_is("operation", "Minimum Then Maximum");
+  let rad = clamp(round(param("radius")), 0.0, 10.0);
+  let no_axis = (!seq) || param_enum_is("direction", "Vertical") || rad < 0.5;
+  let ar = 0.0;
+  let ag = 0.0;
+  let ab = 0.0;
+  let aa = 0.0;
+  if (no_axis) {
+    ar = pass_r("mm1_v", 0.0, 0.0, 0.0, 0.0);
+    ag = pass_g("mm1_v", 0.0, 0.0, 0.0, 0.0);
+    ab = pass_b("mm1_v", 0.0, 0.0, 0.0, 0.0);
+    aa = pass_a("mm1_v", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    let st = max(1.0, rad / 2.0);
+    let nt = ceil(rad / st);
+    ar = pass_r("mm1_v", 0.0, 0.0, 1.0, 0.0);
+    ag = pass_g("mm1_v", 0.0, 0.0, 1.0, 0.0);
+    ab = pass_b("mm1_v", 0.0, 0.0, 1.0, 0.0);
+    aa = pass_a("mm1_v", 0.0, 0.0, 1.0, 0.0);
+    for (let k = -nt; k <= nt; k += 1.0) {
+      let off = k * st;
+      let qx = x + off;
+      if ((qx >= 0.0) && (qx <= width - 1.0)) {
+        let vr = pass_r("mm1_v", qx - x, 0.0, 1.0, 0.0);
+        let vg = pass_g("mm1_v", qx - x, 0.0, 1.0, 0.0);
+        let vb = pass_b("mm1_v", qx - x, 0.0, 1.0, 0.0);
+        let va = pass_a("mm1_v", qx - x, 0.0, 1.0, 0.0);
+        ar = is_max2 ? max(ar, vr) : min(ar, vr);
+        ag = is_max2 ? max(ag, vg) : min(ag, vg);
+        ab = is_max2 ? max(ab, vb) : min(ab, vb);
+        aa = is_max2 ? max(aa, va) : min(aa, va);
+      }
+    }
+  }
+  r = clamp(ar, 0.0, 1.0);
+  g = clamp(ag, 0.0, 1.0);
+  b = clamp(ab, 0.0, 1.0);
+  a = clamp(aa, 0.0, 1.0);
+}
+
+pass mm2_v : rgba32f {
+  let seq = param_enum_is("operation", "Minimum Then Maximum") || param_enum_is("operation", "Maximum Then Minimum");
+  let is_max2 = param_enum_is("operation", "Minimum Then Maximum");
+  let rad = clamp(round(param("radius")), 0.0, 10.0);
+  let no_axis = (!seq) || param_enum_is("direction", "Horizontal") || rad < 0.5;
+  let ar = 0.0;
+  let ag = 0.0;
+  let ab = 0.0;
+  let aa = 0.0;
+  if (no_axis) {
+    ar = pass_r("mm2_h", 0.0, 0.0, 0.0, 0.0);
+    ag = pass_g("mm2_h", 0.0, 0.0, 0.0, 0.0);
+    ab = pass_b("mm2_h", 0.0, 0.0, 0.0, 0.0);
+    aa = pass_a("mm2_h", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    let st = max(1.0, rad / 2.0);
+    let nt = ceil(rad / st);
+    ar = pass_r("mm2_h", 0.0, 0.0, 1.0, 0.0);
+    ag = pass_g("mm2_h", 0.0, 0.0, 1.0, 0.0);
+    ab = pass_b("mm2_h", 0.0, 0.0, 1.0, 0.0);
+    aa = pass_a("mm2_h", 0.0, 0.0, 1.0, 0.0);
+    for (let k = -nt; k <= nt; k += 1.0) {
+      let off = k * st;
+      let qy = y + off;
+      if ((qy >= 0.0) && (qy <= height - 1.0)) {
+        let vr = pass_r("mm2_h", 0.0, qy - y, 1.0, 0.0);
+        let vg = pass_g("mm2_h", 0.0, qy - y, 1.0, 0.0);
+        let vb = pass_b("mm2_h", 0.0, qy - y, 1.0, 0.0);
+        let va = pass_a("mm2_h", 0.0, qy - y, 1.0, 0.0);
+        ar = is_max2 ? max(ar, vr) : min(ar, vr);
+        ag = is_max2 ? max(ag, vg) : min(ag, vg);
+        ab = is_max2 ? max(ab, vb) : min(ab, vb);
+        aa = is_max2 ? max(aa, va) : min(aa, va);
+      }
+    }
+  }
+  r = clamp(ar, 0.0, 1.0);
+  g = clamp(ag, 0.0, 1.0);
+  b = clamp(ab, 0.0, 1.0);
+  a = clamp(aa, 0.0, 1.0);
+}
+
+shader {
+  r = clamp(pass_r("mm2_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+  g = clamp(pass_g("mm2_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+  b = clamp(pass_b("mm2_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+  a = clamp(pass_a("mm2_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+}
