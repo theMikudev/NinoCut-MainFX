@@ -1,0 +1,90 @@
+// Selective Color - NinoCut MainFX (v3)
+// RGB -> CMYK selective ink adjustments for one chosen color range.
+output rgba8;
+
+fn hue_norm(pr, pg, pb) =
+  (max(pr, max(pg, pb)) - min(pr, min(pg, pb)) <= 0.00001) ? 0.0 :
+  ((max(pr, max(pg, pb)) == pr) ? (mod((pg - pb) / (max(pr, max(pg, pb)) - min(pr, min(pg, pb))), 6.0) / 6.0) :
+  ((max(pr, max(pg, pb)) == pg) ? (((pb - pr) / (max(pr, max(pg, pb)) - min(pr, min(pg, pb))) + 2.0) / 6.0) :
+  (((pr - pg) / (max(pr, max(pg, pb)) - min(pr, min(pg, pb))) + 4.0) / 6.0)));
+fn light_norm(pr, pg, pb) = 0.5 * (max(pr, max(pg, pb)) + min(pr, min(pg, pb)));
+fn sat_norm(pr, pg, pb) =
+  (max(pr, max(pg, pb)) - min(pr, min(pg, pb)) <= 0.00001) ? 0.0 :
+  clamp((max(pr, max(pg, pb)) - min(pr, min(pg, pb))) / max(1.0 - abs(2.0 * light_norm(pr, pg, pb) - 1.0), 0.00001), 0.0, 1.0);
+// Circular hue distance in 0..0.5 (hue normalized 0..1).
+fn hue_dist(ha, hb) = min(abs(ha - hb), 1.0 - abs(ha - hb));
+// Triangular hue band: 1 at the center, linearly 0 at +/-1/6 (60 degrees).
+fn band_w(ha, hc) = max(0.0, 1.0 - hue_dist(ha, hc) * 6.0);
+
+shader {
+  let inva = (a > 0.0) ? 1.0 / a : 0.0;
+  let sr = clamp(r * inva, 0.0, 1.0);
+  let sg = clamp(g * inva, 0.0, 1.0);
+  let sb = clamp(b * inva, 0.0, 1.0);
+
+  let h_val = hue_norm(sr, sg, sb);
+  let s_val = sat_norm(sr, sg, sb);
+  let l_val = light_norm(sr, sg, sb);
+
+  // Tone shares: Whites for light pixels, Blacks for dark pixels, remainder split by HSL saturation
+  // into chromatic hue bands (sum 1) vs Neutrals.
+  let w_white = smoothstep(0.55, 1.0, l_val);
+  let w_black = 1.0 - smoothstep(0.0, 0.5, l_val);
+  let rem_share = max(0.0, 1.0 - w_white - w_black);
+  let chroma_share = rem_share * s_val;
+  let w_neutral = rem_share * (1.0 - s_val);
+  let w_reds = chroma_share * band_w(h_val, 0.0);
+  let w_yellows = chroma_share * band_w(h_val, 0.16666667);
+  let w_greens = chroma_share * band_w(h_val, 0.33333333);
+  let w_cyans = chroma_share * band_w(h_val, 0.5);
+  let w_blues = chroma_share * band_w(h_val, 0.66666667);
+  let w_magentas = chroma_share * band_w(h_val, 0.83333333);
+
+  let w_sel = 0.0;
+  if (param_enum_is("colors", "Reds")) { w_sel = w_reds; }
+  else if (param_enum_is("colors", "Yellows")) { w_sel = w_yellows; }
+  else if (param_enum_is("colors", "Greens")) { w_sel = w_greens; }
+  else if (param_enum_is("colors", "Cyans")) { w_sel = w_cyans; }
+  else if (param_enum_is("colors", "Blues")) { w_sel = w_blues; }
+  else if (param_enum_is("colors", "Magentas")) { w_sel = w_magentas; }
+  else if (param_enum_is("colors", "Whites")) { w_sel = w_white; }
+  else if (param_enum_is("colors", "Neutrals")) { w_sel = w_neutral; }
+  else { w_sel = w_black; }
+  w_sel = clamp(w_sel, 0.0, 1.0);
+
+  // RGB -> CMYK ink amounts.
+  let c_max = max(sr, max(sg, sb));
+  let k_base = clamp(1.0 - c_max, 0.0, 1.0);
+  let ink_den = max(1.0 - k_base, 0.00001);
+  let c_base = clamp((1.0 - sr - k_base) / ink_den, 0.0, 1.0);
+  let m_base = clamp((1.0 - sg - k_base) / ink_den, 0.0, 1.0);
+  let y_base = clamp((1.0 - sb - k_base) / ink_den, 0.0, 1.0);
+
+  let adj_c = clamp(param("cyan"), -100.0, 100.0) / 100.0;
+  let adj_m = clamp(param("magenta"), -100.0, 100.0) / 100.0;
+  let adj_y = clamp(param("yellow"), -100.0, 100.0) / 100.0;
+  let adj_k = clamp(param("black"), -100.0, 100.0) / 100.0;
+  let c_new = c_base;
+  let m_new = m_base;
+  let y_new = y_base;
+  let k_new = k_base;
+  if (param_enum_is("method", "Relative")) {
+    c_new = clamp(c_base * (1.0 + adj_c * w_sel), 0.0, 1.0);
+    m_new = clamp(m_base * (1.0 + adj_m * w_sel), 0.0, 1.0);
+    y_new = clamp(y_base * (1.0 + adj_y * w_sel), 0.0, 1.0);
+    k_new = clamp(k_base * (1.0 + adj_k * w_sel), 0.0, 1.0);
+  } else {
+    c_new = clamp(c_base + adj_c * w_sel, 0.0, 1.0);
+    m_new = clamp(m_base + adj_m * w_sel, 0.0, 1.0);
+    y_new = clamp(y_base + adj_y * w_sel, 0.0, 1.0);
+    k_new = clamp(k_base + adj_k * w_sel, 0.0, 1.0);
+  }
+
+  // CMYK -> RGB.
+  let out_r = clamp((1.0 - c_new) * (1.0 - k_new), 0.0, 1.0);
+  let out_g = clamp((1.0 - m_new) * (1.0 - k_new), 0.0, 1.0);
+  let out_b = clamp((1.0 - y_new) * (1.0 - k_new), 0.0, 1.0);
+  r = clamp(out_r, 0.0, 1.0) * a;
+  g = clamp(out_g, 0.0, 1.0) * a;
+  b = clamp(out_b, 0.0, 1.0) * a;
+}

@@ -1,0 +1,169 @@
+// CC Plastic - NinoCut MainFX (v3)
+output rgba8;
+
+pass plastic_h : rgba32f {
+  let plh_soft = clamp(param("softness"), 0.0, 100.0);
+  let plh_prop = param_enum("property");
+  let plh_sum = 0.0;
+  let plh_wsum = 0.0;
+  for (let plh_i = -2.0; plh_i <= 2.0; plh_i += 1.0) {
+    let plh_u = plh_i * 0.5;
+    let plh_w = exp(-2.0 * plh_u * plh_u);
+    let plh_px = clamp(x + plh_u * plh_soft, 0.0, width - 1.0);
+    let plh_py = clamp(y, 0.0, height - 1.0);
+    let plh_val = 0.0;
+    if (plh_prop == 0.0) {
+      plh_val = input_r("bump", plh_px, plh_py, 1.0, 0.0);
+    } else if (plh_prop == 1.0) {
+      plh_val = input_g("bump", plh_px, plh_py, 1.0, 0.0);
+    } else if (plh_prop == 2.0) {
+      plh_val = input_b("bump", plh_px, plh_py, 1.0, 0.0);
+    } else if (plh_prop == 3.0) {
+      plh_val = input_a("bump", plh_px, plh_py, 1.0, 0.0);
+    } else {
+      let plh_lr = clamp(input_r("bump", plh_px, plh_py, 1.0, 0.0), 0.0, 1.0);
+      let plh_lg = clamp(input_g("bump", plh_px, plh_py, 1.0, 0.0), 0.0, 1.0);
+      let plh_lb = clamp(input_b("bump", plh_px, plh_py, 1.0, 0.0), 0.0, 1.0);
+      if (plh_prop == 4.0) {
+        plh_val = 0.2126 * plh_lr + 0.7152 * plh_lg + 0.0722 * plh_lb;
+      } else {
+        plh_val = 0.5 * (max(plh_lr, max(plh_lg, plh_lb)) + min(plh_lr, min(plh_lg, plh_lb)));
+      }
+    }
+    plh_sum += plh_val * plh_w;
+    plh_wsum += plh_w;
+  }
+  r = clamp(plh_sum / plh_wsum, 0.0, 1.0);
+  g = 0.0;
+  b = 0.0;
+  a = 1.0;
+}
+
+pass plastic_v : rgba32f {
+  let plv_soft = clamp(param("softness"), 0.0, 100.0);
+  let plv_sum = 0.0;
+  let plv_wsum = 0.0;
+  for (let plv_j = -2.0; plv_j <= 2.0; plv_j += 1.0) {
+    let plv_u = plv_j * 0.5;
+    let plv_w = exp(-2.0 * plv_u * plv_u);
+    plv_sum += pass_r("plastic_h", 0.0, plv_u * plv_soft, 1.0, 0.0) * plv_w;
+    plv_wsum += plv_w;
+  }
+  r = clamp(plv_sum / plv_wsum, 0.0, 1.0);
+  g = 0.0;
+  b = 0.0;
+  a = 1.0;
+}
+
+shader {
+  let cp_hgt = clamp(param("height"), 0.0, 200.0) / 100.0;
+  let cp_cmin = clamp(param("cut_min"), 0.0, 100.0) / 100.0;
+  let cp_cmax = clamp(param("cut_max"), 0.0, 100.0) / 100.0;
+  let cp_span = cp_cmax - cp_cmin;
+
+  // Blurred bump taps around the pixel.
+  let cp_h0 = pass_r("plastic_v", 0.0, 0.0, 1.0, 0.0);
+  let cp_hl = pass_r("plastic_v", -1.0, 0.0, 1.0, 0.0);
+  let cp_hr = pass_r("plastic_v", 1.0, 0.0, 1.0, 0.0);
+  let cp_hu = pass_r("plastic_v", 0.0, -1.0, 1.0, 0.0);
+  let cp_hd = pass_r("plastic_v", 0.0, 1.0, 1.0, 0.0);
+
+  // Cut Min / Cut Max remap; Min > Max inverts, Min == Max flattens.
+  let cp_tl = 0.0;
+  let cp_tr = 0.0;
+  let cp_tu = 0.0;
+  let cp_td = 0.0;
+  if (abs(cp_span) > 0.0001) {
+    let cp_inv = 1.0 / cp_span;
+    cp_tl = clamp((cp_hl - cp_cmin) * cp_inv, 0.0, 1.0);
+    cp_tr = clamp((cp_hr - cp_cmin) * cp_inv, 0.0, 1.0);
+    cp_tu = clamp((cp_hu - cp_cmin) * cp_inv, 0.0, 1.0);
+    cp_td = clamp((cp_hd - cp_cmin) * cp_inv, 0.0, 1.0);
+  }
+
+  // Surface slope and normal.
+  let cp_gx = (cp_tr - cp_tl) * 0.5;
+  let cp_gy = (cp_td - cp_tu) * 0.5;
+  let cp_relief = 24.0 * cp_hgt;
+  let cp_dzx = cp_relief * cp_gx;
+  let cp_dzy = cp_relief * cp_gy;
+  let cp_nlen = max(0.0001, sqrt(cp_dzx * cp_dzx + cp_dzy * cp_dzy + 1.0));
+  let cp_nx = -cp_dzx / cp_nlen;
+  let cp_ny = -cp_dzy / cp_nlen;
+  let cp_nz = 1.0 / cp_nlen;
+
+  // Straight source color and alpha (source is not displaced by CC Plastic).
+  let cp_sa = clamp(a, 0.0, 1.0);
+  let cp_sinv = (cp_sa > 0.001) ? 1.0 / cp_sa : 0.0;
+  let cp_scr = clamp(r * cp_sinv, 0.0, 1.0);
+  let cp_scg = clamp(g * cp_sinv, 0.0, 1.0);
+  let cp_scb = clamp(b * cp_sinv, 0.0, 1.0);
+
+  // Light direction toward the effect light.
+  let cp_use_fx = param_enum_is("using", "Effect Light");
+  let cp_lx = 0.0;
+  let cp_ly = 0.0;
+  let cp_lz = 1.0;
+  if (cp_use_fx) {
+    if (param_enum_is("light_type", "Point Light")) {
+      let cp_plx = param_x("light_position") * width;
+      let cp_ply = param_y("light_position") * height;
+      let cp_pz = param("light_height");
+      let cp_pdx = cp_plx - x;
+      let cp_pdy = cp_ply - y;
+      let cp_pdl = max(0.0001, sqrt(cp_pdx * cp_pdx + cp_pdy * cp_pdy + cp_pz * cp_pz));
+      cp_lx = cp_pdx / cp_pdl;
+      cp_ly = cp_pdy / cp_pdl;
+      cp_lz = cp_pz / cp_pdl;
+    } else {
+      let cp_ldeg = radians(clamp(param("light_direction"), -360.0, 360.0));
+      let cp_lh = param("light_height") / max(1.0, 0.5 * max(width, height));
+      let cp_lnorm = max(0.0001, sqrt(1.0 + cp_lh * cp_lh));
+      cp_lx = cos(cp_ldeg) / cp_lnorm;
+      cp_ly = sin(cp_ldeg) / cp_lnorm;
+      cp_lz = cp_lh / cp_lnorm;
+    }
+  }
+
+  let cp_ndlraw = cp_nx * cp_lx + cp_ny * cp_ly + cp_nz * cp_lz;
+  let cp_ndl = max(0.0, cp_ndlraw);
+  let cp_hx = cp_lx;
+  let cp_hy = cp_ly;
+  let cp_hz = cp_lz + 1.0;
+  let cp_hn = max(0.0001, sqrt(cp_hx * cp_hx + cp_hy * cp_hy + cp_hz * cp_hz));
+  let cp_ndh = max(0.0, (cp_nx * cp_hx + cp_ny * cp_hy + cp_nz * cp_hz) / cp_hn);
+
+  let cp_rough = clamp(param("roughness"), 0.0, 100.0) / 100.0;
+  let cp_spec = clamp(param("specular"), 0.0, 100.0) / 100.0;
+  let cp_amb = clamp(param("ambient"), 0.0, 100.0) / 100.0;
+  let cp_diff = clamp(param("diffuse"), 0.0, 100.0) / 100.0;
+  let cp_dust = clamp(param("dust"), 0.0, 100.0) / 100.0;
+  let cp_metal = clamp(param("metal"), 0.0, 100.0) / 100.0;
+  let cp_int = clamp(param("light_intensity"), 0.0, 400.0) / 100.0;
+  let cp_pow = 2.0 + 128.0 * (1.0 - cp_rough) * (1.0 - cp_rough);
+  let cp_sp = 0.0;
+  if ((cp_ndh > 0.0) && (cp_spec > 0.0) && cp_use_fx) {
+    cp_sp = pow(cp_ndh, cp_pow) * cp_spec * cp_int;
+  }
+  let cp_on = cp_use_fx ? 1.0 : 0.0;
+  let cp_lcr = clamp(param_r("light_color"), 0.0, 1.0);
+  let cp_lcg = clamp(param_g("light_color"), 0.0, 1.0);
+  let cp_lcb = clamp(param_b("light_color"), 0.0, 1.0);
+  let cp_acr = clamp(param_r("ambient_light_color"), 0.0, 1.0);
+  let cp_acg = clamp(param_g("ambient_light_color"), 0.0, 1.0);
+  let cp_acb = clamp(param_b("ambient_light_color"), 0.0, 1.0);
+
+  // Diffuse and dust terms.
+  let cp_difk = cp_diff * cp_ndl * cp_int * cp_on;
+  let cp_grain = 0.65 + 0.70 * hash3(x * 0.731 + 13.1, y * 0.613 + 7.9, 3.0);
+  let cp_wrap = clamp(0.5 + 0.5 * cp_ndlraw, 0.0, 1.0);
+  let cp_dustk = cp_dust * cp_int * cp_on * cp_grain * (0.25 + 0.75 * cp_wrap) * 0.35;
+
+  let cp_ar = cp_scr * (cp_acr * cp_amb + cp_lcr * cp_difk + cp_lcr * cp_dustk) + cp_sp * mix(cp_lcr, cp_scr, cp_metal);
+  let cp_ag = cp_scg * (cp_acg * cp_amb + cp_lcg * cp_difk + cp_lcg * cp_dustk) + cp_sp * mix(cp_lcg, cp_scg, cp_metal);
+  let cp_ab = cp_scb * (cp_acb * cp_amb + cp_lcb * cp_difk + cp_lcb * cp_dustk) + cp_sp * mix(cp_lcb, cp_scb, cp_metal);
+  r = clamp(cp_ar, 0.0, 1.0) * cp_sa;
+  g = clamp(cp_ag, 0.0, 1.0) * cp_sa;
+  b = clamp(cp_ab, 0.0, 1.0) * cp_sa;
+  a = cp_sa;
+}

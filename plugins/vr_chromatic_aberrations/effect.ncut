@@ -1,0 +1,76 @@
+// VR Chromatic Aberrations - NinoCut MainFX (v3)
+output rgba8;
+
+fn vrc_sr(px, py) = input_r("source", px, py, 1.0, 0.0);
+fn vrc_sg(px, py) = input_g("source", px, py, 1.0, 0.0);
+fn vrc_sb(px, py) = input_b("source", px, py, 1.0, 0.0);
+fn vrc_sa(px, py) = input_a("source", px, py, 1.0, 0.0);
+
+shader {
+  // Frame Layout: split into per-eye local coordinates.
+  let vrc_mono = param_enum_is("frame_layout", "Monoscopic");
+  let vrc_ou = param_enum_is("frame_layout", "Stereoscopic Over/Under");
+  let vrc_eye_w = width;
+  let vrc_eye_h = height;
+  let vrc_off_x = 0.0;
+  let vrc_off_y = 0.0;
+  let vrc_lx = x;
+  let vrc_ly = y;
+  if (vrc_ou) {
+    vrc_eye_h = height * 0.5;
+    let vrc_bot = (y >= vrc_eye_h);
+    vrc_off_y = vrc_bot ? vrc_eye_h : 0.0;
+    vrc_ly = y - vrc_off_y;
+  } else {
+    if (!vrc_mono) {
+      vrc_eye_w = width * 0.5;
+      let vrc_rgt = (x >= vrc_eye_w);
+      vrc_off_x = vrc_rgt ? vrc_eye_w : 0.0;
+      vrc_lx = x - vrc_off_x;
+    }
+  }
+
+  // Eye-local normalized UV and radial offset from the Point of Interest.
+  let vrc_u = (vrc_lx + 0.5) / max(vrc_eye_w, 1.0);
+  let vrc_v = (vrc_ly + 0.5) / max(vrc_eye_h, 1.0);
+  let vrc_poiu = param_x("point_of_interest");
+  let vrc_poiv = param_y("point_of_interest");
+  let vrc_du = vrc_u - vrc_poiu;
+  let vrc_dv = vrc_v - vrc_poiv;
+  let vrc_aspect = max(vrc_eye_w, 1.0) / max(vrc_eye_h, 1.0);
+  let vrc_dist = hypot(vrc_du * vrc_aspect, vrc_dv);
+
+  // Falloff: 0 at POI growing to 1 at Falloff Distance (eye-height units); inverted optionally.
+  let vrc_fd = clamp(param("falloff_distance"), 0.0, 4.0);
+  let vrc_w = 1.0;
+  if (vrc_fd > 0.0001) {
+    vrc_w = smoothstep(0.0, 1.0, clamp(vrc_dist / vrc_fd, 0.0, 1.0));
+  }
+  if (param_bool("falloff_invert")) {
+    vrc_w = 1.0 - vrc_w;
+  }
+
+  // Effective radial scale per channel: s = mix(1, Aberration, w); sample coordinate = POI + delta / s.
+  let vrc_srs = mix(1.0, clamp(param("aberration_red"), 0.25, 4.0), vrc_w);
+  let vrc_sgs = mix(1.0, clamp(param("aberration_green"), 0.25, 4.0), vrc_w);
+  let vrc_sbs = mix(1.0, clamp(param("aberration_blue"), 0.25, 4.0), vrc_w);
+  let vrc_ur = mod(vrc_poiu + vrc_du / vrc_srs, 1.0);
+  let vrc_vr = clamp(vrc_poiv + vrc_dv / vrc_srs, 0.0, 1.0);
+  let vrc_ug = mod(vrc_poiu + vrc_du / vrc_sgs, 1.0);
+  let vrc_vg = clamp(vrc_poiv + vrc_dv / vrc_sgs, 0.0, 1.0);
+  let vrc_ub = mod(vrc_poiu + vrc_du / vrc_sbs, 1.0);
+  let vrc_vb = clamp(vrc_poiv + vrc_dv / vrc_sbs, 0.0, 1.0);
+
+  // Convert eye UV back to absolute source pixels inside the same eye half.
+  let vrc_pxr = vrc_off_x + clamp(vrc_ur * vrc_eye_w - 0.5, 0.0, vrc_eye_w - 1.0);
+  let vrc_pyr = vrc_off_y + clamp(vrc_vr * vrc_eye_h - 0.5, 0.0, vrc_eye_h - 1.0);
+  let vrc_pxg = vrc_off_x + clamp(vrc_ug * vrc_eye_w - 0.5, 0.0, vrc_eye_w - 1.0);
+  let vrc_pyg = vrc_off_y + clamp(vrc_vg * vrc_eye_h - 0.5, 0.0, vrc_eye_h - 1.0);
+  let vrc_pxb = vrc_off_x + clamp(vrc_ub * vrc_eye_w - 0.5, 0.0, vrc_eye_w - 1.0);
+  let vrc_pyb = vrc_off_y + clamp(vrc_vb * vrc_eye_h - 0.5, 0.0, vrc_eye_h - 1.0);
+
+  r = clamp(vrc_sr(vrc_pxr, vrc_pyr), 0.0, 1.0);
+  g = clamp(vrc_sg(vrc_pxg, vrc_pyg), 0.0, 1.0);
+  b = clamp(vrc_sb(vrc_pxb, vrc_pyb), 0.0, 1.0);
+  a = clamp(vrc_sa(vrc_pxg, vrc_pyg), 0.0, 1.0);
+}

@@ -1,0 +1,94 @@
+// Roughen Edges - NinoCut MainFX (v3)
+output rgba8;
+
+shader {
+  let re_inva = (a > 0.0) ? 1.0 / a : 0.0;
+  let re_sr = clamp(r * re_inva, 0.0, 1.0);
+  let re_sg = clamp(g * re_inva, 0.0, 1.0);
+  let re_sb = clamp(b * re_inva, 0.0, 1.0);
+  let re_ain = clamp(a, 0.0, 1.0);
+  let re_border = clamp(param("border"), 0.0, 500.0);
+  let re_sharp = clamp(param("edge_sharpness"), 0.1, 10.0);
+  let re_fi = clamp(param("fractal_influence"), 0.0, 3.0);
+  let re_scale = max(param("scale"), 1.0);
+  let re_sw = max(param("stretch_width"), 0.05);
+  let re_sh = max(param("stretch_height"), 0.05);
+  let re_toff = param("offset");
+  let re_octs = clamp(round(param("complexity")), 1.0, 8.0);
+  let re_seed = param("random_seed") * 1.37 + 11.1;
+  let re_rot = radians(param("rotation"));
+
+  // Fractal domain: centered on the frame, rotated, stretched, scaled, offset.
+  let re_fcx = x - (width - 1.0) * 0.5;
+  let re_fcy = y - (height - 1.0) * 0.5;
+  let re_frx = re_fcx * cos(re_rot) - re_fcy * sin(re_rot);
+  let re_fry = re_fcx * sin(re_rot) + re_fcy * cos(re_rot);
+  let re_fu = (re_frx / re_sw) / re_scale + re_toff * 3.17 + 0.5;
+  let re_fv = (re_fry / re_sh) / re_scale + re_toff * 1.91 + 0.5;
+
+  // Evolution: linear 4 noise units per revolution, or a smooth sin() loop per Cycle.
+  let re_evo = param("evolution");
+  let re_zevo = re_evo * 4.0;
+  if (param_bool("cycle_evolution")) {
+    let re_cyc = max(param("cycle"), 0.01);
+    let re_phase = (re_evo / re_cyc) * 6.283185307179586;
+    re_zevo = sin(re_phase) * 2.0;
+  }
+  // Inward edge proximity from 8 nearest alpha probes on a circle of radius Border.
+  // The fractal is only evaluated when the pixel is inside an alpha edge band.
+  let re_n = 0.5;
+  let re_wband = 1.0 / re_sharp;
+  let re_prox = 0.0;
+  let re_active = (re_border > 0.25) && (re_ain > 0.0005) && (re_fi > 0.0001);
+  if (re_active) {
+    let re_rsum = 0.0;
+    for (let re_i = 0.0; re_i < 8.0; re_i += 1.0) {
+      let re_ang = re_i * 0.7853981633974483;
+      re_rsum += sample_a(cos(re_ang) * re_border, sin(re_ang) * re_border);
+    }
+    re_prox = clamp((1.0 - re_rsum / 8.0) * 2.0, 0.0, 1.0);
+    re_n = clamp(fbm3(re_fu, re_fv, re_zevo, re_seed, re_octs), 0.0, 1.0);
+  }
+  let re_dfield = re_prox * re_fi - re_n;
+  let re_erode = 0.0;
+  let re_fringe = 0.0;
+  if (re_active) {
+    re_erode = smoothstep(0.0, re_wband, re_dfield);
+    re_fringe = smoothstep(-1.5 * re_wband, 0.5 * re_wband, re_dfield) * smoothstep(0.0, 0.25, re_prox);
+  }
+
+  let re_ecr = clamp(param_r("edge_color"), 0.0, 1.0);
+  let re_ecg = clamp(param_g("edge_color"), 0.0, 1.0);
+  let re_ecb = clamp(param_b("edge_color"), 0.0, 1.0);
+  let re_or = re_sr;
+  let re_og = re_sg;
+  let re_ob = re_sb;
+  if (re_active) {
+    if (param_enum_is("edge_type", "Photocopy Color")) {
+      let re_pv = 0.80 + 0.40 * re_n;
+      let re_pr = clamp(re_ecr * re_pv, 0.0, 1.0);
+      let re_pg = clamp(re_ecg * re_pv, 0.0, 1.0);
+      let re_pb = clamp(re_ecb * re_pv, 0.0, 1.0);
+      re_or = mix(re_sr, re_pr, re_ain);
+      re_og = mix(re_sg, re_pg, re_ain);
+      re_ob = mix(re_sb, re_pb, re_ain);
+    } else if (param_enum_is("edge_type", "Rusty Color")) {
+      let re_rust = clamp(0.55 + 0.90 * fbm3(re_fu * 2.3 + 5.1, re_fv * 2.3 + 9.7, re_zevo + 0.5, re_seed + 19.3, re_octs), 0.0, 2.0);
+      let re_rr = clamp(re_ecr * re_rust, 0.0, 1.0);
+      let re_rg = clamp(re_ecg * re_rust, 0.0, 1.0);
+      let re_rb = clamp(re_ecb * re_rust, 0.0, 1.0);
+      re_or = mix(re_sr, re_rr, re_fringe);
+      re_og = mix(re_sg, re_rg, re_fringe);
+      re_ob = mix(re_sb, re_rb, re_fringe);
+    } else {
+      re_or = mix(re_sr, re_ecr, re_fringe);
+      re_og = mix(re_sg, re_ecg, re_fringe);
+      re_ob = mix(re_sb, re_ecb, re_fringe);
+    }
+  }
+  let re_oa = clamp(re_ain * (1.0 - re_erode), 0.0, 1.0);
+  r = clamp(re_or, 0.0, 1.0) * re_oa;
+  g = clamp(re_og, 0.0, 1.0) * re_oa;
+  b = clamp(re_ob, 0.0, 1.0) * re_oa;
+  a = re_oa;
+}

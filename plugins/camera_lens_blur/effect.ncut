@@ -1,0 +1,128 @@
+// Camera Lens Blur - NinoCut MainFX (v3)
+output rgba8;
+
+shader {
+  let clb_rad = clamp(param("blur_radius"), 0.0, 50.0);
+  let clb_shape = param_enum("shape");
+  let clb_round = clamp(param("roundness"), -1.0, 1.0);
+  let clb_aspect = clamp(param("aspect_ratio"), 0.25, 4.0);
+  let clb_rot = radians(clamp(param("rotation"), -360.0, 360.0));
+  let clb_rotc = cos(clb_rot);
+  let clb_rots = sin(clb_rot);
+  let clb_diff = clamp(param("diffraction_fringe"), 0.0, 500.0) / 500.0;
+  let clb_gain = max(param("highlight_gain"), 0.0);
+  let clb_thr = clamp(param("highlight_threshold"), 0.0, 1.0);
+  let clb_sat = clamp(param("highlight_saturation") / 100.0, 0.0, 1.0);
+  let clb_rep = param_bool("repeat_edge_pixels");
+  let clb_lin = param_bool("use_linear_working_space");
+  let clb_rmul = 1.0;
+  if (!param_enum_is("depth_map_channel", "None")) {
+    let clb_dr = input_r("depth", x, y, 1.0, 0.0);
+    let clb_dg = input_g("depth", x, y, 1.0, 0.0);
+    let clb_db = input_b("depth", x, y, 1.0, 0.0);
+    let clb_da = input_a("depth", x, y, 1.0, 0.0);
+    let clb_m = clb_da;
+    if (param_enum_is("depth_map_channel", "Luminance")) {
+      clb_m = 0.2126 * clb_dr + 0.7152 * clb_dg + 0.0722 * clb_db;
+    }
+    if (param_enum_is("depth_map_channel", "Color")) {
+      clb_m = max(clb_dr, max(clb_dg, clb_db));
+    }
+    if (param_enum_is("depth_map_channel", "Alpha")) {
+      clb_m = clb_da;
+    }
+    let clb_focal = clamp(param("blur_focal_distance"), 0.0, 1.0);
+    let clb_denom = max(max(clb_focal, 1.0 - clb_focal), 0.001);
+    clb_rmul = clamp(abs(clb_m - clb_focal) / clb_denom, 0.0, 1.0);
+  }
+  let clb_rloc = clb_rad * clb_rmul;
+  if (clb_rloc < 0.001) {
+    r = sample_r(0.0, 0.0);
+    g = sample_g(0.0, 0.0);
+    b = sample_b(0.0, 0.0);
+    a = sample_a(0.0, 0.0);
+  } else {
+    let clb_g = clb_diff;
+    let clb_wi = (1.0 - clb_g) / 18.0;
+    let clb_wo = ((1.0 - clb_g) * (2.0 / 3.0) + clb_g) / 12.0;
+    let clb_acr = 0.0;
+    let clb_acg = 0.0;
+    let clb_acb = 0.0;
+    let clb_aca = 0.0;
+    let clb_sides = clb_shape + 2.0;
+    let clb_circle = clb_shape < 0.5;
+    for (let clb_k = 0.0; clb_k < 18.0; clb_k += 1.0) {
+      let clb_inner = clb_k < 6.0;
+      let clb_rho = 0.5;
+      let clb_ang = 0.0;
+      let clb_wk = clb_wi;
+      if (clb_inner) {
+        clb_rho = 0.5;
+        clb_ang = radians(60.0 * clb_k + 30.0);
+        clb_wk = clb_wi;
+      } else {
+        clb_rho = 1.0;
+        clb_ang = radians(30.0 * (clb_k - 6.0));
+        clb_wk = clb_wo;
+      }
+      let clb_rsh = 1.0;
+      if (!clb_circle) {
+        let clb_half = 3.14159265358979 / clb_sides;
+        let clb_off = mod(clb_ang, 2.0 * clb_half) - clb_half;
+        let clb_rp = cos(clb_half) / max(cos(clb_off), 0.0001);
+        clb_rsh = clb_rp + clb_round * (1.0 - clb_rp);
+      }
+      let clb_lx = clb_rho * clb_rsh * cos(clb_ang) * clb_aspect;
+      let clb_ly = clb_rho * clb_rsh * sin(clb_ang);
+      let clb_dx = (clb_lx * clb_rotc - clb_ly * clb_rots) * clb_rloc;
+      let clb_dy = (clb_lx * clb_rots + clb_ly * clb_rotc) * clb_rloc;
+      let clb_qx = x + clb_dx;
+      let clb_qy = y + clb_dy;
+      let clb_inside = (clb_qx >= 0.0) && (clb_qx <= width - 1.0) && (clb_qy >= 0.0) && (clb_qy <= height - 1.0);
+      if (clb_rep || clb_inside) {
+        let clb_tr = input_r("source", clb_qx, clb_qy, 1.0, 0.0);
+        let clb_tg = input_g("source", clb_qx, clb_qy, 1.0, 0.0);
+        let clb_tb = input_b("source", clb_qx, clb_qy, 1.0, 0.0);
+        let clb_ta = input_a("source", clb_qx, clb_qy, 1.0, 0.0);
+        let clb_inva = (clb_ta > 0.00001) ? 1.0 / clb_ta : 0.0;
+        let clb_sr = clamp(clb_tr * clb_inva, 0.0, 1.0);
+        let clb_sg = clamp(clb_tg * clb_inva, 0.0, 1.0);
+        let clb_sb = clamp(clb_tb * clb_inva, 0.0, 1.0);
+        if (clb_lin) {
+          clb_sr = clb_sr * clb_sr;
+          clb_sg = clb_sg * clb_sg;
+          clb_sb = clb_sb * clb_sb;
+        }
+        let clb_l = 0.2126 * clb_sr + 0.7152 * clb_sg + 0.0722 * clb_sb;
+        let clb_over = 0.0;
+        if (clb_thr < 0.999) {
+          clb_over = clamp((clb_l - clb_thr) / (1.0 - clb_thr), 0.0, 1.0);
+        }
+        let clb_e = clb_gain * clb_over;
+        let clb_lg = max(clb_l, 0.0001);
+        let clb_hr = clb_sr + clb_e * clb_l * mix(1.0, clb_sr / clb_lg, clb_sat);
+        let clb_hg = clb_sg + clb_e * clb_l * mix(1.0, clb_sg / clb_lg, clb_sat);
+        let clb_hb = clb_sb + clb_e * clb_l * mix(1.0, clb_sb / clb_lg, clb_sat);
+        clb_acr += clb_wk * clb_hr * clb_ta;
+        clb_acg += clb_wk * clb_hg * clb_ta;
+        clb_acb += clb_wk * clb_hb * clb_ta;
+        clb_aca += clb_wk * clb_ta;
+      }
+    }
+    let clb_ao = clamp(clb_aca, 0.0, 1.0);
+    if (clb_lin) {
+      let clb_ioa = (clb_aca > 0.00001) ? 1.0 / clb_aca : 0.0;
+      let clb_encr = sqrt(clamp(clb_acr * clb_ioa, 0.0, 1.0));
+      let clb_encg = sqrt(clamp(clb_acg * clb_ioa, 0.0, 1.0));
+      let clb_encb = sqrt(clamp(clb_acb * clb_ioa, 0.0, 1.0));
+      r = clamp(clb_encr * clb_aca, 0.0, 1.0);
+      g = clamp(clb_encg * clb_aca, 0.0, 1.0);
+      b = clamp(clb_encb * clb_aca, 0.0, 1.0);
+    } else {
+      r = clamp(clb_acr, 0.0, 1.0);
+      g = clamp(clb_acg, 0.0, 1.0);
+      b = clamp(clb_acb, 0.0, 1.0);
+    }
+    a = clb_ao;
+  }
+}

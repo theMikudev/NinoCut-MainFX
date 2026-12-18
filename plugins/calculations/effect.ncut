@@ -1,0 +1,219 @@
+// Calculations - NinoCut MainFX (v3)
+// Combines extracted channel information of source (A) and second_layer (B)
+// with 23 blend modes, second-layer opacity/inversion, optional stretching
+// parity control and Preserve Transparency. Premultiplied RGBA8 in/out.
+output rgba8;
+
+fn cl_lum(rr, gg, bb) = 0.3 * rr + 0.59 * gg + 0.11 * bb;
+fn cl_sat(rr, gg, bb) = max(rr, max(gg, bb)) - min(rr, min(gg, bb));
+
+fn cl_clipc(cc, ll, nn, xx) =
+  (nn < 0.0) ? (ll + ((cc - ll) * ll) / (ll - nn)) :
+  ((xx > 1.0) ? (ll + ((cc - ll) * (1.0 - ll)) / (xx - ll)) : cc);
+
+fn cl_setsat(cc, mx, mn, ss) =
+  ((mx - mn) > 0.000001) ? ((cc >= mx) ? ss : ((cc <= mn) ? 0.0 : (cc - mn) * ss / (mx - mn))) : 0.0;
+
+fn cl_burn(cb, cs) =
+  (cb >= 1.0) ? 1.0 : ((cs <= 0.0) ? 0.0 : (1.0 - min(1.0, (1.0 - cb) / cs)));
+
+fn cl_cburn(cb, cs) =
+  (cs <= 0.0) ? 0.0 : clamp(1.0 - (1.0 - cb) / cs, 0.0, 1.0);
+
+fn cl_dodge(cb, cs) =
+  (cb <= 0.0) ? 0.0 : ((cs >= 1.0) ? 1.0 : min(1.0, cb / (1.0 - cs)));
+
+fn cl_cdodge(cb, cs) =
+  (cs >= 1.0) ? 1.0 : clamp(cb / (1.0 - cs), 0.0, 1.0);
+
+fn cl_soft(cb, cs) =
+  (cs <= 0.5) ? (cb - (1.0 - 2.0 * cs) * cb * (1.0 - cb)) :
+  ((cb <= 0.25) ? (cb + (2.0 * cs - 1.0) * ((((16.0 * cb - 12.0) * cb + 4.0) * cb) - cb)) :
+  (cb + (2.0 * cs - 1.0) * (sqrt(cb) - cb)));
+
+// Separable blend modes 0..8 (Normal, Add, Multiply, Screen, Overlay, Soft Light,
+// Hard Light, Vivid Light, Linear Light).
+fn cl_low(cb, cs, mm) =
+  (mm == 0.0) ? cs :
+  (mm == 1.0) ? (cb + cs) :
+  (mm == 2.0) ? (cb * cs) :
+  (mm == 3.0) ? (cb + cs - cb * cs) :
+  (mm == 4.0) ? ((cb <= 0.5) ? (2.0 * cb * cs) : (1.0 - 2.0 * (1.0 - cb) * (1.0 - cs))) :
+  (mm == 5.0) ? cl_soft(cb, cs) :
+  (mm == 6.0) ? ((cs <= 0.5) ? (2.0 * cb * cs) : (1.0 - 2.0 * (1.0 - cb) * (1.0 - cs))) :
+  (mm == 7.0) ? ((cs <= 0.5) ? cl_burn(cb, 2.0 * cs) : cl_dodge(cb, 2.0 * cs - 1.0)) :
+  (cb + 2.0 * cs - 1.0);
+
+// Separable blend modes 9..18 (Pin Light, Darken, Lighten, Difference, Classic
+// Difference, Exclusion, Color Burn, Classic Color Burn, Color Dodge, Classic Color Dodge).
+fn cl_high(cb, cs, mm) =
+  (mm == 9.0) ? ((cs <= 0.5) ? min(cb, 2.0 * cs) : max(cb, 2.0 * cs - 1.0)) :
+  (mm == 10.0) ? min(cb, cs) :
+  (mm == 11.0) ? max(cb, cs) :
+  (mm == 12.0) ? abs(cb - cs) :
+  (mm == 13.0) ? abs(cb - cs) :
+  (mm == 14.0) ? (cb + cs - 2.0 * cb * cs) :
+  (mm == 15.0) ? cl_burn(cb, cs) :
+  (mm == 16.0) ? cl_cburn(cb, cs) :
+  (mm == 17.0) ? cl_dodge(cb, cs) :
+  cl_cdodge(cb, cs);
+
+fn cl_sep(cb, cs, mm) = (mm < 8.5) ? cl_low(cb, cs, mm) : cl_high(cb, cs, mm);
+
+shader {
+  // Source A: premultiplied -> straight.
+  let cl_sa = clamp(a, 0.0, 1.0);
+  let cl_sinv = (cl_sa > 0.0) ? 1.0 / cl_sa : 0.0;
+  let cl_asr = clamp(r * cl_sinv, 0.0, 1.0);
+  let cl_asg = clamp(g * cl_sinv, 0.0, 1.0);
+  let cl_asb = clamp(b * cl_sinv, 0.0, 1.0);
+
+  // Second layer B: premultiplied bilinear sample -> straight.
+  let cl_ta = clamp(input_a("second_layer", x, y, 1.0, 0.0), 0.0, 1.0);
+  let cl_tinv = (cl_ta > 0.0) ? 1.0 / cl_ta : 0.0;
+  let cl_tr = clamp(input_r("second_layer", x, y, 1.0, 0.0) * cl_tinv, 0.0, 1.0);
+  let cl_tg = clamp(input_g("second_layer", x, y, 1.0, 0.0) * cl_tinv, 0.0, 1.0);
+  let cl_tb = clamp(input_b("second_layer", x, y, 1.0, 0.0) * cl_tinv, 0.0, 1.0);
+
+  // Extract Input Channel from A (0 RGBA, 1 Gray, 2 Red, 3 Green, 4 Blue, 5 Alpha).
+  let cl_do_inv_a = param_bool("invert_input");
+  let cl_ach = param_enum("input_channel");
+  let cl_ar = cl_asr;
+  let cl_ag = cl_asg;
+  let cl_ab = cl_asb;
+  let cl_aa = cl_sa;
+  let cl_av = 0.0;
+  if (cl_ach > 0.5) {
+    if (cl_ach == 1.0) { cl_av = 0.2126 * cl_asr + 0.7152 * cl_asg + 0.0722 * cl_asb; }
+    else if (cl_ach == 2.0) { cl_av = cl_asr; }
+    else if (cl_ach == 3.0) { cl_av = cl_asg; }
+    else if (cl_ach == 4.0) { cl_av = cl_asb; }
+    else { cl_av = cl_sa; }
+    if (cl_do_inv_a) { cl_av = 1.0 - cl_av; }
+    cl_ar = cl_av;
+    cl_ag = cl_av;
+    cl_ab = cl_av;
+  } else {
+    if (cl_do_inv_a) { cl_ar = 1.0 - cl_ar; cl_ag = 1.0 - cl_ag; cl_ab = 1.0 - cl_ab; }
+  }
+
+  // Extract Second Layer Channel from B.
+  let cl_do_inv_b = param_bool("invert_second_layer");
+  let cl_bch = param_enum("second_layer_channel");
+  let cl_br = cl_tr;
+  let cl_bg = cl_tg;
+  let cl_bb = cl_tb;
+  let cl_ba = cl_ta;
+  let cl_bv = 0.0;
+  if (cl_bch > 0.5) {
+    if (cl_bch == 1.0) { cl_bv = 0.2126 * cl_tr + 0.7152 * cl_tg + 0.0722 * cl_tb; }
+    else if (cl_bch == 2.0) { cl_bv = cl_tr; }
+    else if (cl_bch == 3.0) { cl_bv = cl_tg; }
+    else if (cl_bch == 4.0) { cl_bv = cl_tb; }
+    else { cl_bv = cl_ta; }
+    if (cl_do_inv_b) { cl_bv = 1.0 - cl_bv; }
+    cl_br = cl_bv;
+    cl_bg = cl_bv;
+    cl_bb = cl_bv;
+  } else {
+    if (cl_do_inv_b) { cl_br = 1.0 - cl_br; cl_bg = 1.0 - cl_bg; cl_bb = 1.0 - cl_bb; }
+  }
+
+  // Blend mode: backdrop Cb = extracted A, source Cs = extracted B.
+  let cl_mode = param_enum("blend_mode");
+  let cl_mr = cl_sep(cl_ar, cl_br, cl_mode);
+  let cl_mg = cl_sep(cl_ag, cl_bg, cl_mode);
+  let cl_mb = cl_sep(cl_ab, cl_bb, cl_mode);
+
+  // Non-separable modes 19..22: Hue, Saturation, Color, Luminosity.
+  if (cl_mode > 18.5) {
+    if (cl_mode == 19.0) {
+      // Hue(Cb,Cs) = SetLum(SetSat(Cs, Sat(Cb)), Lum(Cb))
+      let cl_h_mxb = max(cl_br, max(cl_bg, cl_bb));
+      let cl_h_mnb = min(cl_br, min(cl_bg, cl_bb));
+      let cl_h_sa = cl_sat(cl_ar, cl_ag, cl_ab);
+      let cl_h_pr = cl_setsat(cl_br, cl_h_mxb, cl_h_mnb, cl_h_sa);
+      let cl_h_pg = cl_setsat(cl_bg, cl_h_mxb, cl_h_mnb, cl_h_sa);
+      let cl_h_pb = cl_setsat(cl_bb, cl_h_mxb, cl_h_mnb, cl_h_sa);
+      let cl_h_la = cl_lum(cl_ar, cl_ag, cl_ab);
+      let cl_h_d = cl_h_la - cl_lum(cl_h_pr, cl_h_pg, cl_h_pb);
+      let cl_h_rr = cl_h_pr + cl_h_d;
+      let cl_h_gg = cl_h_pg + cl_h_d;
+      let cl_h_zz = cl_h_pb + cl_h_d;
+      let cl_h_nn = min(cl_h_rr, min(cl_h_gg, cl_h_zz));
+      let cl_h_xx = max(cl_h_rr, max(cl_h_gg, cl_h_zz));
+      cl_mr = cl_clipc(cl_h_rr, cl_h_la, cl_h_nn, cl_h_xx);
+      cl_mg = cl_clipc(cl_h_gg, cl_h_la, cl_h_nn, cl_h_xx);
+      cl_mb = cl_clipc(cl_h_zz, cl_h_la, cl_h_nn, cl_h_xx);
+    } else if (cl_mode == 20.0) {
+      // Saturation(Cb,Cs) = SetLum(SetSat(Cb, Sat(Cs)), Lum(Cb))
+      let cl_s_mxa = max(cl_ar, max(cl_ag, cl_ab));
+      let cl_s_mna = min(cl_ar, min(cl_ag, cl_ab));
+      let cl_s_sb = cl_sat(cl_br, cl_bg, cl_bb);
+      let cl_s_pr = cl_setsat(cl_ar, cl_s_mxa, cl_s_mna, cl_s_sb);
+      let cl_s_pg = cl_setsat(cl_ag, cl_s_mxa, cl_s_mna, cl_s_sb);
+      let cl_s_pb = cl_setsat(cl_ab, cl_s_mxa, cl_s_mna, cl_s_sb);
+      let cl_s_la = cl_lum(cl_ar, cl_ag, cl_ab);
+      let cl_s_d = cl_s_la - cl_lum(cl_s_pr, cl_s_pg, cl_s_pb);
+      let cl_s_rr = cl_s_pr + cl_s_d;
+      let cl_s_gg = cl_s_pg + cl_s_d;
+      let cl_s_zz = cl_s_pb + cl_s_d;
+      let cl_s_nn = min(cl_s_rr, min(cl_s_gg, cl_s_zz));
+      let cl_s_xx = max(cl_s_rr, max(cl_s_gg, cl_s_zz));
+      cl_mr = cl_clipc(cl_s_rr, cl_s_la, cl_s_nn, cl_s_xx);
+      cl_mg = cl_clipc(cl_s_gg, cl_s_la, cl_s_nn, cl_s_xx);
+      cl_mb = cl_clipc(cl_s_zz, cl_s_la, cl_s_nn, cl_s_xx);
+    } else if (cl_mode == 21.0) {
+      // Color(Cb,Cs) = SetLum(Cs, Lum(Cb))
+      let cl_c_la = cl_lum(cl_ar, cl_ag, cl_ab);
+      let cl_c_d = cl_c_la - cl_lum(cl_br, cl_bg, cl_bb);
+      let cl_c_rr = cl_br + cl_c_d;
+      let cl_c_gg = cl_bg + cl_c_d;
+      let cl_c_zz = cl_bb + cl_c_d;
+      let cl_c_nn = min(cl_c_rr, min(cl_c_gg, cl_c_zz));
+      let cl_c_xx = max(cl_c_rr, max(cl_c_gg, cl_c_zz));
+      cl_mr = cl_clipc(cl_c_rr, cl_c_la, cl_c_nn, cl_c_xx);
+      cl_mg = cl_clipc(cl_c_gg, cl_c_la, cl_c_nn, cl_c_xx);
+      cl_mb = cl_clipc(cl_c_zz, cl_c_la, cl_c_nn, cl_c_xx);
+    } else {
+      // Luminosity(Cb,Cs) = SetLum(Cb, Lum(Cs))
+      let cl_l_lb = cl_lum(cl_br, cl_bg, cl_bb);
+      let cl_l_d = cl_l_lb - cl_lum(cl_ar, cl_ag, cl_ab);
+      let cl_l_rr = cl_ar + cl_l_d;
+      let cl_l_gg = cl_ag + cl_l_d;
+      let cl_l_zz = cl_ab + cl_l_d;
+      let cl_l_nn = min(cl_l_rr, min(cl_l_gg, cl_l_zz));
+      let cl_l_xx = max(cl_l_rr, max(cl_l_gg, cl_l_zz));
+      cl_mr = cl_clipc(cl_l_rr, cl_l_lb, cl_l_nn, cl_l_xx);
+      cl_mg = cl_clipc(cl_l_gg, cl_l_lb, cl_l_nn, cl_l_xx);
+      cl_mb = cl_clipc(cl_l_zz, cl_l_lb, cl_l_nn, cl_l_xx);
+    }
+  }
+
+  // W3C source-over compositing with blend: B is source, A is backdrop.
+  // as = effective B alpha (second_layer_opacity), ab = A alpha.
+  let cl_asrc = clamp(cl_ba, 0.0, 1.0) * clamp(param("second_layer_opacity"), 0.0, 100.0) / 100.0;
+  let cl_aback = clamp(cl_aa, 0.0, 1.0);
+  let cl_ao = cl_asrc + cl_aback * (1.0 - cl_asrc);
+  let cl_co_r = cl_asrc * (1.0 - cl_aback) * cl_br + cl_asrc * cl_aback * cl_mr + (1.0 - cl_asrc) * cl_aback * cl_ar;
+  let cl_co_g = cl_asrc * (1.0 - cl_aback) * cl_bg + cl_asrc * cl_aback * cl_mg + (1.0 - cl_asrc) * cl_aback * cl_ag;
+  let cl_co_b = cl_asrc * (1.0 - cl_aback) * cl_bb + cl_asrc * cl_aback * cl_mb + (1.0 - cl_asrc) * cl_aback * cl_ab;
+
+  let cl_out_r = cl_co_r;
+  let cl_out_g = cl_co_g;
+  let cl_out_b = cl_co_b;
+  let cl_out_a = cl_ao;
+  if (param_bool("preserve_transparency")) {
+    let cl_pinv = (cl_ao > 0.00001) ? 1.0 / cl_ao : 0.0;
+    let cl_psa = clamp(cl_sa, 0.0, 1.0);
+    cl_out_r = (cl_co_r * cl_pinv) * cl_psa;
+    cl_out_g = (cl_co_g * cl_pinv) * cl_psa;
+    cl_out_b = (cl_co_b * cl_pinv) * cl_psa;
+    cl_out_a = cl_psa;
+  }
+
+  r = clamp(cl_out_r, 0.0, 1.0);
+  g = clamp(cl_out_g, 0.0, 1.0);
+  b = clamp(cl_out_b, 0.0, 1.0);
+  a = clamp(cl_out_a, 0.0, 1.0);
+}

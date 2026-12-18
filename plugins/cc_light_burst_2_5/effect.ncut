@@ -1,0 +1,68 @@
+// CC Light Burst 2.5 - NinoCut MainFX (v3)
+output rgba8;
+
+shader {
+  let lb_cx = param_x("center") * width;
+  let lb_cy = param_y("center") * height;
+  let lb_len = clamp(param("ray_length"), 0.0, 100.0) / 100.0;
+  let lb_int = clamp(param("intensity"), 0.0, 10.0);
+  // Capped tap count: 2..16 bilinear radial taps driven by Ray Length.
+  let lb_cnt = clamp(round(2.0 + lb_len * 14.0), 2.0, 16.0);
+  let lb_fade = param_enum_is("burst", "Fade");
+  let lb_mid = param_enum_is("burst", "Center");
+  let lb_acc_r = 0.0;
+  let lb_acc_g = 0.0;
+  let lb_acc_b = 0.0;
+  let lb_acc_a = 0.0;
+  let lb_wsum = 0.0;
+
+  for (let lb_k = 0.0; lb_k < lb_cnt; lb_k += 1.0) {
+    let lb_u = lb_k / (lb_cnt - 1.0);
+    let lb_s = 1.0;
+    if (lb_mid) {
+      lb_s = mix(max(0.02, 1.0 - 0.5 * lb_len), 1.0 + 0.5 * lb_len, lb_u);
+    } else {
+      lb_s = mix(1.0, max(0.02, 1.0 - lb_len), lb_u);
+    }
+    let lb_qx = lb_cx + (x - lb_cx) * lb_s;
+    let lb_qy = lb_cy + (y - lb_cy) * lb_s;
+    let lb_w = 1.0;
+    if (lb_fade) {
+      lb_w = pow(max(1.0 - lb_u, 0.0), 1.5);
+    }
+    lb_acc_r += input_r("source", lb_qx, lb_qy, 1.0, 0.0) * lb_w;
+    lb_acc_g += input_g("source", lb_qx, lb_qy, 1.0, 0.0) * lb_w;
+    lb_acc_b += input_b("source", lb_qx, lb_qy, 1.0, 0.0) * lb_w;
+    lb_acc_a += input_a("source", lb_qx, lb_qy, 1.0, 0.0) * lb_w;
+    lb_wsum += lb_w;
+  }
+
+  let lb_br = lb_acc_r / lb_wsum;
+  let lb_bg = lb_acc_g / lb_wsum;
+  let lb_bb = lb_acc_b / lb_wsum;
+  let lb_ba = lb_acc_a / lb_wsum;
+
+  // Base premultiplied light: source-derived burst or Replace Colors tinted by burst alpha.
+  let lb_base_r = lb_br;
+  let lb_base_g = lb_bg;
+  let lb_base_b = lb_bb;
+  if (param_bool("replace_colors")) {
+    let lb_ca = clamp(param_a("color"), 0.0, 1.0);
+    lb_base_r = clamp(param_r("color"), 0.0, 1.0) * lb_ca * lb_ba;
+    lb_base_g = clamp(param_g("color"), 0.0, 1.0) * lb_ca * lb_ba;
+    lb_base_b = clamp(param_b("color"), 0.0, 1.0) * lb_ca * lb_ba;
+  }
+
+  let lb_sa = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+  let lb_gate = lb_sa;
+  let lb_alpha = clamp(lb_ba * lb_int, 0.0, 1.0);
+  if (param_bool("halo_alpha")) {
+    // Rays cast through the alpha silhouette: only the alpha difference emits light.
+    lb_gate = clamp(abs(lb_sa - lb_ba) * 2.0, 0.0, 1.0);
+    lb_alpha = clamp(lb_ba * lb_gate * lb_int, 0.0, 1.0);
+  }
+  r = clamp(lb_base_r * lb_int * lb_gate, 0.0, lb_alpha);
+  g = clamp(lb_base_g * lb_int * lb_gate, 0.0, lb_alpha);
+  b = clamp(lb_base_b * lb_int * lb_gate, 0.0, lb_alpha);
+  a = lb_alpha;
+}

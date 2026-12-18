@@ -1,0 +1,235 @@
+// Lightning - NinoCut MainFX (v3)
+output rgba8;
+
+buffer LN_META[4];
+buffer LN_AX[64];
+buffer LN_AY[64];
+buffer LN_BX[64];
+buffer LN_BY[64];
+buffer LN_RO[64];
+buffer LN_RI[64];
+
+fn mfx_blend_chan(fb, fs, fm) = (fm < 1.5) ? fs : ((fm < 2.5) ? min(1.0, fb + fs) : ((fm < 3.5) ? (fb + fs - fb * fs) : ((fm < 4.5) ? (fb * fs) : ((fm < 5.5) ? ((fb < 0.5) ? (2.0 * fb * fs) : (1.0 - 2.0 * (1.0 - fb) * (1.0 - fs))) : ((fm < 6.5) ? min(fb, fs) : max(fb, fs))))));
+
+fn ln_ft(v, sd) = noise1(v, sd) * 2.0 - 1.0;
+
+// Detail octaves gated by Detail Level thresholds (0.5, 1.5, 2.5, 3.5, 4.5).
+fn ln_detail(v, sd, dl) =
+  ((dl > 0.5) ? 0.50 * ln_ft(v * 2.11 + 1.3, sd + 3.0) : 0.0) +
+  ((dl > 1.5) ? 0.35 * ln_ft(v * 4.37 + 5.1, sd + 7.0) : 0.0) +
+  ((dl > 2.5) ? 0.25 * ln_ft(v * 8.71 + 9.7, sd + 13.0) : 0.0) +
+  ((dl > 3.5) ? 0.18 * ln_ft(v * 17.13 + 15.9, sd + 19.0) : 0.0) +
+  ((dl > 4.5) ? 0.12 * ln_ft(v * 33.71 + 21.3, sd + 29.0) : 0.0);
+
+fn ln_dgain(dl) = 1.0 + 0.25 * max(dl - 5.0, 0.0);
+
+pass ln_build : rgba8 {
+  r = 0.0;
+  g = 0.0;
+  b = 0.0;
+  a = 0.0;
+  if ((x < 0.5) && (y < 0.5)) {
+  let ln_sx = param_x("start") * width;
+  let ln_sy = param_y("start") * height;
+  let ln_ex = param_x("end") * width;
+  let ln_ey = param_y("end") * height;
+  let ln_speed = clamp(param("speed"), 0.0, 10.0);
+  let ln_seed = clamp(round(param("random_seed")), 0.0, 10000.0);
+  let ln_rerunf = param_bool("rerun_at_each_frame") ? (frame * 53.17) : 0.0;
+  let ln_seedf = ln_seed * 0.731 + 1.0 + ln_rerunf;
+  let ln_wt = time * ln_speed * 3.0 + ln_seed * 0.37;
+  let ln_ex2 = ln_ex;
+  let ln_ey2 = ln_ey;
+  if (!param_bool("fixed_endpoint")) {
+    ln_ex2 = ln_ex + sin(ln_wt * 1.1 + 0.7 + ln_seed * 0.11) * width * 0.05;
+    ln_ey2 = ln_ey + cos(ln_wt * 0.9 + 1.3 + ln_seed * 0.17) * height * 0.05;
+  }
+  let ln_vx = ln_ex2 - ln_sx;
+  let ln_vy = ln_ey2 - ln_sy;
+  let ln_plen0 = hypot(ln_vx, ln_vy);
+  let ln_plen = (ln_plen0 > 0.0001) ? ln_plen0 : 1.0;
+  let ln_ux = (ln_plen0 > 0.0001) ? (ln_vx / ln_plen0) : 1.0;
+  let ln_uy = (ln_plen0 > 0.0001) ? (ln_vy / ln_plen0) : 0.0;
+  let ln_px = -ln_uy;
+  let ln_py = ln_ux;
+  let ln_nseg = clamp(round(param("segments")), 2.0, 20.0);
+  let ln_amp = clamp(param("amplitude"), 0.0, 100.0) / 100.0 * width;
+  let ln_stab = mix(0.30, 1.60, clamp(param("stability"), 0.0, 1.0));
+  let ln_dl = clamp(param("detail_level"), 0.0, 8.0);
+  let ln_da = clamp(param("detail_amplitude"), 0.0, 1.0) * ln_dgain(ln_dl);
+  let ln_pull = clamp(param("pull_force"), 0.0, 10.0);
+  let ln_pang = radians(clamp(param("pull_direction"), 0.0, 360.0));
+  let ln_pdx = cos(ln_pang);
+  let ln_pdy = sin(ln_pang);
+  let ln_pulw = ln_pull * 0.09 * width * (0.55 + 0.45 * sin(ln_wt * 1.7 + 2.0));
+  let ln_halfw = clamp(param("width"), 0.5, 24.0) * 0.5;
+  let ln_corew = clamp(param("core_width"), 0.05, 1.0);
+  let ln_wvar = clamp(param("width_variation"), 0.0, 1.0);
+  let ln_ph = ln_wt + ln_seedf;
+
+  // Branch setup: up to 4 main forks + up to 2 secondary twigs.
+  let ln_branching = clamp(param("branching"), 0.0, 1.0);
+  let ln_bseg = clamp(round(param("branch_segments")), 0.0, 6.0);
+  let ln_ba = radians(clamp(param("branch_angle"), -180.0, 180.0));
+  let ln_bsl = clamp(param("branch_seg_length"), 0.05, 2.0);
+  let ln_bw = clamp(param("branch_width"), 0.0, 1.0);
+  let ln_reb = clamp(param("rebranching"), 0.0, 1.0);
+  let ln_nf = 0.0;
+  if ((ln_bseg >= 1.0) && (ln_branching > 0.01) && (ln_bw > 0.001)) {
+    ln_nf = clamp(floor(ln_branching * (ln_nseg - 1.0) + 0.5), 0.0, 4.0);
+  }
+  let ln_nt = 0.0;
+  if (ln_nf > 0.5) {
+    ln_nt = min(clamp(round(ln_reb * 2.0), 0.0, 2.0), ln_nf);
+  }
+  let ln_chains = ln_nf + ln_nt;
+  let ln_sc = 0.0;
+
+  // ---- Main bolt: start -> end with envelope-pinned noise offsets + pull displacement ----
+  let ln_prevx = ln_sx;
+  let ln_prevy = ln_sy;
+  for (let ln_k = 0.0; ln_k < ln_nseg; ln_k += 1.0) {
+    let ln_u = (ln_k + 1.0) / ln_nseg;
+    let ln_env = 4.0 * ln_u * (1.0 - ln_u);
+    let ln_wave = ln_ft(ln_k * 1.13 + 1.0 + ln_ph, ln_seedf);
+    let ln_det = ln_detail(ln_k * 1.13 + 1.0 + ln_ph, ln_seedf + 5.0, ln_dl) * ln_da;
+    let ln_po = ln_amp * ln_stab * ln_env * (ln_wave + ln_det);
+    let ln_pullu = ln_pulw * sin(3.14159265 * ln_u);
+    let ln_bx = ln_sx + ln_ux * (ln_u * ln_plen) + ln_px * ln_po + ln_pdx * ln_pullu;
+    let ln_by = ln_sy + ln_uy * (ln_u * ln_plen) + ln_py * ln_po + ln_pdy * ln_pullu;
+    let ln_wf = 1.0 - ln_wvar * 0.75 * hash2(ln_k + 1.0, ln_seedf + 17.0);
+    let ln_ro = max(ln_halfw * ln_wf, 0.05);
+    let ln_ri = ln_ro * ln_corew;
+    LN_AX[ln_sc] = ln_prevx;
+    LN_AY[ln_sc] = ln_prevy;
+    LN_BX[ln_sc] = ln_bx;
+    LN_BY[ln_sc] = ln_by;
+    LN_RO[ln_sc] = ln_ro;
+    LN_RI[ln_sc] = ln_ri;
+    ln_sc = ln_sc + 1.0;
+    ln_prevx = ln_bx;
+    ln_prevy = ln_by;
+  }
+
+  // ---- Branches (up to 4) and rebranch twigs (up to 2) ----
+  for (let ln_c = 0.0; ln_c < ln_chains; ln_c += 1.0) {
+    let ln_istwig = (ln_c >= ln_nf) ? 1.0 : 0.0;
+    let ln_b = (ln_istwig > 0.5) ? (ln_c - ln_nf) : ln_c;
+    let ln_side = (mod(ln_b, 2.0) < 0.5) ? 1.0 : -1.0;
+    let ln_tb = (ln_b + 1.0) / (ln_nf + 1.0);
+    let ln_k0 = clamp(round(ln_tb * ln_nseg), 1.0, ln_nseg - 1.0);
+    let ln_u0 = ln_k0 / ln_nseg;
+    let ln_env0 = 4.0 * ln_u0 * (1.0 - ln_u0);
+    let ln_wave0 = ln_ft(ln_k0 * 1.13 + 1.0 + ln_ph, ln_seedf);
+    let ln_det0 = ln_detail(ln_k0 * 1.13 + 1.0 + ln_ph, ln_seedf + 5.0, ln_dl) * ln_da;
+    let ln_po0 = ln_amp * ln_stab * ln_env0 * (ln_wave0 + ln_det0);
+    let ln_pu0 = ln_pulw * sin(3.14159265 * ln_u0);
+    let ln_ox = ln_sx + ln_ux * (ln_u0 * ln_plen) + ln_px * ln_po0 + ln_pdx * ln_pu0;
+    let ln_oy = ln_sy + ln_uy * (ln_u0 * ln_plen) + ln_py * ln_po0 + ln_pdy * ln_pu0;
+    let ln_bang = ln_side * ln_ba * ((ln_istwig > 0.5) ? 1.55 : 1.0);
+    let ln_bca = cos(ln_bang);
+    let ln_bsa = sin(ln_bang);
+    let ln_bdx = ln_ux * ln_bca - ln_uy * ln_bsa;
+    let ln_bdy = ln_ux * ln_bsa + ln_uy * ln_bca;
+    let ln_bperpx = -ln_bdy;
+    let ln_bperpy = ln_bdx;
+    let ln_seglen = ln_plen / ln_nseg;
+    let ln_blen_all = ln_bsl * ln_seglen * ln_bseg;
+    let ln_blen = (ln_istwig > 0.5) ? (ln_blen_all * 0.55) : ln_blen_all;
+    let ln_jmax = (ln_istwig > 0.5) ? 2.0 : ln_bseg;
+    let ln_bwid = ln_bw * ((ln_istwig > 0.5) ? 0.6 : 1.0);
+    let ln_fseed = ln_seedf + 41.0 + ln_b * 7.0 + ln_istwig * 29.0;
+    let ln_fph = ln_ph + ln_b * 9.7 + ln_istwig * 3.3;
+    let ln_famp = ln_amp * ln_stab * 0.65;
+    let ln_fprevx = ln_ox;
+    let ln_fprevy = ln_oy;
+    for (let ln_j = 1.0; ln_j <= ln_jmax; ln_j += 1.0) {
+      let ln_fv = ln_j / ln_jmax;
+      let ln_fenv = 4.0 * ln_fv * (1.0 - ln_fv);
+      let ln_fwav = ln_ft(ln_j * 1.31 + 3.0 + ln_fph, ln_fseed) + ln_detail(ln_j * 1.31 + 3.0 + ln_fph, ln_fseed + 5.0, ln_dl) * ln_da;
+      let ln_foff = ln_famp * ln_fenv * ln_fwav;
+      let ln_fbx = ln_ox + ln_bdx * (ln_fv * ln_blen) + ln_bperpx * ln_foff;
+      let ln_fby = ln_oy + ln_bdy * (ln_fv * ln_blen) + ln_bperpy * ln_foff;
+      let ln_fwf = ln_bwid * (1.0 - 0.5 * ln_wvar * hash2(ln_j + ln_b * 7.0 + 11.0 + ln_istwig * 17.0, ln_seedf + 23.0)) * (1.0 - 0.45 * ln_fv);
+      let ln_fro = max(ln_halfw * ln_fwf, 0.03);
+      let ln_fri = ln_fro * ln_corew;
+      LN_AX[ln_sc] = ln_fprevx;
+      LN_AY[ln_sc] = ln_fprevy;
+      LN_BX[ln_sc] = ln_fbx;
+      LN_BY[ln_sc] = ln_fby;
+      LN_RO[ln_sc] = ln_fro;
+      LN_RI[ln_sc] = ln_fri;
+      ln_sc = ln_sc + 1.0;
+      ln_fprevx = ln_fbx;
+      ln_fprevy = ln_fby;
+    }
+  }
+
+  LN_META[0] = ln_sc;
+  }
+}
+
+shader {
+  let ln_acc_in = 0.0;
+  let ln_acc_rim = 0.0;
+  let ln_nsegc = LN_META[0];
+  for (let ln_i = 0.0; ln_i < ln_nsegc; ln_i += 1.0) {
+    let ln_s_ax = LN_AX[ln_i];
+    let ln_s_ay = LN_AY[ln_i];
+    let ln_s_bx = LN_BX[ln_i];
+    let ln_s_by = LN_BY[ln_i];
+    let ln_s_abx = ln_s_bx - ln_s_ax;
+    let ln_s_aby = ln_s_by - ln_s_ay;
+    let ln_s_ab2 = ln_s_abx * ln_s_abx + ln_s_aby * ln_s_aby;
+    let ln_s_tt = (ln_s_ab2 > 0.00000001) ? clamp(((x - ln_s_ax) * ln_s_abx + (y - ln_s_ay) * ln_s_aby) / ln_s_ab2, 0.0, 1.0) : 0.0;
+    let ln_s_qx = ln_s_ax + ln_s_abx * ln_s_tt;
+    let ln_s_qy = ln_s_ay + ln_s_aby * ln_s_tt;
+    let ln_s_dd = hypot(x - ln_s_qx, y - ln_s_qy);
+    let ln_s_ro = LN_RO[ln_i];
+    let ln_s_ri = LN_RI[ln_i];
+    let ln_cin = clamp(ln_s_ri - ln_s_dd + 0.5, 0.0, 1.0);
+    let ln_rw = max(ln_s_ro - ln_s_ri, 0.001);
+    let ln_ct = clamp((ln_s_ro - ln_s_dd) / ln_rw, 0.0, 1.0);
+    let ln_cout = ln_ct * ln_ct * (3.0 - 2.0 * ln_ct);
+    let ln_rim = max(ln_cout - ln_cin, 0.0);
+    ln_acc_in = max(ln_acc_in, ln_cin);
+    ln_acc_rim = max(ln_acc_rim, ln_rim);
+  }
+
+  let ln_op = clamp(param("opacity"), 0.0, 100.0) / 100.0;
+  let ln_ia = clamp(param_a("inside_color"), 0.0, 1.0);
+  let ln_oa = clamp(param_a("outside_color"), 0.0, 1.0);
+  let ln_gen_r = ln_op * clamp(ln_acc_in * clamp(param_r("inside_color"), 0.0, 1.0) * ln_ia + ln_acc_rim * clamp(param_r("outside_color"), 0.0, 1.0) * ln_oa, 0.0, 1.0);
+  let ln_gen_g = ln_op * clamp(ln_acc_in * clamp(param_g("inside_color"), 0.0, 1.0) * ln_ia + ln_acc_rim * clamp(param_g("outside_color"), 0.0, 1.0) * ln_oa, 0.0, 1.0);
+  let ln_gen_b = ln_op * clamp(ln_acc_in * clamp(param_b("inside_color"), 0.0, 1.0) * ln_ia + ln_acc_rim * clamp(param_b("outside_color"), 0.0, 1.0) * ln_oa, 0.0, 1.0);
+  let ln_gen_a = ln_op * clamp(ln_acc_in * ln_ia + ln_acc_rim * ln_oa, 0.0, 1.0);
+
+  if (param_enum_is("blending_mode", "None")) {
+    r = ln_gen_r;
+    g = ln_gen_g;
+    b = ln_gen_b;
+    a = ln_gen_a;
+  } else {
+    let ln_bmode = param_enum("blending_mode");
+    let ln_sr = clamp(sample_r(0.0, 0.0), 0.0, 1.0);
+    let ln_sg = clamp(sample_g(0.0, 0.0), 0.0, 1.0);
+    let ln_sb = clamp(sample_b(0.0, 0.0), 0.0, 1.0);
+    let ln_sa = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+    let ln_safe = max(ln_sa, 0.00001);
+    let ln_csafe = max(ln_gen_a, 0.00001);
+    let ln_br = clamp(ln_sr / ln_safe, 0.0, 1.0);
+    let ln_bg = clamp(ln_sg / ln_safe, 0.0, 1.0);
+    let ln_bb = clamp(ln_sb / ln_safe, 0.0, 1.0);
+    let ln_csr = clamp(ln_gen_r / ln_csafe, 0.0, 1.0);
+    let ln_csg = clamp(ln_gen_g / ln_csafe, 0.0, 1.0);
+    let ln_csb = clamp(ln_gen_b / ln_csafe, 0.0, 1.0);
+    let ln_blr = mfx_blend_chan(ln_br, ln_csr, ln_bmode);
+    let ln_blg = mfx_blend_chan(ln_bg, ln_csg, ln_bmode);
+    let ln_blb = mfx_blend_chan(ln_bb, ln_csb, ln_bmode);
+    let ln_ao = clamp(ln_gen_a + ln_sa * (1.0 - ln_gen_a), 0.0, 1.0);
+    r = clamp(ln_gen_r * (1.0 - ln_sa) + ln_sr * (1.0 - ln_gen_a) + ln_gen_a * ln_sa * ln_blr, 0.0, 1.0);
+    g = clamp(ln_gen_g * (1.0 - ln_sa) + ln_sg * (1.0 - ln_gen_a) + ln_gen_a * ln_sa * ln_blg, 0.0, 1.0);
+    b = clamp(ln_gen_b * (1.0 - ln_sa) + ln_sb * (1.0 - ln_gen_a) + ln_gen_a * ln_sa * ln_blb, 0.0, 1.0);
+    a = ln_ao;
+  }
+}

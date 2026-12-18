@@ -1,0 +1,139 @@
+// CC Bend It - NinoCut MainFX (v3)
+output rgba8;
+
+shader {
+  let bi_w1 = max(width - 1.0, 1.0);
+  let bi_h1 = max(height - 1.0, 1.0);
+  let bi_ssx = param_x("start") * bi_w1;
+  let bi_ssy = param_y("start") * bi_h1;
+  let bi_eex = param_x("end") * bi_w1;
+  let bi_eey = param_y("end") * bi_h1;
+  let bi_vx = bi_eex - bi_ssx;
+  let bi_vy = bi_eey - bi_ssy;
+  let bi_llen = hypot(bi_vx, bi_vy);
+  let bi_tx = 1.0;
+  let bi_ty = 0.0;
+  let bi_ll = 0.001;
+  if (bi_llen > 0.0001) {
+    bi_tx = bi_vx / bi_llen;
+    bi_ty = bi_vy / bi_llen;
+    bi_ll = bi_llen;
+  }
+  let bi_nx = -bi_ty;
+  let bi_ny = bi_tx;
+  let bi_dx = x - bi_ssx;
+  let bi_dy = y - bi_ssy;
+  let bi_lx = bi_dx * bi_tx + bi_dy * bi_ty;
+  let bi_ly = bi_dx * bi_nx + bi_dy * bi_ny;
+  let bi_theta = radians(clamp(param("bend"), -180.0, 180.0));
+  let bi_pre_none = param_enum_is("render_prestart", "None");
+  let bi_pre_static = param_enum_is("render_prestart", "Static");
+  let bi_pre_bend = param_enum_is("render_prestart", "Bend");
+  let bi_pre_mirror = param_enum_is("render_prestart", "Mirror");
+  let bi_ext = param_enum_is("distort", "Extended");
+  let bi_as = 0.0;
+  let bi_bs = 0.0;
+  let bi_ok = (0.0 < 1.0);
+
+  if (bi_llen <= 0.0001) {
+    // Degenerate Start == End: straight identity mapping.
+    bi_as = bi_lx;
+    bi_bs = bi_ly;
+  } else {
+    if (abs(bi_theta) < 0.0005) {
+      // Straight mapping; modes still clip the regions before Start / beyond End.
+      bi_as = bi_lx;
+      bi_bs = bi_ly;
+      if ((bi_as < 0.0) && bi_pre_none) {
+        bi_ok = (0.0 > 1.0);
+      }
+      if ((bi_as > bi_ll) && !bi_ext) {
+        bi_ok = (0.0 > 1.0);
+      }
+    } else {
+      let bi_rr = bi_ll / bi_theta;
+      let bi_wy = bi_rr - bi_ly;
+      let bi_rho = hypot(bi_lx, bi_wy);
+      let bi_psi = atan2(bi_lx, bi_wy);
+      let bi_phi = bi_psi;
+      if (bi_rr < 0.0) {
+        bi_phi = bi_psi + 3.141592653589793;
+        if (bi_phi > 3.141592653589793) {
+          bi_phi = bi_phi - 6.283185307179586;
+        }
+      }
+      let bi_aa = bi_rho;
+      if (bi_rr < 0.0) {
+        bi_aa = -bi_rho;
+      }
+      let bi_bb = bi_rr - bi_aa;
+      let bi_aarc = bi_phi * bi_ll / bi_theta;
+
+      if (bi_aarc < 0.0) {
+        // Region before Start.
+        if (bi_pre_none) {
+          bi_ok = (0.0 > 1.0);
+        } else {
+          if (bi_pre_static) {
+            if (bi_lx <= 0.000001) {
+              bi_as = bi_lx;
+              bi_bs = bi_ly;
+            } else {
+              bi_ok = (0.0 > 1.0);
+            }
+          } else {
+            if (bi_pre_bend) {
+              bi_as = bi_aarc;
+              bi_bs = bi_bb;
+            } else {
+              // Mirror: reflect the bent Start..End segment across Start.
+              if (-bi_aarc <= bi_ll + 0.0005) {
+                bi_as = -bi_aarc;
+                bi_bs = bi_bb;
+              } else {
+                bi_ok = (0.0 > 1.0);
+              }
+            }
+          }
+        }
+      } else {
+        if (bi_aarc > bi_ll) {
+          // Region beyond End.
+          if (bi_ext) {
+            bi_as = bi_aarc;
+            bi_bs = bi_bb;
+          } else {
+            bi_ok = (0.0 > 1.0);
+          }
+        } else {
+          bi_as = bi_aarc;
+          bi_bs = bi_bb;
+        }
+      }
+    }
+  }
+
+  if (bi_ok) {
+    let bi_qx = bi_ssx + bi_tx * bi_as + bi_nx * bi_bs;
+    let bi_qy = bi_ssy + bi_ty * bi_as + bi_ny * bi_bs;
+    let bi_inside = (bi_qx >= -0.0005) && (bi_qx <= width - 1.0 + 0.0005) && (bi_qy >= -0.0005) && (bi_qy <= height - 1.0 + 0.0005);
+    if (bi_inside) {
+      let bi_cx = clamp(bi_qx, 0.0, width - 1.0);
+      let bi_cy = clamp(bi_qy, 0.0, height - 1.0);
+      r = input_r("source", bi_cx, bi_cy, 1.0, 0.0);
+      g = input_g("source", bi_cx, bi_cy, 1.0, 0.0);
+      b = input_b("source", bi_cx, bi_cy, 1.0, 0.0);
+      a = input_a("source", bi_cx, bi_cy, 1.0, 0.0);
+    } else {
+      r = 0.0;
+      g = 0.0;
+      b = 0.0;
+      a = 0.0;
+    }
+  } else {
+    r = 0.0;
+    g = 0.0;
+    b = 0.0;
+    a = 0.0;
+  }
+}

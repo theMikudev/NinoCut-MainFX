@@ -1,0 +1,151 @@
+// Channel Combiner - NinoCut MainFX (v3)
+// Channel extraction/remapping with optional second_layer input and RGB/HLS/YUV combos.
+output rgba8;
+
+fn cc_hsl_c(hh, ss, ll) = (1.0 - abs(2.0 * ll - 1.0)) * ss;
+fn cc_hsl_hp(hh) = mod(hh, 1.0) * 6.0;
+fn cc_hsl_x(hh, ss, ll) = cc_hsl_c(hh, ss, ll) * (1.0 - abs(mod(cc_hsl_hp(hh), 2.0) - 1.0));
+fn cc_hsl_m(hh, ss, ll) = ll - 0.5 * cc_hsl_c(hh, ss, ll);
+fn cc_hsl_r(hh, ss, ll) = cc_hsl_m(hh, ss, ll) + ((cc_hsl_hp(hh) < 1.0) ? cc_hsl_c(hh, ss, ll) : ((cc_hsl_hp(hh) < 2.0) ? cc_hsl_x(hh, ss, ll) : ((cc_hsl_hp(hh) < 4.0) ? 0.0 : ((cc_hsl_hp(hh) < 5.0) ? cc_hsl_x(hh, ss, ll) : cc_hsl_c(hh, ss, ll)))));
+fn cc_hsl_g(hh, ss, ll) = cc_hsl_m(hh, ss, ll) + ((cc_hsl_hp(hh) < 1.0) ? cc_hsl_x(hh, ss, ll) : ((cc_hsl_hp(hh) < 3.0) ? cc_hsl_c(hh, ss, ll) : ((cc_hsl_hp(hh) < 4.0) ? cc_hsl_x(hh, ss, ll) : 0.0)));
+fn cc_hsl_b(hh, ss, ll) = cc_hsl_m(hh, ss, ll) + ((cc_hsl_hp(hh) < 2.0) ? 0.0 : ((cc_hsl_hp(hh) < 3.0) ? cc_hsl_x(hh, ss, ll) : ((cc_hsl_hp(hh) < 5.0) ? cc_hsl_c(hh, ss, ll) : cc_hsl_x(hh, ss, ll))));
+
+shader {
+  // Select the source layer or the optional second_layer image input.
+  let cc_pr = r;
+  let cc_pg = g;
+  let cc_pb = b;
+  let cc_pa = a;
+  if (param_bool("use_second_layer")) {
+    cc_pa = input_a("second_layer", x, y, 1.0, 0.0);
+    cc_pr = input_r("second_layer", x, y, 1.0, 0.0);
+    cc_pg = input_g("second_layer", x, y, 1.0, 0.0);
+    cc_pb = input_b("second_layer", x, y, 1.0, 0.0);
+  }
+  let cc_sa = clamp(cc_pa, 0.0, 1.0);
+  let cc_inva = (cc_sa > 0.0) ? 1.0 / cc_sa : 0.0;
+  let cc_sr = clamp(cc_pr * cc_inva, 0.0, 1.0);
+  let cc_sg = clamp(cc_pg * cc_inva, 0.0, 1.0);
+  let cc_sb = clamp(cc_pb * cc_inva, 0.0, 1.0);
+
+  // HSL of the selected layer's straight RGB.
+  let cc_mx = max(cc_sr, max(cc_sg, cc_sb));
+  let cc_mn = min(cc_sr, min(cc_sg, cc_sb));
+  let cc_hl = 0.5 * (cc_mx + cc_mn);
+  let cc_hd = cc_mx - cc_mn;
+  let cc_hh = 0.0;
+  let cc_hs = 0.0;
+  if (cc_hd > 0.00001) {
+    cc_hs = cc_hd / max(1.0 - abs(2.0 * cc_hl - 1.0), 0.00001);
+    if (cc_mx == cc_sr) { cc_hh = mod((cc_sg - cc_sb) / cc_hd, 6.0) / 6.0; }
+    else if (cc_mx == cc_sg) { cc_hh = ((cc_sb - cc_sr) / cc_hd + 2.0) / 6.0; }
+    else { cc_hh = ((cc_sr - cc_sg) / cc_hd + 4.0) / 6.0; }
+  }
+
+  let cc_inv = param_bool("invert");
+  let cc_or = cc_sr;
+  let cc_og = cc_sg;
+  let cc_ob = cc_sb;
+  let cc_oa = cc_sa;
+  let cc_th = 0.0;
+  let cc_ts = 0.0;
+  let cc_tl = 0.0;
+  let cc_to_hsl = (1.0 > 2.0);
+  let cc_handled = (1.0 > 2.0);
+  let cc_val = 0.0;
+  let cc_yy = 0.0;
+  let cc_uu = 0.0;
+  let cc_vv = 0.0;
+
+  // Multichannel combinations (To is ignored).
+  if (param_enum_is("from", "RGB to RGB")) {
+    cc_or = cc_sr;
+    cc_og = cc_sg;
+    cc_ob = cc_sb;
+    cc_oa = cc_sa;
+    if (cc_inv) { cc_or = 1.0 - cc_or; cc_og = 1.0 - cc_og; cc_ob = 1.0 - cc_ob; }
+    cc_handled = (1.0 < 2.0);
+  }
+  if (param_enum_is("from", "RGB to HLS")) {
+    cc_or = cc_hh;
+    cc_og = cc_hl;
+    cc_ob = cc_hs;
+    cc_oa = cc_sa;
+    if (cc_inv) { cc_or = 1.0 - cc_or; cc_og = 1.0 - cc_og; cc_ob = 1.0 - cc_ob; }
+    cc_handled = (1.0 < 2.0);
+  }
+  if (param_enum_is("from", "HLS to RGB")) {
+    cc_or = cc_hsl_r(cc_sr, cc_sb, cc_sg);
+    cc_og = cc_hsl_g(cc_sr, cc_sb, cc_sg);
+    cc_ob = cc_hsl_b(cc_sr, cc_sb, cc_sg);
+    cc_oa = cc_sa;
+    if (cc_inv) { cc_or = 1.0 - cc_or; cc_og = 1.0 - cc_og; cc_ob = 1.0 - cc_ob; }
+    cc_handled = (1.0 < 2.0);
+  }
+  if (param_enum_is("from", "RGB to YUV")) {
+    cc_yy = 0.299 * cc_sr + 0.587 * cc_sg + 0.114 * cc_sb;
+    cc_uu = -0.14713 * cc_sr - 0.28886 * cc_sg + 0.436 * cc_sb + 0.5;
+    cc_vv = 0.615 * cc_sr - 0.51499 * cc_sg - 0.10001 * cc_sb + 0.5;
+    cc_or = clamp(cc_yy, 0.0, 1.0);
+    cc_og = clamp(cc_uu, 0.0, 1.0);
+    cc_ob = clamp(cc_vv, 0.0, 1.0);
+    cc_oa = cc_sa;
+    if (cc_inv) { cc_or = 1.0 - cc_or; cc_og = 1.0 - cc_og; cc_ob = 1.0 - cc_ob; }
+    cc_handled = (1.0 < 2.0);
+  }
+  if (param_enum_is("from", "YUV to RGB")) {
+    cc_yy = cc_sr;
+    cc_uu = cc_sg - 0.5;
+    cc_vv = cc_sb - 0.5;
+    cc_or = clamp(cc_yy + 1.13983 * cc_vv, 0.0, 1.0);
+    cc_og = clamp(cc_yy - 0.39465 * cc_uu - 0.58060 * cc_vv, 0.0, 1.0);
+    cc_ob = clamp(cc_yy + 2.03211 * cc_uu, 0.0, 1.0);
+    cc_oa = cc_sa;
+    if (cc_inv) { cc_or = 1.0 - cc_or; cc_og = 1.0 - cc_og; cc_ob = 1.0 - cc_ob; }
+    cc_handled = (1.0 < 2.0);
+  }
+
+  // Scalar extraction + To mapping.
+  if (!cc_handled) {
+    if (param_enum_is("from", "Red")) { cc_val = cc_sr; }
+    else if (param_enum_is("from", "Green")) { cc_val = cc_sg; }
+    else if (param_enum_is("from", "Blue")) { cc_val = cc_sb; }
+    else if (param_enum_is("from", "Alpha")) { cc_val = cc_sa; }
+    else if (param_enum_is("from", "Hue")) { cc_val = cc_hh; }
+    else if (param_enum_is("from", "Lightness")) { cc_val = cc_hl; }
+    else if (param_enum_is("from", "Saturation")) { cc_val = cc_hs; }
+    else if (param_enum_is("from", "Saturation Multiplied")) { cc_val = cc_hs * min(cc_mx, 1.0 - cc_mn); }
+    else if (param_enum_is("from", "Min RGB")) { cc_val = cc_mn; }
+    else { cc_val = cc_mx; }
+    if (cc_inv) { cc_val = 1.0 - cc_val; }
+
+    if (param_enum_is("to", "Red")) { cc_or = cc_val; }
+    else if (param_enum_is("to", "Green")) { cc_og = cc_val; }
+    else if (param_enum_is("to", "Blue")) { cc_ob = cc_val; }
+    else if (param_enum_is("to", "Alpha")) { cc_oa = cc_val; }
+    else if (param_enum_is("to", "Hue")) { cc_th = cc_val; cc_ts = cc_hs; cc_tl = cc_hl; cc_to_hsl = (1.0 < 2.0); }
+    else if (param_enum_is("to", "Lightness")) { cc_th = cc_hh; cc_ts = cc_hs; cc_tl = cc_val; cc_to_hsl = (1.0 < 2.0); }
+    else if (param_enum_is("to", "Saturation")) { cc_th = cc_hh; cc_ts = cc_val; cc_tl = cc_hl; cc_to_hsl = (1.0 < 2.0); }
+    else if (param_enum_is("to", "Red Only")) { cc_or = cc_val; cc_og = 0.0; cc_ob = 0.0; cc_oa = cc_sa; }
+    else if (param_enum_is("to", "Green Only")) { cc_or = 0.0; cc_og = cc_val; cc_ob = 0.0; cc_oa = cc_sa; }
+    else if (param_enum_is("to", "Blue Only")) { cc_or = 0.0; cc_og = 0.0; cc_ob = cc_val; cc_oa = cc_sa; }
+    else if (param_enum_is("to", "Alpha Only")) { cc_or = 1.0; cc_og = 1.0; cc_ob = 1.0; cc_oa = cc_val; }
+    else if (param_enum_is("to", "Hue Only")) { cc_th = cc_val; cc_ts = 1.0; cc_tl = 0.5; cc_to_hsl = (1.0 < 2.0); cc_oa = cc_sa; }
+    else if (param_enum_is("to", "Lightness Only")) { cc_or = cc_val; cc_og = cc_val; cc_ob = cc_val; cc_oa = cc_sa; }
+    else if (param_enum_is("to", "Saturation Only")) { cc_th = 0.0; cc_ts = cc_val; cc_tl = 0.5; cc_to_hsl = (1.0 < 2.0); cc_oa = cc_sa; }
+
+    if (cc_to_hsl) {
+      cc_or = cc_hsl_r(cc_th, cc_ts, cc_tl);
+      cc_og = cc_hsl_g(cc_th, cc_ts, cc_tl);
+      cc_ob = cc_hsl_b(cc_th, cc_ts, cc_tl);
+    }
+  }
+
+  // Solid Alpha overrides final alpha; Invert never flips alpha.
+  if (param_bool("solid_alpha")) { cc_oa = 1.0; }
+  let cc_fa = clamp(cc_oa, 0.0, 1.0);
+  r = clamp(cc_or, 0.0, 1.0) * cc_fa;
+  g = clamp(cc_og, 0.0, 1.0) * cc_fa;
+  b = clamp(cc_ob, 0.0, 1.0) * cc_fa;
+  a = cc_fa;
+}

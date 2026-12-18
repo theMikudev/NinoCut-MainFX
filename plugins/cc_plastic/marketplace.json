@@ -1,0 +1,581 @@
+{
+  "schema": "ninocut.plugin/v3",
+  "id": "com.themikudev.mainfx.cc_plastic",
+  "name": "CC Plastic",
+  "type": "effect",
+  "description": "Texturizes the source with a bump-map layer input and closed-form plastic shading (Effect Light, Ambient, Diffuse, Dust, Specular, Roughness, Metal, Cut Min/Max).",
+  "author": "theMikudev",
+  "license": "MIT",
+  "skills": [
+    "SKILL.md"
+  ],
+  "effect": {
+    "name": "CC Plastic",
+    "description": "Blurs (Softness) the selected Property channel of the required bump input, remaps its height range with Cut Min/Cut Max (Min > Max inverts, rounding/cutting the effect), derives surface normals from central differences scaled by Height, and shades the source color with a lit plastic material: Effect Light (Distant or Point) with Light Intensity/Color, Ambient Light Color, Ambient, Diffuse, Dust, Specular, Roughness and Metal. Using = AE Lights disables the Light group and falls back to flat ambient-only shading because After Effects light objects are unavailable.",
+    "params": [
+      {
+        "name": "property",
+        "type": "enum",
+        "default": "Luminance",
+        "options": [
+          "Red",
+          "Green",
+          "Blue",
+          "Alpha",
+          "Luminance",
+          "Lightness"
+        ],
+        "label": "Property",
+        "group": "Surface Bump",
+        "animatable": false,
+        "description": "Channel of the Bump input that defines the height map (bright = high, dark = low). Red/Green/Blue/Alpha read that stored channel; Luminance = 0.2126 R + 0.7152 G + 0.0722 B; Lightness = (max(R,G,B) + min(R,G,B)) / 2."
+      },
+      {
+        "name": "softness",
+        "type": "float",
+        "default": 10,
+        "min": 0,
+        "max": 100,
+        "label": "Softness",
+        "group": "Surface Bump",
+        "unit": "pixels",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Blurring of the selected Bump channel in pixels (separable 5-tap Gaussian spanning +/- Softness). Higher values remove small details and flatten the emboss; 0 keeps the hard bump map."
+      },
+      {
+        "name": "height",
+        "type": "float",
+        "default": 50,
+        "min": 0,
+        "max": 200,
+        "label": "Height",
+        "group": "Surface Bump",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Relative height of the bump map; scales the surface slope used for plastic shading (slope = 24 * Height/100 * gradient of the remapped height field)."
+      },
+      {
+        "name": "cut_min",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 100,
+        "label": "Cut Min",
+        "group": "Surface Bump",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Lower cut of the bump brightness range: remapped = clamp((h - Cut Min/100) / (Cut Max/100 - Cut Min/100), 0, 1). Values below Cut Min flatten to 0 (cut out), values above Cut Max flatten to 1. A Cut Min higher than Cut Max inverts the bump values."
+      },
+      {
+        "name": "cut_max",
+        "type": "float",
+        "default": 100,
+        "min": 0,
+        "max": 100,
+        "label": "Cut Max",
+        "group": "Surface Bump",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Upper cut of the bump brightness range. Together with Cut Min it compresses/cuts the bump range; equal Cut Min and Cut Max flatten the bump (no relief)."
+      },
+      {
+        "name": "using",
+        "type": "enum",
+        "default": "Effect Light",
+        "options": [
+          "Effect Light",
+          "AE Lights"
+        ],
+        "label": "Using",
+        "group": "Light",
+        "animatable": false,
+        "description": "Effect Light uses the Light group controls below. AE Lights disables the whole Light group; NinoCut cannot read After Effects light objects, so AE Lights mode is approximated by flat ambient-only shading."
+      },
+      {
+        "name": "light_intensity",
+        "type": "float",
+        "default": 100,
+        "min": 0,
+        "max": 400,
+        "label": "Light Intensity",
+        "group": "Light",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Power of the effect light; scales diffuse, dust and specular terms. Ignored when Using = AE Lights."
+      },
+      {
+        "name": "light_color",
+        "type": "color",
+        "default": "#ffffff",
+        "label": "Light Color",
+        "group": "Light",
+        "description": "Color of the effect light, multiplying diffuse and dust light and the plastic (Metal < 100) part of the specular highlight. Ignored when Using = AE Lights."
+      },
+      {
+        "name": "light_type",
+        "type": "enum",
+        "default": "Distant Light",
+        "options": [
+          "Distant Light",
+          "Point Light"
+        ],
+        "label": "Light Type",
+        "group": "Light",
+        "animatable": false,
+        "description": "Distant Light: parallel rays from Light Direction with elevation from Light Height (Light Position unused). Point Light: rays from Light Position at depth Light Height (Light Direction unused)."
+      },
+      {
+        "name": "light_height",
+        "type": "float",
+        "default": 100,
+        "min": -500,
+        "max": 500,
+        "label": "Light Height",
+        "group": "Light",
+        "unit": "pixels",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Light distance in front of (positive) or behind (negative) the layer on Z. For Distant Light it sets elevation via h = Light Height / max(1, 0.5 * max(W, H)); for Point Light it is the light Z coordinate. Negative values light the layer from behind so front faces darken."
+      },
+      {
+        "name": "light_position",
+        "type": "vec2",
+        "default": [
+          0.25,
+          0.25
+        ],
+        "label": "Light Position",
+        "group": "Light",
+        "description": "XY position of a Point Light in normalized layer coordinates (0..1 = layer extents). Used only when Light Type = Point Light."
+      },
+      {
+        "name": "light_direction",
+        "type": "float",
+        "default": -135,
+        "min": -360,
+        "max": 360,
+        "label": "Light Direction",
+        "group": "Light",
+        "unit": "degrees",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Direction toward the Distant Light in degrees (0 = light from the right, +90 = from below, -90 = from above, -135 = from the upper-left). Used only when Light Type = Distant Light."
+      },
+      {
+        "name": "ambient_light_color",
+        "type": "color",
+        "default": "#ffffff",
+        "label": "Ambient Light Color",
+        "group": "Light",
+        "description": "Color of the ambient (non-directional) light that multiplies the Ambient shading term when Using = Effect Light. Ignored when Using = AE Lights (which uses white ambient only)."
+      },
+      {
+        "name": "ambient",
+        "type": "float",
+        "default": 35,
+        "min": 0,
+        "max": 100,
+        "label": "Ambient",
+        "group": "Shading",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "How much ambient light is reflected by the plastic surface. With AE Lights this is the only active shading term (flat white ambient)."
+      },
+      {
+        "name": "diffuse",
+        "type": "float",
+        "default": 65,
+        "min": 0,
+        "max": 100,
+        "label": "Diffuse",
+        "group": "Shading",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "How much diffuse light is reflected from surfaces facing the light (Lambert N dot L term)."
+      },
+      {
+        "name": "dust",
+        "type": "float",
+        "default": 20,
+        "min": 0,
+        "max": 100,
+        "label": "Dust",
+        "group": "Shading",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "How much simulated dust covering the surface reflects light. Adds a subtle, grain-modulated wrapped-diffuse term (softer and broader than Diffuse, gain 0.35)."
+      },
+      {
+        "name": "specular",
+        "type": "float",
+        "default": 45,
+        "min": 0,
+        "max": 100,
+        "label": "Specular",
+        "group": "Shading",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Intensity of the glossy highlight (Blinn-Phong N dot H term); 0 gives a matte rubber look, 100 a strong shiny highlight."
+      },
+      {
+        "name": "roughness",
+        "type": "float",
+        "default": 25,
+        "min": 0,
+        "max": 100,
+        "label": "Roughness",
+        "group": "Shading",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Roughness of the plastic material (the opposite of After Effects shininess). Lower values give a small sharp highlight; higher values spread a dimmer sheen (exponent = 2 + 128 * (1 - Roughness/100)^2)."
+      },
+      {
+        "name": "metal",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 100,
+        "label": "Metal",
+        "group": "Shading",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Color of the specular highlight: 0 = light-source color (plastic), 100 = layer color (metal), blended linearly."
+      }
+    ],
+    "output": {
+      "formats": [
+        "rgba8"
+      ],
+      "dimensions": "same"
+    },
+    "inputs": [
+      {
+        "name": "bump",
+        "role": "map",
+        "required": true,
+        "description": "Bump-map layer (--effect-input bump=<image>). Property selects the height channel (bright = high, dark = low); sampled bilinearly in layer pixel coordinates, so size it to the layer. AE's default \"Current layer\" bump layer corresponds to passing the source image itself here."
+      }
+    ],
+    "presets": [
+      {
+        "name": "default",
+        "description": "Balanced plastic surface: Luminance bump, 10 px softness, 50% height, full 0..100% cut range, upper-left effect light, standard shading with 20% dust.",
+        "params": {
+          "property": "Luminance",
+          "softness": 10,
+          "height": 50,
+          "cut_min": 0,
+          "cut_max": 100,
+          "using": "Effect Light",
+          "light_intensity": 100,
+          "light_color": "#ffffff",
+          "light_type": "Distant Light",
+          "light_height": 100,
+          "light_position": [
+            0.25,
+            0.25
+          ],
+          "light_direction": -135,
+          "ambient_light_color": "#ffffff",
+          "ambient": 35,
+          "diffuse": 65,
+          "dust": 20,
+          "specular": 45,
+          "roughness": 25,
+          "metal": 0
+        }
+      },
+      {
+        "name": "matte_emboss",
+        "description": "Matte rubber/basic emboss: no specular or dust, low ambient and strong diffuse with crisp 6 px softness and 70% height.",
+        "params": {
+          "property": "Luminance",
+          "softness": 6,
+          "height": 70,
+          "cut_min": 0,
+          "cut_max": 100,
+          "using": "Effect Light",
+          "light_intensity": 100,
+          "light_color": "#ffffff",
+          "light_type": "Distant Light",
+          "light_height": 100,
+          "light_position": [
+            0.25,
+            0.25
+          ],
+          "light_direction": -135,
+          "ambient_light_color": "#ffffff",
+          "ambient": 20,
+          "diffuse": 90,
+          "dust": 0,
+          "specular": 0,
+          "roughness": 25,
+          "metal": 0
+        }
+      },
+      {
+        "name": "shiny_plastic",
+        "description": "Glossy plastic wrap: full 100% specular at 8% roughness, 130% light intensity and 30% ambient.",
+        "params": {
+          "property": "Luminance",
+          "softness": 10,
+          "height": 50,
+          "cut_min": 0,
+          "cut_max": 100,
+          "using": "Effect Light",
+          "light_intensity": 130,
+          "light_color": "#ffffff",
+          "light_type": "Distant Light",
+          "light_height": 100,
+          "light_position": [
+            0.25,
+            0.25
+          ],
+          "light_direction": -135,
+          "ambient_light_color": "#ffffff",
+          "ambient": 30,
+          "diffuse": 60,
+          "dust": 20,
+          "specular": 100,
+          "roughness": 8,
+          "metal": 0
+        }
+      },
+      {
+        "name": "glossy_wrap",
+        "description": "Tight glossy highlight over a tall 80% bump with minimal 4 px softness.",
+        "params": {
+          "property": "Luminance",
+          "softness": 4,
+          "height": 80,
+          "cut_min": 0,
+          "cut_max": 100,
+          "using": "Effect Light",
+          "light_intensity": 100,
+          "light_color": "#ffffff",
+          "light_type": "Distant Light",
+          "light_height": 100,
+          "light_position": [
+            0.25,
+            0.25
+          ],
+          "light_direction": -135,
+          "ambient_light_color": "#ffffff",
+          "ambient": 25,
+          "diffuse": 70,
+          "dust": 10,
+          "specular": 85,
+          "roughness": 12,
+          "metal": 0
+        }
+      },
+      {
+        "name": "brushed_metal",
+        "description": "Metal 100%: the highlight takes the layer color; medium roughness and extra dust for a brushed metal feel.",
+        "params": {
+          "property": "Luminance",
+          "softness": 10,
+          "height": 60,
+          "cut_min": 0,
+          "cut_max": 100,
+          "using": "Effect Light",
+          "light_intensity": 100,
+          "light_color": "#ffffff",
+          "light_type": "Distant Light",
+          "light_height": 100,
+          "light_position": [
+            0.25,
+            0.25
+          ],
+          "light_direction": -135,
+          "ambient_light_color": "#ffffff",
+          "ambient": 35,
+          "diffuse": 65,
+          "dust": 35,
+          "specular": 80,
+          "roughness": 35,
+          "metal": 100
+        }
+      },
+      {
+        "name": "dusty_surface",
+        "description": "Dust 85% with softer 50% diffuse and 45% roughness: a fine dusty coating over the plastic.",
+        "params": {
+          "property": "Luminance",
+          "softness": 10,
+          "height": 50,
+          "cut_min": 0,
+          "cut_max": 100,
+          "using": "Effect Light",
+          "light_intensity": 100,
+          "light_color": "#ffffff",
+          "light_type": "Distant Light",
+          "light_height": 100,
+          "light_position": [
+            0.25,
+            0.25
+          ],
+          "light_direction": -135,
+          "ambient_light_color": "#ffffff",
+          "ambient": 30,
+          "diffuse": 50,
+          "dust": 85,
+          "specular": 25,
+          "roughness": 45,
+          "metal": 0
+        }
+      },
+      {
+        "name": "cut_band",
+        "description": "Cut Min 30% / Cut Max 70%: compresses the bump range into a narrow band for strong isolated relief.",
+        "params": {
+          "property": "Luminance",
+          "softness": 10,
+          "height": 70,
+          "cut_min": 30,
+          "cut_max": 70,
+          "using": "Effect Light",
+          "light_intensity": 100,
+          "light_color": "#ffffff",
+          "light_type": "Distant Light",
+          "light_height": 100,
+          "light_position": [
+            0.25,
+            0.25
+          ],
+          "light_direction": -135,
+          "ambient_light_color": "#ffffff",
+          "ambient": 35,
+          "diffuse": 65,
+          "dust": 20,
+          "specular": 70,
+          "roughness": 15,
+          "metal": 0
+        }
+      },
+      {
+        "name": "inverted_cut",
+        "description": "Cut Min 75% / Cut Max 25%: Min higher than Max inverts the bump values, flipping hills into valleys.",
+        "params": {
+          "property": "Luminance",
+          "softness": 10,
+          "height": 70,
+          "cut_min": 75,
+          "cut_max": 25,
+          "using": "Effect Light",
+          "light_intensity": 100,
+          "light_color": "#ffffff",
+          "light_type": "Distant Light",
+          "light_height": 100,
+          "light_position": [
+            0.25,
+            0.25
+          ],
+          "light_direction": -135,
+          "ambient_light_color": "#ffffff",
+          "ambient": 35,
+          "diffuse": 65,
+          "dust": 20,
+          "specular": 60,
+          "roughness": 20,
+          "metal": 0
+        }
+      },
+      {
+        "name": "point_light",
+        "description": "Point Light at [0.3, 0.3], 70 px height, 130% intensity and a tight highlight.",
+        "params": {
+          "property": "Luminance",
+          "softness": 10,
+          "height": 50,
+          "cut_min": 0,
+          "cut_max": 100,
+          "using": "Effect Light",
+          "light_intensity": 130,
+          "light_color": "#ffffff",
+          "light_type": "Point Light",
+          "light_height": 70,
+          "light_position": [
+            0.3,
+            0.3
+          ],
+          "light_direction": -135,
+          "ambient_light_color": "#ffffff",
+          "ambient": 35,
+          "diffuse": 65,
+          "dust": 20,
+          "specular": 70,
+          "roughness": 18,
+          "metal": 0
+        }
+      },
+      {
+        "name": "ae_lights_ambient",
+        "description": "Using = AE Lights: Light group disabled; flat ambient-only shading (NinoCut has no After Effects light objects).",
+        "params": {
+          "property": "Luminance",
+          "softness": 10,
+          "height": 50,
+          "cut_min": 0,
+          "cut_max": 100,
+          "using": "AE Lights",
+          "light_intensity": 100,
+          "light_color": "#ffffff",
+          "light_type": "Distant Light",
+          "light_height": 100,
+          "light_position": [
+            0.25,
+            0.25
+          ],
+          "light_direction": -135,
+          "ambient_light_color": "#ffffff",
+          "ambient": 40,
+          "diffuse": 65,
+          "dust": 20,
+          "specular": 45,
+          "roughness": 25,
+          "metal": 0
+        }
+      },
+      {
+        "name": "deep_height",
+        "description": "Exaggerated 150% bump height with 8 px softness for deep plastic relief.",
+        "params": {
+          "property": "Luminance",
+          "softness": 8,
+          "height": 150,
+          "cut_min": 0,
+          "cut_max": 100,
+          "using": "Effect Light",
+          "light_intensity": 100,
+          "light_color": "#ffffff",
+          "light_type": "Distant Light",
+          "light_height": 100,
+          "light_position": [
+            0.25,
+            0.25
+          ],
+          "light_direction": -135,
+          "ambient_light_color": "#ffffff",
+          "ambient": 35,
+          "diffuse": 70,
+          "dust": 20,
+          "specular": 65,
+          "roughness": 22,
+          "metal": 0
+        }
+      }
+    ]
+  }
+}

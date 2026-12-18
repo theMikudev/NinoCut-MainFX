@@ -1,0 +1,74 @@
+// Color Difference Key - NinoCut MainFX (v3)
+// Single-pass closed-form two-matte keyer (no passes; 1 sample per pixel).
+// Straight RGB = premultiplied RGB / alpha (0 when alpha = 0), clamped 0..1.
+// dPK = metric(pixel, key_color); dPA = metric(pixel, color_a);
+// dKB = metric(color_b, key_color); dAB = metric(color_b, color_a).
+// Metric (Faster) = Euclidean RGB; Metric (More Accurate) = Rec.709 luma-weighted RGB.
+// Raw Partial B = clamp(dPK / max(dKB, 0.002), 0, 1)
+// Raw Partial A = clamp(dPA / max(dAB, 0.002), 0, 1)
+// Levels per partial: t = clamp((raw - in_black) / (in_white - in_black), 0, 1)
+// (hard step at in_black when in_white <= in_black + 0.0001); t = t^(1/gamma);
+// corrected = clamp(out_black + t * (out_white - out_black), 0, 1).
+// Final matte = Partial A * Partial B; Invert Matte -> 1 - final matte.
+output rgba8;
+
+fn cdk_dist(dr, dg, db, weighted) = (weighted > 0.5) ? sqrt(0.2126 * dr * dr + 0.7152 * dg * dg + 0.0722 * db * db) : sqrt(dr * dr + dg * dg + db * db);
+
+fn cdk_level_core(raw, ib, iw, gm) = (iw > ib + 0.0001) ? pow(clamp((raw - ib) / (iw - ib), 0.0, 1.0), 1.0 / max(gm, 0.01)) : ((raw > ib) ? 1.0 : 0.0);
+
+shader {
+  let cdk_inva = (a > 0.0) ? 1.0 / a : 0.0;
+  let cdk_sr = clamp(r * cdk_inva, 0.0, 1.0);
+  let cdk_sg = clamp(g * cdk_inva, 0.0, 1.0);
+  let cdk_sb = clamp(b * cdk_inva, 0.0, 1.0);
+  let cdk_kr = clamp(param_r("key_color"), 0.0, 1.0);
+  let cdk_kg = clamp(param_g("key_color"), 0.0, 1.0);
+  let cdk_kb = clamp(param_b("key_color"), 0.0, 1.0);
+  let cdk_ar = clamp(param_r("color_a"), 0.0, 1.0);
+  let cdk_ag = clamp(param_g("color_a"), 0.0, 1.0);
+  let cdk_ab = clamp(param_b("color_a"), 0.0, 1.0);
+  let cdk_br = clamp(param_r("color_b"), 0.0, 1.0);
+  let cdk_bg = clamp(param_g("color_b"), 0.0, 1.0);
+  let cdk_bb = clamp(param_b("color_b"), 0.0, 1.0);
+  let cdk_w = param_enum_is("color_matching_accuracy", "More Accurate") ? 1.0 : 0.0;
+  let cdk_dpk = cdk_dist(cdk_sr - cdk_kr, cdk_sg - cdk_kg, cdk_sb - cdk_kb, cdk_w);
+  let cdk_dpa = cdk_dist(cdk_sr - cdk_ar, cdk_sg - cdk_ag, cdk_sb - cdk_ab, cdk_w);
+  let cdk_dkb = max(cdk_dist(cdk_br - cdk_kr, cdk_bg - cdk_kg, cdk_bb - cdk_kb, cdk_w), 0.002);
+  let cdk_dab = max(cdk_dist(cdk_br - cdk_ar, cdk_bg - cdk_ag, cdk_bb - cdk_ab, cdk_w), 0.002);
+  let cdk_rawb = clamp(cdk_dpk / cdk_dkb, 0.0, 1.0);
+  let cdk_rawa = clamp(cdk_dpa / cdk_dab, 0.0, 1.0);
+  let cdk_ib = clamp(param("matte_in_black"), 0.0, 1.0);
+  let cdk_iw = clamp(param("matte_in_white"), 0.0, 1.0);
+  let cdk_ob = clamp(param("matte_out_black"), 0.0, 1.0);
+  let cdk_ow = clamp(param("matte_out_white"), 0.0, 1.0);
+  let cdk_gm = max(param("gamma"), 0.01);
+  let cdk_ca = cdk_level_core(cdk_rawa, cdk_ib, cdk_iw, cdk_gm);
+  let cdk_cb = cdk_level_core(cdk_rawb, cdk_ib, cdk_iw, cdk_gm);
+  let cdk_pa = clamp(cdk_ob + cdk_ca * (cdk_ow - cdk_ob), 0.0, 1.0);
+  let cdk_pb = clamp(cdk_ob + cdk_cb * (cdk_ow - cdk_ob), 0.0, 1.0);
+  let cdk_comb = clamp(cdk_pa * cdk_pb, 0.0, 1.0);
+  let cdk_inv = param_bool("invert_matte");
+  let cdk_fm = cdk_inv ? (1.0 - cdk_comb) : cdk_comb;
+  if (param_enum_is("view", "Matte")) {
+    r = cdk_fm;
+    g = cdk_fm;
+    b = cdk_fm;
+    a = 1.0;
+  } else if (param_enum_is("view", "Partial A")) {
+    r = cdk_pa;
+    g = cdk_pa;
+    b = cdk_pa;
+    a = 1.0;
+  } else if (param_enum_is("view", "Partial B")) {
+    r = cdk_pb;
+    g = cdk_pb;
+    b = cdk_pb;
+    a = 1.0;
+  } else {
+    let cdk_oa = clamp(sample_a(0.0, 0.0) * cdk_fm, 0.0, 1.0);
+    r = clamp(cdk_sr * cdk_oa, 0.0, 1.0);
+    g = clamp(cdk_sg * cdk_oa, 0.0, 1.0);
+    b = clamp(cdk_sb * cdk_oa, 0.0, 1.0);
+    a = cdk_oa;
+  }
+}

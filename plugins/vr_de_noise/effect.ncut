@@ -1,0 +1,368 @@
+// VR De-Noise - NinoCut MainFX (v3)
+output rgba8;
+
+shader {
+  let dn_lay = param_enum("frame_layout");
+  let dn_ew = width;
+  let dn_eh = height;
+  let dn_ex0 = 0.0;
+  let dn_ey0 = 0.0;
+  if (dn_lay > 1.5) {
+    dn_ew = width * 0.5;
+    dn_ex0 = (x >= dn_ew) ? dn_ew : 0.0;
+  } else if (dn_lay > 0.5) {
+    dn_eh = height * 0.5;
+    dn_ey0 = (y >= dn_eh) ? dn_eh : 0.0;
+  }
+  let dn_hfr = radians(clamp(param("horizontal_fov"), 1.0, 360.0));
+  let dn_vfr = radians(clamp(param("vertical_fov"), 1.0, 180.0));
+  let dn_eu = (x - dn_ex0 + 0.5) / max(dn_ew, 1.0);
+  let dn_ev = (y - dn_ey0 + 0.5) / max(dn_eh, 1.0);
+  let dn_lon = (dn_eu - 0.5) * dn_hfr;
+  let dn_lat = (0.5 - dn_ev) * dn_vfr;
+  let dn_cl = cos(dn_lat);
+  let dn_dx = dn_cl * sin(dn_lon);
+  let dn_dy = sin(dn_lat);
+  let dn_dz = dn_cl * cos(dn_lon);
+  let dn_ex = cos(dn_lon);
+  let dn_ez = -sin(dn_lon);
+  let dn_nx = -sin(dn_lat) * sin(dn_lon);
+  let dn_ny = dn_cl;
+  let dn_nz = -sin(dn_lat) * cos(dn_lon);
+  let dn_mono = (dn_lay < 0.5);
+  let dn_lvl = clamp(param("noise_level"), 0.0, 100.0) / 100.0;
+  if (dn_lvl < 0.0001) {
+    r = clamp(r, 0.0, 1.0);
+    g = clamp(g, 0.0, 1.0);
+    b = clamp(b, 0.0, 1.0);
+    a = clamp(a, 0.0, 1.0);
+  } else if (param_enum_is("noise_type", "Random Valued")) {
+    // Random Valued: 3x3 spherical luma-bilateral filter (center + 8 neighbors)
+    let dn_sig = 0.02 + 0.48 * dn_lvl;
+    let dn_inv2s = 1.0 / (2.0 * dn_sig * dn_sig);
+    let dn_inva1 = (a > 0.0) ? 1.0 / a : 0.0;
+    let dn_cr1 = clamp(r * dn_inva1, 0.0, 1.0);
+    let dn_cg1 = clamp(g * dn_inva1, 0.0, 1.0);
+    let dn_cb1 = clamp(b * dn_inva1, 0.0, 1.0);
+    let dn_cl1 = 0.2126 * dn_cr1 + 0.7152 * dn_cg1 + 0.0722 * dn_cb1;
+    let dn_du1 = dn_hfr / max(dn_ew, 1.0);
+    let dn_dv1 = dn_vfr / max(dn_eh, 1.0);
+    let dn_tex1 = dn_du1 * cos(dn_lat);
+    let dn_accr = 0.0;
+    let dn_accg = 0.0;
+    let dn_accb = 0.0;
+    let dn_wsum = 0.0;
+    for (let dn_ri = -1.0; dn_ri <= 1.0; dn_ri += 1.0) {
+      for (let dn_rj = -1.0; dn_rj <= 1.0; dn_rj += 1.0) {
+        let dn_sw = exp(-0.5 * (dn_ri * dn_ri + dn_rj * dn_rj));
+        let dn_rv_te = dn_ri * dn_tex1;
+        let dn_rv_tn = dn_rj * dn_dv1;
+        let dn_rv_wx = dn_dx + dn_rv_te * dn_ex + dn_rv_tn * dn_nx;
+        let dn_rv_wy = dn_dy + dn_rv_tn * dn_ny;
+        let dn_rv_wz = dn_dz + dn_rv_te * dn_ez + dn_rv_tn * dn_nz;
+        let dn_rv_wl = sqrt(dn_rv_wx * dn_rv_wx + dn_rv_wy * dn_rv_wy + dn_rv_wz * dn_rv_wz);
+        let dn_rv_tlat = asin(clamp(dn_rv_wy / max(dn_rv_wl, 0.000001), -1.0, 1.0));
+        let dn_rv_tlon = atan2(dn_rv_wx, dn_rv_wz);
+        let dn_rv_tu = mod(dn_rv_tlon / dn_hfr + 0.5, 1.0);
+        let dn_rv_tv = clamp(0.5 - dn_rv_tlat / dn_vfr, 0.0, 1.0);
+        let dn_rv_qx = dn_ex0 + dn_rv_tu * dn_ew - 0.5;
+        let dn_rv_qy = dn_ey0 + clamp(dn_rv_tv * dn_eh - 0.5, 0.0, max(dn_eh - 1.0, 0.0));
+        let dn_rv_sx = dn_mono ? dn_rv_qx : clamp(dn_rv_qx, dn_ex0, dn_ex0 + max(dn_ew - 1.0, 0.0));
+        let dn_rv_sy = dn_rv_qy;
+        let dn_rv_wr = dn_mono ? 1.0 : 0.0;
+        let dn_nr = input_r("source", dn_rv_sx, dn_rv_sy, 1.0, dn_rv_wr);
+        let dn_ng = input_g("source", dn_rv_sx, dn_rv_sy, 1.0, dn_rv_wr);
+        let dn_nb = input_b("source", dn_rv_sx, dn_rv_sy, 1.0, dn_rv_wr);
+        let dn_na = input_a("source", dn_rv_sx, dn_rv_sy, 1.0, dn_rv_wr);
+        let dn_ninv = (dn_na > 0.00001) ? 1.0 / dn_na : 0.0;
+        let dn_nsr = clamp(dn_nr * dn_ninv, 0.0, 1.0);
+        let dn_nsg = clamp(dn_ng * dn_ninv, 0.0, 1.0);
+        let dn_nsb = clamp(dn_nb * dn_ninv, 0.0, 1.0);
+        let dn_nl = 0.2126 * dn_nsr + 0.7152 * dn_nsg + 0.0722 * dn_nsb;
+        let dn_dl = dn_nl - dn_cl1;
+        let dn_wt = dn_sw * exp(-dn_dl * dn_dl * dn_inv2s) * ((dn_na > 0.00001) ? 1.0 : 0.0);
+        dn_accr += dn_wt * dn_nsr;
+        dn_accg += dn_wt * dn_nsg;
+        dn_accb += dn_wt * dn_nsb;
+        dn_wsum += dn_wt;
+      }
+    }
+    if (dn_wsum > 0.000001) {
+      let dn_fr = dn_accr / dn_wsum;
+      let dn_fg = dn_accg / dn_wsum;
+      let dn_fb = dn_accb / dn_wsum;
+      let dn_aa1 = clamp(a, 0.0, 1.0);
+      r = clamp(dn_fr, 0.0, 1.0) * dn_aa1;
+      g = clamp(dn_fg, 0.0, 1.0) * dn_aa1;
+      b = clamp(dn_fb, 0.0, 1.0) * dn_aa1;
+    }
+  } else {
+    // Salt-and-Pepper: 5-tap spherical cross per-channel median with outlier threshold
+    let dn_tau = clamp(1.0 - 0.8 * dn_lvl, 0.0, 1.0);
+    let dn_inva2 = (a > 0.0) ? 1.0 / a : 0.0;
+    let dn_ccr = clamp(r * dn_inva2, 0.0, 1.0);
+    let dn_ccg = clamp(g * dn_inva2, 0.0, 1.0);
+    let dn_ccb = clamp(b * dn_inva2, 0.0, 1.0);
+    let dn_du2 = dn_hfr / max(dn_ew, 1.0);
+    let dn_dv2 = dn_vfr / max(dn_eh, 1.0);
+    let dn_tex2 = dn_du2 * cos(dn_lat);
+    let dn_s1_te = dn_tex2;
+    let dn_s1_tn = 0.0;
+    let dn_s1_wx = dn_dx + dn_s1_te * dn_ex + dn_s1_tn * dn_nx;
+    let dn_s1_wy = dn_dy + dn_s1_tn * dn_ny;
+    let dn_s1_wz = dn_dz + dn_s1_te * dn_ez + dn_s1_tn * dn_nz;
+    let dn_s1_wl = sqrt(dn_s1_wx * dn_s1_wx + dn_s1_wy * dn_s1_wy + dn_s1_wz * dn_s1_wz);
+    let dn_s1_tlat = asin(clamp(dn_s1_wy / max(dn_s1_wl, 0.000001), -1.0, 1.0));
+    let dn_s1_tlon = atan2(dn_s1_wx, dn_s1_wz);
+    let dn_s1_tu = mod(dn_s1_tlon / dn_hfr + 0.5, 1.0);
+    let dn_s1_tv = clamp(0.5 - dn_s1_tlat / dn_vfr, 0.0, 1.0);
+    let dn_s1_qx = dn_ex0 + dn_s1_tu * dn_ew - 0.5;
+    let dn_s1_qy = dn_ey0 + clamp(dn_s1_tv * dn_eh - 0.5, 0.0, max(dn_eh - 1.0, 0.0));
+    let dn_s1_sx = dn_mono ? dn_s1_qx : clamp(dn_s1_qx, dn_ex0, dn_ex0 + max(dn_ew - 1.0, 0.0));
+    let dn_s1_sy = dn_s1_qy;
+    let dn_s1_wr = dn_mono ? 1.0 : 0.0;
+    let dn_s1_r = input_r("source", dn_s1_sx, dn_s1_sy, 1.0, dn_s1_wr);
+    let dn_s1_g = input_g("source", dn_s1_sx, dn_s1_sy, 1.0, dn_s1_wr);
+    let dn_s1_b = input_b("source", dn_s1_sx, dn_s1_sy, 1.0, dn_s1_wr);
+    let dn_s1_a = input_a("source", dn_s1_sx, dn_s1_sy, 1.0, dn_s1_wr);
+    let dn_s1_inv = (dn_s1_a > 0.00001) ? 1.0 / dn_s1_a : 0.0;
+    let dn_s1r = (dn_s1_a > 0.00001) ? clamp(dn_s1_r * dn_s1_inv, 0.0, 1.0) : dn_ccr;
+    let dn_s1g = (dn_s1_a > 0.00001) ? clamp(dn_s1_g * dn_s1_inv, 0.0, 1.0) : dn_ccg;
+    let dn_s1b = (dn_s1_a > 0.00001) ? clamp(dn_s1_b * dn_s1_inv, 0.0, 1.0) : dn_ccb;
+    let dn_s2_te = -dn_tex2;
+    let dn_s2_tn = 0.0;
+    let dn_s2_wx = dn_dx + dn_s2_te * dn_ex + dn_s2_tn * dn_nx;
+    let dn_s2_wy = dn_dy + dn_s2_tn * dn_ny;
+    let dn_s2_wz = dn_dz + dn_s2_te * dn_ez + dn_s2_tn * dn_nz;
+    let dn_s2_wl = sqrt(dn_s2_wx * dn_s2_wx + dn_s2_wy * dn_s2_wy + dn_s2_wz * dn_s2_wz);
+    let dn_s2_tlat = asin(clamp(dn_s2_wy / max(dn_s2_wl, 0.000001), -1.0, 1.0));
+    let dn_s2_tlon = atan2(dn_s2_wx, dn_s2_wz);
+    let dn_s2_tu = mod(dn_s2_tlon / dn_hfr + 0.5, 1.0);
+    let dn_s2_tv = clamp(0.5 - dn_s2_tlat / dn_vfr, 0.0, 1.0);
+    let dn_s2_qx = dn_ex0 + dn_s2_tu * dn_ew - 0.5;
+    let dn_s2_qy = dn_ey0 + clamp(dn_s2_tv * dn_eh - 0.5, 0.0, max(dn_eh - 1.0, 0.0));
+    let dn_s2_sx = dn_mono ? dn_s2_qx : clamp(dn_s2_qx, dn_ex0, dn_ex0 + max(dn_ew - 1.0, 0.0));
+    let dn_s2_sy = dn_s2_qy;
+    let dn_s2_wr = dn_mono ? 1.0 : 0.0;
+    let dn_s2_r = input_r("source", dn_s2_sx, dn_s2_sy, 1.0, dn_s2_wr);
+    let dn_s2_g = input_g("source", dn_s2_sx, dn_s2_sy, 1.0, dn_s2_wr);
+    let dn_s2_b = input_b("source", dn_s2_sx, dn_s2_sy, 1.0, dn_s2_wr);
+    let dn_s2_a = input_a("source", dn_s2_sx, dn_s2_sy, 1.0, dn_s2_wr);
+    let dn_s2_inv = (dn_s2_a > 0.00001) ? 1.0 / dn_s2_a : 0.0;
+    let dn_s2r = (dn_s2_a > 0.00001) ? clamp(dn_s2_r * dn_s2_inv, 0.0, 1.0) : dn_ccr;
+    let dn_s2g = (dn_s2_a > 0.00001) ? clamp(dn_s2_g * dn_s2_inv, 0.0, 1.0) : dn_ccg;
+    let dn_s2b = (dn_s2_a > 0.00001) ? clamp(dn_s2_b * dn_s2_inv, 0.0, 1.0) : dn_ccb;
+    let dn_s3_te = 0.0;
+    let dn_s3_tn = dn_dv2;
+    let dn_s3_wx = dn_dx + dn_s3_te * dn_ex + dn_s3_tn * dn_nx;
+    let dn_s3_wy = dn_dy + dn_s3_tn * dn_ny;
+    let dn_s3_wz = dn_dz + dn_s3_te * dn_ez + dn_s3_tn * dn_nz;
+    let dn_s3_wl = sqrt(dn_s3_wx * dn_s3_wx + dn_s3_wy * dn_s3_wy + dn_s3_wz * dn_s3_wz);
+    let dn_s3_tlat = asin(clamp(dn_s3_wy / max(dn_s3_wl, 0.000001), -1.0, 1.0));
+    let dn_s3_tlon = atan2(dn_s3_wx, dn_s3_wz);
+    let dn_s3_tu = mod(dn_s3_tlon / dn_hfr + 0.5, 1.0);
+    let dn_s3_tv = clamp(0.5 - dn_s3_tlat / dn_vfr, 0.0, 1.0);
+    let dn_s3_qx = dn_ex0 + dn_s3_tu * dn_ew - 0.5;
+    let dn_s3_qy = dn_ey0 + clamp(dn_s3_tv * dn_eh - 0.5, 0.0, max(dn_eh - 1.0, 0.0));
+    let dn_s3_sx = dn_mono ? dn_s3_qx : clamp(dn_s3_qx, dn_ex0, dn_ex0 + max(dn_ew - 1.0, 0.0));
+    let dn_s3_sy = dn_s3_qy;
+    let dn_s3_wr = dn_mono ? 1.0 : 0.0;
+    let dn_s3_r = input_r("source", dn_s3_sx, dn_s3_sy, 1.0, dn_s3_wr);
+    let dn_s3_g = input_g("source", dn_s3_sx, dn_s3_sy, 1.0, dn_s3_wr);
+    let dn_s3_b = input_b("source", dn_s3_sx, dn_s3_sy, 1.0, dn_s3_wr);
+    let dn_s3_a = input_a("source", dn_s3_sx, dn_s3_sy, 1.0, dn_s3_wr);
+    let dn_s3_inv = (dn_s3_a > 0.00001) ? 1.0 / dn_s3_a : 0.0;
+    let dn_s3r = (dn_s3_a > 0.00001) ? clamp(dn_s3_r * dn_s3_inv, 0.0, 1.0) : dn_ccr;
+    let dn_s3g = (dn_s3_a > 0.00001) ? clamp(dn_s3_g * dn_s3_inv, 0.0, 1.0) : dn_ccg;
+    let dn_s3b = (dn_s3_a > 0.00001) ? clamp(dn_s3_b * dn_s3_inv, 0.0, 1.0) : dn_ccb;
+    let dn_s4_te = 0.0;
+    let dn_s4_tn = -dn_dv2;
+    let dn_s4_wx = dn_dx + dn_s4_te * dn_ex + dn_s4_tn * dn_nx;
+    let dn_s4_wy = dn_dy + dn_s4_tn * dn_ny;
+    let dn_s4_wz = dn_dz + dn_s4_te * dn_ez + dn_s4_tn * dn_nz;
+    let dn_s4_wl = sqrt(dn_s4_wx * dn_s4_wx + dn_s4_wy * dn_s4_wy + dn_s4_wz * dn_s4_wz);
+    let dn_s4_tlat = asin(clamp(dn_s4_wy / max(dn_s4_wl, 0.000001), -1.0, 1.0));
+    let dn_s4_tlon = atan2(dn_s4_wx, dn_s4_wz);
+    let dn_s4_tu = mod(dn_s4_tlon / dn_hfr + 0.5, 1.0);
+    let dn_s4_tv = clamp(0.5 - dn_s4_tlat / dn_vfr, 0.0, 1.0);
+    let dn_s4_qx = dn_ex0 + dn_s4_tu * dn_ew - 0.5;
+    let dn_s4_qy = dn_ey0 + clamp(dn_s4_tv * dn_eh - 0.5, 0.0, max(dn_eh - 1.0, 0.0));
+    let dn_s4_sx = dn_mono ? dn_s4_qx : clamp(dn_s4_qx, dn_ex0, dn_ex0 + max(dn_ew - 1.0, 0.0));
+    let dn_s4_sy = dn_s4_qy;
+    let dn_s4_wr = dn_mono ? 1.0 : 0.0;
+    let dn_s4_r = input_r("source", dn_s4_sx, dn_s4_sy, 1.0, dn_s4_wr);
+    let dn_s4_g = input_g("source", dn_s4_sx, dn_s4_sy, 1.0, dn_s4_wr);
+    let dn_s4_b = input_b("source", dn_s4_sx, dn_s4_sy, 1.0, dn_s4_wr);
+    let dn_s4_a = input_a("source", dn_s4_sx, dn_s4_sy, 1.0, dn_s4_wr);
+    let dn_s4_inv = (dn_s4_a > 0.00001) ? 1.0 / dn_s4_a : 0.0;
+    let dn_s4r = (dn_s4_a > 0.00001) ? clamp(dn_s4_r * dn_s4_inv, 0.0, 1.0) : dn_ccr;
+    let dn_s4g = (dn_s4_a > 0.00001) ? clamp(dn_s4_g * dn_s4_inv, 0.0, 1.0) : dn_ccg;
+    let dn_s4b = (dn_s4_a > 0.00001) ? clamp(dn_s4_b * dn_s4_inv, 0.0, 1.0) : dn_ccb;
+    let dn_ar0 = dn_ccr;
+    let dn_ar1 = dn_s1r;
+    let dn_ar2 = dn_s2r;
+    let dn_ar3 = dn_s3r;
+    let dn_ar4 = dn_s4r;
+    let dn_tr = 0.0;
+    if (dn_ar0 > dn_ar1) {
+      dn_tr = dn_ar0;
+      dn_ar0 = dn_ar1;
+      dn_ar1 = dn_tr;
+    }
+    if (dn_ar3 > dn_ar4) {
+      dn_tr = dn_ar3;
+      dn_ar3 = dn_ar4;
+      dn_ar4 = dn_tr;
+    }
+    if (dn_ar2 > dn_ar4) {
+      dn_tr = dn_ar2;
+      dn_ar2 = dn_ar4;
+      dn_ar4 = dn_tr;
+    }
+    if (dn_ar2 > dn_ar3) {
+      dn_tr = dn_ar2;
+      dn_ar2 = dn_ar3;
+      dn_ar3 = dn_tr;
+    }
+    if (dn_ar0 > dn_ar3) {
+      dn_tr = dn_ar0;
+      dn_ar0 = dn_ar3;
+      dn_ar3 = dn_tr;
+    }
+    if (dn_ar0 > dn_ar2) {
+      dn_tr = dn_ar0;
+      dn_ar0 = dn_ar2;
+      dn_ar2 = dn_tr;
+    }
+    if (dn_ar1 > dn_ar4) {
+      dn_tr = dn_ar1;
+      dn_ar1 = dn_ar4;
+      dn_ar4 = dn_tr;
+    }
+    if (dn_ar1 > dn_ar3) {
+      dn_tr = dn_ar1;
+      dn_ar1 = dn_ar3;
+      dn_ar3 = dn_tr;
+    }
+    if (dn_ar1 > dn_ar2) {
+      dn_tr = dn_ar1;
+      dn_ar1 = dn_ar2;
+      dn_ar2 = dn_tr;
+    }
+    let dn_ag0 = dn_ccg;
+    let dn_ag1 = dn_s1g;
+    let dn_ag2 = dn_s2g;
+    let dn_ag3 = dn_s3g;
+    let dn_ag4 = dn_s4g;
+    let dn_tg = 0.0;
+    if (dn_ag0 > dn_ag1) {
+      dn_tg = dn_ag0;
+      dn_ag0 = dn_ag1;
+      dn_ag1 = dn_tg;
+    }
+    if (dn_ag3 > dn_ag4) {
+      dn_tg = dn_ag3;
+      dn_ag3 = dn_ag4;
+      dn_ag4 = dn_tg;
+    }
+    if (dn_ag2 > dn_ag4) {
+      dn_tg = dn_ag2;
+      dn_ag2 = dn_ag4;
+      dn_ag4 = dn_tg;
+    }
+    if (dn_ag2 > dn_ag3) {
+      dn_tg = dn_ag2;
+      dn_ag2 = dn_ag3;
+      dn_ag3 = dn_tg;
+    }
+    if (dn_ag0 > dn_ag3) {
+      dn_tg = dn_ag0;
+      dn_ag0 = dn_ag3;
+      dn_ag3 = dn_tg;
+    }
+    if (dn_ag0 > dn_ag2) {
+      dn_tg = dn_ag0;
+      dn_ag0 = dn_ag2;
+      dn_ag2 = dn_tg;
+    }
+    if (dn_ag1 > dn_ag4) {
+      dn_tg = dn_ag1;
+      dn_ag1 = dn_ag4;
+      dn_ag4 = dn_tg;
+    }
+    if (dn_ag1 > dn_ag3) {
+      dn_tg = dn_ag1;
+      dn_ag1 = dn_ag3;
+      dn_ag3 = dn_tg;
+    }
+    if (dn_ag1 > dn_ag2) {
+      dn_tg = dn_ag1;
+      dn_ag1 = dn_ag2;
+      dn_ag2 = dn_tg;
+    }
+    let dn_ab0 = dn_ccb;
+    let dn_ab1 = dn_s1b;
+    let dn_ab2 = dn_s2b;
+    let dn_ab3 = dn_s3b;
+    let dn_ab4 = dn_s4b;
+    let dn_tb = 0.0;
+    if (dn_ab0 > dn_ab1) {
+      dn_tb = dn_ab0;
+      dn_ab0 = dn_ab1;
+      dn_ab1 = dn_tb;
+    }
+    if (dn_ab3 > dn_ab4) {
+      dn_tb = dn_ab3;
+      dn_ab3 = dn_ab4;
+      dn_ab4 = dn_tb;
+    }
+    if (dn_ab2 > dn_ab4) {
+      dn_tb = dn_ab2;
+      dn_ab2 = dn_ab4;
+      dn_ab4 = dn_tb;
+    }
+    if (dn_ab2 > dn_ab3) {
+      dn_tb = dn_ab2;
+      dn_ab2 = dn_ab3;
+      dn_ab3 = dn_tb;
+    }
+    if (dn_ab0 > dn_ab3) {
+      dn_tb = dn_ab0;
+      dn_ab0 = dn_ab3;
+      dn_ab3 = dn_tb;
+    }
+    if (dn_ab0 > dn_ab2) {
+      dn_tb = dn_ab0;
+      dn_ab0 = dn_ab2;
+      dn_ab2 = dn_tb;
+    }
+    if (dn_ab1 > dn_ab4) {
+      dn_tb = dn_ab1;
+      dn_ab1 = dn_ab4;
+      dn_ab4 = dn_tb;
+    }
+    if (dn_ab1 > dn_ab3) {
+      dn_tb = dn_ab1;
+      dn_ab1 = dn_ab3;
+      dn_ab3 = dn_tb;
+    }
+    if (dn_ab1 > dn_ab2) {
+      dn_tb = dn_ab1;
+      dn_ab1 = dn_ab2;
+      dn_ab2 = dn_tb;
+    }
+    let dn_er = abs(dn_ccr - dn_ar2);
+    let dn_eg = abs(dn_ccg - dn_ag2);
+    let dn_eb = abs(dn_ccb - dn_ab2);
+    let dn_kr = clamp((dn_er - dn_tau) / 0.05, 0.0, 1.0);
+    let dn_kg = clamp((dn_eg - dn_tau) / 0.05, 0.0, 1.0);
+    let dn_kb = clamp((dn_eb - dn_tau) / 0.05, 0.0, 1.0);
+    let dn_aa2 = clamp(a, 0.0, 1.0);
+    let dn_orr = mix(dn_ccr, dn_ar2, dn_kr);
+    let dn_org = mix(dn_ccg, dn_ag2, dn_kg);
+    let dn_orb = mix(dn_ccb, dn_ab2, dn_kb);
+    r = clamp(dn_orr, 0.0, 1.0) * dn_aa2;
+    g = clamp(dn_org, 0.0, 1.0) * dn_aa2;
+    b = clamp(dn_orb, 0.0, 1.0) * dn_aa2;
+  }
+}

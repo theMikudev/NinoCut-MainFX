@@ -1,0 +1,171 @@
+// CC Page Turn - NinoCut MainFX (v3)
+output rgba8;
+
+shader {
+  let pt_fx = clamp(param_x("fold_position"), 0.0, 1.0) * (width - 1.0);
+  let pt_fy = clamp(param_y("fold_position"), 0.0, 1.0) * (height - 1.0);
+  let pt_px = pt_fx;
+  let pt_py = pt_fy;
+  let pt_nx = 1.0;
+  let pt_ny = 0.0;
+  let pt_force = 0.0;
+  if (param_enum_is("controls", "Classic UI")) {
+    let pt_ang = radians(param("fold_direction"));
+    pt_nx = cos(pt_ang);
+    pt_ny = sin(pt_ang);
+  } else {
+    let pt_cx = 0.0;
+    let pt_cy = 0.0;
+    if (param_enum_is("controls", "Top Right Corner")) {
+      pt_cx = width - 1.0;
+      pt_cy = 0.0;
+    } else if (param_enum_is("controls", "Bottom Left Corner")) {
+      pt_cx = 0.0;
+      pt_cy = height - 1.0;
+    } else if (param_enum_is("controls", "Bottom Right Corner")) {
+      pt_cx = width - 1.0;
+      pt_cy = height - 1.0;
+    }
+    let pt_vx = pt_cx - pt_fx;
+    let pt_vy = pt_cy - pt_fy;
+    let pt_vl = hypot(pt_vx, pt_vy);
+    pt_px = (pt_cx + pt_fx) * 0.5;
+    pt_py = (pt_cy + pt_fy) * 0.5;
+    if (pt_vl < 0.5) {
+      pt_force = 1.0;
+      pt_nx = 1.0;
+      pt_ny = 0.0;
+    } else {
+      pt_nx = pt_vx / pt_vl;
+      pt_ny = pt_vy / pt_vl;
+    }
+  }
+  let pt_dx = x - pt_px;
+  let pt_dy = y - pt_py;
+  let pt_s = pt_dx * pt_nx + pt_dy * pt_ny;
+  let pt_tx = -pt_ny;
+  let pt_ty = pt_nx;
+  let pt_tau = pt_dx * pt_tx + pt_dy * pt_ty;
+  let pt_u0 = (0.0 - pt_px) * pt_nx + (0.0 - pt_py) * pt_ny;
+  let pt_u1 = ((width - 1.0) - pt_px) * pt_nx + (0.0 - pt_py) * pt_ny;
+  let pt_u2 = (0.0 - pt_px) * pt_nx + ((height - 1.0) - pt_py) * pt_ny;
+  let pt_u3 = ((width - 1.0) - pt_px) * pt_nx + ((height - 1.0) - pt_py) * pt_ny;
+  let pt_umax = max(max(pt_u0, pt_u1), max(pt_u2, pt_u3));
+  if (pt_force > 0.5) {
+    pt_umax = -1.0;
+  }
+  if ((pt_force > 0.5) || (pt_umax <= 0.0)) {
+    pt_s = -1.0;
+  }
+  let pt_t = -pt_s;
+  let pt_r = clamp(param("fold_radius"), 0.0, 400.0);
+  let pt_u = pt_t;
+  let pt_in_curl = 0.0;
+  let pt_ca = 1.0;
+  if ((pt_t >= 0.0) && (pt_r >= 0.5)) {
+    if (pt_t < 2.0 * pt_r) {
+      pt_ca = clamp(1.0 - pt_t / pt_r, -1.0, 1.0);
+      pt_u = pt_r * acos(pt_ca);
+      pt_in_curl = 1.0;
+    } else {
+      pt_u = pt_t + (3.14159265358979 - 2.0) * pt_r;
+    }
+  }
+  let pt_ox = pt_px + pt_u * pt_nx + pt_tau * pt_tx;
+  let pt_oy = pt_py + pt_u * pt_ny + pt_tau * pt_ty;
+  let pt_la = radians(param("light_direction"));
+  let pt_llx = cos(pt_la);
+  let pt_lly = sin(pt_la);
+  let pt_lt = -pt_llx * pt_ny + pt_lly * pt_nx;
+  let pt_lz = 0.65;
+  let pt_ln = 1.0 / max(hypot(pt_lt, pt_lz), 0.0001);
+  let pt_ltn = pt_lt * pt_ln;
+  let pt_lzn = pt_lz * pt_ln;
+  let pt_dflat = pt_lzn;
+  let pt_sin_a = sqrt(max(0.0, 1.0 - pt_ca * pt_ca));
+  let pt_dcurl = max(0.0, -pt_ca * pt_ltn + pt_sin_a * pt_lzn);
+  let pt_diff = (pt_in_curl > 0.5) ? pt_dcurl : pt_dflat;
+  let pt_shade = clamp(0.62 + 0.55 * pt_diff + 0.16 * pt_in_curl * pow(pt_sin_a, 4.0), 0.45, 1.35);
+  let pt_op = clamp(param("back_opacity"), 0.0, 100.0) / 100.0;
+  let pt_bx = clamp(pt_ox, 0.0, width - 1.0);
+  let pt_by = clamp(pt_oy, 0.0, height - 1.0);
+  let pt_br = input_r("back", pt_bx, pt_by, 1.0, 0.0);
+  let pt_bgc = input_g("back", pt_bx, pt_by, 1.0, 0.0);
+  let pt_bbc = input_b("back", pt_bx, pt_by, 1.0, 0.0);
+  let pt_ba = input_a("back", pt_bx, pt_by, 1.0, 0.0);
+  let pt_has = (pt_ba > 0.002) || ((pt_br + pt_bgc + pt_bbc) > 0.002);
+  let pt_backr = 0.0;
+  let pt_backg = 0.0;
+  let pt_backb = 0.0;
+  let pt_backa = 0.0;
+  if (pt_has) {
+    pt_backr = pt_br * pt_op;
+    pt_backg = pt_bgc * pt_op;
+    pt_backb = pt_bbc * pt_op;
+    pt_backa = pt_ba * pt_op;
+  } else {
+    let pt_pr = param_r("paper_color");
+    let pt_pg = param_g("paper_color");
+    let pt_pb = param_b("paper_color");
+    let pt_pa = param_a("paper_color");
+    pt_backr = pt_pr * pt_pa * pt_op;
+    pt_backg = pt_pg * pt_pa * pt_op;
+    pt_backb = pt_pb * pt_pa * pt_op;
+    pt_backa = pt_pa * pt_op;
+  }
+  pt_backr *= pt_shade;
+  pt_backg *= pt_shade;
+  pt_backb *= pt_shade;
+  let pt_edge = 0.0;
+  if (pt_r < 0.5) {
+    pt_edge = max(pt_umax, 0.0);
+  } else if (pt_umax <= 3.14159265358979 * pt_r) {
+    pt_edge = pt_r * (1.0 - cos(max(pt_umax, 0.0) / pt_r));
+  } else {
+    pt_edge = pt_umax - (3.14159265358979 - 2.0) * pt_r;
+  }
+  let pt_sw = 4.0 + 0.9 * pt_r;
+  let pt_shamt = clamp(param("shadow_opacity"), 0.0, 100.0) * 0.01 * 0.72;
+  let pt_shadow = 1.0;
+  if ((pt_t >= 0.0) && (pt_umax > 0.01)) {
+    let pt_shfade = 1.0;
+    if (param_enum_is("render", "Frontside")) {
+      pt_shfade = 1.0 - smoothstep(0.0, max(pt_edge, 2.0 * pt_r) + pt_sw, pt_t);
+    } else {
+      pt_shfade = 1.0 - smoothstep(pt_edge, pt_edge + pt_sw, pt_t);
+    }
+    pt_shadow = 1.0 - pt_shamt * clamp(pt_umax, 0.0, 1.0) * pt_shfade;
+  }
+  let pt_ix = clamp(min(pt_ox + 0.5, (width - 0.5) - pt_ox), 0.0, 1.0);
+  let pt_iy = clamp(min(pt_oy + 0.5, (height - 0.5) - pt_oy), 0.0, 1.0);
+  let pt_cov_side = clamp(pt_t + 0.5, 0.0, 1.0);
+  let pt_cov_flap = pt_cov_side * clamp(pt_umax - pt_u + 0.5, 0.0, 1.0) * clamp(pt_umax, 0.0, 1.0) * pt_ix * pt_iy;
+  let pt_fr = sample_r(0.0, 0.0) * pt_shadow;
+  let pt_fg = sample_g(0.0, 0.0) * pt_shadow;
+  let pt_fb = sample_b(0.0, 0.0) * pt_shadow;
+  let pt_fa = sample_a(0.0, 0.0);
+  let pt_or = 0.0;
+  let pt_og = 0.0;
+  let pt_ob = 0.0;
+  let pt_oa = 0.0;
+  if (param_enum_is("render", "Backside")) {
+    pt_or = pt_backr * pt_cov_flap;
+    pt_og = pt_backg * pt_cov_flap;
+    pt_ob = pt_backb * pt_cov_flap;
+    pt_oa = pt_backa * pt_cov_flap;
+  } else if (param_enum_is("render", "Frontside")) {
+    pt_or = pt_fr * pt_cov_side;
+    pt_og = pt_fg * pt_cov_side;
+    pt_ob = pt_fb * pt_cov_side;
+    pt_oa = pt_fa * pt_cov_side;
+  } else {
+    pt_or = pt_backr * pt_cov_flap + pt_fr * pt_cov_side * (1.0 - pt_cov_flap);
+    pt_og = pt_backg * pt_cov_flap + pt_fg * pt_cov_side * (1.0 - pt_cov_flap);
+    pt_ob = pt_backb * pt_cov_flap + pt_fb * pt_cov_side * (1.0 - pt_cov_flap);
+    pt_oa = pt_backa * pt_cov_flap + pt_fa * pt_cov_side * (1.0 - pt_cov_flap);
+  }
+  r = clamp(pt_or, 0.0, 1.0);
+  g = clamp(pt_og, 0.0, 1.0);
+  b = clamp(pt_ob, 0.0, 1.0);
+  a = clamp(pt_oa, 0.0, 1.0);
+}

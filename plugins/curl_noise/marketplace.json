@@ -1,0 +1,564 @@
+{
+  "schema": "ninocut.plugin/v3",
+  "id": "com.themikudev.mainfx.curl_noise",
+  "name": "Curl Noise",
+  "type": "effect",
+  "description": "Generates fluid curl-noise flow fields from internal fractal noise, This Layer luminance or an optional Other Layer input, with transform, evolution, turbulence, swirl, density, smoothness, vertical bias, streamline flow options, three views and channel output.",
+  "author": "theMikudev",
+  "license": "MIT",
+  "skills": [
+    "SKILL.md"
+  ],
+  "effect": {
+    "name": "Curl Noise",
+    "description": "Pass 1 builds a scalar field from internal 3D hash value noise (single octave mixed with 3-octave detail by Smoothness) or from This Layer / Other Layer luminance (mirror-at-edge or neutral edge fade, 5-tap softness). Pass 2 computes the curled divergence-free vector field (gy, -gx)*40 with Vertical Bias. The final shader either shows Input Noise (grayscale), Curl Generation (vector color) or integrates up to 8 streamline steps per direction (Sample Radius, Flow Softness, Edge Definition, Flow Falloff) for Final Render flow lines, applies Contrast/Brightness and Clip HDR Results and writes the selected Channel (RGB, Red, Green, Blue, Alpha). Output is RGBA8.",
+    "params": [
+      {
+        "name": "input_noise",
+        "type": "enum",
+        "default": "Internal",
+        "options": [
+          "Internal",
+          "This Layer",
+          "Other Layer"
+        ],
+        "label": "Input Noise",
+        "group": "Input Noise",
+        "animatable": false,
+        "description": "What drives the curl field: Internal uses the effect's own fractal noise (Speed and Direction active); This Layer uses the luminance of the layer the effect is applied to (brighter areas become peaks of the noise field; Mirror at Edge and Softness active); Other Layer uses the optional other_layer input (Source Mapping and Softness active)."
+      },
+      {
+        "name": "input_speed",
+        "type": "float",
+        "default": 20,
+        "min": 0,
+        "max": 100,
+        "label": "Speed",
+        "group": "Input Noise",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Internal mode drift speed of the internal noise field over time: 0 is completely static, higher values drift faster (drift = time * input_speed * 0.02 noise cells). Disabled for layer-based inputs."
+      },
+      {
+        "name": "direction",
+        "type": "float",
+        "default": 0,
+        "min": -360,
+        "max": 360,
+        "label": "Direction",
+        "group": "Input Noise",
+        "unit": "degrees",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Internal mode angle the field drifts in (0 = right, 90 = down in layer coordinates). Disabled for layer-based inputs."
+      },
+      {
+        "name": "source_mapping",
+        "type": "enum",
+        "default": "Fill",
+        "options": [
+          "Fill",
+          "Center"
+        ],
+        "label": "Source Mapping",
+        "group": "Input Noise",
+        "animatable": false,
+        "description": "Other Layer mapping: Fill samples other_layer with clamped edges everywhere; Center samples it 1:1 inside the layer bounds and treats uncovered coordinates as neutral mid-gray 0.5 (no gradient, no curl). NinoCut assumes the input shares the layer dimensions; pre-size it to the layer."
+      },
+      {
+        "name": "mirror_at_edge",
+        "type": "bool",
+        "default": false,
+        "label": "Mirror at Edge",
+        "group": "Input Noise",
+        "animatable": false,
+        "description": "This Layer only. Off: out-of-bounds samples clamp and the field fades smoothly toward neutral 0.5 over a border band of clamp(0.06*min(W,H), 2, 64) px. On: mirrored repeat sampling extends the layer seamlessly without edge falloff."
+      },
+      {
+        "name": "input_softness",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 100,
+        "label": "Softness",
+        "group": "Input Noise",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Layer-based inputs only. Blurs the sampled input field with a 5-tap cross filter; blur radius = softness/100 * 0.05 * min(W, H) pixels (up to 5% of the smaller layer dimension). 0 uses the source as-is."
+      },
+      {
+        "name": "rotation",
+        "type": "float",
+        "default": 0,
+        "min": -1080,
+        "max": 1080,
+        "label": "Rotation",
+        "group": "Transform",
+        "unit": "degrees",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Rotates the sampling domain counterclockwise on screen around the layer center."
+      },
+      {
+        "name": "uniform_scaling",
+        "type": "bool",
+        "default": true,
+        "label": "Uniform Scaling",
+        "group": "Transform",
+        "animatable": false,
+        "description": "On: Scale is used for both axes. Off: Scale Width and Scale Height are used."
+      },
+      {
+        "name": "scale",
+        "type": "float",
+        "default": 100,
+        "min": 1,
+        "max": 10000,
+        "label": "Scale",
+        "group": "Transform",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Uniform scale of the noise field in percent. 100 maps the layer 1:1 (a 100 px internal noise cell); larger values zoom the noise in, smaller values zoom it out."
+      },
+      {
+        "name": "scale_width",
+        "type": "float",
+        "default": 100,
+        "min": 1,
+        "max": 10000,
+        "label": "Scale Width",
+        "group": "Transform",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Horizontal scale in percent when Uniform Scaling is off."
+      },
+      {
+        "name": "scale_height",
+        "type": "float",
+        "default": 100,
+        "min": 1,
+        "max": 10000,
+        "label": "Scale Height",
+        "group": "Transform",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Vertical scale in percent when Uniform Scaling is off."
+      },
+      {
+        "name": "offset",
+        "type": "vec2",
+        "default": [
+          0,
+          0
+        ],
+        "label": "Offset",
+        "group": "Transform",
+        "description": "Positions the noise field in normalized layer coordinates (0..1 = layer width/height)."
+      },
+      {
+        "name": "evolution",
+        "type": "float",
+        "default": 0,
+        "min": -3600,
+        "max": 3600,
+        "label": "Evolution",
+        "group": "Curl Generation",
+        "unit": "degrees",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Global rotation angle in degrees applied to the curl noise field (added to Transform Rotation). Animate 0 -> 360 (or multiples) with Turbulence Speed and Speed (Input Noise) at 0 for a seamless loop."
+      },
+      {
+        "name": "turbulence_speed",
+        "type": "float",
+        "default": 10,
+        "min": 0,
+        "max": 500,
+        "label": "Turbulence Speed",
+        "group": "Curl Generation",
+        "ui": "slider",
+        "animatable": true,
+        "description": "How quickly the internal noise field boils over time (z-rate = time * turbulence_speed * 0.12 noise cells; default 10). 0 freezes turbulence. Independent of Input Noise."
+      },
+      {
+        "name": "noise_speed",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 100,
+        "label": "Noise Speed",
+        "group": "Curl Generation",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Additional evolution rate for the fine detail octaves of the internal noise field (z_fine = z + time * noise_speed * 0.25). Distinct from the Input Noise drifting through space."
+      },
+      {
+        "name": "swirl",
+        "type": "float",
+        "default": 0,
+        "min": -360,
+        "max": 360,
+        "label": "Swirl",
+        "group": "Curl Generation",
+        "unit": "degrees",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Radial twist of the internal noise domain: coordinates are rotated by Swirl * r/(r+2) where r is the radius in 100 px noise cells. Higher values give tighter coiling, negative values reverse the swirl direction."
+      },
+      {
+        "name": "density",
+        "type": "float",
+        "default": 0,
+        "min": -100,
+        "max": 100,
+        "label": "Density",
+        "group": "Curl Generation",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Radial density warp of internal noise coordinates: scale factor 1 + (density/100)*1.5/(1+r). Positive values pack finer detail toward the center; negative values spread features outward; 0 is uniform."
+      },
+      {
+        "name": "smoothness",
+        "type": "float",
+        "default": 25,
+        "min": 0,
+        "max": 100,
+        "label": "Smoothness",
+        "group": "Curl Generation",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Sharpness of the internal curl structure: mixes single-octave smooth noise (100%) with 3-octave detailed fbm noise (0%). Higher values soften and smooth the curl field."
+      },
+      {
+        "name": "vertical_bias",
+        "type": "float",
+        "default": 50,
+        "min": 0,
+        "max": 100,
+        "label": "Vertical Bias",
+        "group": "Curl Generation",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Dominant flow direction: curl vector is scaled by (2*(1-bias), 2*bias), so 0% flows horizontally only, 100% vertically only, and 50% blends both equally."
+      },
+      {
+        "name": "sample_count",
+        "type": "int",
+        "default": 8,
+        "min": 3,
+        "max": 24,
+        "label": "Sample Count",
+        "group": "Flow Options",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Number of streamline integration steps traced in each direction (forward and backward) for the Final Render. Documented range 3..24; NinoCut caps the loop at 8 steps per direction for the 200M fuel budget, so values above 8 behave as 8."
+      },
+      {
+        "name": "sample_radius",
+        "type": "float",
+        "default": 60,
+        "min": 0,
+        "max": 200,
+        "label": "Sample Radius",
+        "group": "Flow Options",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Streamline integration length: each step advances Sample Radius * 0.25 pixels along the normalized curl direction. 0 produces soft underlying noise without flow lines; 200 produces long, fully defined streaks."
+      },
+      {
+        "name": "flow_softness",
+        "type": "float",
+        "default": 50,
+        "min": 0,
+        "max": 100,
+        "label": "Flow Softness",
+        "group": "Flow Options",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Separation of bright flow lines from the darker surroundings: mixes the blended soft-noise/line value (0%) with the pure streamline average (100%, crisply defined lines against the background)."
+      },
+      {
+        "name": "edge_definition",
+        "type": "float",
+        "default": 40,
+        "min": 0,
+        "max": 100,
+        "label": "Edge Definition",
+        "group": "Flow Options",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Sharpness of flow line edges: raises the value to power mix(1, 2.5, edge) and gains up to 1.8x, pushing soft feathered strands toward sharper, brighter distinct lines."
+      },
+      {
+        "name": "flow_falloff",
+        "type": "float",
+        "default": 35,
+        "min": 0,
+        "max": 100,
+        "label": "Flow Falloff",
+        "group": "Flow Options",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Spatial uniformity of flow lines: modulates the Final Render by mix(1, 0.25 + 1.5*mod, falloff) where mod blends the center field value and curl magnitude; 0 gives uniform lines, higher values brighten some areas and fade others."
+      },
+      {
+        "name": "view",
+        "type": "enum",
+        "default": "Final Render",
+        "options": [
+          "Input Noise",
+          "Curl Generation",
+          "Final Render"
+        ],
+        "label": "View",
+        "group": "Output",
+        "animatable": false,
+        "description": "Pipeline stage to display: Input Noise shows the scalar field before curling (grayscale); Curl Generation shows the raw curl vector field (R = 0.5 + 0.5*sign(vx)*magVis, G = 0.5 + 0.5*sign(vy)*magVis, B = magVis where magVis = clamp(|v|, 0, 1)); Final Render shows the flow-coherence pass with streamline integration."
+      },
+      {
+        "name": "contrast",
+        "type": "float",
+        "default": 100,
+        "min": 0,
+        "max": 300,
+        "label": "Contrast",
+        "group": "Output",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Contrast around 0.5 applied to the Input Noise and Final Render views: (v - 0.5) * Contrast/100 + 0.5 + Brightness/100. Curl Generation keeps its raw diagnostic colors."
+      },
+      {
+        "name": "brightness",
+        "type": "float",
+        "default": 0,
+        "min": -100,
+        "max": 100,
+        "label": "Brightness",
+        "group": "Output",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Luminance offset of the Input Noise and Final Render views (Brightness/100), applied with Contrast."
+      },
+      {
+        "name": "clip_hdr_results",
+        "type": "bool",
+        "default": true,
+        "label": "Clip HDR Results",
+        "group": "Output",
+        "animatable": false,
+        "description": "When on, clamps the generated values to 0..1 so bright results stay displayable. When off, values remain unclamped in the pass pipeline; the RGBA8 output still quantizes to 0..1."
+      },
+      {
+        "name": "channel",
+        "type": "enum",
+        "default": "RGB",
+        "options": [
+          "RGB",
+          "Red",
+          "Green",
+          "Blue",
+          "Alpha"
+        ],
+        "label": "Channel",
+        "group": "Output",
+        "animatable": false,
+        "description": "Which output channel(s) receive the result: RGB writes the full color (grayscale for Input Noise / Final Render, direction color for Curl Generation) with opaque alpha; Red, Green and Blue write only that channel with the others 0 and alpha 1; Alpha writes the scalar intensity to alpha with RGB 0."
+      }
+    ],
+    "output": {
+      "formats": [
+        "rgba8"
+      ],
+      "dimensions": "same"
+    },
+    "inputs": [
+      {
+        "name": "other_layer",
+        "role": "image",
+        "required": false,
+        "description": "Optional Other Layer noise input for Input Noise = Other Layer (--effect-input other_layer=<image>). Sampled 1:1 through the Transform at native pixel coordinates and assumed to share the layer dimensions; when omitted it samples as black (zero field). Not used by Internal or This Layer modes."
+      }
+    ],
+    "presets": [
+      {
+        "name": "internal_smoke",
+        "description": "Internal smoke-like flow lines at 80% scale with balanced vertical bias.",
+        "params": {
+          "input_noise": "Internal",
+          "scale": 80,
+          "smoothness": 35,
+          "vertical_bias": 45,
+          "swirl": 0,
+          "density": 10,
+          "sample_count": 8,
+          "sample_radius": 55,
+          "flow_softness": 55,
+          "edge_definition": 45,
+          "flow_falloff": 30,
+          "view": "Final Render",
+          "contrast": 140,
+          "brightness": 0,
+          "channel": "RGB"
+        }
+      },
+      {
+        "name": "internal_swirl_loop",
+        "description": "Looped swirl pattern (speeds 0, swirl 180) with 70 px sample radius.",
+        "params": {
+          "input_noise": "Internal",
+          "input_speed": 0,
+          "turbulence_speed": 0,
+          "evolution": 0,
+          "swirl": 180,
+          "density": 25,
+          "sample_count": 8,
+          "sample_radius": 70,
+          "flow_softness": 65,
+          "edge_definition": 55,
+          "flow_falloff": 40,
+          "contrast": 135
+        }
+      },
+      {
+        "name": "internal_ink",
+        "description": "Smooth, vertically biased ink swirls with negative swirl and bright edges.",
+        "params": {
+          "input_noise": "Internal",
+          "smoothness": 60,
+          "vertical_bias": 75,
+          "swirl": -60,
+          "sample_count": 8,
+          "sample_radius": 45,
+          "flow_softness": 35,
+          "edge_definition": 70,
+          "flow_falloff": 55,
+          "contrast": 150,
+          "brightness": -5
+        }
+      },
+      {
+        "name": "this_layer_flow",
+        "description": "Curl field computed from This Layer luminance with 15% softness and edge falloff.",
+        "params": {
+          "input_noise": "This Layer",
+          "mirror_at_edge": false,
+          "input_softness": 15,
+          "sample_count": 8,
+          "sample_radius": 45,
+          "flow_softness": 60,
+          "edge_definition": 60,
+          "flow_falloff": 30,
+          "contrast": 130,
+          "view": "Final Render"
+        }
+      },
+      {
+        "name": "mirrored_layer_tiles",
+        "description": "Mirror at Edge on for seamless tiled curl flow from the layer luminance.",
+        "params": {
+          "input_noise": "This Layer",
+          "mirror_at_edge": true,
+          "input_softness": 0,
+          "scale": 80,
+          "sample_count": 8,
+          "sample_radius": 60,
+          "flow_softness": 70,
+          "edge_definition": 75,
+          "flow_falloff": 20,
+          "contrast": 140
+        }
+      },
+      {
+        "name": "other_layer_wisps",
+        "description": "Curl flow driven by the optional other_layer input with Fill mapping and 20% softness.",
+        "params": {
+          "input_noise": "Other Layer",
+          "source_mapping": "Fill",
+          "input_softness": 20,
+          "sample_count": 8,
+          "sample_radius": 55,
+          "flow_softness": 60,
+          "edge_definition": 65,
+          "flow_falloff": 35,
+          "contrast": 130
+        }
+      },
+      {
+        "name": "other_layer_centered",
+        "description": "Other Layer input sampled 1:1 with Center mapping (neutral gray outside bounds), rotated 20 degrees.",
+        "params": {
+          "input_noise": "Other Layer",
+          "source_mapping": "Center",
+          "input_softness": 10,
+          "rotation": 20,
+          "scale": 70,
+          "sample_count": 8,
+          "sample_radius": 50,
+          "flow_softness": 50,
+          "edge_definition": 50,
+          "flow_falloff": 45
+        }
+      },
+      {
+        "name": "vertical_flow",
+        "description": "Strongly vertical flow (Vertical Bias 85%) with long 80 px traces.",
+        "params": {
+          "input_noise": "Internal",
+          "vertical_bias": 85,
+          "sample_count": 8,
+          "sample_radius": 80,
+          "flow_softness": 75,
+          "edge_definition": 70,
+          "flow_falloff": 60,
+          "contrast": 145
+        }
+      },
+      {
+        "name": "view_input_noise",
+        "description": "Input Noise view showing the scalar field before curling.",
+        "params": {
+          "input_noise": "Internal",
+          "view": "Input Noise",
+          "contrast": 130,
+          "smoothness": 50
+        }
+      },
+      {
+        "name": "view_curl_generation",
+        "description": "Curl Generation view showing the raw vector field as RGB.",
+        "params": {
+          "input_noise": "Internal",
+          "view": "Curl Generation",
+          "scale": 90,
+          "smoothness": 25
+        }
+      },
+      {
+        "name": "alpha_flow_matte",
+        "description": "Final Render written to the alpha channel as a crisp flow matte.",
+        "params": {
+          "input_noise": "Internal",
+          "sample_count": 8,
+          "sample_radius": 65,
+          "flow_softness": 60,
+          "edge_definition": 80,
+          "flow_falloff": 30,
+          "contrast": 150,
+          "view": "Final Render",
+          "channel": "Alpha"
+        }
+      }
+    ]
+  }
+}

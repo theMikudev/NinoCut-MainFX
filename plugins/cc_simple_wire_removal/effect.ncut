@@ -1,0 +1,121 @@
+// CC Simple Wire Removal - NinoCut MainFX (v3)
+// Single-pass two-point wire remover (no passes; <= 12 bilinear taps + 4 source taps per pixel).
+// Point A / Point B are normalized layer coordinates (0..1) mapped to pixels.
+// dist = distance from the pixel to the clamped closest point on segment A-B.
+// hw = thickness/2; soft = (1 - slope/100) * hw; weight = 1 for dist <= hw and
+// ramps linearly to 0 across soft pixels beyond hw (hard cut at slope = 100).
+// Fade: premultiplied RGBA *= (1 - weight) so the background shows through.
+// Frame Offset: replacement from previous (-1) / next (+1) frame; 0 keeps the source;
+// unavailable previous/next frames sample as 0.
+// Displace: samples outside the strip along the perpendicular through the closest
+// point: primary = closest + n*reach, mirror = closest - n*reach,
+// reach = max(hw + soft, 1); replacement = mix(primary, mirror, mirror_blend/100).
+// Displace Horizontal: primary = (x - reach, y), mirror = (x + reach, y),
+// replacement = mix(primary, mirror, mirror_blend/100).
+// Covered pixels: output = mix(source, replacement, weight).
+output rgba8;
+
+shader {
+  let sw_pax = param_x("point_a") * width;
+  let sw_pay = param_y("point_a") * height;
+  let sw_pbx = param_x("point_b") * width;
+  let sw_pby = param_y("point_b") * height;
+  let sw_abx = sw_pbx - sw_pax;
+  let sw_aby = sw_pby - sw_pay;
+  let sw_len2 = sw_abx * sw_abx + sw_aby * sw_aby;
+  let sw_len = sqrt(sw_len2);
+  let sw_t = 0.0;
+  if (sw_len2 > 0.000001) {
+    sw_t = clamp(((x - sw_pax) * sw_abx + (y - sw_pay) * sw_aby) / sw_len2, 0.0, 1.0);
+  }
+  let sw_cx = sw_pax + sw_t * sw_abx;
+  let sw_cy = sw_pay + sw_t * sw_aby;
+  let sw_ddx = x - sw_cx;
+  let sw_ddy = y - sw_cy;
+  let sw_dist = sqrt(sw_ddx * sw_ddx + sw_ddy * sw_ddy);
+  let sw_nx = 0.0;
+  let sw_ny = 1.0;
+  if (sw_dist > 0.0001) {
+    sw_nx = sw_ddx / sw_dist;
+    sw_ny = sw_ddy / sw_dist;
+  } else if (sw_len > 0.0001) {
+    sw_nx = -sw_aby / sw_len;
+    sw_ny = sw_abx / sw_len;
+  }
+  let sw_hw = clamp(param("thickness"), 0.0, 500.0) * 0.5;
+  let sw_slope = clamp(param("slope"), 0.0, 100.0) / 100.0;
+  let sw_soft = (1.0 - sw_slope) * sw_hw;
+  let sw_w = 0.0;
+  if (sw_hw > 0.0001) {
+    if (sw_dist <= sw_hw) {
+      sw_w = 1.0;
+    } else if (sw_soft > 0.0001) {
+      sw_w = clamp(1.0 - (sw_dist - sw_hw) / sw_soft, 0.0, 1.0);
+    }
+  }
+  let sw_or = sample_r(0.0, 0.0);
+  let sw_og = sample_g(0.0, 0.0);
+  let sw_ob = sample_b(0.0, 0.0);
+  let sw_oa = sample_a(0.0, 0.0);
+  if (sw_w > 0.0001) {
+    if (param_enum_is("removal_style", "Fade")) {
+      let sw_fk = 1.0 - sw_w;
+      r = clamp(sw_or * sw_fk, 0.0, 1.0);
+      g = clamp(sw_og * sw_fk, 0.0, 1.0);
+      b = clamp(sw_ob * sw_fk, 0.0, 1.0);
+      a = clamp(sw_oa * sw_fk, 0.0, 1.0);
+    } else if (param_enum_is("removal_style", "Frame Offset")) {
+      let sw_fo = round(param("frame_offset"));
+      let sw_fr = sw_or;
+      let sw_fg = sw_og;
+      let sw_fb = sw_ob;
+      let sw_fa = sw_oa;
+      if (sw_fo < -0.5) {
+        sw_fr = prev_r(0.0, 0.0);
+        sw_fg = prev_g(0.0, 0.0);
+        sw_fb = prev_b(0.0, 0.0);
+        sw_fa = prev_a(0.0, 0.0);
+      } else if (sw_fo > 0.5) {
+        sw_fr = next_r(0.0, 0.0);
+        sw_fg = next_g(0.0, 0.0);
+        sw_fb = next_b(0.0, 0.0);
+        sw_fa = next_a(0.0, 0.0);
+      }
+      r = clamp(mix(sw_or, sw_fr, sw_w), 0.0, 1.0);
+      g = clamp(mix(sw_og, sw_fg, sw_w), 0.0, 1.0);
+      b = clamp(mix(sw_ob, sw_fb, sw_w), 0.0, 1.0);
+      a = clamp(mix(sw_oa, sw_fa, sw_w), 0.0, 1.0);
+    } else if (param_enum_is("removal_style", "Displace")) {
+      let sw_mb = clamp(param("mirror_blend"), 0.0, 100.0) / 100.0;
+      let sw_reach = max(sw_hw + sw_soft, 1.0);
+      let sw_s1x = x + sw_nx * (sw_reach - sw_dist);
+      let sw_s1y = y + sw_ny * (sw_reach - sw_dist);
+      let sw_s2x = x - sw_nx * (sw_reach + sw_dist);
+      let sw_s2y = y - sw_ny * (sw_reach + sw_dist);
+      let sw_dr = mix(input_r("source", sw_s1x, sw_s1y, 1.0, 0.0), input_r("source", sw_s2x, sw_s2y, 1.0, 0.0), sw_mb);
+      let sw_dg = mix(input_g("source", sw_s1x, sw_s1y, 1.0, 0.0), input_g("source", sw_s2x, sw_s2y, 1.0, 0.0), sw_mb);
+      let sw_db = mix(input_b("source", sw_s1x, sw_s1y, 1.0, 0.0), input_b("source", sw_s2x, sw_s2y, 1.0, 0.0), sw_mb);
+      let sw_da = mix(input_a("source", sw_s1x, sw_s1y, 1.0, 0.0), input_a("source", sw_s2x, sw_s2y, 1.0, 0.0), sw_mb);
+      r = clamp(mix(sw_or, sw_dr, sw_w), 0.0, 1.0);
+      g = clamp(mix(sw_og, sw_dg, sw_w), 0.0, 1.0);
+      b = clamp(mix(sw_ob, sw_db, sw_w), 0.0, 1.0);
+      a = clamp(mix(sw_oa, sw_da, sw_w), 0.0, 1.0);
+    } else {
+      let sw_mh = clamp(param("mirror_blend"), 0.0, 100.0) / 100.0;
+      let sw_hr = max(sw_hw + sw_soft, 1.0);
+      let sw_er = mix(input_r("source", x - sw_hr, y, 1.0, 0.0), input_r("source", x + sw_hr, y, 1.0, 0.0), sw_mh);
+      let sw_eg = mix(input_g("source", x - sw_hr, y, 1.0, 0.0), input_g("source", x + sw_hr, y, 1.0, 0.0), sw_mh);
+      let sw_eb = mix(input_b("source", x - sw_hr, y, 1.0, 0.0), input_b("source", x + sw_hr, y, 1.0, 0.0), sw_mh);
+      let sw_ea = mix(input_a("source", x - sw_hr, y, 1.0, 0.0), input_a("source", x + sw_hr, y, 1.0, 0.0), sw_mh);
+      r = clamp(mix(sw_or, sw_er, sw_w), 0.0, 1.0);
+      g = clamp(mix(sw_og, sw_eg, sw_w), 0.0, 1.0);
+      b = clamp(mix(sw_ob, sw_eb, sw_w), 0.0, 1.0);
+      a = clamp(mix(sw_oa, sw_ea, sw_w), 0.0, 1.0);
+    }
+  } else {
+    r = clamp(sw_or, 0.0, 1.0);
+    g = clamp(sw_og, 0.0, 1.0);
+    b = clamp(sw_ob, 0.0, 1.0);
+    a = clamp(sw_oa, 0.0, 1.0);
+  }
+}

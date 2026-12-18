@@ -1,0 +1,119 @@
+// CC WarpoMatic - NinoCut MainFX (v3)
+output rgba8;
+
+fn wm_luma(rr, gg, bb) = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
+
+pass reactor : rgba32f {
+  let wm_ls = wm_luma(sample_r(0.0, 0.0), sample_g(0.0, 0.0), sample_b(0.0, 0.0));
+  let wm_lt = wm_luma(input_r("to", x, y, 1.0, 0.0), input_g("to", x, y, 1.0, 0.0), input_b("to", x, y, 1.0, 0.0));
+  let wm_val = clamp(wm_ls, 0.0, 1.0);
+  if (param_enum_is("reactor", "Brightness Differences")) {
+    wm_val = abs(wm_ls - wm_lt);
+  } else if (param_enum_is("reactor", "Contrast Differences")) {
+    let wm_sxp = wm_luma(sample_r(1.0, 0.0), sample_g(1.0, 0.0), sample_b(1.0, 0.0));
+    let wm_sxm = wm_luma(sample_r(-1.0, 0.0), sample_g(-1.0, 0.0), sample_b(-1.0, 0.0));
+    let wm_syp = wm_luma(sample_r(0.0, 1.0), sample_g(0.0, 1.0), sample_b(0.0, 1.0));
+    let wm_sym = wm_luma(sample_r(0.0, -1.0), sample_g(0.0, -1.0), sample_b(0.0, -1.0));
+    let wm_cs = abs(wm_sxp - wm_sxm) + abs(wm_syp - wm_sym);
+    let wm_txp = wm_luma(input_r("to", x + 1.0, y, 0.0, 0.0), input_g("to", x + 1.0, y, 0.0, 0.0), input_b("to", x + 1.0, y, 0.0, 0.0));
+    let wm_txm = wm_luma(input_r("to", x - 1.0, y, 0.0, 0.0), input_g("to", x - 1.0, y, 0.0, 0.0), input_b("to", x - 1.0, y, 0.0, 0.0));
+    let wm_typ = wm_luma(input_r("to", x, y + 1.0, 0.0, 0.0), input_g("to", x, y + 1.0, 0.0, 0.0), input_b("to", x, y + 1.0, 0.0, 0.0));
+    let wm_tym = wm_luma(input_r("to", x, y - 1.0, 0.0, 0.0), input_g("to", x, y - 1.0, 0.0, 0.0), input_b("to", x, y - 1.0, 0.0, 0.0));
+    let wm_ct = abs(wm_txp - wm_txm) + abs(wm_typ - wm_tym);
+    wm_val = clamp(0.5 * abs(wm_cs - wm_ct), 0.0, 1.0);
+  } else if (param_enum_is("reactor", "Local Differences")) {
+    let wm_dc = abs(wm_ls - wm_lt);
+    let wm_dl = abs(wm_luma(sample_r(-1.0, 0.0), sample_g(-1.0, 0.0), sample_b(-1.0, 0.0)) - wm_luma(input_r("to", x - 1.0, y, 0.0, 0.0), input_g("to", x - 1.0, y, 0.0, 0.0), input_b("to", x - 1.0, y, 0.0, 0.0)));
+    let wm_dr = abs(wm_luma(sample_r(1.0, 0.0), sample_g(1.0, 0.0), sample_b(1.0, 0.0)) - wm_luma(input_r("to", x + 1.0, y, 0.0, 0.0), input_g("to", x + 1.0, y, 0.0, 0.0), input_b("to", x + 1.0, y, 0.0, 0.0)));
+    let wm_du = abs(wm_luma(sample_r(0.0, -1.0), sample_g(0.0, -1.0), sample_b(0.0, -1.0)) - wm_luma(input_r("to", x, y - 1.0, 0.0, 0.0), input_g("to", x, y - 1.0, 0.0, 0.0), input_b("to", x, y - 1.0, 0.0, 0.0)));
+    let wm_dd = abs(wm_luma(sample_r(0.0, 1.0), sample_g(0.0, 1.0), sample_b(0.0, 1.0)) - wm_luma(input_r("to", x, y + 1.0, 0.0, 0.0), input_g("to", x, y + 1.0, 0.0, 0.0), input_b("to", x, y + 1.0, 0.0, 0.0)));
+    wm_val = clamp(0.5 * wm_dc + 0.125 * (wm_dl + wm_dr + wm_du + wm_dd), 0.0, 1.0);
+  }
+  r = wm_val;
+  g = wm_val;
+  b = wm_val;
+  a = 1.0;
+}
+
+pass reactor_blur : rgba32f {
+  let wm_step = min(48.0, clamp(param("smoothness"), 0.0, 100.0) * 0.01 * max(min(width, height) * 0.06, 1.0));
+  let wm_sum = 0.0;
+  for (let wm_j = -1.0; wm_j <= 1.0; wm_j += 1.0) {
+    for (let wm_i = -1.0; wm_i <= 1.0; wm_i += 1.0) {
+      let wm_wx = (wm_i == 0.0) ? 2.0 : 1.0;
+      let wm_wy = (wm_j == 0.0) ? 2.0 : 1.0;
+      wm_sum += pass_r("reactor", wm_i * wm_step, wm_j * wm_step, 1.0, 0.0) * wm_wx * wm_wy;
+    }
+  }
+  let wm_b = wm_sum / 16.0;
+  r = wm_b;
+  g = wm_b;
+  b = wm_b;
+  a = 1.0;
+}
+
+shader {
+  let wm_c = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  let wm_env = sin(3.14159265358979 * wm_c);
+  let wm_amt = clamp(param("warp_amount"), -100.0, 100.0) * 0.01 * min(width, height) * 0.25 * wm_env;
+  let wm_r0 = clamp(pass_r("reactor_blur", 0.0, 0.0, 1.0, 0.0), 0.0, 1.0);
+  let wm_gx = (pass_r("reactor_blur", 2.0, 0.0, 1.0, 0.0) - pass_r("reactor_blur", -2.0, 0.0, 1.0, 0.0)) * 0.25;
+  let wm_gy = (pass_r("reactor_blur", 0.0, 2.0, 1.0, 0.0) - pass_r("reactor_blur", 0.0, -2.0, 1.0, 0.0)) * 0.25;
+  let wm_gm = hypot(wm_gx, wm_gy);
+  let wm_nx = 0.0;
+  let wm_ny = 0.0;
+  if (wm_gm > 0.0001) {
+    wm_nx = wm_gx / wm_gm;
+    wm_ny = wm_gy / wm_gm;
+  }
+  let wm_rcx = x - width * 0.5;
+  let wm_rcy = y - height * 0.5;
+  let wm_rl = max(hypot(wm_rcx, wm_rcy), 0.001);
+  let wm_fx = wm_nx * clamp(wm_gm, 0.0, 1.5) + (wm_rcx / wm_rl) * wm_r0 * 0.45;
+  let wm_fy = wm_ny * clamp(wm_gm, 0.0, 1.5) + (wm_rcy / wm_rl) * wm_r0 * 0.45;
+  let wm_dx = wm_amt * wm_fx;
+  let wm_dy = wm_amt * wm_fy;
+  let wm_sx = x + wm_dx;
+  let wm_sy = y + wm_dy;
+  let wm_tx = x + wm_dx;
+  let wm_ty = y + wm_dy;
+  if (param_enum_is("warp_direction", "Twisting")) {
+    let wm_ang = (wm_amt / max(hypot(width * 0.5, height * 0.5), 1.0)) * 2.5 * (0.5 + 0.8 * wm_r0);
+    let wm_ca = cos(wm_ang);
+    let wm_sa = sin(wm_ang);
+    let wm_pxr = wm_rcx * wm_ca + wm_rcy * wm_sa;
+    let wm_pyr = -wm_rcx * wm_sa + wm_rcy * wm_ca;
+    wm_sx = width * 0.5 + wm_pxr;
+    wm_sy = height * 0.5 + wm_pyr;
+    let wm_pxt = wm_rcx * wm_ca - wm_rcy * wm_sa;
+    let wm_pyt = wm_rcx * wm_sa + wm_rcy * wm_ca;
+    wm_tx = width * 0.5 + wm_pxt;
+    wm_ty = height * 0.5 + wm_pyt;
+  } else if (param_enum_is("warp_direction", "Opposing")) {
+    wm_tx = x - wm_dx;
+    wm_ty = y - wm_dy;
+  }
+  let wm_span = clamp(param("blend_span"), 0.0, 100.0) / 100.0;
+  let wm_m = 0.0;
+  if (wm_c <= 0.000001) {
+    wm_m = 0.0;
+  } else if (wm_c >= 0.999999) {
+    wm_m = 1.0;
+  } else if (wm_span <= 0.001) {
+    wm_m = (wm_c >= 0.5) ? 1.0 : 0.0;
+  } else {
+    wm_m = smoothstep(0.5 - 0.5 * wm_span, 0.5 + 0.5 * wm_span, wm_c);
+  }
+  let wm_sr = input_r("source", wm_sx, wm_sy, 1.0, 0.0);
+  let wm_sgc = input_g("source", wm_sx, wm_sy, 1.0, 0.0);
+  let wm_sbc = input_b("source", wm_sx, wm_sy, 1.0, 0.0);
+  let wm_sac = input_a("source", wm_sx, wm_sy, 1.0, 0.0);
+  let wm_tr = input_r("to", wm_tx, wm_ty, 1.0, 0.0);
+  let wm_tgc = input_g("to", wm_tx, wm_ty, 1.0, 0.0);
+  let wm_tbc = input_b("to", wm_tx, wm_ty, 1.0, 0.0);
+  let wm_tac = input_a("to", wm_tx, wm_ty, 1.0, 0.0);
+  r = clamp(mix(wm_sr, wm_tr, wm_m), 0.0, 1.0);
+  g = clamp(mix(wm_sgc, wm_tgc, wm_m), 0.0, 1.0);
+  b = clamp(mix(wm_sbc, wm_tbc, wm_m), 0.0, 1.0);
+  a = clamp(mix(wm_sac, wm_tac, wm_m), 0.0, 1.0);
+}

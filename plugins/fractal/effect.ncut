@@ -1,0 +1,428 @@
+// Fractal - NinoCut MainFX (v3)
+output rgba8;
+
+// HSV (h in 0..1, s/v in 0..1) channel helpers.
+fn fr_hsv_r(hh, ss, vv) = vv * mix(1.0, clamp(abs(fract(hh) * 6.0 - 3.0) - 1.0, 0.0, 1.0), ss);
+fn fr_hsv_g(hh, ss, vv) = vv * mix(1.0, clamp(2.0 - abs(fract(hh) * 6.0 - 2.0), 0.0, 1.0), ss);
+fn fr_hsv_b(hh, ss, vv) = vv * mix(1.0, clamp(2.0 - abs(fract(hh) * 6.0 - 4.0), 0.0, 1.0), ss);
+
+// Palette modes: 0 Lightness Gradient, 1 Hue Wheel, 2 Black And White, 3 Solid Color, 4 Custom Gradient.
+fn fr_pal_r(ph, huef, pmode) =
+  (pmode < 0.5) ? ((fract(ph * 9.0) < 0.5)
+    ? mix(0.0, fr_hsv_r(fract(huef + floor(ph * 9.0) / 8.0), 1.0, 1.0), fract(ph * 9.0) * 2.0)
+    : mix(fr_hsv_r(fract(huef + floor(ph * 9.0) / 8.0), 1.0, 1.0), 1.0, fract(ph * 9.0) * 2.0 - 1.0))
+  : (pmode < 1.5) ? fr_hsv_r(fract(huef + ph), 1.0, 1.0)
+  : (pmode < 2.5) ? ((fract(ph) < 0.5) ? 0.0 : 1.0)
+  : (pmode < 3.5) ? fr_hsv_r(huef, 1.0, 1.0)
+  : gradient_r("palette_gradient", clamp(ph, 0.0, 1.0));
+fn fr_pal_g(ph, huef, pmode) =
+  (pmode < 0.5) ? ((fract(ph * 9.0) < 0.5)
+    ? mix(0.0, fr_hsv_g(fract(huef + floor(ph * 9.0) / 8.0), 1.0, 1.0), fract(ph * 9.0) * 2.0)
+    : mix(fr_hsv_g(fract(huef + floor(ph * 9.0) / 8.0), 1.0, 1.0), 1.0, fract(ph * 9.0) * 2.0 - 1.0))
+  : (pmode < 1.5) ? fr_hsv_g(fract(huef + ph), 1.0, 1.0)
+  : (pmode < 2.5) ? ((fract(ph) < 0.5) ? 0.0 : 1.0)
+  : (pmode < 3.5) ? fr_hsv_g(huef, 1.0, 1.0)
+  : gradient_g("palette_gradient", clamp(ph, 0.0, 1.0));
+fn fr_pal_b(ph, huef, pmode) =
+  (pmode < 0.5) ? ((fract(ph * 9.0) < 0.5)
+    ? mix(0.0, fr_hsv_b(fract(huef + floor(ph * 9.0) / 8.0), 1.0, 1.0), fract(ph * 9.0) * 2.0)
+    : mix(fr_hsv_b(fract(huef + floor(ph * 9.0) / 8.0), 1.0, 1.0), 1.0, fract(ph * 9.0) * 2.0 - 1.0))
+  : (pmode < 1.5) ? fr_hsv_b(fract(huef + ph), 1.0, 1.0)
+  : (pmode < 2.5) ? ((fract(ph) < 0.5) ? 0.0 : 1.0)
+  : (pmode < 3.5) ? fr_hsv_b(huef, 1.0, 1.0)
+  : gradient_b("palette_gradient", clamp(ph, 0.0, 1.0));
+
+fn mfx_blend_chan(fb, fs, fm) = (fm < 1.5) ? fs : ((fm < 2.5) ? min(1.0, fb + fs) : ((fm < 3.5) ? (fb + fs - fb * fs) : ((fm < 4.5) ? (fb * fs) : ((fm < 5.5) ? ((fb < 0.5) ? (2.0 * fb * fs) : (1.0 - 2.0 * (1.0 - fb) * (1.0 - fs))) : ((fm < 6.5) ? min(fb, fs) : max(fb, fs))))));
+
+shader {
+  let fr_mag = param("magnification");
+  if (abs(fr_mag) < 0.05) {
+    fr_mag = (fr_mag < 0.0) ? -0.05 : 0.05;
+  }
+  // Complex units per pixel: layer height spans 2.6 / |mag|; negative mag flips the plane.
+  let fr_unit = 2.6 / (height * fr_mag);
+  let fr_angr = radians(clamp(param("rotation"), -360.0, 360.0));
+  let fr_cosr = cos(fr_angr);
+  let fr_sinr = sin(fr_angr);
+  let fr_px = clamp(param("center_x"), -3.0, 3.0);
+  let fr_py = clamp(param("center_y"), -3.0, 3.0);
+  let fr_lim = clamp(round(param("escape_limit")), 4.0, 32.0);
+  let fr_exp = clamp(param("exponent"), 2.0, 6.0);
+  let fr_sq = (abs(fr_exp - 2.0) < 0.001) ? 1.0 : 0.0;
+  let fr_is_julia = (param_enum_is("set_choice", "Julia") || param_enum_is("set_choice", "Julia Inverse")) ? 1.0 : 0.0;
+  let fr_is_over = (param_enum_is("set_choice", "Mandelbrot Over Julia") || param_enum_is("set_choice", "Mandelbrot Inverse over Julia")) ? 1.0 : 0.0;
+  let fr_is_inv = (param_enum_is("set_choice", "Mandelbrot Inverse") || param_enum_is("set_choice", "Julia Inverse") || param_enum_is("set_choice", "Mandelbrot Inverse over Julia")) ? 1.0 : 0.0;
+  let fr_vcx = 0.0;
+  let fr_vcy = 0.0;
+  if (fr_is_over > 0.5) {
+    fr_vcx = -0.5;
+    fr_vcy = 0.0;
+  } else if (fr_is_julia < 0.5) {
+    fr_vcx = fr_px;
+    fr_vcy = fr_py;
+  }
+  let fr_pmode = param_enum("palette");
+  let fr_hue = fract(param("hue") / 360.0);
+  let fr_steps = clamp(param("cycle_steps"), 1.0, 32.0);
+  let fr_off = clamp(param("cycle_offset"), 0.0, 1.0);
+  let fr_osf = clamp(round(param("oversample_factor")), 1.0, 4.0);
+  let fr_brute = param_enum_is("oversample_method", "Brute Force-Slow-Every Pixel");
+  let fr_edgeh = param_bool("edge_highlight") && (fr_osf < 1.5);
+  let fr_trans = param_bool("transparency");
+  let fr_ovl = param_bool("overlay");
+  let fr_edgem = (fr_osf > 1.5) && (!fr_brute);
+
+  // Slot layout: factor 1 -> 1 center sample; brute -> N*N grid; edge-detect -> 5 probes + optional N*N grid.
+  let fr_maxs = 1.0;
+  if (fr_osf > 1.5) {
+    fr_maxs = fr_osf * fr_osf;
+    if (fr_edgem) {
+      fr_maxs = 5.0 + fr_osf * fr_osf;
+    }
+  }
+  let fr_gacc_r = 0.0;
+  let fr_gacc_g = 0.0;
+  let fr_gacc_b = 0.0;
+  let fr_gacc_a = 0.0;
+  let fr_gcnt = 0.0;
+  let fr_cent_r = 0.0;
+  let fr_cent_g = 0.0;
+  let fr_cent_b = 0.0;
+  let fr_cent_a = 0.0;
+  let fr_cband = 0.0;
+  let fr_efnd = 0.0;
+
+  for (let fr_si = 0.0; fr_si < fr_maxs; fr_si += 1.0) {
+    let fr_do = 1.0;
+    let fr_sx = x;
+    let fr_sy = y;
+    if (fr_edgem) {
+      if (fr_si < 0.5) {
+        fr_sx = x;
+        fr_sy = y;
+      } else if (fr_si < 1.5) {
+        fr_sx = x - 0.5;
+        fr_sy = y - 0.5;
+      } else if (fr_si < 2.5) {
+        fr_sx = x + 0.5;
+        fr_sy = y - 0.5;
+      } else if (fr_si < 3.5) {
+        fr_sx = x - 0.5;
+        fr_sy = y + 0.5;
+      } else if (fr_si < 4.5) {
+        fr_sx = x + 0.5;
+        fr_sy = y + 0.5;
+      } else {
+        if (fr_efnd < 0.5) {
+          fr_do = 0.0;
+        }
+        let fr_gi = fr_si - 5.0;
+        let fr_gcx = mod(fr_gi, fr_osf);
+        let fr_gcy = floor(fr_gi / fr_osf);
+        fr_sx = x + ((fr_gcx + 0.5) / fr_osf - 0.5);
+        fr_sy = y + ((fr_gcy + 0.5) / fr_osf - 0.5);
+      }
+    } else if (fr_osf > 1.5) {
+      let fr_bcx = mod(fr_si, fr_osf);
+      let fr_bcy = floor(fr_si / fr_osf);
+      fr_sx = x + ((fr_bcx + 0.5) / fr_osf - 0.5);
+      fr_sy = y + ((fr_bcy + 0.5) / fr_osf - 0.5);
+    }
+
+    if (fr_do > 0.5) {
+      // Map sample pixel to the complex plane (y up, rotated around the view center).
+      let fx_vx = (fr_sx - width * 0.5) * fr_unit;
+      let fx_vy = -(fr_sy - height * 0.5) * fr_unit;
+      let fx_rx = fx_vx * fr_cosr - fx_vy * fr_sinr;
+      let fx_ry = fx_vx * fr_sinr + fx_vy * fr_cosr;
+      let fx_pr = fr_vcx + fx_rx;
+      let fx_pi = fr_vcy + fx_ry;
+
+      // Active set setup.
+      let fx_zr = 0.0;
+      let fx_zi = 0.0;
+      let fx_ccr = fx_pr;
+      let fx_cci = fx_pi;
+      if (fr_is_julia > 0.5) {
+        fx_zr = fx_pr;
+        fx_zi = fx_pi;
+        fx_ccr = fr_px;
+        fx_cci = fr_py;
+      } else if (fr_is_over > 0.5) {
+        fx_zr = fr_px;
+        fx_zi = fr_py;
+      }
+
+      // Escape-time iteration (capped by Escape Limit <= 32, bailout radius 4 => |z|^2 > 16).
+      let fx_it = 0.0;
+      let fx_m2 = fx_zr * fx_zr + fx_zi * fx_zi;
+      while ((fx_it < fr_lim) && (fx_m2 <= 16.0)) {
+        let fx_nr = 0.0;
+        let fx_ni = 0.0;
+        if (fr_sq > 0.5) {
+          fx_nr = fx_zr * fx_zr - fx_zi * fx_zi + fx_ccr;
+          fx_ni = 2.0 * fx_zr * fx_zi + fx_cci;
+        } else {
+          let fx_r2 = fx_zr * fx_zr + fx_zi * fx_zi;
+          if (fx_r2 < 0.0000000001) {
+            fx_nr = fx_ccr;
+            fx_ni = fx_cci;
+          } else {
+            let fx_rad = sqrt(fx_r2);
+            let fx_ang = atan2(fx_zi, fx_zr);
+            let fx_rp = pow(fx_rad, fr_exp);
+            fx_nr = fx_rp * cos(fr_exp * fx_ang) + fx_ccr;
+            fx_ni = fx_rp * sin(fr_exp * fx_ang) + fx_cci;
+          }
+        }
+        fx_zr = fx_nr;
+        fx_zi = fx_ni;
+        fx_m2 = fx_zr * fx_zr + fx_zi * fx_zi;
+        fx_it += 1.0;
+      }
+      let fx_esc = (fx_m2 > 16.0) ? 1.0 : 0.0;
+
+      // Color coordinate t in 0..1: smooth iteration for escaped points, final orbit angle/radius for set interior.
+      let fx_t = 0.0;
+      if (fx_esc > 0.5) {
+        let fx_lz = log(max(sqrt(fx_m2), 1.0001));
+        let fx_mu = fx_it + 1.0 - log(max(fx_lz, 0.0001)) / log(fr_exp);
+        fx_t = clamp(fx_mu / fr_lim, 0.0, 1.0);
+      } else {
+        fx_t = clamp(0.15 + 0.70 * (atan2(fx_zi, fx_zr) / 6.28318530718 + 0.5) + 0.15 * clamp(sqrt(fx_m2) * 0.5, 0.0, 1.0), 0.0, 1.0);
+      }
+      let fx_phase = fract(fr_off + fx_t * fr_steps);
+      // Colored region: escaped exterior for standard sets, non-escaped interior for inverse sets.
+      let fx_col = (fx_esc > 0.5) ? (1.0 - fr_is_inv) : fr_is_inv;
+
+      let fx_r = 0.0;
+      let fx_g = 0.0;
+      let fx_b = 0.0;
+      let fx_a = 1.0;
+      if ((fr_pmode > 2.5) && (fr_pmode < 3.5)) {
+        // Solid Color: inside of the active set gets Hue; rest black (transparent when Transparency is on).
+        if (fx_col < 0.5) {
+          fx_r = fr_pal_r(0.0, fr_hue, 3.0);
+          fx_g = fr_pal_g(0.0, fr_hue, 3.0);
+          fx_b = fr_pal_b(0.0, fr_hue, 3.0);
+          fx_a = 1.0;
+        } else {
+          fx_r = 0.0;
+          fx_g = 0.0;
+          fx_b = 0.0;
+          fx_a = fr_trans ? 0.0 : 1.0;
+        }
+      } else if (fx_col < 0.5) {
+        fx_r = 0.0;
+        fx_g = 0.0;
+        fx_b = 0.0;
+        fx_a = 1.0;
+      } else {
+        fx_r = clamp(fr_pal_r(fx_phase, fr_hue, fr_pmode), 0.0, 1.0);
+        fx_g = clamp(fr_pal_g(fx_phase, fr_hue, fr_pmode), 0.0, 1.0);
+        fx_b = clamp(fr_pal_b(fx_phase, fr_hue, fr_pmode), 0.0, 1.0);
+        if (fr_edgeh) {
+          let fx_bf = fract(fr_off + fx_t * fr_steps);
+          let fx_ed = smoothstep(0.07, 0.0, min(fx_bf, 1.0 - fx_bf));
+          fx_r = mix(fx_r, 1.0, fx_ed * 0.85);
+          fx_g = mix(fx_g, 1.0, fx_ed * 0.85);
+          fx_b = mix(fx_b, 1.0, fx_ed * 0.85);
+        }
+        if (fr_trans && (max(fx_r, max(fx_g, fx_b)) < 0.002)) {
+          fx_a = 0.0;
+        }
+      }
+
+      let fx_pmr = clamp(fx_r * fx_a, 0.0, 1.0);
+      let fx_pmg = clamp(fx_g * fx_a, 0.0, 1.0);
+      let fx_pmb = clamp(fx_b * fx_a, 0.0, 1.0);
+      let fx_pma = clamp(fx_a, 0.0, 1.0);
+      let fx_band = fx_esc * 1000.0 + fx_it;
+
+      if (fr_edgem && (fr_si < 4.5)) {
+        if (fr_si < 0.5) {
+          fr_cent_r = fx_pmr;
+          fr_cent_g = fx_pmg;
+          fr_cent_b = fx_pmb;
+          fr_cent_a = fx_pma;
+          fr_cband = fx_band;
+        } else if (abs(fx_band - fr_cband) > 0.5) {
+          fr_efnd = 1.0;
+        }
+      } else {
+        fr_gacc_r += fx_pmr;
+        fr_gacc_g += fx_pmg;
+        fr_gacc_b += fx_pmb;
+        fr_gacc_a += fx_pma;
+        fr_gcnt += 1.0;
+      }
+    }
+  }
+
+  let fr_out_r = 0.0;
+  let fr_out_g = 0.0;
+  let fr_out_b = 0.0;
+  let fr_out_a = 0.0;
+  if (fr_edgem && (fr_efnd < 0.5)) {
+    fr_out_r = fr_cent_r;
+    fr_out_g = fr_cent_g;
+    fr_out_b = fr_cent_b;
+    fr_out_a = fr_cent_a;
+  } else {
+    let fr_gden = max(fr_gcnt, 1.0);
+    fr_out_r = fr_gacc_r / fr_gden;
+    fr_out_g = fr_gacc_g / fr_gden;
+    fr_out_b = fr_gacc_b / fr_gden;
+    fr_out_a = fr_gacc_a / fr_gden;
+  }
+
+  // Overlay: ghosted opposite set (Mandelbrot while viewing Julia, Julia while viewing Mandelbrot) + crosshair.
+  if (fr_ovl) {
+    let fo_vx = (x - width * 0.5) * fr_unit;
+    let fo_vy = -(y - height * 0.5) * fr_unit;
+    let fo_rx = fo_vx * fr_cosr - fo_vy * fr_sinr;
+    let fo_ry = fo_vx * fr_sinr + fo_vy * fr_cosr;
+    let fo_pr = fr_vcx + fo_rx;
+    let fo_pi = fr_vcy + fo_ry;
+    let fo_zr = 0.0;
+    let fo_zi = 0.0;
+    let fo_ccr = fo_pr;
+    let fo_cci = fo_pi;
+    if (fr_is_julia < 0.5) {
+      fo_zr = fo_pr;
+      fo_zi = fo_pi;
+      fo_ccr = fr_px;
+      fo_cci = fr_py;
+    }
+    let fo_it = 0.0;
+    let fo_m2 = fo_zr * fo_zr + fo_zi * fo_zi;
+    while ((fo_it < fr_lim) && (fo_m2 <= 16.0)) {
+      let fo_nr = 0.0;
+      let fo_ni = 0.0;
+      if (fr_sq > 0.5) {
+        fo_nr = fo_zr * fo_zr - fo_zi * fo_zi + fo_ccr;
+        fo_ni = 2.0 * fo_zr * fo_zi + fo_cci;
+      } else {
+        let fo_r2 = fo_zr * fo_zr + fo_zi * fo_zi;
+        if (fo_r2 < 0.0000000001) {
+          fo_nr = fo_ccr;
+          fo_ni = fo_cci;
+        } else {
+          let fo_rad = sqrt(fo_r2);
+          let fo_ang = atan2(fo_zi, fo_zr);
+          let fo_rp = pow(fo_rad, fr_exp);
+          fo_nr = fo_rp * cos(fr_exp * fo_ang) + fo_ccr;
+          fo_ni = fo_rp * sin(fr_exp * fo_ang) + fo_cci;
+        }
+      }
+      fo_zr = fo_nr;
+      fo_zi = fo_ni;
+      fo_m2 = fo_zr * fo_zr + fo_zi * fo_zi;
+      fo_it += 1.0;
+    }
+    let fo_esc = (fo_m2 > 16.0) ? 1.0 : 0.0;
+    let fo_t = 0.0;
+    if (fo_esc > 0.5) {
+      let fo_lz = log(max(sqrt(fo_m2), 1.0001));
+      let fo_mu = fo_it + 1.0 - log(max(fo_lz, 0.0001)) / log(fr_exp);
+      fo_t = clamp(fo_mu / fr_lim, 0.0, 1.0);
+    } else {
+      fo_t = clamp(0.15 + 0.70 * (atan2(fo_zi, fo_zr) / 6.28318530718 + 0.5) + 0.15 * clamp(sqrt(fo_m2) * 0.5, 0.0, 1.0), 0.0, 1.0);
+    }
+    let fo_phase = fract(fr_off + fo_t * fr_steps);
+    let fo_gr = 0.0;
+    let fo_gg = 0.0;
+    let fo_gb = 0.0;
+    let fo_ga = 1.0;
+    if ((fr_pmode > 2.5) && (fr_pmode < 3.5)) {
+      if (fo_esc < 0.5) {
+        fo_gr = fr_pal_r(0.0, fr_hue, 3.0);
+        fo_gg = fr_pal_g(0.0, fr_hue, 3.0);
+        fo_gb = fr_pal_b(0.0, fr_hue, 3.0);
+        fo_ga = 1.0;
+      } else {
+        fo_ga = 0.0;
+      }
+    } else if (fo_esc < 0.5) {
+      fo_gr = 0.0;
+      fo_gg = 0.0;
+      fo_gb = 0.0;
+      fo_ga = fr_trans ? 0.0 : 1.0;
+    } else {
+      fo_gr = clamp(fr_pal_r(fo_phase, fr_hue, fr_pmode), 0.0, 1.0);
+      fo_gg = clamp(fr_pal_g(fo_phase, fr_hue, fr_pmode), 0.0, 1.0);
+      fo_gb = clamp(fr_pal_b(fo_phase, fr_hue, fr_pmode), 0.0, 1.0);
+      fo_ga = 1.0;
+      if (fr_trans && (max(fo_gr, max(fo_gg, fo_gb)) < 0.002)) {
+        fo_ga = 0.0;
+      }
+    }
+    // Ghost blended at 30% opacity over the active set image.
+    let fo_a = 0.30 * fo_ga;
+    fr_out_r = clamp(fr_out_r * (1.0 - fo_a) + fo_gr * fo_a, 0.0, 1.0);
+    fr_out_g = clamp(fr_out_g * (1.0 - fo_a) + fo_gg * fo_a, 0.0, 1.0);
+    fr_out_b = clamp(fr_out_b * (1.0 - fo_a) + fo_gb * fo_a, 0.0, 1.0);
+    fr_out_a = clamp(fr_out_a * (1.0 - fo_a) + fo_a, 0.0, 1.0);
+
+    // Crosshair position: frame center for Mandelbrot views, mapped controlling constant for Julia views.
+    let fo_hx = width * 0.5;
+    let fo_hy = height * 0.5;
+    if (fr_is_julia > 0.5) {
+      let fo_dx = fr_px - fr_vcx;
+      let fo_dy = fr_py - fr_vcy;
+      let fo_qx = fo_dx * fr_cosr + fo_dy * fr_sinr;
+      let fo_qy = -fo_dx * fr_sinr + fo_dy * fr_cosr;
+      fo_hx = width * 0.5 + fo_qx / fr_unit;
+      fo_hy = height * 0.5 - fo_qy / fr_unit;
+    }
+    let fo_ax = abs(x - fo_hx);
+    let fo_ay = abs(y - fo_hy);
+    let fo_wh = ((fo_ax <= 7.0) && (fo_ay <= 0.75)) || ((fo_ay <= 6.0) && (fo_ax <= 0.75));
+    let fo_dsx = abs(x - fo_hx - 1.0);
+    let fo_dsy = abs(y - fo_hy - 1.0);
+    let fo_sh = ((fo_dsx <= 7.5) && (fo_dsy <= 1.25)) || ((fo_dsy <= 6.5) && (fo_dsx <= 1.25));
+    if (fo_sh) {
+      fr_out_r = 0.0;
+      fr_out_g = 0.0;
+      fr_out_b = 0.0;
+      fr_out_a = 1.0;
+    }
+    if (fo_wh) {
+      fr_out_r = 1.0;
+      fr_out_g = 1.0;
+      fr_out_b = 1.0;
+      fr_out_a = 1.0;
+    }
+  }
+
+  let fr_fa = clamp(fr_out_a, 0.0, 1.0);
+  let fr_fden = max(fr_fa, 0.00001);
+  let fr_fr = clamp(fr_out_r / fr_fden, 0.0, 1.0);
+  let fr_fg = clamp(fr_out_g / fr_fden, 0.0, 1.0);
+  let fr_fb = clamp(fr_out_b / fr_fden, 0.0, 1.0);
+
+  if (param_enum_is("blending_mode", "None")) {
+    r = clamp(fr_out_r, 0.0, 1.0);
+    g = clamp(fr_out_g, 0.0, 1.0);
+    b = clamp(fr_out_b, 0.0, 1.0);
+    a = fr_fa;
+  } else {
+    let fr_sr = clamp(sample_r(0.0, 0.0), 0.0, 1.0);
+    let fr_sg = clamp(sample_g(0.0, 0.0), 0.0, 1.0);
+    let fr_sb = clamp(sample_b(0.0, 0.0), 0.0, 1.0);
+    let fr_sa = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+    let fr_sden = max(fr_sa, 0.00001);
+    let fr_br = clamp(fr_sr / fr_sden, 0.0, 1.0);
+    let fr_bg = clamp(fr_sg / fr_sden, 0.0, 1.0);
+    let fr_bb = clamp(fr_sb / fr_sden, 0.0, 1.0);
+    let fr_bm = param_enum("blending_mode");
+    let fr_blr = mfx_blend_chan(fr_br, fr_fr, fr_bm);
+    let fr_blg = mfx_blend_chan(fr_bg, fr_fg, fr_bm);
+    let fr_blb = mfx_blend_chan(fr_bb, fr_fb, fr_bm);
+    let fr_ao = fr_fa + fr_sa * (1.0 - fr_fa);
+    r = clamp(fr_out_r * (1.0 - fr_sa) + fr_sr * (1.0 - fr_fa) + fr_fa * fr_sa * fr_blr, 0.0, 1.0);
+    g = clamp(fr_out_g * (1.0 - fr_sa) + fr_sg * (1.0 - fr_fa) + fr_fa * fr_sa * fr_blg, 0.0, 1.0);
+    b = clamp(fr_out_b * (1.0 - fr_sa) + fr_sb * (1.0 - fr_fa) + fr_fa * fr_sa * fr_blb, 0.0, 1.0);
+    a = clamp(fr_ao, 0.0, 1.0);
+  }
+}

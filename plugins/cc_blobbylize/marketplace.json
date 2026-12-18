@@ -1,0 +1,490 @@
+{
+  "schema": "ninocut.plugin/v3",
+  "id": "com.themikudev.mainfx.cc_blobbylize",
+  "name": "CC Blobbylize",
+  "type": "effect",
+  "description": "Creates a glossy, blobby shaded cutout of the source layer stenciled by a required blob layer input channel with softness, cut away erosion and effect-light shading.",
+  "author": "theMikudev",
+  "license": "MIT",
+  "skills": [
+    "SKILL.md"
+  ],
+  "effect": {
+    "name": "CC Blobbylize",
+    "description": "Three-pass effect: extracts the chosen Blob Layer channel (Red/Green/Blue/Alpha/Luminance/Lightness), blurs it with a separable 5-tap Gaussian (Softness px), erodes it with the Cut Away threshold mask, derives normals from stencil gradients and shades the unpremultiplied source with ambient + diffuse + Blinn-Phong specular lighting (Distant/Point Effect Light or AE Lights ambient-only mode; Ambient, Diffuse, Specular, Roughness, Metal). Output premultiplied RGBA8.",
+    "params": [
+      {
+        "name": "property",
+        "type": "enum",
+        "default": "Alpha",
+        "options": [
+          "Red",
+          "Green",
+          "Blue",
+          "Alpha",
+          "Luminance",
+          "Lightness"
+        ],
+        "label": "Property",
+        "group": "Blobbiness",
+        "animatable": false,
+        "description": "Channel of the Blob Layer that drives the blobby stencil. Red/Green/Blue/Alpha read that channel directly; Luminance = 0.2126 R + 0.7152 G + 0.0722 B; Lightness = (max(R,G,B) + min(R,G,B)) / 2, all on the stored premultiplied Blob Layer."
+      },
+      {
+        "name": "softness",
+        "type": "float",
+        "default": 10,
+        "min": 0,
+        "max": 100,
+        "label": "Softness",
+        "group": "Blobbiness",
+        "unit": "pixels",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Blurring of the selected Blob Layer channel in pixels (separable 5-tap Gaussian spanning +/- Softness). Higher values remove small details and make the blobs rounder, smoother and deeper-looking; 0 keeps the hard stencil."
+      },
+      {
+        "name": "cut_away",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 100,
+        "label": "Cut Away",
+        "group": "Blobbiness",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Erosion threshold on the blurred stencil: mask = clamp((s - Cut Away/100) / (1 - Cut Away/100), 0, 1). 0 cuts nothing away and keeps the stencil value as alpha; 100 cuts everything away and leaves an empty transparent frame; 50 keeps only the upper half of the stencil range."
+      },
+      {
+        "name": "using",
+        "type": "enum",
+        "default": "Effect Light",
+        "options": [
+          "Effect Light",
+          "AE Lights"
+        ],
+        "label": "Using",
+        "group": "Light",
+        "animatable": false,
+        "description": "Effect Light uses the Light group controls below. AE Lights disables the whole Light group; because NinoCut has no After Effects light objects, the cutout is then shaded with the Ambient term only (flat white ambient)."
+      },
+      {
+        "name": "light_intensity",
+        "type": "float",
+        "default": 100,
+        "min": 0,
+        "max": 400,
+        "label": "Light Intensity",
+        "group": "Light",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Power of the effect light; scales both the diffuse and the specular terms. Ignored when Using = AE Lights."
+      },
+      {
+        "name": "light_color",
+        "type": "color",
+        "default": "#ffffff",
+        "label": "Light Color",
+        "group": "Light",
+        "description": "Color of the effect light, multiplying diffuse lighting and the plastic (Metal < 100) part of the specular highlight. Ignored when Using = AE Lights."
+      },
+      {
+        "name": "light_type",
+        "type": "enum",
+        "default": "Distant Light",
+        "options": [
+          "Distant Light",
+          "Point Light"
+        ],
+        "label": "Light Type",
+        "group": "Light",
+        "animatable": false,
+        "description": "Distant Light: parallel rays from Light Direction at elevation set by Light Height (Light Position unused). Point Light: rays from Light Position at depth Light Height (Light Direction unused)."
+      },
+      {
+        "name": "light_height",
+        "type": "float",
+        "default": 100,
+        "min": -500,
+        "max": 500,
+        "label": "Light Height",
+        "group": "Light",
+        "unit": "pixels",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Light distance in front of (positive) or behind (negative) the layer on Z. For Distant Light it sets ray elevation via h = Light Height / max(1, 0.5 * max(W, H)); for Point Light it is the light Z coordinate. Negative values light the layer from behind so front faces darken."
+      },
+      {
+        "name": "light_position",
+        "type": "vec2",
+        "default": [
+          0.25,
+          0.25
+        ],
+        "label": "Light Position",
+        "group": "Light",
+        "description": "XY position of a Point Light in normalized layer coordinates (0..1 = layer extents). Used only when Light Type = Point Light."
+      },
+      {
+        "name": "light_direction",
+        "type": "float",
+        "default": -135,
+        "min": -360,
+        "max": 360,
+        "label": "Light Direction",
+        "group": "Light",
+        "unit": "degrees",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Direction toward the Distant Light in degrees (0 = light from the right, +90 = from below, -90 = from above, -135 = from the upper-left). Used only when Light Type = Distant Light."
+      },
+      {
+        "name": "ambient",
+        "type": "float",
+        "default": 35,
+        "min": 0,
+        "max": 100,
+        "label": "Ambient",
+        "group": "Shading",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Amount of non-directional 100% white ambient light reflected by the blob material; affects all visible surfaces including the unlit side. Also the only shading term when Using = AE Lights."
+      },
+      {
+        "name": "diffuse",
+        "type": "float",
+        "default": 65,
+        "min": 0,
+        "max": 100,
+        "label": "Diffuse",
+        "group": "Shading",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Amount of omnidirectional light reflected from surfaces facing the light (Lambert N dot L term)."
+      },
+      {
+        "name": "specular",
+        "type": "float",
+        "default": 45,
+        "min": 0,
+        "max": 100,
+        "label": "Specular",
+        "group": "Shading",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Intensity of the glossy specular highlight (Blinn-Phong N dot H term); 0 gives a matte rubber look, 100 a strong shiny highlight."
+      },
+      {
+        "name": "roughness",
+        "type": "float",
+        "default": 25,
+        "min": 0,
+        "max": 100,
+        "label": "Roughness",
+        "group": "Shading",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Roughness of the material (the opposite of After Effects shininess). Lower values give a small, sharp mirror-like highlight; higher values spread it into a larger, dimmer sheen (exponent = 2 + 128 * (1 - Roughness/100)^2)."
+      },
+      {
+        "name": "metal",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 100,
+        "label": "Metal",
+        "group": "Shading",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Color of the specular highlight: 0 = light-source color (plastic), 100 = layer color (metal), blended linearly between the two."
+      }
+    ],
+    "output": {
+      "formats": [
+        "rgba8"
+      ],
+      "dimensions": "same"
+    },
+    "inputs": [
+      {
+        "name": "blob_layer",
+        "role": "map",
+        "required": true,
+        "description": "Blobby stencil layer (--effect-input blob_layer=<image>). The selected Property channel drives the blob cutout; sampled bilinearly in layer pixel coordinates with clamped edges, so supply it at the layer dimensions."
+      }
+    ],
+    "presets": [
+      {
+        "name": "default",
+        "description": "Alpha stencil, 10 px softness, no cut away, upper-left distant light and balanced shading.",
+        "params": {
+          "property": "Alpha",
+          "softness": 10,
+          "cut_away": 0,
+          "using": "Effect Light",
+          "light_intensity": 100,
+          "light_color": "#ffffff",
+          "light_type": "Distant Light",
+          "light_height": 100,
+          "light_position": [
+            0.25,
+            0.25
+          ],
+          "light_direction": -135,
+          "ambient": 35,
+          "diffuse": 65,
+          "specular": 45,
+          "roughness": 25,
+          "metal": 0
+        }
+      },
+      {
+        "name": "soft_jelly",
+        "description": "Wider 18 px softness, slight cut away and a strong tight highlight for a glossy jelly look.",
+        "params": {
+          "property": "Alpha",
+          "softness": 18,
+          "cut_away": 15,
+          "using": "Effect Light",
+          "light_intensity": 100,
+          "light_color": "#ffffff",
+          "light_type": "Distant Light",
+          "light_height": 100,
+          "light_position": [
+            0.25,
+            0.25
+          ],
+          "light_direction": -135,
+          "ambient": 25,
+          "diffuse": 70,
+          "specular": 85,
+          "roughness": 18,
+          "metal": 0
+        }
+      },
+      {
+        "name": "deep_blob",
+        "description": "30 px softness with 35% cut away: thick rounded blobs with smaller footprints.",
+        "params": {
+          "property": "Alpha",
+          "softness": 30,
+          "cut_away": 35,
+          "using": "Effect Light",
+          "light_intensity": 100,
+          "light_color": "#ffffff",
+          "light_type": "Distant Light",
+          "light_height": 100,
+          "light_position": [
+            0.25,
+            0.25
+          ],
+          "light_direction": -135,
+          "ambient": 25,
+          "diffuse": 70,
+          "specular": 60,
+          "roughness": 30,
+          "metal": 0
+        }
+      },
+      {
+        "name": "glossy_plastic",
+        "description": "Full 100% specular with low 12% roughness and brighter light: shiny plastic.",
+        "params": {
+          "property": "Alpha",
+          "softness": 10,
+          "cut_away": 0,
+          "using": "Effect Light",
+          "light_intensity": 120,
+          "light_color": "#ffffff",
+          "light_type": "Distant Light",
+          "light_height": 100,
+          "light_position": [
+            0.25,
+            0.25
+          ],
+          "light_direction": -135,
+          "ambient": 35,
+          "diffuse": 65,
+          "specular": 100,
+          "roughness": 12,
+          "metal": 0
+        }
+      },
+      {
+        "name": "liquid_metal",
+        "description": "Metal 100%: the specular highlight takes the layer color for a chrome/liquid-metal look.",
+        "params": {
+          "property": "Alpha",
+          "softness": 12,
+          "cut_away": 5,
+          "using": "Effect Light",
+          "light_intensity": 100,
+          "light_color": "#ffffff",
+          "light_type": "Distant Light",
+          "light_height": 100,
+          "light_position": [
+            0.25,
+            0.25
+          ],
+          "light_direction": -135,
+          "ambient": 20,
+          "diffuse": 75,
+          "specular": 90,
+          "roughness": 22,
+          "metal": 100
+        }
+      },
+      {
+        "name": "cut_half",
+        "description": "Cut Away 50%: keeps only the upper half of the stencil range, eroding the blob edges.",
+        "params": {
+          "property": "Alpha",
+          "softness": 10,
+          "cut_away": 50,
+          "using": "Effect Light",
+          "light_intensity": 100,
+          "light_color": "#ffffff",
+          "light_type": "Distant Light",
+          "light_height": 100,
+          "light_position": [
+            0.25,
+            0.25
+          ],
+          "light_direction": -135,
+          "ambient": 35,
+          "diffuse": 65,
+          "specular": 45,
+          "roughness": 25,
+          "metal": 0
+        }
+      },
+      {
+        "name": "point_light",
+        "description": "Point Light at upper-left [0.25, 0.25], 60 px height, stronger intensity and tight glossy highlight.",
+        "params": {
+          "property": "Alpha",
+          "softness": 10,
+          "cut_away": 0,
+          "using": "Effect Light",
+          "light_intensity": 130,
+          "light_color": "#ffffff",
+          "light_type": "Point Light",
+          "light_height": 60,
+          "light_position": [
+            0.25,
+            0.25
+          ],
+          "light_direction": -135,
+          "ambient": 35,
+          "diffuse": 65,
+          "specular": 70,
+          "roughness": 20,
+          "metal": 0
+        }
+      },
+      {
+        "name": "hard_rim",
+        "description": "2 px softness for crisp edges, low ambient and strong diffuse/specular rim shading.",
+        "params": {
+          "property": "Alpha",
+          "softness": 2,
+          "cut_away": 0,
+          "using": "Effect Light",
+          "light_intensity": 100,
+          "light_color": "#ffffff",
+          "light_type": "Distant Light",
+          "light_height": 100,
+          "light_position": [
+            0.25,
+            0.25
+          ],
+          "light_direction": -135,
+          "ambient": 20,
+          "diffuse": 80,
+          "specular": 70,
+          "roughness": 20,
+          "metal": 0
+        }
+      },
+      {
+        "name": "top_light",
+        "description": "Distant light straight from above (-90 degrees) with 80 px height.",
+        "params": {
+          "property": "Alpha",
+          "softness": 10,
+          "cut_away": 0,
+          "using": "Effect Light",
+          "light_intensity": 140,
+          "light_color": "#ffffff",
+          "light_type": "Distant Light",
+          "light_height": 80,
+          "light_position": [
+            0.25,
+            0.25
+          ],
+          "light_direction": -90,
+          "ambient": 25,
+          "diffuse": 75,
+          "specular": 60,
+          "roughness": 25,
+          "metal": 0
+        }
+      },
+      {
+        "name": "luminance_stencil",
+        "description": "Uses the Blob Layer luminance channel instead of alpha, 14 px softness and 10% cut away.",
+        "params": {
+          "property": "Luminance",
+          "softness": 14,
+          "cut_away": 10,
+          "using": "Effect Light",
+          "light_intensity": 100,
+          "light_color": "#ffffff",
+          "light_type": "Distant Light",
+          "light_height": 100,
+          "light_position": [
+            0.25,
+            0.25
+          ],
+          "light_direction": -135,
+          "ambient": 35,
+          "diffuse": 65,
+          "specular": 55,
+          "roughness": 28,
+          "metal": 0
+        }
+      },
+      {
+        "name": "ae_lights_ambient",
+        "description": "Using = AE Lights: the Light group is disabled and the cutout is shaded with the flat Ambient term only (NinoCut has no AE light objects).",
+        "params": {
+          "property": "Alpha",
+          "softness": 10,
+          "cut_away": 0,
+          "using": "AE Lights",
+          "light_intensity": 100,
+          "light_color": "#ffffff",
+          "light_type": "Distant Light",
+          "light_height": 100,
+          "light_position": [
+            0.25,
+            0.25
+          ],
+          "light_direction": -135,
+          "ambient": 60,
+          "diffuse": 65,
+          "specular": 45,
+          "roughness": 25,
+          "metal": 0
+        }
+      }
+    ]
+  }
+}

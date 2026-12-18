@@ -1,0 +1,100 @@
+// Change to Color - NinoCut MainFX (v3)
+// HLS color-range replacement/interpolation with per-channel tolerances.
+output rgba8;
+
+fn hue_norm(pr, pg, pb) =
+  (max(pr, max(pg, pb)) - min(pr, min(pg, pb)) <= 0.00001) ? 0.0 :
+  ((max(pr, max(pg, pb)) == pr) ? (mod((pg - pb) / (max(pr, max(pg, pb)) - min(pr, min(pg, pb))), 6.0) / 6.0) :
+  ((max(pr, max(pg, pb)) == pg) ? (((pb - pr) / (max(pr, max(pg, pb)) - min(pr, min(pg, pb))) + 2.0) / 6.0) :
+  (((pr - pg) / (max(pr, max(pg, pb)) - min(pr, min(pg, pb))) + 4.0) / 6.0)));
+fn light_norm(pr, pg, pb) = 0.5 * (max(pr, max(pg, pb)) + min(pr, min(pg, pb)));
+fn sat_norm(pr, pg, pb) =
+  (max(pr, max(pg, pb)) - min(pr, min(pg, pb)) <= 0.00001) ? 0.0 :
+  clamp((max(pr, max(pg, pb)) - min(pr, min(pg, pb))) / max(1.0 - abs(2.0 * light_norm(pr, pg, pb) - 1.0), 0.00001), 0.0, 1.0);
+
+shader {
+  let inva = (a > 0.0) ? 1.0 / a : 0.0;
+  let sr = clamp(r * inva, 0.0, 1.0);
+  let sg = clamp(g * inva, 0.0, 1.0);
+  let sb = clamp(b * inva, 0.0, 1.0);
+  let frm_r = clamp(param_r("from_color"), 0.0, 1.0);
+  let frm_g = clamp(param_g("from_color"), 0.0, 1.0);
+  let frm_b = clamp(param_b("from_color"), 0.0, 1.0);
+  let dst_r = clamp(param_r("to_color"), 0.0, 1.0);
+  let dst_g = clamp(param_g("to_color"), 0.0, 1.0);
+  let dst_b = clamp(param_b("to_color"), 0.0, 1.0);
+
+  let src_h = hue_norm(sr, sg, sb);
+  let src_s = sat_norm(sr, sg, sb);
+  let src_l = light_norm(sr, sg, sb);
+  let frm_h = hue_norm(frm_r, frm_g, frm_b);
+  let frm_s = sat_norm(frm_r, frm_g, frm_b);
+  let frm_l = light_norm(frm_r, frm_g, frm_b);
+  let dst_h = hue_norm(dst_r, dst_g, dst_b);
+  let dst_s = sat_norm(dst_r, dst_g, dst_b);
+  let dst_l = light_norm(dst_r, dst_g, dst_b);
+
+  // HLS distances in 0..1: hue is circular (max 0.5, doubled to 0..1).
+  let raw_hd = abs(src_h - frm_h);
+  let dh = 2.0 * min(raw_hd, 1.0 - raw_hd);
+  let dl = abs(src_l - frm_l);
+  let ds = abs(src_s - frm_s);
+
+  let soft = clamp(param("softness"), 0.0, 100.0) / 100.0;
+  let tol_h = clamp(param("hue_tolerance"), 0.0, 100.0) / 100.0;
+  let tol_l = clamp(param("lightness_tolerance"), 0.0, 100.0) / 100.0;
+  let tol_s = clamp(param("saturation_tolerance"), 0.0, 100.0) / 100.0;
+  let outer_h = min(1.0, tol_h + soft * (1.0 - tol_h));
+  let outer_l = min(1.0, tol_l + soft * (1.0 - tol_l));
+  let outer_s = min(1.0, tol_s + soft * (1.0 - tol_s));
+  let w_h = 0.0;
+  let w_l = 0.0;
+  let w_s = 0.0;
+  if (outer_h > tol_h + 0.00001) { w_h = 1.0 - smoothstep(tol_h, outer_h, dh); } else { w_h = (dh <= tol_h + 0.000001) ? 1.0 : 0.0; }
+  if (outer_l > tol_l + 0.00001) { w_l = 1.0 - smoothstep(tol_l, outer_l, dl); } else { w_l = (dl <= tol_l + 0.000001) ? 1.0 : 0.0; }
+  if (outer_s > tol_s + 0.00001) { w_s = 1.0 - smoothstep(tol_s, outer_s, ds); } else { w_s = (ds <= tol_s + 0.000001) ? 1.0 : 0.0; }
+  let cmask = clamp(min(w_h, min(w_l, w_s)), 0.0, 1.0);
+
+  if (param_bool("view_correction_matte")) {
+    // Grayscale correction matte: white = changed most, dark = changed least.
+    r = cmask * a;
+    g = cmask * a;
+    b = cmask * a;
+  } else {
+    let pct = clamp(param("change_percent"), 0.0, 100.0) / 100.0;
+    let k_amt = cmask * pct;
+    if (param_enum_is("change_by", "Transforming To Color")) {
+      // Closeness to From: identical color -> full transform, at tolerance edge -> none.
+      let n_h = dh / max(outer_h, 0.0001);
+      let n_l = dl / max(outer_l, 0.0001);
+      let n_s = ds / max(outer_s, 0.0001);
+      let n_max = clamp(max(n_h, max(n_l, n_s)), 0.0, 1.0);
+      k_amt = k_amt * (1.0 - n_max);
+    }
+    let use_h = param_enum_is("change", "Hue") || param_enum_is("change", "Hue & Lightness") || param_enum_is("change", "Hue & Saturation");
+    let use_l = param_enum_is("change", "Lightness") || param_enum_is("change", "Hue & Lightness");
+    let use_s = param_enum_is("change", "Saturation") || param_enum_is("change", "Hue & Saturation");
+    // Shortest-path circular hue interpolation toward To.
+    let h_off = mod(dst_h - src_h + 0.5, 1.0) - 0.5;
+    let new_h = mod(src_h + (use_h ? k_amt * h_off : 0.0), 1.0);
+    let new_s = clamp(src_s + (use_s ? k_amt * (dst_s - src_s) : 0.0), 0.0, 1.0);
+    let new_l = clamp(src_l + (use_l ? k_amt * (dst_l - src_l) : 0.0), 0.0, 1.0);
+
+    let h_c = (1.0 - abs(2.0 * new_l - 1.0)) * new_s;
+    let h_p = new_h * 6.0;
+    let h_x = h_c * (1.0 - abs(mod(h_p, 2.0) - 1.0));
+    let c_a = 0.0;
+    let c_b = 0.0;
+    let c_c = 0.0;
+    if (h_p < 1.0) { c_a = h_c; c_b = h_x; c_c = 0.0; }
+    else if (h_p < 2.0) { c_a = h_x; c_b = h_c; c_c = 0.0; }
+    else if (h_p < 3.0) { c_a = 0.0; c_b = h_c; c_c = h_x; }
+    else if (h_p < 4.0) { c_a = 0.0; c_b = h_x; c_c = h_c; }
+    else if (h_p < 5.0) { c_a = h_x; c_b = 0.0; c_c = h_c; }
+    else { c_a = h_c; c_b = 0.0; c_c = h_x; }
+    let c_m = new_l - 0.5 * h_c;
+    r = clamp(c_a + c_m, 0.0, 1.0) * a;
+    g = clamp(c_b + c_m, 0.0, 1.0) * a;
+    b = clamp(c_c + c_m, 0.0, 1.0) * a;
+  }
+}

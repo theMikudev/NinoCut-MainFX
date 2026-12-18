@@ -1,0 +1,145 @@
+// VR Glow - NinoCut MainFX (v3)
+output rgba8;
+
+pass glow_prep : rgba32f {
+  let gp_inva = (a > 0.0) ? 1.0 / a : 0.0;
+  let gp_sr = clamp(r * gp_inva, 0.0, 1.0);
+  let gp_sg = clamp(g * gp_inva, 0.0, 1.0);
+  let gp_sb = clamp(b * gp_inva, 0.0, 1.0);
+  let gp_lum = 0.2126 * gp_sr + 0.7152 * gp_sg + 0.0722 * gp_sb;
+  let gp_thr = clamp(param("luma_threshold"), 0.0, 1.0);
+  let gp_f = clamp((gp_lum - gp_thr) / max(1.0 - gp_thr, 0.001), 0.0, 1.0);
+  r = gp_sr * gp_f;
+  g = gp_sg * gp_f;
+  b = gp_sb * gp_f;
+  a = 0.0;
+}
+
+pass glow_blur : rgba32f {
+  let gb_lay = param_enum("frame_layout");
+  let gb_ew = width;
+  let gb_eh = height;
+  let gb_ex0 = 0.0;
+  let gb_ey0 = 0.0;
+  if (gb_lay > 1.5) {
+    gb_ew = width * 0.5;
+    gb_ex0 = (x >= gb_ew) ? gb_ew : 0.0;
+  } else if (gb_lay > 0.5) {
+    gb_eh = height * 0.5;
+    gb_ey0 = (y >= gb_eh) ? gb_eh : 0.0;
+  }
+  let gb_hfr = radians(clamp(param("horizontal_fov"), 1.0, 360.0));
+  let gb_vfr = radians(clamp(param("vertical_fov"), 1.0, 180.0));
+  let gb_eu = (x - gb_ex0 + 0.5) / max(gb_ew, 1.0);
+  let gb_ev = (y - gb_ey0 + 0.5) / max(gb_eh, 1.0);
+  let gb_lon = (gb_eu - 0.5) * gb_hfr;
+  let gb_lat = (0.5 - gb_ev) * gb_vfr;
+  let gb_cl = cos(gb_lat);
+  let gb_dx = gb_cl * sin(gb_lon);
+  let gb_dy = sin(gb_lat);
+  let gb_dz = gb_cl * cos(gb_lon);
+  let gb_ex = cos(gb_lon);
+  let gb_ez = -sin(gb_lon);
+  let gb_nx = -sin(gb_lat) * sin(gb_lon);
+  let gb_ny = gb_cl;
+  let gb_nz = -sin(gb_lat) * cos(gb_lon);
+  let gb_mono = (gb_lay < 0.5);
+  let gb_sig = radians(clamp(param("glow_radius"), 0.0, 45.0));
+  let gb_or = 0.0;
+  let gb_og = 0.0;
+  let gb_ob = 0.0;
+  if (gb_sig < 0.001) {
+    gb_or = pass_r("glow_prep", 0.0, 0.0, 0.0, 0.0);
+    gb_og = pass_g("glow_prep", 0.0, 0.0, 0.0, 0.0);
+    gb_ob = pass_b("glow_prep", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    let gb_wsum = 0.0;
+    for (let gb_i = -1.0; gb_i <= 1.0; gb_i += 1.0) {
+      for (let gb_j = -1.0; gb_j <= 1.0; gb_j += 1.0) {
+        let gb_w1 = exp(-0.5 * (gb_i * gb_i + gb_j * gb_j));
+        let gb_t1_te = gb_i * gb_sig;
+        let gb_t1_tn = gb_j * gb_sig;
+        let gb_t1_wx = gb_dx + gb_t1_te * gb_ex + gb_t1_tn * gb_nx;
+        let gb_t1_wy = gb_dy + gb_t1_tn * gb_ny;
+        let gb_t1_wz = gb_dz + gb_t1_te * gb_ez + gb_t1_tn * gb_nz;
+        let gb_t1_wl = sqrt(gb_t1_wx * gb_t1_wx + gb_t1_wy * gb_t1_wy + gb_t1_wz * gb_t1_wz);
+        let gb_t1_tlat = asin(clamp(gb_t1_wy / max(gb_t1_wl, 0.000001), -1.0, 1.0));
+        let gb_t1_tlon = atan2(gb_t1_wx, gb_t1_wz);
+        let gb_t1_tu = mod(gb_t1_tlon / gb_hfr + 0.5, 1.0);
+        let gb_t1_tv = clamp(0.5 - gb_t1_tlat / gb_vfr, 0.0, 1.0);
+        let gb_t1_qx = gb_ex0 + gb_t1_tu * gb_ew - 0.5;
+        let gb_t1_qy = gb_ey0 + clamp(gb_t1_tv * gb_eh - 0.5, 0.0, max(gb_eh - 1.0, 0.0));
+        let gb_t1_sx = gb_mono ? gb_t1_qx : clamp(gb_t1_qx, gb_ex0, gb_ex0 + max(gb_ew - 1.0, 0.0));
+        let gb_t1_sy = gb_t1_qy;
+        let gb_t1_wr = gb_mono ? 1.0 : 0.0;
+        gb_wsum += gb_w1;
+        gb_or += gb_w1 * pass_r("glow_prep", gb_t1_sx - x, gb_t1_sy - y, 1.0, gb_t1_wr);
+        gb_og += gb_w1 * pass_g("glow_prep", gb_t1_sx - x, gb_t1_sy - y, 1.0, gb_t1_wr);
+        gb_ob += gb_w1 * pass_b("glow_prep", gb_t1_sx - x, gb_t1_sy - y, 1.0, gb_t1_wr);
+      }
+    }
+    for (let gb_k = 0.0; gb_k < 4.0; gb_k += 1.0) {
+      let gb_ang = gb_k * 1.57079632679;
+      let gb_w2 = exp(-2.0);
+      let gb_t2_te = 2.0 * gb_sig * cos(gb_ang);
+      let gb_t2_tn = 2.0 * gb_sig * sin(gb_ang);
+      let gb_t2_wx = gb_dx + gb_t2_te * gb_ex + gb_t2_tn * gb_nx;
+      let gb_t2_wy = gb_dy + gb_t2_tn * gb_ny;
+      let gb_t2_wz = gb_dz + gb_t2_te * gb_ez + gb_t2_tn * gb_nz;
+      let gb_t2_wl = sqrt(gb_t2_wx * gb_t2_wx + gb_t2_wy * gb_t2_wy + gb_t2_wz * gb_t2_wz);
+      let gb_t2_tlat = asin(clamp(gb_t2_wy / max(gb_t2_wl, 0.000001), -1.0, 1.0));
+      let gb_t2_tlon = atan2(gb_t2_wx, gb_t2_wz);
+      let gb_t2_tu = mod(gb_t2_tlon / gb_hfr + 0.5, 1.0);
+      let gb_t2_tv = clamp(0.5 - gb_t2_tlat / gb_vfr, 0.0, 1.0);
+      let gb_t2_qx = gb_ex0 + gb_t2_tu * gb_ew - 0.5;
+      let gb_t2_qy = gb_ey0 + clamp(gb_t2_tv * gb_eh - 0.5, 0.0, max(gb_eh - 1.0, 0.0));
+      let gb_t2_sx = gb_mono ? gb_t2_qx : clamp(gb_t2_qx, gb_ex0, gb_ex0 + max(gb_ew - 1.0, 0.0));
+      let gb_t2_sy = gb_t2_qy;
+      let gb_t2_wr = gb_mono ? 1.0 : 0.0;
+      gb_wsum += gb_w2;
+      gb_or += gb_w2 * pass_r("glow_prep", gb_t2_sx - x, gb_t2_sy - y, 1.0, gb_t2_wr);
+      gb_og += gb_w2 * pass_g("glow_prep", gb_t2_sx - x, gb_t2_sy - y, 1.0, gb_t2_wr);
+      gb_ob += gb_w2 * pass_b("glow_prep", gb_t2_sx - x, gb_t2_sy - y, 1.0, gb_t2_wr);
+    }
+    gb_or = gb_or / gb_wsum;
+    gb_og = gb_og / gb_wsum;
+    gb_ob = gb_ob / gb_wsum;
+  }
+  r = gb_or;
+  g = gb_og;
+  b = gb_ob;
+  a = 0.0;
+}
+
+shader {
+  let gg_r = max(pass_r("glow_blur", 0.0, 0.0, 0.0, 0.0), 0.0);
+  let gg_g = max(pass_g("glow_blur", 0.0, 0.0, 0.0, 0.0), 0.0);
+  let gg_b = max(pass_b("glow_blur", 0.0, 0.0, 0.0, 0.0), 0.0);
+  let gg_l = 0.2126 * gg_r + 0.7152 * gg_g + 0.0722 * gg_b;
+  let gg_sat = clamp(param("glow_saturation"), 0.0, 200.0) / 100.0;
+  let gg_cr = max(mix(gg_l, gg_r, gg_sat), 0.0);
+  let gg_cg = max(mix(gg_l, gg_g, gg_sat), 0.0);
+  let gg_cb = max(mix(gg_l, gg_b, gg_sat), 0.0);
+  if (param_bool("use_tint_color")) {
+    let gg_tm = max(gg_cr, max(gg_cg, gg_cb));
+    let gg_tr = clamp(param_r("tint_color"), 0.0, 1.0);
+    let gg_tg = clamp(param_g("tint_color"), 0.0, 1.0);
+    let gg_tb = clamp(param_b("tint_color"), 0.0, 1.0);
+    gg_cr = mix(gg_cr, gg_tr * gg_tm, 0.5);
+    gg_cg = mix(gg_cg, gg_tg * gg_tm, 0.5);
+    gg_cb = mix(gg_cb, gg_tb * gg_tm, 0.5);
+  }
+  let gg_bri = clamp(param("glow_brightness"), 0.0, 400.0) / 100.0;
+  let gg_gr = clamp(gg_cr * gg_bri, 0.0, 1.0);
+  let gg_gg = clamp(gg_cg * gg_bri, 0.0, 1.0);
+  let gg_gb = clamp(gg_cb * gg_bri, 0.0, 1.0);
+  let gg_ga = clamp(max(gg_gr, max(gg_gg, gg_gb)), 0.0, 1.0);
+  let gg_ao = clamp(a + gg_ga * (1.0 - a), 0.0, 1.0);
+  let gg_sr = clamp(r, 0.0, 1.0);
+  let gg_sg = clamp(g, 0.0, 1.0);
+  let gg_sb = clamp(b, 0.0, 1.0);
+  r = clamp(gg_sr + gg_gr - gg_sr * gg_gr, 0.0, gg_ao);
+  g = clamp(gg_sg + gg_gg - gg_sg * gg_gg, 0.0, gg_ao);
+  b = clamp(gg_sb + gg_gb - gg_sb * gg_gb, 0.0, gg_ao);
+  a = gg_ao;
+}

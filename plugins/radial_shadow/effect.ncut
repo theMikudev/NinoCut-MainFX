@@ -1,0 +1,137 @@
+// Radial Shadow - NinoCut MainFX (v3)
+output rgba8;
+
+pass rs_raw : rgba32f {
+  let rs_lx = param_x("light_source") * width;
+  let rs_ly = param_y("light_source") * height;
+  let rs_pd = clamp(param("projection_distance"), 0.0, 500.0);
+  let rs_vx = x - rs_lx;
+  let rs_vy = y - rs_ly;
+  let rs_r = hypot(rs_vx, rs_vy);
+  let rs_dirx = 0.0;
+  let rs_diry = 0.0;
+  if (rs_r > 0.00001) {
+    rs_dirx = rs_vx / rs_r;
+    rs_diry = rs_vy / rs_r;
+  }
+  // Ray-march toward the light in 16 capped steps and keep the strongest alpha hit.
+  let rs_best = 0.0;
+  let rs_best_t = 0.0;
+  for (let rs_k = 0.0; rs_k < 16.0; rs_k += 1.0) {
+    let rs_t = (rs_k / 15.0) * rs_pd;
+    let rs_qx = x - rs_dirx * rs_t;
+    let rs_qy = y - rs_diry * rs_t;
+    let rs_av = 0.0;
+    if ((rs_qx >= 0.0) && (rs_qx <= width - 1.0) && (rs_qy >= 0.0) && (rs_qy <= height - 1.0)) {
+      rs_av = input_a("source", rs_qx, rs_qy, 1.0, 0.0);
+    }
+    if (rs_av > rs_best) {
+      rs_best = rs_av;
+      rs_best_t = rs_t;
+    }
+  }
+  let rs_mixr = 0.0;
+  let rs_mixg = 0.0;
+  let rs_mixb = 0.0;
+  if (rs_best > 0.0) {
+    let rs_bx = x - rs_dirx * rs_best_t;
+    let rs_by = y - rs_diry * rs_best_t;
+    let rs_inv = 1.0 / rs_best;
+    let rs_sr = clamp(input_r("source", rs_bx, rs_by, 1.0, 0.0) * rs_inv, 0.0, 1.0);
+    let rs_sg = clamp(input_g("source", rs_bx, rs_by, 1.0, 0.0) * rs_inv, 0.0, 1.0);
+    let rs_sb = clamp(input_b("source", rs_bx, rs_by, 1.0, 0.0) * rs_inv, 0.0, 1.0);
+    let rs_ci = clamp(param("color_influence"), 0.0, 100.0) / 100.0;
+    let rs_wcol = 0.0;
+    if (param_enum_is("render", "Glass Edge")) {
+      rs_wcol = rs_ci * (1.0 - clamp(rs_best, 0.0, 1.0));
+    }
+    rs_mixr = mix(clamp(param_r("shadow_color"), 0.0, 1.0), rs_sr, rs_wcol);
+    rs_mixg = mix(clamp(param_g("shadow_color"), 0.0, 1.0), rs_sg, rs_wcol);
+    rs_mixb = mix(clamp(param_b("shadow_color"), 0.0, 1.0), rs_sb, rs_wcol);
+  }
+  r = rs_best;
+  g = rs_mixr * rs_best;
+  b = rs_mixg * rs_best;
+  a = rs_mixb * rs_best;
+}
+
+pass rs_blur_h : rgba32f {
+  let rsh_sig = clamp(param("softness"), 0.0, 50.0);
+  if (rsh_sig < 0.001) {
+    r = pass_r("rs_raw", 0.0, 0.0, 0.0, 0.0);
+    g = pass_g("rs_raw", 0.0, 0.0, 0.0, 0.0);
+    b = pass_b("rs_raw", 0.0, 0.0, 0.0, 0.0);
+    a = pass_a("rs_raw", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    let rsh_ar = 0.0;
+    let rsh_ag = 0.0;
+    let rsh_ab = 0.0;
+    let rsh_aa = 0.0;
+    let rsh_wsum = 0.0;
+    for (let rsh_j = -2.0; rsh_j <= 2.0; rsh_j += 1.0) {
+      let rsh_w = exp(-0.5 * rsh_j * rsh_j);
+      let rsh_off = rsh_j * rsh_sig;
+      rsh_wsum += rsh_w;
+      if (((x + rsh_off) >= 0.0) && ((x + rsh_off) <= width - 1.0)) {
+        rsh_ar += pass_r("rs_raw", rsh_off, 0.0, 1.0, 0.0) * rsh_w;
+        rsh_ag += pass_g("rs_raw", rsh_off, 0.0, 1.0, 0.0) * rsh_w;
+        rsh_ab += pass_b("rs_raw", rsh_off, 0.0, 1.0, 0.0) * rsh_w;
+        rsh_aa += pass_a("rs_raw", rsh_off, 0.0, 1.0, 0.0) * rsh_w;
+      }
+    }
+    r = rsh_ar / rsh_wsum;
+    g = rsh_ag / rsh_wsum;
+    b = rsh_ab / rsh_wsum;
+    a = rsh_aa / rsh_wsum;
+  }
+}
+
+pass rs_blur_v : rgba32f {
+  let rsv_sig = clamp(param("softness"), 0.0, 50.0);
+  if (rsv_sig < 0.001) {
+    r = pass_r("rs_blur_h", 0.0, 0.0, 0.0, 0.0);
+    g = pass_g("rs_blur_h", 0.0, 0.0, 0.0, 0.0);
+    b = pass_b("rs_blur_h", 0.0, 0.0, 0.0, 0.0);
+    a = pass_a("rs_blur_h", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    let rsv_ar = 0.0;
+    let rsv_ag = 0.0;
+    let rsv_ab = 0.0;
+    let rsv_aa = 0.0;
+    let rsv_wsum = 0.0;
+    for (let rsv_j = -2.0; rsv_j <= 2.0; rsv_j += 1.0) {
+      let rsv_w = exp(-0.5 * rsv_j * rsv_j);
+      let rsv_off = rsv_j * rsv_sig;
+      rsv_wsum += rsv_w;
+      if (((y + rsv_off) >= 0.0) && ((y + rsv_off) <= height - 1.0)) {
+        rsv_ar += pass_r("rs_blur_h", 0.0, rsv_off, 1.0, 0.0) * rsv_w;
+        rsv_ag += pass_g("rs_blur_h", 0.0, rsv_off, 1.0, 0.0) * rsv_w;
+        rsv_ab += pass_b("rs_blur_h", 0.0, rsv_off, 1.0, 0.0) * rsv_w;
+        rsv_aa += pass_a("rs_blur_h", 0.0, rsv_off, 1.0, 0.0) * rsv_w;
+      }
+    }
+    r = rsv_ar / rsv_wsum;
+    g = rsv_ag / rsv_wsum;
+    b = rsv_ab / rsv_wsum;
+    a = rsv_aa / rsv_wsum;
+  }
+}
+
+shader {
+  let rso_op = clamp(param("opacity"), 0.0, 100.0) / 100.0 * clamp(param_a("shadow_color"), 0.0, 1.0);
+  let rso_sa = clamp(pass_r("rs_blur_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0) * rso_op;
+  let rso_sr = clamp(pass_g("rs_blur_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0) * rso_op;
+  let rso_sg = clamp(pass_b("rs_blur_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0) * rso_op;
+  let rso_sb = clamp(pass_a("rs_blur_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0) * rso_op;
+  if (param_bool("shadow_only")) {
+    r = rso_sr;
+    g = rso_sg;
+    b = rso_sb;
+    a = rso_sa;
+  } else {
+    r = r + rso_sr * (1.0 - a);
+    g = g + rso_sg * (1.0 - a);
+    b = b + rso_sb * (1.0 - a);
+    a = a + rso_sa * (1.0 - a);
+  }
+}

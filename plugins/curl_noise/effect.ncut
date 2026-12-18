@@ -1,0 +1,267 @@
+// Curl Noise - NinoCut MainFX (v3)
+output rgba8;
+
+fn cn_fd(t) = t * t * (3.0 - 2.0 * t);
+
+fn cn_ch(cx, cy, cz, sd) = hash3(cx + sd * 0.731 + 11.3, cy + sd * 0.517 + 5.9, cz + sd * 0.373 + 2.7);
+
+fn cn_vn3(ux, uy, uz, sd) =
+  mix(
+    mix(
+      mix(cn_ch(floor(ux), floor(uy), floor(uz), sd), cn_ch(floor(ux) + 1.0, floor(uy), floor(uz), sd), cn_fd(fract(ux))),
+      mix(cn_ch(floor(ux), floor(uy) + 1.0, floor(uz), sd), cn_ch(floor(ux) + 1.0, floor(uy) + 1.0, floor(uz), sd), cn_fd(fract(ux))),
+      cn_fd(fract(uy))),
+    mix(
+      mix(cn_ch(floor(ux), floor(uy), floor(uz) + 1.0, sd), cn_ch(floor(ux) + 1.0, floor(uy), floor(uz) + 1.0, sd), cn_fd(fract(ux))),
+      mix(cn_ch(floor(ux), floor(uy) + 1.0, floor(uz) + 1.0, sd), cn_ch(floor(ux) + 1.0, floor(uy) + 1.0, floor(uz) + 1.0, sd), cn_fd(fract(ux))),
+      cn_fd(fract(uy))),
+    cn_fd(fract(uz)));
+
+pass cn_field : rgba32f {
+  let cn_mode = param_enum("input_noise");
+  let cn_cx = width * 0.5;
+  let cn_cy = height * 0.5;
+  let cn_ev = radians(param("rotation") + param("evolution"));
+  let cn_ce = cos(cn_ev);
+  let cn_se = sin(cn_ev);
+  let cn_offx = param_x("offset") * width;
+  let cn_offy = param_y("offset") * height;
+  let cn_uni = param_bool("uniform_scaling");
+  let cn_sx = cn_uni ? param("scale") : param("scale_width");
+  let cn_sy = cn_uni ? param("scale") : param("scale_height");
+  let cn_qx = x - cn_cx - cn_offx;
+  let cn_qy = y - cn_cy - cn_offy;
+  let cn_rx = cn_qx * cn_ce + cn_qy * cn_se;
+  let cn_ry = -cn_qx * cn_se + cn_qy * cn_ce;
+  let cn_lx = cn_rx * 100.0 / max(cn_sx, 0.01) + cn_cx;
+  let cn_ly = cn_ry * 100.0 / max(cn_sy, 0.01) + cn_cy;
+  let cn_phi = 0.5;
+
+  if (cn_mode < 0.5) {
+    // Internal fractal field: 100 px noise cells at Scale 100%.
+    let cn_u0 = (cn_lx - cn_cx) / 100.0;
+    let cn_v0 = (cn_ly - cn_cy) / 100.0;
+    let cn_rad = hypot(cn_u0, cn_v0);
+    let cn_tw = radians(param("swirl")) * (cn_rad / (cn_rad + 2.0));
+    let cn_ctw = cos(cn_tw);
+    let cn_stw = sin(cn_tw);
+    let cn_u1 = cn_u0 * cn_ctw - cn_v0 * cn_stw;
+    let cn_v1 = cn_u0 * cn_stw + cn_v0 * cn_ctw;
+    let cn_den = param("density") / 100.0 * 1.5;
+    let cn_dw = 1.0 + cn_den / (1.0 + cn_rad);
+    let cn_u2 = cn_u1 * cn_dw;
+    let cn_v2 = cn_v1 * cn_dw;
+    let cn_dir = radians(param("direction"));
+    let cn_drift = time * clamp(param("input_speed"), 0.0, 100.0) * 0.02;
+    let cn_u3 = cn_u2 + cn_drift * cos(cn_dir);
+    let cn_v3 = cn_v2 + cn_drift * sin(cn_dir);
+    let cn_z0 = time * clamp(param("turbulence_speed"), 0.0, 500.0) * 0.12 + 3.0;
+    let cn_z1 = cn_z0 + time * clamp(param("noise_speed"), 0.0, 100.0) * 0.25;
+    let cn_single = cn_vn3(cn_u3, cn_v3, cn_z0, 11.0);
+    let cn_d0 = cn_vn3(cn_u3, cn_v3, cn_z1, 11.0);
+    let cn_d1 = cn_vn3(cn_u3 * 2.0 + 17.3, cn_v3 * 2.0 + 9.1, cn_z1, 42.0);
+    let cn_d2 = cn_vn3(cn_u3 * 4.0 + 5.7, cn_v3 * 4.0 + 23.9, cn_z1, 73.0);
+    let cn_detail = (0.5 * cn_d0 + 0.25 * cn_d1 + 0.125 * cn_d2) / 0.875;
+    let cn_sm = clamp(param("smoothness"), 0.0, 100.0) / 100.0;
+    cn_phi = mix(cn_single, cn_detail, 1.0 - cn_sm);
+  } else {
+    // Layer-based field: 5-tap cross softness over transformed layer coordinates.
+    let cn_soft = clamp(param("input_softness"), 0.0, 100.0) / 100.0;
+    let cn_radpx = cn_soft * 0.05 * max(min(width, height), 1.0);
+    let cn_edged = clamp(0.06 * min(width, height), 2.0, 64.0);
+    let cn_acc = 0.0;
+    let cn_cnt = 0.0;
+    for (let cn_t = 0.0; cn_t < 5.0; cn_t += 1.0) {
+      let cn_ddx = 0.0;
+      let cn_ddy = 0.0;
+      if (cn_t == 1.0) {
+        cn_ddx = cn_radpx;
+      } else if (cn_t == 2.0) {
+        cn_ddx = -cn_radpx;
+      } else if (cn_t == 3.0) {
+        cn_ddy = cn_radpx;
+      } else if (cn_t == 4.0) {
+        cn_ddy = -cn_radpx;
+      }
+      let cn_tx = cn_lx + cn_ddx;
+      let cn_ty = cn_ly + cn_ddy;
+      let cn_lum = 0.5;
+      if (cn_mode < 1.5) {
+        // This Layer
+        if (param_bool("mirror_at_edge")) {
+          let cn_ir = input_r("source", cn_tx, cn_ty, 1.0, 2.0);
+          let cn_ig = input_g("source", cn_tx, cn_ty, 1.0, 2.0);
+          let cn_ib = input_b("source", cn_tx, cn_ty, 1.0, 2.0);
+          let cn_ia = input_a("source", cn_tx, cn_ty, 1.0, 2.0);
+          let cn_iinv = (cn_ia > 0.00001) ? (1.0 / cn_ia) : 0.0;
+          cn_lum = clamp(0.2126 * clamp(cn_ir * cn_iinv, 0.0, 1.0) + 0.7152 * clamp(cn_ig * cn_iinv, 0.0, 1.0) + 0.0722 * clamp(cn_ib * cn_iinv, 0.0, 1.0), 0.0, 1.0);
+        } else {
+          let cn_ir = input_r("source", cn_tx, cn_ty, 1.0, 0.0);
+          let cn_ig = input_g("source", cn_tx, cn_ty, 1.0, 0.0);
+          let cn_ib = input_b("source", cn_tx, cn_ty, 1.0, 0.0);
+          let cn_ia = input_a("source", cn_tx, cn_ty, 1.0, 0.0);
+          let cn_iinv = (cn_ia > 0.00001) ? (1.0 / cn_ia) : 0.0;
+          let cn_l0 = clamp(0.2126 * clamp(cn_ir * cn_iinv, 0.0, 1.0) + 0.7152 * clamp(cn_ig * cn_iinv, 0.0, 1.0) + 0.0722 * clamp(cn_ib * cn_iinv, 0.0, 1.0), 0.0, 1.0);
+          let cn_fade = smoothstep(0.0, cn_edged, cn_tx) * smoothstep(0.0, cn_edged, (width - 1.0) - cn_tx) * smoothstep(0.0, cn_edged, cn_ty) * smoothstep(0.0, cn_edged, (height - 1.0) - cn_ty);
+          cn_lum = mix(0.5, cn_l0, cn_fade);
+        }
+      } else {
+        // Other Layer
+        if (param_enum_is("source_mapping", "Center")) {
+          let cn_inb = (cn_tx >= -0.0005) && (cn_tx <= width - 1.0 + 0.0005) && (cn_ty >= -0.0005) && (cn_ty <= height - 1.0 + 0.0005);
+          if (cn_inb) {
+            let cn_or = input_r("other_layer", cn_tx, cn_ty, 1.0, 0.0);
+            let cn_og = input_g("other_layer", cn_tx, cn_ty, 1.0, 0.0);
+            let cn_ob = input_b("other_layer", cn_tx, cn_ty, 1.0, 0.0);
+            let cn_oa = input_a("other_layer", cn_tx, cn_ty, 1.0, 0.0);
+            let cn_oinv = (cn_oa > 0.00001) ? (1.0 / cn_oa) : 0.0;
+            cn_lum = clamp(0.2126 * clamp(cn_or * cn_oinv, 0.0, 1.0) + 0.7152 * clamp(cn_og * cn_oinv, 0.0, 1.0) + 0.0722 * clamp(cn_ob * cn_oinv, 0.0, 1.0), 0.0, 1.0);
+          } else {
+            cn_lum = 0.5;
+          }
+        } else {
+          let cn_or = input_r("other_layer", cn_tx, cn_ty, 1.0, 0.0);
+          let cn_og = input_g("other_layer", cn_tx, cn_ty, 1.0, 0.0);
+          let cn_ob = input_b("other_layer", cn_tx, cn_ty, 1.0, 0.0);
+          let cn_oa = input_a("other_layer", cn_tx, cn_ty, 1.0, 0.0);
+          let cn_oinv = (cn_oa > 0.00001) ? (1.0 / cn_oa) : 0.0;
+          cn_lum = clamp(0.2126 * clamp(cn_or * cn_oinv, 0.0, 1.0) + 0.7152 * clamp(cn_og * cn_oinv, 0.0, 1.0) + 0.0722 * clamp(cn_ob * cn_oinv, 0.0, 1.0), 0.0, 1.0);
+        }
+      }
+      cn_acc += cn_lum;
+      cn_cnt += 1.0;
+    }
+    cn_phi = cn_acc / max(cn_cnt, 1.0);
+  }
+  r = cn_phi;
+  g = cn_phi;
+  b = cn_phi;
+  a = 1.0;
+}
+
+pass cn_curl : rgba32f {
+  let cn_fx1 = pass_r("cn_field", 1.0, 0.0, 0.0, 0.0);
+  let cn_fx0 = pass_r("cn_field", -1.0, 0.0, 0.0, 0.0);
+  let cn_fy1 = pass_r("cn_field", 0.0, 1.0, 0.0, 0.0);
+  let cn_fy0 = pass_r("cn_field", 0.0, -1.0, 0.0, 0.0);
+  let cn_gx = (cn_fx1 - cn_fx0) * 0.5;
+  let cn_gy = (cn_fy1 - cn_fy0) * 0.5;
+  let cn_bias = clamp(param("vertical_bias"), 0.0, 100.0) / 100.0;
+  let cn_vx = cn_gy * 40.0 * (2.0 * (1.0 - cn_bias));
+  let cn_vy = -cn_gx * 40.0 * (2.0 * cn_bias);
+  let cn_mag = hypot(cn_vx, cn_vy);
+  r = cn_vx;
+  g = cn_vy;
+  b = pass_r("cn_field", 0.0, 0.0, 0.0, 0.0);
+  a = cn_mag;
+}
+
+shader {
+  let cn_view = param_enum("view");
+  let cn_phi0 = clamp(pass_r("cn_field", 0.0, 0.0, 1.0, 0.0), 0.0, 1.0);
+  let cn_vx0 = pass_r("cn_curl", 0.0, 0.0, 1.0, 0.0);
+  let cn_vy0 = pass_g("cn_curl", 0.0, 0.0, 1.0, 0.0);
+  let cn_mag0 = hypot(cn_vx0, cn_vy0);
+  let cn_vr = cn_phi0;
+  let cn_vg = cn_phi0;
+  let cn_vb = cn_phi0;
+  let cn_vi = cn_phi0;
+
+  if (cn_view > 1.5) {
+    // Final Render: flow coherence pass via streamline integration (capped at 8 steps per direction).
+    let cn_n = clamp(round(param("sample_count")), 3.0, 8.0);
+    let cn_step = clamp(param("sample_radius"), 0.0, 200.0) * 0.25;
+    let cn_fx = 0.0;
+    let cn_fy = 0.0;
+    let cn_bx = 0.0;
+    let cn_by = 0.0;
+    let cn_sum = 0.0;
+    let cn_wsum = 0.0;
+    for (let cn_i = 0.0; cn_i < 8.0; cn_i += 1.0) {
+      if (cn_i < cn_n) {
+        let cn_fvx = pass_r("cn_curl", cn_fx, cn_fy, 1.0, 0.0);
+        let cn_fvy = pass_g("cn_curl", cn_fx, cn_fy, 1.0, 0.0);
+        let cn_fm = hypot(cn_fvx, cn_fvy);
+        let cn_fs = (cn_fm > 0.00001) ? (cn_step / cn_fm) : 0.0;
+        cn_fx += cn_fvx * cn_fs;
+        cn_fy += cn_fvy * cn_fs;
+        let cn_fp = pass_r("cn_field", cn_fx, cn_fy, 1.0, 0.0);
+        cn_sum += clamp(cn_fp, 0.0, 1.0);
+        cn_wsum += 1.0;
+
+        let cn_bvx = pass_r("cn_curl", cn_bx, cn_by, 1.0, 0.0);
+        let cn_bvy = pass_g("cn_curl", cn_bx, cn_by, 1.0, 0.0);
+        let cn_bm = hypot(cn_bvx, cn_bvy);
+        let cn_bs = (cn_bm > 0.00001) ? (cn_step / cn_bm) : 0.0;
+        cn_bx -= cn_bvx * cn_bs;
+        cn_by -= cn_bvy * cn_bs;
+        let cn_bp = pass_r("cn_field", cn_bx, cn_by, 1.0, 0.0);
+        cn_sum += clamp(cn_bp, 0.0, 1.0);
+        cn_wsum += 1.0;
+      }
+    }
+    let cn_line = cn_sum / max(cn_wsum, 1.0);
+    let cn_fsoft = clamp(param("flow_softness"), 0.0, 100.0) / 100.0;
+    let cn_val = mix(0.5 * cn_phi0 + 0.5 * cn_line, cn_line, cn_fsoft);
+    let cn_ffall = clamp(param("flow_falloff"), 0.0, 100.0) / 100.0;
+    let cn_mod = clamp(0.5 * cn_phi0 + 0.5 * clamp(cn_mag0, 0.0, 1.0), 0.0, 1.0);
+    cn_val = cn_val * mix(1.0, 0.25 + 1.5 * cn_mod, cn_ffall);
+    let cn_ed = clamp(param("edge_definition"), 0.0, 100.0) / 100.0;
+    cn_val = pow(clamp(cn_val, 0.0, 1.0), mix(1.0, 2.5, cn_ed)) * mix(1.0, 1.8, cn_ed);
+    cn_val = (cn_val - 0.5) * (clamp(param("contrast"), 0.0, 300.0) / 100.0) + 0.5 + clamp(param("brightness"), -100.0, 100.0) / 100.0;
+    if (param_bool("clip_hdr_results")) {
+      cn_val = clamp(cn_val, 0.0, 1.0);
+    }
+    cn_vr = cn_val;
+    cn_vg = cn_val;
+    cn_vb = cn_val;
+    cn_vi = cn_val;
+  } else if (cn_view > 0.5) {
+    // Curl Generation: raw vector field visualization.
+    let cn_mv = clamp(cn_mag0, 0.0, 1.0);
+    let cn_nx = cn_vx0 / max(cn_mag0, 0.00001);
+    let cn_ny = cn_vy0 / max(cn_mag0, 0.00001);
+    cn_vr = clamp(0.5 + 0.5 * cn_nx * cn_mv, 0.0, 1.0);
+    cn_vg = clamp(0.5 + 0.5 * cn_ny * cn_mv, 0.0, 1.0);
+    cn_vb = cn_mv;
+    cn_vi = cn_mv;
+  } else {
+    // Input Noise view: scalar field with Contrast/Brightness.
+    let cn_v0 = (cn_phi0 - 0.5) * (clamp(param("contrast"), 0.0, 300.0) / 100.0) + 0.5 + clamp(param("brightness"), -100.0, 100.0) / 100.0;
+    if (param_bool("clip_hdr_results")) {
+      cn_v0 = clamp(cn_v0, 0.0, 1.0);
+    }
+    cn_vr = cn_v0;
+    cn_vg = cn_v0;
+    cn_vb = cn_v0;
+    cn_vi = cn_v0;
+  }
+
+  let cn_ch = param_enum("channel");
+  if (cn_ch < 0.5) {
+    r = clamp(cn_vr, 0.0, 1.0);
+    g = clamp(cn_vg, 0.0, 1.0);
+    b = clamp(cn_vb, 0.0, 1.0);
+    a = 1.0;
+  } else if (cn_ch < 1.5) {
+    r = clamp(cn_vr, 0.0, 1.0);
+    g = 0.0;
+    b = 0.0;
+    a = 1.0;
+  } else if (cn_ch < 2.5) {
+    r = 0.0;
+    g = clamp(cn_vg, 0.0, 1.0);
+    b = 0.0;
+    a = 1.0;
+  } else if (cn_ch < 3.5) {
+    r = 0.0;
+    g = 0.0;
+    b = clamp(cn_vb, 0.0, 1.0);
+    a = 1.0;
+  } else {
+    r = 0.0;
+    g = 0.0;
+    b = 0.0;
+    a = clamp(cn_vi, 0.0, 1.0);
+  }
+}

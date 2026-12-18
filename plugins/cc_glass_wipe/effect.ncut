@@ -1,0 +1,59 @@
+// CC Glass Wipe - NinoCut MainFX (v3)
+output rgba8;
+
+shader {
+  let gw_c = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  let gw_soft = clamp(param("softness"), 0.0, 100.0);
+  let gw_disp = clamp(param("displacement_amount"), 0.0, 500.0);
+
+  // Gradient Layer luminance: center + 4 central-difference taps for displacement direction.
+  let gw_lc = (0.2126 * input_r("gradient", x, y, 0.0, 0.0) + 0.7152 * input_g("gradient", x, y, 0.0, 0.0) + 0.0722 * input_b("gradient", x, y, 0.0, 0.0));
+  let gw_lx1 = (0.2126 * input_r("gradient", (x + 1.0), y, 0.0, 0.0) + 0.7152 * input_g("gradient", (x + 1.0), y, 0.0, 0.0) + 0.0722 * input_b("gradient", (x + 1.0), y, 0.0, 0.0));
+  let gw_lx0 = (0.2126 * input_r("gradient", (x - 1.0), y, 0.0, 0.0) + 0.7152 * input_g("gradient", (x - 1.0), y, 0.0, 0.0) + 0.0722 * input_b("gradient", (x - 1.0), y, 0.0, 0.0));
+  let gw_ly1 = (0.2126 * input_r("gradient", x, (y + 1.0), 0.0, 0.0) + 0.7152 * input_g("gradient", x, (y + 1.0), 0.0, 0.0) + 0.0722 * input_b("gradient", x, (y + 1.0), 0.0, 0.0));
+  let gw_ly0 = (0.2126 * input_r("gradient", x, (y - 1.0), 0.0, 0.0) + 0.7152 * input_g("gradient", x, (y - 1.0), 0.0, 0.0) + 0.0722 * input_b("gradient", x, (y - 1.0), 0.0, 0.0));
+  let gw_ls = gw_lc;
+  if (gw_soft > 0.001) {
+    // 5-tap cross Gaussian-weighted blur (center 4/12, +-x and +-y 2/12) at radius Softness pixels.
+    let gw_le = (0.2126 * input_r("gradient", (x + gw_soft), y, 0.0, 0.0) + 0.7152 * input_g("gradient", (x + gw_soft), y, 0.0, 0.0) + 0.0722 * input_b("gradient", (x + gw_soft), y, 0.0, 0.0));
+    let gw_lw = (0.2126 * input_r("gradient", (x - gw_soft), y, 0.0, 0.0) + 0.7152 * input_g("gradient", (x - gw_soft), y, 0.0, 0.0) + 0.0722 * input_b("gradient", (x - gw_soft), y, 0.0, 0.0));
+    let gw_ln = (0.2126 * input_r("gradient", x, (y + gw_soft), 0.0, 0.0) + 0.7152 * input_g("gradient", x, (y + gw_soft), 0.0, 0.0) + 0.0722 * input_b("gradient", x, (y + gw_soft), 0.0, 0.0));
+    let gw_lso = (0.2126 * input_r("gradient", x, (y - gw_soft), 0.0, 0.0) + 0.7152 * input_g("gradient", x, (y - gw_soft), 0.0, 0.0) + 0.0722 * input_b("gradient", x, (y - gw_soft), 0.0, 0.0));
+    gw_ls = (4.0 * gw_lc + 2.0 * (gw_le + gw_lw + gw_ln + gw_lso)) / 12.0;
+  }
+  gw_ls = clamp(gw_ls, 0.0, 1.0);
+
+  // Luminance gradient in frame-normalized pixel units, clamped to [-1, 1].
+  let gw_gx = clamp((gw_lx1 - gw_lx0) * width * 0.5, -1.0, 1.0);
+  let gw_gy = clamp((gw_ly1 - gw_ly0) * height * 0.5, -1.0, 1.0);
+
+  // Reveal mask: dark gradient pixels (below Completion) reveal the to image first.
+  let gw_band = clamp(0.03 + 0.5 * gw_soft / max(max(width, height), 1.0), 0.01, 0.25);
+  let gw_m = 0.0;
+  if (gw_c <= 0.000001) {
+    gw_m = 0.0;
+  } else if (gw_c >= 0.999999) {
+    gw_m = 1.0;
+  } else {
+    gw_m = 1.0 - smoothstep(gw_c - gw_band, gw_c + gw_band, gw_ls);
+  }
+
+  // Glassy refraction of the outgoing source, fading out as the wipe front passes.
+  let gw_dw = 1.0 - gw_m;
+  let gw_qx = x + gw_gx * gw_disp * gw_dw;
+  let gw_qy = y + gw_gy * gw_disp * gw_dw;
+
+  let gw_sr = input_r("source", gw_qx, gw_qy, 1.0, 0.0);
+  let gw_sg = input_g("source", gw_qx, gw_qy, 1.0, 0.0);
+  let gw_sb = input_b("source", gw_qx, gw_qy, 1.0, 0.0);
+  let gw_sa = input_a("source", gw_qx, gw_qy, 1.0, 0.0);
+  let gw_tr = input_r("to", x, y, 0.0, 0.0);
+  let gw_tg = input_g("to", x, y, 0.0, 0.0);
+  let gw_tb = input_b("to", x, y, 0.0, 0.0);
+  let gw_ta = input_a("to", x, y, 0.0, 0.0);
+
+  r = mix(gw_sr, gw_tr, gw_m);
+  g = mix(gw_sg, gw_tg, gw_m);
+  b = mix(gw_sb, gw_tb, gw_m);
+  a = mix(gw_sa, gw_ta, gw_m);
+}

@@ -1,0 +1,84 @@
+// Basic 3D - NinoCut MainFX (v3)
+output rgba8;
+
+shader {
+  let b3_sw = radians(clamp(param("swivel"), -360.0, 360.0));
+  let b3_ti = radians(clamp(param("tilt"), -360.0, 360.0));
+  let b3_cs = cos(b3_sw);
+  let b3_ss = sin(b3_sw);
+  let b3_ct = cos(b3_ti);
+  let b3_st = sin(b3_ti);
+  let b3_diag = max(hypot(width, height), 1.0);
+  let b3_dist = clamp(param("distance_to_image"), 10.0, 1000.0) * 0.01 * b3_diag;
+  let b3_cx = (width - 1.0) * 0.5;
+  let b3_cy = (height - 1.0) * 0.5;
+  let b3_dx = x - b3_cx;
+  let b3_dy = y - b3_cy;
+
+  // Inverse of the Swivel->Tilt->perspective projection (closed-form 2x2 solve).
+  let b3_a11 = b3_dist * b3_cs + b3_dx * b3_ss * b3_ct;
+  let b3_a12 = b3_dx * b3_st;
+  let b3_a21 = b3_ss * (b3_dist * b3_st - b3_dy * b3_ct);
+  let b3_a22 = b3_dist * b3_ct + b3_dy * b3_st;
+  let b3_b1 = b3_dx * b3_dist;
+  let b3_b2 = b3_dy * b3_dist;
+  let b3_det = b3_a11 * b3_a22 - b3_a12 * b3_a21;
+  let b3_ok = abs(b3_det) > (0.000001 * max(b3_dist * b3_dist, 1.0));
+  if (b3_ok) {
+    let b3_u = (b3_b1 * b3_a22 - b3_a12 * b3_b2) / b3_det;
+    let b3_v = (b3_a11 * b3_b2 - b3_b1 * b3_a21) / b3_det;
+    let b3_sx = b3_cx + b3_u;
+    let b3_sy = b3_cy + b3_v;
+    if ((b3_sx >= -0.0005) && (b3_sx <= width - 1.0 + 0.0005) && (b3_sy >= -0.0005) && (b3_sy <= height - 1.0 + 0.0005)) {
+      let b3_qx = clamp(b3_sx, 0.0, width - 1.0);
+      let b3_qy = clamp(b3_sy, 0.0, height - 1.0);
+      r = input_r("source", b3_qx, b3_qy, 1.0, 0.0);
+      g = input_g("source", b3_qx, b3_qy, 1.0, 0.0);
+      b = input_b("source", b3_qx, b3_qy, 1.0, 0.0);
+      a = input_a("source", b3_qx, b3_qy, 1.0, 0.0);
+
+      let b3_spec = clamp(param("specular_highlight"), 0.0, 100.0) / 100.0;
+      if (b3_spec > 0.0001) {
+        // Rotated surface point and normal in layer-centered pixel space (Z toward viewer).
+        let b3_x2 = b3_u * b3_cs;
+        let b3_y2 = b3_v * b3_ct - b3_u * b3_ss * b3_st;
+        let b3_z2 = b3_v * b3_st + b3_u * b3_ss * b3_ct;
+        let b3_nx = -b3_ss;
+        let b3_ny = -b3_cs * b3_st;
+        let b3_nz = b3_cs * b3_ct;
+        // Viewer at (0,0,D); fixed point light above, left and behind the layer plane.
+        let b3_vx = -b3_x2;
+        let b3_vy = -b3_y2;
+        let b3_vz = b3_dist - b3_z2;
+        let b3_vlen = max(sqrt(b3_vx * b3_vx + b3_vy * b3_vy + b3_vz * b3_vz), 0.00001);
+        let b3_lvx = -0.9 * b3_diag - b3_x2;
+        let b3_lvy = -0.9 * b3_diag - b3_y2;
+        let b3_lvz = -0.6 * b3_diag - b3_z2;
+        let b3_llen = max(sqrt(b3_lvx * b3_lvx + b3_lvy * b3_lvy + b3_lvz * b3_lvz), 0.00001);
+        let b3_hx = b3_vx / b3_vlen + b3_lvx / b3_llen;
+        let b3_hy = b3_vy / b3_vlen + b3_lvy / b3_llen;
+        let b3_hz = b3_vz / b3_vlen + b3_lvz / b3_llen;
+        let b3_hlen = max(sqrt(b3_hx * b3_hx + b3_hy * b3_hy + b3_hz * b3_hz), 0.00001);
+        let b3_ndh = max((b3_nx * b3_hx + b3_ny * b3_hy + b3_nz * b3_hz) / b3_hlen, 0.0);
+        let b3_glint = b3_spec * pow(b3_ndh, 12.0) * 1.5;
+        let b3_inva = (a > 0.00001) ? 1.0 / a : 0.0;
+        let b3_sr = clamp(r * b3_inva + b3_glint, 0.0, 1.0);
+        let b3_sg = clamp(g * b3_inva + b3_glint, 0.0, 1.0);
+        let b3_sb = clamp(b * b3_inva + b3_glint, 0.0, 1.0);
+        r = b3_sr * a;
+        g = b3_sg * a;
+        b = b3_sb * a;
+      }
+    } else {
+      r = 0.0;
+      g = 0.0;
+      b = 0.0;
+      a = 0.0;
+    }
+  } else {
+    r = 0.0;
+    g = 0.0;
+    b = 0.0;
+    a = 0.0;
+  }
+}

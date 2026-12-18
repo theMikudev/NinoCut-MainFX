@@ -1,0 +1,144 @@
+// 3D Glasses - NinoCut MainFX (v3)
+output rgba8;
+
+fn g3_luma(cr, cg, cb) = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
+
+shader {
+  let g3_pair = param_enum_is("view_mode", "Stereo Pair (Side by Side)");
+  let g3_ou = param_enum_is("view_mode", "Over Under");
+  let g3_inter = param_enum_is("view_mode", "Interlace Upper L Lower R");
+  let g3_rg = param_enum_is("view_mode", "Red Green LR") || param_enum_is("view_mode", "Balanced Red Green LR");
+  let g3_rb = param_enum_is("view_mode", "Red Blue LR") || param_enum_is("view_mode", "Balanced Red Blue LR");
+  let g3_col = param_enum_is("view_mode", "Balanced Colored Red Blue");
+  let g3_balmode = g3_rg || g3_rb || g3_col;
+  let g3_bal = g3_balmode ? clamp(param("balance"), 0.0, 200.0) / 100.0 : 0.0;
+  let g3_swap = param_bool("swap_views");
+  let g3_pct = param_enum_is("units", "% of Source");
+  let g3_conv = clamp(g3_pct ? param("scene_convergence") * width / 100.0 : param("scene_convergence"), -10000.0, 10000.0);
+  let g3_val = clamp(g3_pct ? param("vertical_alignment") * height / 100.0 : param("vertical_alignment"), -10000.0, 10000.0);
+
+  // Sampling positions for the left-eye slot and right-eye slot. Layout modes
+  // scale each view into its half of the fixed-size output frame.
+  let g3_poslx = 0.0;
+  let g3_posly = 0.0;
+  let g3_posrx = 0.0;
+  let g3_posry = 0.0;
+  let g3_is_left_slot = (1.0 > 0.0);
+  if (g3_pair) {
+    let g3_rhalf = (x >= width * 0.5);
+    g3_is_left_slot = !g3_rhalf;
+    let g3_hx = (g3_rhalf ? (x - width * 0.5) : x) + 0.5;
+    let g3_px = clamp(g3_hx / max(width * 0.5, 1.0) * width - 0.5, 0.0, width - 1.0);
+    g3_poslx = g3_px;
+    g3_posly = y;
+    g3_posrx = g3_px;
+    g3_posry = y;
+  }
+  if (g3_ou) {
+    let g3_bhalf = (y >= height * 0.5);
+    g3_is_left_slot = !g3_bhalf;
+    let g3_hy = (g3_bhalf ? (y - height * 0.5) : y) + 0.5;
+    let g3_py = clamp(g3_hy / max(height * 0.5, 1.0) * height - 0.5, 0.0, height - 1.0);
+    g3_poslx = x;
+    g3_posly = g3_py;
+    g3_posrx = x;
+    g3_posry = g3_py;
+  }
+  if (!g3_pair && !g3_ou) {
+    g3_poslx = x + g3_conv * 0.5;
+    g3_posly = y + g3_val * 0.5;
+    g3_posrx = x - g3_conv * 0.5;
+    g3_posry = y - g3_val * 0.5;
+  }
+  let g3_inl = (g3_poslx >= 0.0) && (g3_poslx <= width - 1.0) && (g3_posly >= 0.0) && (g3_posly <= height - 1.0);
+  let g3_inr = (g3_posrx >= 0.0) && (g3_posrx <= width - 1.0) && (g3_posry >= 0.0) && (g3_posry <= height - 1.0);
+
+  // Left-eye slot = source layer (Left View) unless swapped; Right View is the "right" input.
+  let g3_llr = 0.0;
+  let g3_llg = 0.0;
+  let g3_llb = 0.0;
+  let g3_lla = 0.0;
+  let g3_lrr = 0.0;
+  let g3_lrg = 0.0;
+  let g3_lrb = 0.0;
+  let g3_lra = 0.0;
+  if (!g3_swap) {
+    if (g3_inl) {
+      g3_llr = input_r("source", g3_poslx, g3_posly, 1.0, 0.0);
+      g3_llg = input_g("source", g3_poslx, g3_posly, 1.0, 0.0);
+      g3_llb = input_b("source", g3_poslx, g3_posly, 1.0, 0.0);
+      g3_lla = input_a("source", g3_poslx, g3_posly, 1.0, 0.0);
+    }
+    if (g3_inr) {
+      g3_lrr = input_r("right", g3_posrx, g3_posry, 1.0, 0.0);
+      g3_lrg = input_g("right", g3_posrx, g3_posry, 1.0, 0.0);
+      g3_lrb = input_b("right", g3_posrx, g3_posry, 1.0, 0.0);
+      g3_lra = input_a("right", g3_posrx, g3_posry, 1.0, 0.0);
+    }
+  } else {
+    if (g3_inl) {
+      g3_llr = input_r("right", g3_poslx, g3_posly, 1.0, 0.0);
+      g3_llg = input_g("right", g3_poslx, g3_posly, 1.0, 0.0);
+      g3_llb = input_b("right", g3_poslx, g3_posly, 1.0, 0.0);
+      g3_lla = input_a("right", g3_poslx, g3_posly, 1.0, 0.0);
+    }
+    if (g3_inr) {
+      g3_lrr = input_r("source", g3_posrx, g3_posry, 1.0, 0.0);
+      g3_lrg = input_g("source", g3_posrx, g3_posry, 1.0, 0.0);
+      g3_lrb = input_b("source", g3_posrx, g3_posry, 1.0, 0.0);
+      g3_lra = input_a("source", g3_posrx, g3_posry, 1.0, 0.0);
+    }
+  }
+
+  if (g3_pair || g3_ou) {
+    if (g3_is_left_slot) {
+      r = g3_llr;
+      g = g3_llg;
+      b = g3_llb;
+      a = g3_lla;
+    } else {
+      r = g3_lrr;
+      g = g3_lrg;
+      b = g3_lrb;
+      a = g3_lra;
+    }
+  } else if (g3_inter) {
+    let g3_upper = (mod(floor(y), 2.0) < 0.5);
+    if (g3_upper) {
+      r = g3_llr;
+      g = g3_llg;
+      b = g3_llb;
+      a = g3_lla;
+    } else {
+      r = g3_lrr;
+      g = g3_lrg;
+      b = g3_lrb;
+      a = g3_lra;
+    }
+  } else {
+    // Anaglyph modes. Premultiplied luminance already carries each eye's alpha.
+    let g3_luml = g3_luma(g3_llr, g3_llg, g3_llb);
+    let g3_lumr = g3_luma(g3_lrr, g3_lrg, g3_lrb);
+    let g3_oa = max(g3_lla, g3_lra);
+    if (g3_col) {
+      let g3_leak = g3_bal * min(g3_lrr, 0.5 * (g3_llg + g3_llb));
+      let g3_cr = clamp(g3_lrr - g3_leak, 0.0, 1.0);
+      let g3_cg = clamp(g3_llg - g3_leak, 0.0, 1.0);
+      let g3_cb = clamp(g3_llb - g3_leak, 0.0, 1.0);
+      r = min(g3_cr, g3_oa);
+      g = min(g3_cg, g3_oa);
+      b = min(g3_cb, g3_oa);
+      a = g3_oa;
+    } else {
+      let g3_ghost = g3_bal * min(g3_lumr, g3_luml);
+      let g3_red = clamp(g3_lumr - g3_ghost, 0.0, 1.0);
+      let g3_oth = clamp(g3_luml - g3_ghost, 0.0, 1.0);
+      let g3_grn = (g3_rg || g3_rb) ? g3_oth : 0.0;
+      let g3_blu = g3_rb ? g3_oth : 0.0;
+      r = min(g3_red, g3_oa);
+      g = min(g3_grn, g3_oa);
+      b = min(g3_blu, g3_oa);
+      a = g3_oa;
+    }
+  }
+}

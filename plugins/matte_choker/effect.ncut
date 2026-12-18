@@ -1,0 +1,298 @@
+// Matte Choker - NinoCut MainFX (v3)
+// Matte = premultiplied source alpha. Each stage = 5-tap cross blur + soft threshold:
+//   blur = 0.36 * center + 0.16 * (left + right + up + down), radius = Geometric Softness px
+//   (bilinear clamped; center tap only when radius < 0.5; nearest taps in fused cycles at integer radius)
+//   lev = clamp(0.5 + choke / (4 * max(geo, 1)), 0, 1)   (positive chokes, negative spreads)
+//   ramp lo = clamp(lev - 0.5 * gray/100, 0, 1), hi = clamp(lev + 0.5 * gray/100, 0, 1)
+//   out = hi > lo + 0.0001 ? clamp((blur - lo) / (hi - lo), 0, 1) : (blur > lev ? 1 : 0)
+//   (uniform black stays 0 and uniform white stays 1 for every parameter value)
+// One iteration = stage 1 then stage 2. Iterations 1..4: 2*N stages (passes 1..2N-1, final stage in shader).
+// Iterations 5: 7 passes + shader = 8 total. Passes 1..6 run cycles 1..3 normally; pass 7 and the
+// shader each fuse one full cycle (stage 1 evaluated inside all 5 outer taps of stage 2 = 25 nearest
+// taps with integer radius max(1, round(geo))) for cycles 4 and 5.
+output rgba8;
+
+fn mc_ramp(bl, lo, hi, lev) = (hi > lo + 0.0001) ? clamp((bl - lo) / (hi - lo), 0.0, 1.0) : ((bl > lev) ? 1.0 : 0.0);
+
+pass mc_p1 : rgba32f {
+  let p1_geo = clamp(param("geometric_softness"), 0.0, 10.0);
+  let p1_chk = clamp(param("choke"), -10.0, 10.0);
+  let p1_gry = clamp(param("gray_level_softness"), 0.0, 100.0);
+  let p1_lev = clamp(0.5 + p1_chk / (4.0 * max(p1_geo, 1.0)), 0.0, 1.0);
+  let p1_hw = 0.5 * p1_gry / 100.0;
+  let p1_lo = clamp(p1_lev - p1_hw, 0.0, 1.0);
+  let p1_hi = clamp(p1_lev + p1_hw, 0.0, 1.0);
+  let p1_bl = 0.0;
+  if (param("iterations") > 0.5) {
+    if (p1_geo < 0.5) {
+      p1_bl = input_a("source", x, y, 0.0, 0.0);
+    } else {
+      p1_bl = 0.36 * input_a("source", x, y, 1.0, 0.0) + 0.16 * input_a("source", x - p1_geo, y, 1.0, 0.0) + 0.16 * input_a("source", x + p1_geo, y, 1.0, 0.0) + 0.16 * input_a("source", x, y - p1_geo, 1.0, 0.0) + 0.16 * input_a("source", x, y + p1_geo, 1.0, 0.0);
+    }
+    p1_bl = mc_ramp(p1_bl, p1_lo, p1_hi, p1_lev);
+  } else {
+    p1_bl = input_a("source", x, y, 0.0, 0.0);
+  }
+  r = clamp(p1_bl, 0.0, 1.0);
+  g = r;
+  b = r;
+  a = r;
+}
+
+pass mc_p2 : rgba32f {
+  let p2_geo = clamp(param("geometric_softness_2"), 0.0, 10.0);
+  let p2_chk = clamp(param("choke_2"), -10.0, 10.0);
+  let p2_gry = clamp(param("gray_level_softness_2"), 0.0, 100.0);
+  let p2_lev = clamp(0.5 + p2_chk / (4.0 * max(p2_geo, 1.0)), 0.0, 1.0);
+  let p2_hw = 0.5 * p2_gry / 100.0;
+  let p2_lo = clamp(p2_lev - p2_hw, 0.0, 1.0);
+  let p2_hi = clamp(p2_lev + p2_hw, 0.0, 1.0);
+  let p2_bl = 0.0;
+  if (param("iterations") > 0.5) {
+    if (p2_geo < 0.5) {
+      p2_bl = pass_r("mc_p1", 0.0, 0.0, 0.0, 0.0);
+    } else {
+      p2_bl = 0.36 * pass_r("mc_p1", 0.0, 0.0, 1.0, 0.0) + 0.16 * pass_r("mc_p1", -p2_geo, 0.0, 1.0, 0.0) + 0.16 * pass_r("mc_p1", p2_geo, 0.0, 1.0, 0.0) + 0.16 * pass_r("mc_p1", 0.0, -p2_geo, 1.0, 0.0) + 0.16 * pass_r("mc_p1", 0.0, p2_geo, 1.0, 0.0);
+    }
+    p2_bl = mc_ramp(p2_bl, p2_lo, p2_hi, p2_lev);
+  } else {
+    p2_bl = pass_r("mc_p1", 0.0, 0.0, 0.0, 0.0);
+  }
+  r = clamp(p2_bl, 0.0, 1.0);
+  g = r;
+  b = r;
+  a = r;
+}
+
+pass mc_p3 : rgba32f {
+  let p3_geo = clamp(param("geometric_softness"), 0.0, 10.0);
+  let p3_chk = clamp(param("choke"), -10.0, 10.0);
+  let p3_gry = clamp(param("gray_level_softness"), 0.0, 100.0);
+  let p3_lev = clamp(0.5 + p3_chk / (4.0 * max(p3_geo, 1.0)), 0.0, 1.0);
+  let p3_hw = 0.5 * p3_gry / 100.0;
+  let p3_lo = clamp(p3_lev - p3_hw, 0.0, 1.0);
+  let p3_hi = clamp(p3_lev + p3_hw, 0.0, 1.0);
+  let p3_bl = 0.0;
+  if (param("iterations") > 1.5) {
+    if (p3_geo < 0.5) {
+      p3_bl = pass_r("mc_p2", 0.0, 0.0, 0.0, 0.0);
+    } else {
+      p3_bl = 0.36 * pass_r("mc_p2", 0.0, 0.0, 1.0, 0.0) + 0.16 * pass_r("mc_p2", -p3_geo, 0.0, 1.0, 0.0) + 0.16 * pass_r("mc_p2", p3_geo, 0.0, 1.0, 0.0) + 0.16 * pass_r("mc_p2", 0.0, -p3_geo, 1.0, 0.0) + 0.16 * pass_r("mc_p2", 0.0, p3_geo, 1.0, 0.0);
+    }
+    p3_bl = mc_ramp(p3_bl, p3_lo, p3_hi, p3_lev);
+  } else {
+    p3_bl = pass_r("mc_p2", 0.0, 0.0, 0.0, 0.0);
+  }
+  r = clamp(p3_bl, 0.0, 1.0);
+  g = r;
+  b = r;
+  a = r;
+}
+
+pass mc_p4 : rgba32f {
+  let p4_geo = clamp(param("geometric_softness_2"), 0.0, 10.0);
+  let p4_chk = clamp(param("choke_2"), -10.0, 10.0);
+  let p4_gry = clamp(param("gray_level_softness_2"), 0.0, 100.0);
+  let p4_lev = clamp(0.5 + p4_chk / (4.0 * max(p4_geo, 1.0)), 0.0, 1.0);
+  let p4_hw = 0.5 * p4_gry / 100.0;
+  let p4_lo = clamp(p4_lev - p4_hw, 0.0, 1.0);
+  let p4_hi = clamp(p4_lev + p4_hw, 0.0, 1.0);
+  let p4_bl = 0.0;
+  if (param("iterations") > 1.5) {
+    if (p4_geo < 0.5) {
+      p4_bl = pass_r("mc_p3", 0.0, 0.0, 0.0, 0.0);
+    } else {
+      p4_bl = 0.36 * pass_r("mc_p3", 0.0, 0.0, 1.0, 0.0) + 0.16 * pass_r("mc_p3", -p4_geo, 0.0, 1.0, 0.0) + 0.16 * pass_r("mc_p3", p4_geo, 0.0, 1.0, 0.0) + 0.16 * pass_r("mc_p3", 0.0, -p4_geo, 1.0, 0.0) + 0.16 * pass_r("mc_p3", 0.0, p4_geo, 1.0, 0.0);
+    }
+    p4_bl = mc_ramp(p4_bl, p4_lo, p4_hi, p4_lev);
+  } else {
+    p4_bl = pass_r("mc_p3", 0.0, 0.0, 0.0, 0.0);
+  }
+  r = clamp(p4_bl, 0.0, 1.0);
+  g = r;
+  b = r;
+  a = r;
+}
+
+pass mc_p5 : rgba32f {
+  let p5_geo = clamp(param("geometric_softness"), 0.0, 10.0);
+  let p5_chk = clamp(param("choke"), -10.0, 10.0);
+  let p5_gry = clamp(param("gray_level_softness"), 0.0, 100.0);
+  let p5_lev = clamp(0.5 + p5_chk / (4.0 * max(p5_geo, 1.0)), 0.0, 1.0);
+  let p5_hw = 0.5 * p5_gry / 100.0;
+  let p5_lo = clamp(p5_lev - p5_hw, 0.0, 1.0);
+  let p5_hi = clamp(p5_lev + p5_hw, 0.0, 1.0);
+  let p5_bl = 0.0;
+  if (param("iterations") > 2.5) {
+    if (p5_geo < 0.5) {
+      p5_bl = pass_r("mc_p4", 0.0, 0.0, 0.0, 0.0);
+    } else {
+      p5_bl = 0.36 * pass_r("mc_p4", 0.0, 0.0, 1.0, 0.0) + 0.16 * pass_r("mc_p4", -p5_geo, 0.0, 1.0, 0.0) + 0.16 * pass_r("mc_p4", p5_geo, 0.0, 1.0, 0.0) + 0.16 * pass_r("mc_p4", 0.0, -p5_geo, 1.0, 0.0) + 0.16 * pass_r("mc_p4", 0.0, p5_geo, 1.0, 0.0);
+    }
+    p5_bl = mc_ramp(p5_bl, p5_lo, p5_hi, p5_lev);
+  } else {
+    p5_bl = pass_r("mc_p4", 0.0, 0.0, 0.0, 0.0);
+  }
+  r = clamp(p5_bl, 0.0, 1.0);
+  g = r;
+  b = r;
+  a = r;
+}
+
+pass mc_p6 : rgba32f {
+  let p6_geo = clamp(param("geometric_softness_2"), 0.0, 10.0);
+  let p6_chk = clamp(param("choke_2"), -10.0, 10.0);
+  let p6_gry = clamp(param("gray_level_softness_2"), 0.0, 100.0);
+  let p6_lev = clamp(0.5 + p6_chk / (4.0 * max(p6_geo, 1.0)), 0.0, 1.0);
+  let p6_hw = 0.5 * p6_gry / 100.0;
+  let p6_lo = clamp(p6_lev - p6_hw, 0.0, 1.0);
+  let p6_hi = clamp(p6_lev + p6_hw, 0.0, 1.0);
+  let p6_bl = 0.0;
+  if (param("iterations") > 2.5) {
+    if (p6_geo < 0.5) {
+      p6_bl = pass_r("mc_p5", 0.0, 0.0, 0.0, 0.0);
+    } else {
+      p6_bl = 0.36 * pass_r("mc_p5", 0.0, 0.0, 1.0, 0.0) + 0.16 * pass_r("mc_p5", -p6_geo, 0.0, 1.0, 0.0) + 0.16 * pass_r("mc_p5", p6_geo, 0.0, 1.0, 0.0) + 0.16 * pass_r("mc_p5", 0.0, -p6_geo, 1.0, 0.0) + 0.16 * pass_r("mc_p5", 0.0, p6_geo, 1.0, 0.0);
+    }
+    p6_bl = mc_ramp(p6_bl, p6_lo, p6_hi, p6_lev);
+  } else {
+    p6_bl = pass_r("mc_p5", 0.0, 0.0, 0.0, 0.0);
+  }
+  r = clamp(p6_bl, 0.0, 1.0);
+  g = r;
+  b = r;
+  a = r;
+}
+
+pass mc_p7 : rgba32f {
+  let p7_m = 0.0;
+  if (param("iterations") > 4.5) {
+    let f4_g1 = clamp(param("geometric_softness"), 0.0, 10.0);
+    let f4_c1 = clamp(param("choke"), -10.0, 10.0);
+    let f4_y1 = clamp(param("gray_level_softness"), 0.0, 100.0);
+    let f4_g2 = clamp(param("geometric_softness_2"), 0.0, 10.0);
+    let f4_c2 = clamp(param("choke_2"), -10.0, 10.0);
+    let f4_y2 = clamp(param("gray_level_softness_2"), 0.0, 100.0);
+    let f4_r1 = max(round(f4_g1), 1.0);
+    let f4_r2 = max(round(f4_g2), 1.0);
+    let f4_lev1 = clamp(0.5 + f4_c1 / (4.0 * max(f4_g1, 1.0)), 0.0, 1.0);
+    let f4_lo1 = clamp(f4_lev1 - 0.5 * f4_y1 / 100.0, 0.0, 1.0);
+    let f4_hi1 = clamp(f4_lev1 + 0.5 * f4_y1 / 100.0, 0.0, 1.0);
+    let f4_lev2 = clamp(0.5 + f4_c2 / (4.0 * max(f4_g2, 1.0)), 0.0, 1.0);
+    let f4_lo2 = clamp(f4_lev2 - 0.5 * f4_y2 / 100.0, 0.0, 1.0);
+    let f4_hi2 = clamp(f4_lev2 + 0.5 * f4_y2 / 100.0, 0.0, 1.0);
+    let f4_qa0 = 0.36 * pass_r("mc_p6", 0.0, 0.0, 0.0, 0.0) + 0.16 * pass_r("mc_p6", f4_r1, 0.0, 0.0, 0.0) + 0.16 * pass_r("mc_p6", -f4_r1, 0.0, 0.0, 0.0);
+    let f4_qb0 = 0.16 * pass_r("mc_p6", 0.0, f4_r1, 0.0, 0.0) + 0.16 * pass_r("mc_p6", 0.0, -f4_r1, 0.0, 0.0);
+    let f4_q0 = mc_ramp(f4_qa0 + f4_qb0, f4_lo1, f4_hi1, f4_lev1);
+    let f4_qa1 = 0.36 * pass_r("mc_p6", f4_r2, 0.0, 0.0, 0.0) + 0.16 * pass_r("mc_p6", f4_r2 + f4_r1, 0.0, 0.0, 0.0) + 0.16 * pass_r("mc_p6", f4_r2 - f4_r1, 0.0, 0.0, 0.0);
+    let f4_qb1 = 0.16 * pass_r("mc_p6", f4_r2, f4_r1, 0.0, 0.0) + 0.16 * pass_r("mc_p6", f4_r2, -f4_r1, 0.0, 0.0);
+    let f4_q1 = mc_ramp(f4_qa1 + f4_qb1, f4_lo1, f4_hi1, f4_lev1);
+    let f4_qa2 = 0.36 * pass_r("mc_p6", -f4_r2, 0.0, 0.0, 0.0) + 0.16 * pass_r("mc_p6", -f4_r2 + f4_r1, 0.0, 0.0, 0.0) + 0.16 * pass_r("mc_p6", -f4_r2 - f4_r1, 0.0, 0.0, 0.0);
+    let f4_qb2 = 0.16 * pass_r("mc_p6", -f4_r2, f4_r1, 0.0, 0.0) + 0.16 * pass_r("mc_p6", -f4_r2, -f4_r1, 0.0, 0.0);
+    let f4_q2 = mc_ramp(f4_qa2 + f4_qb2, f4_lo1, f4_hi1, f4_lev1);
+    let f4_qa3 = 0.36 * pass_r("mc_p6", 0.0, f4_r2, 0.0, 0.0) + 0.16 * pass_r("mc_p6", f4_r1, f4_r2, 0.0, 0.0) + 0.16 * pass_r("mc_p6", -f4_r1, f4_r2, 0.0, 0.0);
+    let f4_qb3 = 0.16 * pass_r("mc_p6", 0.0, f4_r2 + f4_r1, 0.0, 0.0) + 0.16 * pass_r("mc_p6", 0.0, f4_r2 - f4_r1, 0.0, 0.0);
+    let f4_q3 = mc_ramp(f4_qa3 + f4_qb3, f4_lo1, f4_hi1, f4_lev1);
+    let f4_qa4 = 0.36 * pass_r("mc_p6", 0.0, -f4_r2, 0.0, 0.0) + 0.16 * pass_r("mc_p6", f4_r1, -f4_r2, 0.0, 0.0) + 0.16 * pass_r("mc_p6", -f4_r1, -f4_r2, 0.0, 0.0);
+    let f4_qb4 = 0.16 * pass_r("mc_p6", 0.0, -f4_r2 + f4_r1, 0.0, 0.0) + 0.16 * pass_r("mc_p6", 0.0, -f4_r2 - f4_r1, 0.0, 0.0);
+    let f4_q4 = mc_ramp(f4_qa4 + f4_qb4, f4_lo1, f4_hi1, f4_lev1);
+    let f4_bl = 0.36 * f4_q0 + 0.16 * f4_q1 + 0.16 * f4_q2 + 0.16 * f4_q3 + 0.16 * f4_q4;
+    f4_bl = mc_ramp(f4_bl, f4_lo2, f4_hi2, f4_lev2);
+    p7_m = clamp(f4_bl, 0.0, 1.0);
+  } else if (param("iterations") > 3.5) {
+    let p7n_geo = clamp(param("geometric_softness"), 0.0, 10.0);
+    let p7n_chk = clamp(param("choke"), -10.0, 10.0);
+    let p7n_gry = clamp(param("gray_level_softness"), 0.0, 100.0);
+    let p7n_lev = clamp(0.5 + p7n_chk / (4.0 * max(p7n_geo, 1.0)), 0.0, 1.0);
+    let p7n_lo = clamp(p7n_lev - 0.5 * p7n_gry / 100.0, 0.0, 1.0);
+    let p7n_hi = clamp(p7n_lev + 0.5 * p7n_gry / 100.0, 0.0, 1.0);
+    let p7n_bl = 0.0;
+    if (p7n_geo < 0.5) {
+      p7n_bl = pass_r("mc_p6", 0.0, 0.0, 0.0, 0.0);
+    } else {
+      p7n_bl = 0.36 * pass_r("mc_p6", 0.0, 0.0, 1.0, 0.0) + 0.16 * pass_r("mc_p6", -p7n_geo, 0.0, 1.0, 0.0) + 0.16 * pass_r("mc_p6", p7n_geo, 0.0, 1.0, 0.0) + 0.16 * pass_r("mc_p6", 0.0, -p7n_geo, 1.0, 0.0) + 0.16 * pass_r("mc_p6", 0.0, p7n_geo, 1.0, 0.0);
+    }
+    p7_m = clamp(mc_ramp(p7n_bl, p7n_lo, p7n_hi, p7n_lev), 0.0, 1.0);
+  } else {
+    p7_m = clamp(pass_r("mc_p6", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+  }
+  r = p7_m;
+  g = p7_m;
+  b = p7_m;
+  a = p7_m;
+}
+
+shader {
+  let mc_m = 0.0;
+  if (param("iterations") > 4.5) {
+    let f5_g1 = clamp(param("geometric_softness"), 0.0, 10.0);
+    let f5_c1 = clamp(param("choke"), -10.0, 10.0);
+    let f5_y1 = clamp(param("gray_level_softness"), 0.0, 100.0);
+    let f5_g2 = clamp(param("geometric_softness_2"), 0.0, 10.0);
+    let f5_c2 = clamp(param("choke_2"), -10.0, 10.0);
+    let f5_y2 = clamp(param("gray_level_softness_2"), 0.0, 100.0);
+    let f5_r1 = max(round(f5_g1), 1.0);
+    let f5_r2 = max(round(f5_g2), 1.0);
+    let f5_lev1 = clamp(0.5 + f5_c1 / (4.0 * max(f5_g1, 1.0)), 0.0, 1.0);
+    let f5_lo1 = clamp(f5_lev1 - 0.5 * f5_y1 / 100.0, 0.0, 1.0);
+    let f5_hi1 = clamp(f5_lev1 + 0.5 * f5_y1 / 100.0, 0.0, 1.0);
+    let f5_lev2 = clamp(0.5 + f5_c2 / (4.0 * max(f5_g2, 1.0)), 0.0, 1.0);
+    let f5_lo2 = clamp(f5_lev2 - 0.5 * f5_y2 / 100.0, 0.0, 1.0);
+    let f5_hi2 = clamp(f5_lev2 + 0.5 * f5_y2 / 100.0, 0.0, 1.0);
+    let f5_qa0 = 0.36 * pass_r("mc_p7", 0.0, 0.0, 0.0, 0.0) + 0.16 * pass_r("mc_p7", f5_r1, 0.0, 0.0, 0.0) + 0.16 * pass_r("mc_p7", -f5_r1, 0.0, 0.0, 0.0);
+    let f5_qb0 = 0.16 * pass_r("mc_p7", 0.0, f5_r1, 0.0, 0.0) + 0.16 * pass_r("mc_p7", 0.0, -f5_r1, 0.0, 0.0);
+    let f5_q0 = mc_ramp(f5_qa0 + f5_qb0, f5_lo1, f5_hi1, f5_lev1);
+    let f5_qa1 = 0.36 * pass_r("mc_p7", f5_r2, 0.0, 0.0, 0.0) + 0.16 * pass_r("mc_p7", f5_r2 + f5_r1, 0.0, 0.0, 0.0) + 0.16 * pass_r("mc_p7", f5_r2 - f5_r1, 0.0, 0.0, 0.0);
+    let f5_qb1 = 0.16 * pass_r("mc_p7", f5_r2, f5_r1, 0.0, 0.0) + 0.16 * pass_r("mc_p7", f5_r2, -f5_r1, 0.0, 0.0);
+    let f5_q1 = mc_ramp(f5_qa1 + f5_qb1, f5_lo1, f5_hi1, f5_lev1);
+    let f5_qa2 = 0.36 * pass_r("mc_p7", -f5_r2, 0.0, 0.0, 0.0) + 0.16 * pass_r("mc_p7", -f5_r2 + f5_r1, 0.0, 0.0, 0.0) + 0.16 * pass_r("mc_p7", -f5_r2 - f5_r1, 0.0, 0.0, 0.0);
+    let f5_qb2 = 0.16 * pass_r("mc_p7", -f5_r2, f5_r1, 0.0, 0.0) + 0.16 * pass_r("mc_p7", -f5_r2, -f5_r1, 0.0, 0.0);
+    let f5_q2 = mc_ramp(f5_qa2 + f5_qb2, f5_lo1, f5_hi1, f5_lev1);
+    let f5_qa3 = 0.36 * pass_r("mc_p7", 0.0, f5_r2, 0.0, 0.0) + 0.16 * pass_r("mc_p7", f5_r1, f5_r2, 0.0, 0.0) + 0.16 * pass_r("mc_p7", -f5_r1, f5_r2, 0.0, 0.0);
+    let f5_qb3 = 0.16 * pass_r("mc_p7", 0.0, f5_r2 + f5_r1, 0.0, 0.0) + 0.16 * pass_r("mc_p7", 0.0, f5_r2 - f5_r1, 0.0, 0.0);
+    let f5_q3 = mc_ramp(f5_qa3 + f5_qb3, f5_lo1, f5_hi1, f5_lev1);
+    let f5_qa4 = 0.36 * pass_r("mc_p7", 0.0, -f5_r2, 0.0, 0.0) + 0.16 * pass_r("mc_p7", f5_r1, -f5_r2, 0.0, 0.0) + 0.16 * pass_r("mc_p7", -f5_r1, -f5_r2, 0.0, 0.0);
+    let f5_qb4 = 0.16 * pass_r("mc_p7", 0.0, -f5_r2 + f5_r1, 0.0, 0.0) + 0.16 * pass_r("mc_p7", 0.0, -f5_r2 - f5_r1, 0.0, 0.0);
+    let f5_q4 = mc_ramp(f5_qa4 + f5_qb4, f5_lo1, f5_hi1, f5_lev1);
+    let f5_bl = 0.36 * f5_q0 + 0.16 * f5_q1 + 0.16 * f5_q2 + 0.16 * f5_q3 + 0.16 * f5_q4;
+    f5_bl = mc_ramp(f5_bl, f5_lo2, f5_hi2, f5_lev2);
+    mc_m = clamp(f5_bl, 0.0, 1.0);
+  } else if (param("iterations") > 3.5) {
+    let sc_geo = clamp(param("geometric_softness_2"), 0.0, 10.0);
+    let sc_chk = clamp(param("choke_2"), -10.0, 10.0);
+    let sc_gry = clamp(param("gray_level_softness_2"), 0.0, 100.0);
+    let sc_lev = clamp(0.5 + sc_chk / (4.0 * max(sc_geo, 1.0)), 0.0, 1.0);
+    let sc_lo = clamp(sc_lev - 0.5 * sc_gry / 100.0, 0.0, 1.0);
+    let sc_hi = clamp(sc_lev + 0.5 * sc_gry / 100.0, 0.0, 1.0);
+    let sc_bl = 0.0;
+    if (sc_geo < 0.5) {
+      sc_bl = pass_r("mc_p7", 0.0, 0.0, 0.0, 0.0);
+    } else {
+      sc_bl = 0.36 * pass_r("mc_p7", 0.0, 0.0, 1.0, 0.0) + 0.16 * pass_r("mc_p7", -sc_geo, 0.0, 1.0, 0.0) + 0.16 * pass_r("mc_p7", sc_geo, 0.0, 1.0, 0.0) + 0.16 * pass_r("mc_p7", 0.0, -sc_geo, 1.0, 0.0) + 0.16 * pass_r("mc_p7", 0.0, sc_geo, 1.0, 0.0);
+    }
+    mc_m = mc_ramp(sc_bl, sc_lo, sc_hi, sc_lev);
+  } else if (param("iterations") > 2.5) {
+    mc_m = pass_r("mc_p6", 0.0, 0.0, 0.0, 0.0);
+  } else if (param("iterations") > 1.5) {
+    mc_m = pass_r("mc_p4", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    mc_m = pass_r("mc_p2", 0.0, 0.0, 0.0, 0.0);
+  }
+  let mc_matte = clamp(mc_m, 0.0, 1.0);
+  if (param_enum_is("view", "Matte")) {
+    r = mc_matte;
+    g = mc_matte;
+    b = mc_matte;
+    a = 1.0;
+  } else {
+    let mc_sa = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+    let mc_inv = (mc_sa > 0.0) ? 1.0 / mc_sa : 0.0;
+    let mc_sr = clamp(sample_r(0.0, 0.0) * mc_inv, 0.0, 1.0);
+    let mc_sg = clamp(sample_g(0.0, 0.0) * mc_inv, 0.0, 1.0);
+    let mc_sb = clamp(sample_b(0.0, 0.0) * mc_inv, 0.0, 1.0);
+    r = clamp(mc_sr * mc_matte, 0.0, 1.0);
+    g = clamp(mc_sg * mc_matte, 0.0, 1.0);
+    b = clamp(mc_sb * mc_matte, 0.0, 1.0);
+    a = mc_matte;
+  }
+}

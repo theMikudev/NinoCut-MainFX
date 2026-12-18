@@ -1,0 +1,133 @@
+// Eyedropper Fill - NinoCut MainFX (v3)
+output rgba8;
+buffer ed_col[4];
+
+// Sampling pass: only pixel (0,0) evaluates the 9x9 capped grid around Sample Point
+// and stores the resulting straight RGB (0..2) and fill alpha (3) in shared buffer slots.
+pass ed_sample : rgba32f {
+  if ((x < 0.5) && (y < 0.5)) {
+    let ed_sx = param_x("sample_point") * width;
+    let ed_sy = param_y("sample_point") * height;
+    let ed_rad = clamp(param("sample_radius"), 0.0, 512.0);
+    let ed_n = 9.0;
+    let ed_cnt = 0.0;
+    let ed_sr = 0.0;
+    let ed_sg = 0.0;
+    let ed_sb = 0.0;
+    let ed_sa = 0.0;
+    let ed_skip = param_enum_is("average_pixel_color", "Skip Empty");
+    let ed_all = param_enum_is("average_pixel_color", "All");
+    let ed_pre = param_enum_is("average_pixel_color", "All Premultiplied");
+    let ed_inc = param_enum_is("average_pixel_color", "Including Alpha");
+
+    for (let ed_iy = 0.0; ed_iy < ed_n; ed_iy += 1.0) {
+      for (let ed_ix = 0.0; ed_ix < ed_n; ed_ix += 1.0) {
+        let ed_ox = 0.0;
+        let ed_oy = 0.0;
+        if (ed_rad > 0.0001) {
+          ed_ox = ((ed_ix + 0.5) / ed_n * 2.0 - 1.0) * ed_rad;
+          ed_oy = ((ed_iy + 0.5) / ed_n * 2.0 - 1.0) * ed_rad;
+        }
+        let ed_in = 0.0;
+        if (ed_rad > 0.0001) {
+          if (ed_ox * ed_ox + ed_oy * ed_oy <= ed_rad * ed_rad + 0.0001) {
+            ed_in = 1.0;
+          }
+        } else {
+          if ((ed_ix == 4.0) && (ed_iy == 4.0)) {
+            ed_in = 1.0;
+          }
+        }
+        if (ed_in > 0.5) {
+          let ed_qx = ed_sx + ed_ox;
+          let ed_qy = ed_sy + ed_oy;
+          let ed_pr = clamp(input_r("source", ed_qx, ed_qy, 1.0, 0.0), 0.0, 1.0);
+          let ed_pg = clamp(input_g("source", ed_qx, ed_qy, 1.0, 0.0), 0.0, 1.0);
+          let ed_pb = clamp(input_b("source", ed_qx, ed_qy, 1.0, 0.0), 0.0, 1.0);
+          let ed_pa = clamp(input_a("source", ed_qx, ed_qy, 1.0, 0.0), 0.0, 1.0);
+          let ed_safe = max(ed_pa, 0.0001);
+          let ed_tr = clamp(ed_pr / ed_safe, 0.0, 1.0);
+          let ed_tg = clamp(ed_pg / ed_safe, 0.0, 1.0);
+          let ed_tb = clamp(ed_pb / ed_safe, 0.0, 1.0);
+          if (ed_inc) {
+            ed_sr += ed_pr;
+            ed_sg += ed_pg;
+            ed_sb += ed_pb;
+            ed_sa += ed_pa;
+            ed_cnt += 1.0;
+          } else if (ed_pre) {
+            ed_sr += ed_pr;
+            ed_sg += ed_pg;
+            ed_sb += ed_pb;
+            ed_cnt += 1.0;
+          } else if (ed_all) {
+            ed_sr += ed_tr;
+            ed_sg += ed_tg;
+            ed_sb += ed_tb;
+            ed_cnt += 1.0;
+          } else if (ed_skip) {
+            if (ed_pa > 0.004) {
+              ed_sr += ed_tr;
+              ed_sg += ed_tg;
+              ed_sb += ed_tb;
+              ed_cnt += 1.0;
+            }
+          }
+        }
+      }
+    }
+
+    let ed_or = 0.0;
+    let ed_og = 0.0;
+    let ed_ob = 0.0;
+    let ed_oa = 0.0;
+    if (ed_cnt > 0.5) {
+      if (ed_inc) {
+        ed_oa = clamp(ed_sa / ed_cnt, 0.0, 1.0);
+        if (ed_sa > 0.00001) {
+          ed_or = clamp(ed_sr / ed_sa, 0.0, 1.0);
+          ed_og = clamp(ed_sg / ed_sa, 0.0, 1.0);
+          ed_ob = clamp(ed_sb / ed_sa, 0.0, 1.0);
+        }
+      } else {
+        ed_or = clamp(ed_sr / ed_cnt, 0.0, 1.0);
+        ed_og = clamp(ed_sg / ed_cnt, 0.0, 1.0);
+        ed_ob = clamp(ed_sb / ed_cnt, 0.0, 1.0);
+        ed_oa = 1.0;
+      }
+    }
+    ed_col[0] = ed_or;
+    ed_col[1] = ed_og;
+    ed_col[2] = ed_ob;
+    ed_col[3] = ed_oa;
+  }
+  r = 0.0;
+  g = 0.0;
+  b = 0.0;
+  a = 0.0;
+}
+
+shader {
+  let ed_fr = clamp(ed_col[0], 0.0, 1.0);
+  let ed_fg = clamp(ed_col[1], 0.0, 1.0);
+  let ed_fb = clamp(ed_col[2], 0.0, 1.0);
+  let ed_fa = clamp(ed_col[3], 0.0, 1.0);
+  let ed_sr0 = clamp(sample_r(0.0, 0.0), 0.0, 1.0);
+  let ed_sg0 = clamp(sample_g(0.0, 0.0), 0.0, 1.0);
+  let ed_sb0 = clamp(sample_b(0.0, 0.0), 0.0, 1.0);
+  let ed_sa0 = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+
+  let ed_ea = ed_fa;
+  if (param_bool("maintain_original_alpha")) {
+    ed_ea = ed_sa0;
+  }
+  let ed_er = clamp(ed_fr * ed_ea, 0.0, 1.0);
+  let ed_eg = clamp(ed_fg * ed_ea, 0.0, 1.0);
+  let ed_eb = clamp(ed_fb * ed_ea, 0.0, 1.0);
+
+  let ed_k = clamp(param("blend_with_original"), 0.0, 100.0) / 100.0;
+  r = clamp(mix(ed_er, ed_sr0, ed_k), 0.0, 1.0);
+  g = clamp(mix(ed_eg, ed_sg0, ed_k), 0.0, 1.0);
+  b = clamp(mix(ed_eb, ed_sb0, ed_k), 0.0, 1.0);
+  a = clamp(mix(ed_ea, ed_sa0, ed_k), 0.0, 1.0);
+}

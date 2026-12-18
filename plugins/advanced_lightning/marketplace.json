@@ -1,0 +1,516 @@
+{
+  "schema": "ninocut.plugin/v3",
+  "id": "com.themikudev.mainfx.advanced_lightning",
+  "name": "Advanced Lightning",
+  "type": "effect",
+  "description": "Procedural lightning discharge between Start and End with eight Lightning Types, fractal turbulence, forks, core/glow radii, colors, blend mode and source-alpha obstacle influence.",
+  "author": "theMikudev",
+  "license": "MIT",
+  "skills": [
+    "SKILL.md"
+  ],
+  "effect": {
+    "name": "Advanced Lightning",
+    "description": "Builds a jagged polyline (2..20 segments) plus up to 4 forks and Omni spokes from hashed fractal vertex offsets, evaluates the closest-point distance from each pixel to every segment, and renders an anti-aliased solid core plus exponential outer glow. Supports 8 Lightning Types, Conductivity State evolution, Core Drain/Decay/Fork controls, Alpha Obstacle attenuation against the source alpha, and optional Add/Normal/Screen/etc. compositing over the original.",
+    "params": [
+      {
+        "name": "start",
+        "type": "vec2",
+        "default": [
+          0.12,
+          0.82
+        ],
+        "label": "Start Point",
+        "group": "Path",
+        "description": "Start of the lightning path in normalized layer coordinates (0..1 = layer width/height). This is the AE Origin: the main core starts here and forks/spokes originate from it."
+      },
+      {
+        "name": "end",
+        "type": "vec2",
+        "default": [
+          0.88,
+          0.18
+        ],
+        "label": "End Point",
+        "group": "Path",
+        "description": "End (target) of the lightning path in normalized layer coordinates. This is the AE Direction point: Direction, Breaking and Omni/Anywhere path length use the Start -> End direction."
+      },
+      {
+        "name": "lightning_type",
+        "type": "enum",
+        "default": "Strike",
+        "options": [
+          "Vertical",
+          "Omni",
+          "Anywhere",
+          "Direction",
+          "Strike",
+          "Breaking",
+          "Bouncy",
+          "Two-Way Strike"
+        ],
+        "label": "Lightning Type",
+        "group": "Path",
+        "animatable": false,
+        "description": "Characteristics of the discharge. Vertical: horizontal-only offsets (straight down/up from Start to End.x). Omni: bolt plus two radial spokes from Start of length Outer Radius. Anywhere: free-form path pinned only at the ends, length Outer Radius. Direction: continues past End along the Start->End direction for Outer Radius px. Strike: classic jagged bolt Start->End. Breaking: forks bend toward End (stronger with distance). Bouncy: adds a low-frequency sinusoidal bounce. Two-Way Strike: a second differently seeded bolt from End to Start."
+      },
+      {
+        "name": "outer_radius",
+        "type": "float",
+        "default": 96,
+        "min": 0,
+        "max": 512,
+        "label": "Outer Radius",
+        "group": "Path",
+        "unit": "pixels",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Distance the discharge travels from Start for Omni, Anywhere and Direction types (sets the main bolt length when > 0 and the Omni spoke length). 0 falls back to the Start->End distance."
+      },
+      {
+        "name": "conductivity_state",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 100,
+        "label": "Conductivity State",
+        "group": "Path",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Shifts the turbulence domain to reshape the whole bolt. The effect never self-animates: keyframe Conductivity State (or Turbulence) to animate it."
+      },
+      {
+        "name": "segments",
+        "type": "int",
+        "default": 12,
+        "min": 2,
+        "max": 20,
+        "label": "Segments",
+        "group": "Path",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Number of straight segments in the main polyline (capped at 20 for fuel safety)."
+      },
+      {
+        "name": "turbulence",
+        "type": "float",
+        "default": 2.5,
+        "min": 0,
+        "max": 10,
+        "label": "Turbulence",
+        "group": "Path",
+        "unit": "x",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Amount of turbulence in the path. Peak vertex offset is (Turbulence / 10) * 0.30 * path length; 0 leaves only the type-specific shape (bounce/spokes)."
+      },
+      {
+        "name": "complexity",
+        "type": "int",
+        "default": 2,
+        "min": 1,
+        "max": 5,
+        "label": "Complexity",
+        "group": "Path",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Number of fractal octaves (1..5) summed per vertex offset; higher values add finer jagged detail."
+      },
+      {
+        "name": "fractal_type",
+        "type": "enum",
+        "default": "Basic",
+        "options": [
+          "Basic",
+          "Turbulent Smooth",
+          "Turbulent Sharp",
+          "Max",
+          "Random"
+        ],
+        "label": "Fractal Type",
+        "group": "Path",
+        "animatable": false,
+        "description": "Fractal turbulence profile: Basic signed value noise; Turbulent Smooth folded absolute noise; Turbulent Sharp squared ridge; Max the maximum of two noises; Random hashed per-vertex values."
+      },
+      {
+        "name": "forking",
+        "type": "float",
+        "default": 35,
+        "min": 0,
+        "max": 100,
+        "label": "Forking",
+        "group": "Forks",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Percentage of the main bolt that is forked. The fork count is floor(Forking * 4 + 0.25), capped at 4 and limited by Min. Forkdistance."
+      },
+      {
+        "name": "min_forkdistance",
+        "type": "float",
+        "default": 24,
+        "min": 0,
+        "max": 200,
+        "label": "Min. Forkdistance",
+        "group": "Forks",
+        "unit": "pixels",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Minimum pixel spacing between forks. Additional forks are dropped when path_length / Min. Forkdistance is smaller than the requested fork count."
+      },
+      {
+        "name": "fork_strength",
+        "type": "float",
+        "default": 55,
+        "min": 0,
+        "max": 100,
+        "label": "Fork Strength",
+        "group": "Forks",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Base opacity of a new fork as a percentage, scaled down by Core Drain (factor 1 - 0.4 * Core Drain)."
+      },
+      {
+        "name": "fork_variation",
+        "type": "float",
+        "default": 40,
+        "min": 0,
+        "max": 100,
+        "label": "Fork Variation",
+        "group": "Forks",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Deterministic per-fork opacity variation: base fork opacity is reduced by up to 80% * Fork Variation using a hash of the fork index."
+      },
+      {
+        "name": "core_drain",
+        "type": "float",
+        "default": 25,
+        "min": 0,
+        "max": 100,
+        "label": "Core Drain",
+        "group": "Forks",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Percentage by which core strength is drained at fork origins: the main core is multiplied by 1 - 0.45 * Core Drain * gaussian(t - t_fork, sigma 0.07) around each fork, and fork opacity is reduced by 1 - 0.4 * Core Drain."
+      },
+      {
+        "name": "decay",
+        "type": "float",
+        "default": 25,
+        "min": 0,
+        "max": 100,
+        "label": "Decay",
+        "group": "Forks",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Continuous dissipation: forks fade toward their tips by (1 - Decay * v * 0.9); the main core also fades toward End by (1 - Decay * t^1.5 * 0.92) when Decay Main Core is on."
+      },
+      {
+        "name": "decay_main_core",
+        "type": "bool",
+        "default": false,
+        "label": "Decay Main Core",
+        "group": "Forks",
+        "animatable": false,
+        "description": "When on, the main core decays along the path with Decay; when off, only forks decay."
+      },
+      {
+        "name": "core_radius",
+        "type": "float",
+        "default": 2.5,
+        "min": 0.5,
+        "max": 16,
+        "label": "Core Radius",
+        "group": "Core & Glow",
+        "unit": "pixels",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Half-width of the solid anti-aliased core in pixels (coverage = clamp(Core Radius + 0.5 - distance, 0, 1) * segment weight)."
+      },
+      {
+        "name": "glow_radius",
+        "type": "float",
+        "default": 14,
+        "min": 0,
+        "max": 80,
+        "label": "Glow Radius",
+        "group": "Core & Glow",
+        "unit": "pixels",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Outward exponential glow falloff length in pixels outside the core: exp(-2.8 * max(distance - core radius, 0) / Glow Radius). 0 disables the glow."
+      },
+      {
+        "name": "glow_opacity",
+        "type": "float",
+        "default": 75,
+        "min": 0,
+        "max": 100,
+        "label": "Glow Opacity",
+        "group": "Core & Glow",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Opacity of the glow halo. Set to 0 to disable glow rendering entirely."
+      },
+      {
+        "name": "core_color",
+        "type": "color",
+        "default": "#f2f7ff",
+        "label": "Core Color",
+        "group": "Core & Glow",
+        "description": "Straight color of the solid core (its alpha scales the core contribution)."
+      },
+      {
+        "name": "glow_color",
+        "type": "color",
+        "default": "#5b8cff",
+        "label": "Glow Color",
+        "group": "Core & Glow",
+        "description": "Straight color of the outer glow halo (its alpha scales the glow contribution)."
+      },
+      {
+        "name": "alpha_obstacle",
+        "type": "float",
+        "default": 0,
+        "min": -1,
+        "max": 1,
+        "label": "Alpha Obstacle",
+        "group": "Obstacle",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Influence of the source alpha channel on the discharge. Above 0 segments whose closest point lies on opaque pixels (alpha > 0) are attenuated (wraps around opaque obstacles); below 0 segments in transparent areas are attenuated (stays inside opaque areas); 0 disables. NinoCut approximates obstacle avoidance by attenuating segments, not by re-routing the path."
+      },
+      {
+        "name": "termination_threshold",
+        "type": "float",
+        "default": 50,
+        "min": 0,
+        "max": 100,
+        "label": "Termination Threshold",
+        "group": "Obstacle",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Resistance level at which a path terminates in obstacles. Obstacle gain = |Alpha Obstacle| * mix(1.8, 0.35, Threshold/100): lower values terminate more easily, higher values persist around obstacles."
+      },
+      {
+        "name": "main_core_collision_only",
+        "type": "bool",
+        "default": false,
+        "label": "Main Core Collision Only",
+        "group": "Obstacle",
+        "animatable": false,
+        "description": "When on, Alpha Obstacle attenuation is applied only to the main core; forks ignore obstacles."
+      },
+      {
+        "name": "composite_on_original",
+        "type": "bool",
+        "default": false,
+        "label": "Composite On Original",
+        "group": "Composite",
+        "animatable": false,
+        "description": "Off: only the lightning is rendered on transparent. On: the lightning is composited over the original layer with Blending Mode (AE default behavior uses Add)."
+      },
+      {
+        "name": "blending_mode",
+        "type": "enum",
+        "default": "Add",
+        "options": [
+          "None",
+          "Normal",
+          "Add",
+          "Screen",
+          "Multiply",
+          "Overlay",
+          "Darken",
+          "Lighten"
+        ],
+        "label": "Blending Mode",
+        "group": "Composite",
+        "animatable": false,
+        "description": "None renders only the generated layer on transparent. Normal, Add, Screen, Multiply, Overlay, Darken and Lighten composite the generated layer over the original source using Timeline-style blending."
+      }
+    ],
+    "output": {
+      "formats": [
+        "rgba8"
+      ],
+      "dimensions": "same"
+    },
+    "presets": [
+      {
+        "name": "classic_strike",
+        "description": "White-blue jagged strike diagonally across the layer, added over the original.",
+        "params": {
+          "lightning_type": "Strike",
+          "start": [
+            0.12,
+            0.82
+          ],
+          "end": [
+            0.88,
+            0.18
+          ],
+          "turbulence": 2.5,
+          "forking": 35,
+          "core_radius": 2.5,
+          "glow_radius": 14,
+          "glow_opacity": 75,
+          "composite_on_original": true,
+          "blending_mode": "Add"
+        }
+      },
+      {
+        "name": "storm_vertical",
+        "description": "Vertical discharge with strong turbulence and four forks, added over the original.",
+        "params": {
+          "lightning_type": "Vertical",
+          "start": [
+            0.5,
+            0.06
+          ],
+          "end": [
+            0.5,
+            0.94
+          ],
+          "turbulence": 4.2,
+          "complexity": 3,
+          "forking": 85,
+          "min_forkdistance": 8,
+          "core_radius": 2.5,
+          "glow_radius": 18,
+          "glow_opacity": 85,
+          "glow_color": "#7ab8ff",
+          "composite_on_original": true,
+          "blending_mode": "Add"
+        }
+      },
+      {
+        "name": "omni_discharge",
+        "description": "Omni discharge with two radial spokes of Outer Radius length from the origin.",
+        "params": {
+          "lightning_type": "Omni",
+          "start": [
+            0.5,
+            0.52
+          ],
+          "end": [
+            0.9,
+            0.52
+          ],
+          "outer_radius": 48,
+          "turbulence": 3,
+          "forking": 50,
+          "min_forkdistance": 6,
+          "core_radius": 2,
+          "glow_radius": 16,
+          "glow_opacity": 80,
+          "glow_color": "#5b8cff",
+          "composite_on_original": true,
+          "blending_mode": "Screen"
+        }
+      },
+      {
+        "name": "breaking_bolt",
+        "description": "Breaking type where four forks bend toward the End point, rendered on transparent.",
+        "params": {
+          "lightning_type": "Breaking",
+          "start": [
+            0.18,
+            0.16
+          ],
+          "end": [
+            0.82,
+            0.84
+          ],
+          "turbulence": 2.2,
+          "forking": 100,
+          "min_forkdistance": 6,
+          "fork_strength": 70,
+          "core_radius": 2,
+          "glow_radius": 12,
+          "glow_color": "#8f6bff",
+          "composite_on_original": false
+        }
+      },
+      {
+        "name": "two_way_clash",
+        "description": "Two-way strike with two bolts meeting from opposite ends in warm gold.",
+        "params": {
+          "lightning_type": "Two-Way Strike",
+          "start": [
+            0.14,
+            0.24
+          ],
+          "end": [
+            0.86,
+            0.76
+          ],
+          "turbulence": 3.2,
+          "complexity": 3,
+          "forking": 50,
+          "min_forkdistance": 10,
+          "core_color": "#fff5d6",
+          "glow_color": "#ff9d3c",
+          "core_radius": 2.2,
+          "glow_radius": 16,
+          "composite_on_original": true,
+          "blending_mode": "Add"
+        }
+      },
+      {
+        "name": "alpha_confined",
+        "description": "Negative Alpha Obstacle keeps the bolt inside the opaque source region, added over the original.",
+        "params": {
+          "lightning_type": "Bouncy",
+          "start": [
+            0.1,
+            0.78
+          ],
+          "end": [
+            0.9,
+            0.22
+          ],
+          "turbulence": 2.4,
+          "forking": 35,
+          "alpha_obstacle": -0.8,
+          "termination_threshold": 65,
+          "composite_on_original": true,
+          "blending_mode": "Add"
+        }
+      },
+      {
+        "name": "neon_magenta",
+        "description": "Magenta glow-only bolt with wide core and no composite, for standalone mattes.",
+        "params": {
+          "lightning_type": "Direction",
+          "start": [
+            0.2,
+            0.7
+          ],
+          "end": [
+            0.8,
+            0.3
+          ],
+          "outer_radius": 48,
+          "turbulence": 2.8,
+          "forking": 60,
+          "min_forkdistance": 8,
+          "core_color": "#ffe6ff",
+          "glow_color": "#ff2bd6",
+          "core_radius": 3,
+          "glow_radius": 20,
+          "glow_opacity": 90,
+          "composite_on_original": false
+        }
+      }
+    ]
+  }
+}

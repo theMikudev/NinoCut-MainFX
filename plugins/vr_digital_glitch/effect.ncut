@@ -1,0 +1,161 @@
+// VR Digital Glitch - NinoCut MainFX (v3)
+output rgba8;
+
+fn vdg_sr(uu, vv, ex, ey, ew, eh) = input_r("source", ex + clamp(uu * ew - 0.5, 0.0, ew - 1.0), ey + clamp(vv * eh - 0.5, 0.0, eh - 1.0), 1.0, 0.0);
+fn vdg_sg(uu, vv, ex, ey, ew, eh) = input_g("source", ex + clamp(uu * ew - 0.5, 0.0, ew - 1.0), ey + clamp(vv * eh - 0.5, 0.0, eh - 1.0), 1.0, 0.0);
+fn vdg_sb(uu, vv, ex, ey, ew, eh) = input_b("source", ex + clamp(uu * ew - 0.5, 0.0, ew - 1.0), ey + clamp(vv * eh - 0.5, 0.0, eh - 1.0), 1.0, 0.0);
+fn vdg_sa(uu, vv, ex, ey, ew, eh) = input_a("source", ex + clamp(uu * ew - 0.5, 0.0, ew - 1.0), ey + clamp(vv * eh - 0.5, 0.0, eh - 1.0), 1.0, 0.0);
+
+shader {
+  // Frame Layout: per-eye local UV.
+  let vdg_mono = param_enum_is("frame_layout", "Monoscopic");
+  let vdg_ou = param_enum_is("frame_layout", "Stereoscopic Over/Under");
+  let vdg_eye_w = width;
+  let vdg_eye_h = height;
+  let vdg_off_x = 0.0;
+  let vdg_off_y = 0.0;
+  let vdg_lx = x;
+  let vdg_ly = y;
+  if (vdg_ou) {
+    vdg_eye_h = height * 0.5;
+    let vdg_bot = (y >= vdg_eye_h);
+    vdg_off_y = vdg_bot ? vdg_eye_h : 0.0;
+    vdg_ly = y - vdg_off_y;
+  } else {
+    if (!vdg_mono) {
+      vdg_eye_w = width * 0.5;
+      let vdg_rgt = (x >= vdg_eye_w);
+      vdg_off_x = vdg_rgt ? vdg_eye_w : 0.0;
+      vdg_lx = x - vdg_off_x;
+    }
+  }
+  let vdg_u = (vdg_lx + 0.5) / max(vdg_eye_w, 1.0);
+  let vdg_v = (vdg_ly + 0.5) / max(vdg_eye_h, 1.0);
+  let vdg_hf = radians(clamp(param("horizontal_fov"), 1.0, 360.0));
+  let vdg_vf = radians(clamp(param("vertical_fov"), 1.0, 180.0));
+  let vdg_lon = (vdg_u - 0.5) * vdg_hf;
+  let vdg_lat = (0.5 - vdg_v) * vdg_vf;
+  let vdg_dx = cos(vdg_lat) * sin(vdg_lon);
+  let vdg_dy = sin(vdg_lat);
+  let vdg_dz = cos(vdg_lat) * cos(vdg_lon);
+
+  // POI influence mask (eye-UV distance, aspect-adjusted: -100 wide/short .. +100 narrow).
+  let vdg_poix = param_x("point_of_interest");
+  let vdg_poiy = param_y("point_of_interest");
+  let vdg_aratio = clamp(param("poi_aspect_ratio"), -100.0, 100.0) * 0.01;
+  let vdg_kx = pow(2.0, 0.75 * vdg_aratio);
+  let vdg_ky = pow(2.0, -0.75 * vdg_aratio);
+  let vdg_pd = hypot((vdg_u - vdg_poix) * vdg_kx, (vdg_v - vdg_poiy) * vdg_ky) / 1.41421356;
+  let vdg_ps = clamp(param("poi_scale"), 0.0, 100.0);
+  let vdg_poi = 1.0;
+  if (vdg_ps < 99.9) {
+    let vdg_pr = max(vdg_ps * 0.01, 0.0001);
+    vdg_poi = 1.0 - smoothstep(vdg_pr * 0.7, vdg_pr, vdg_pd);
+  }
+
+  // Global amplitude, rate, transform and evolution phases.
+  let vdg_amp = clamp(param("master_amplitude"), 0.0, 100.0) * 0.01 * vdg_poi;
+  let vdg_rate = clamp(param("distortion_rate"), 0.0, 100.0) * 0.01;
+  let vdg_cplx = clamp(param("distortion_complexity"), 1.0, 12.0);
+  let vdg_tx = clamp(param("translate_x"), -100.0, 100.0) * 0.03;
+  let vdg_ty = clamp(param("translate_y"), -100.0, 100.0) * 0.03;
+  let vdg_tz = clamp(param("translate_z"), -100.0, 100.0) * 0.03;
+  let vdg_phg = time * clamp(param("distortion_evolution"), -100.0, 100.0) * 0.07;
+  let vdg_phc = time * clamp(param("color_evolution"), -100.0, 100.0) * 0.09;
+  let vdg_phn = clamp(param("noise_evolution"), -100.0, 100.0) * 0.05 + time * clamp(param("noise_cycle_speed"), 0.0, 100.0) * 0.06;
+
+  // 3D noise field locked to the sphere direction (seamless across the longitude seam).
+  let vdg_sxs = clamp(param("scale_x"), 1.0, 800.0) * 0.01;
+  let vdg_sys = clamp(param("scale_y"), 1.0, 800.0) * 0.01;
+  let vdg_szs = clamp(param("scale_z"), 1.0, 800.0) * 0.01;
+  let vdg_frq = 1.6 * vdg_cplx;
+  let vdg_qx = vdg_dx * vdg_frq / vdg_sxs + vdg_tx + vdg_phg * 1.7 + 4.2;
+  let vdg_qy = vdg_dy * vdg_frq / vdg_sys + vdg_ty + vdg_phg * 1.1 + 1.3;
+  let vdg_qz = vdg_dz * vdg_frq / vdg_szs + vdg_tz + vdg_phg * 2.3 + 8.7;
+  let vdg_n1 = noise3(vdg_qx, vdg_qy, vdg_qz, 11.0);
+  let vdg_n2 = noise3(vdg_qx * 1.31 + 5.7, vdg_qy * 1.17 + 2.9, vdg_qz * 1.23 + 7.1, 29.0);
+  let vdg_subi = clamp(param("sub_influence"), 0.0, 100.0) * 0.01;
+  let vdg_subsc = max(clamp(param("sub_scaling"), 5.0, 800.0) * 0.01, 0.05);
+  let vdg_n3 = noise3(vdg_qx * vdg_subsc + 13.1, vdg_qy * vdg_subsc + 9.7, vdg_qz * vdg_subsc + 3.3, 47.0);
+  let vdg_ngx = mix(vdg_n1, 0.55 * vdg_n1 + 0.45 * vdg_n3, vdg_subi);
+  let vdg_ngy = mix(vdg_n2, 0.55 * vdg_n2 + 0.45 * vdg_n3, vdg_subi);
+  let vdg_nc = noise3(vdg_qx * 0.7 + vdg_phc * 2.1 + 21.0, vdg_qy * 0.7 + 17.0, vdg_qz * 0.7 + 5.0, 61.0);
+
+  // Angular glitch blocks and per-block random timing.
+  let vdg_bux = floor((vdg_lon + 3.14159265) / 6.2831853 * (vdg_cplx * 4.0) + vdg_tx * 2.0 + 100.0);
+  let vdg_bvy = floor((vdg_lat + 1.5707963) / 3.14159265 * (vdg_cplx * 3.0) + vdg_ty * 2.0 + 100.0);
+  let vdg_bh = hash3(vdg_bux * 1.37 + 1.1, vdg_bvy * 2.03 + 4.7, vdg_phg * 3.0 + 5.0);
+  let vdg_bh2 = hash3(vdg_bux * 2.31 + 7.7, vdg_bvy * 0.71 + 3.1, vdg_phg * 2.0 + 9.0);
+  let vdg_smooth = 0.0;
+  if (vdg_rate >= 0.9999) {
+    vdg_smooth = 1.0;
+  } else {
+    if (vdg_rate > 0.0001) {
+      vdg_smooth = clamp((vdg_ngx - (1.0 - vdg_rate)) / 0.12 + 0.5, 0.0, 1.0);
+    }
+  }
+  let vdg_bgate = 0.0;
+  if (vdg_rate >= 0.9999) {
+    vdg_bgate = 1.0;
+  } else {
+    if (vdg_rate > 0.0001) {
+      vdg_bgate = step(1.0 - vdg_rate, vdg_bh);
+    }
+  }
+  let vdg_rnds = clamp(param("random_speed"), 0.0, 100.0) * 0.01;
+  let vdg_rh = hash3(vdg_bux * 1.31 + 2.7, vdg_bvy * 2.17 + 5.3, time * (3.0 + vdg_rnds * 24.0) + vdg_rnds * 4.0);
+  let vdg_rnd = mix(1.0, 0.2 + 1.6 * vdg_rh, vdg_rnds);
+  let vdg_act = max(vdg_smooth, vdg_bgate * 0.85) * vdg_amp * vdg_rnd;
+
+  // Geometry distortion X/Y (longitude/latitude offsets) and Z (radial angular zoom).
+  let vdg_gx = clamp(param("geometry_distortion_x"), 0.0, 100.0) * 0.01;
+  let vdg_gy = clamp(param("geometry_distortion_y"), 0.0, 100.0) * 0.01;
+  let vdg_gz = clamp(param("geometry_distortion_z"), 0.0, 100.0) * 0.01;
+  let vdg_offlon = ((vdg_ngx - 0.5) * 0.9 + (vdg_bh - 0.5) * 0.9) * vdg_gx * 0.35 * vdg_act;
+  let vdg_offlat = ((vdg_ngy - 0.5) * 0.9 + (vdg_bh2 - 0.5) * 0.5) * vdg_gy * 0.28 * vdg_act;
+  let vdg_zoom = 1.0 + (vdg_n3 - 0.5) * 0.7 * vdg_gz * vdg_act;
+  let vdg_glon = (vdg_lon + vdg_offlon) * vdg_zoom;
+  let vdg_glat = clamp((vdg_lat + vdg_offlat) * vdg_zoom, -1.5707963, 1.5707963);
+
+  // RGB split driven by Color Distortion, Color Evolution and the color-noise field.
+  let vdg_cd = clamp(param("color_distortion"), 0.0, 100.0) * 0.01;
+  let vdg_split = vdg_cd * 0.40 * vdg_act * (0.35 + 0.65 * vdg_nc);
+  let vdg_sway = sin(vdg_phc * 6.2831853 + vdg_nc * 6.2831853);
+  let vdg_lonr = vdg_glon + vdg_split * (0.6 + 0.4 * vdg_sway);
+  let vdg_lonb = vdg_glon - vdg_split * (0.6 - 0.4 * vdg_sway);
+  let vdg_ur = mod(vdg_lonr / vdg_hf + 0.5, 1.0);
+  let vdg_ug = mod(vdg_glon / vdg_hf + 0.5, 1.0);
+  let vdg_ub = mod(vdg_lonb / vdg_hf + 0.5, 1.0);
+  let vdg_vv = clamp(0.5 - vdg_glat / vdg_vf, 0.0, 1.0);
+  let vdg_rr = vdg_sr(vdg_ur, vdg_vv, vdg_off_x, vdg_off_y, vdg_eye_w, vdg_eye_h);
+  let vdg_gr = vdg_sg(vdg_ug, vdg_vv, vdg_off_x, vdg_off_y, vdg_eye_w, vdg_eye_h);
+  let vdg_br = vdg_sb(vdg_ub, vdg_vv, vdg_off_x, vdg_off_y, vdg_eye_w, vdg_eye_h);
+  let vdg_ar = vdg_sa(vdg_ug, vdg_vv, vdg_off_x, vdg_off_y, vdg_eye_w, vdg_eye_h);
+
+  // Digital noise overlay: cell hashes gated by Noise Quantity, animated by Noise Evolution/Cycle Speed.
+  let vdg_nstr = clamp(param("noise_strength"), 0.0, 100.0) * 0.01;
+  let vdg_nqty = clamp(param("noise_quantity"), 0.0, 100.0) * 0.01;
+  let vdg_nscl = max(clamp(param("noise_scale"), 10.0, 800.0) * 0.01, 0.1);
+  let vdg_nfr = 14.0 / vdg_nscl;
+  let vdg_nix = floor(vdg_dx * vdg_nfr * 3.0 + vdg_tx * 4.0 + 50.0);
+  let vdg_niy = floor(vdg_dy * vdg_nfr * 3.0 + vdg_ty * 4.0 + 50.0);
+  let vdg_niz = floor(vdg_dz * vdg_nfr * 3.0 + vdg_tz * 4.0 + 50.0);
+  let vdg_ns1 = hash3(vdg_nix * 1.13 + 1.7, vdg_niy * 2.07 + 3.3, vdg_niz * 0.97 + vdg_phn * 9.1);
+  let vdg_ns2 = hash3(vdg_nix * 0.71 + 8.1, vdg_niy * 1.57 + 2.9, vdg_niz * 1.31 + vdg_phn * 7.3 + 5.0);
+  let vdg_ns3 = hash3(vdg_nix * 1.91 + 4.3, vdg_niy * 0.63 + 6.7, vdg_niz * 1.73 + vdg_phn * 11.7 + 9.0);
+  let vdg_npres = smoothstep(1.0 - vdg_nqty - 0.03, 1.0 - vdg_nqty + 0.03, vdg_ns1);
+  let vdg_namt = vdg_npres * vdg_nstr * vdg_amp;
+  let vdg_nr = vdg_namt * vdg_ns2;
+  let vdg_ng = vdg_namt * vdg_ns2;
+  let vdg_nb = vdg_namt * vdg_ns2;
+  if (param_bool("color_noise")) {
+    vdg_nr = vdg_namt * vdg_ns2 * 1.25;
+    vdg_ng = vdg_namt * (0.35 + 0.65 * vdg_ns2);
+    vdg_nb = vdg_namt * vdg_ns3 * 1.25;
+  }
+  let vdg_amax = clamp(vdg_ar, 0.0, 1.0);
+  r = clamp(vdg_rr + vdg_nr * vdg_amax, 0.0, vdg_amax);
+  g = clamp(vdg_gr + vdg_ng * vdg_amax, 0.0, vdg_amax);
+  b = clamp(vdg_br + vdg_nb * vdg_amax, 0.0, vdg_amax);
+  a = vdg_amax;
+}

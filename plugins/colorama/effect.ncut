@@ -1,0 +1,188 @@
+// Colorama - NinoCut MainFX (v3)
+// Maps a chosen source attribute (phase) through a v3 gradient Output Cycle.
+output rgba8;
+
+fn hsl_h(pr, pg, pb) =
+  (max(pr, max(pg, pb)) - min(pr, min(pg, pb)) <= 0.00001) ? 0.0 :
+  ((max(pr, max(pg, pb)) == pr) ? (mod((pg - pb) / (max(pr, max(pg, pb)) - min(pr, min(pg, pb))), 6.0) / 6.0) :
+  ((max(pr, max(pg, pb)) == pg) ? (((pb - pr) / (max(pr, max(pg, pb)) - min(pr, min(pg, pb))) + 2.0) / 6.0) :
+  (((pr - pg) / (max(pr, max(pg, pb)) - min(pr, min(pg, pb))) + 4.0) / 6.0)));
+fn hsl_l(pr, pg, pb) = 0.5 * (max(pr, max(pg, pb)) + min(pr, min(pg, pb)));
+fn hsl_s(pr, pg, pb) =
+  (max(pr, max(pg, pb)) - min(pr, min(pg, pb)) <= 0.00001) ? 0.0 :
+  clamp((max(pr, max(pg, pb)) - min(pr, min(pg, pb))) / max(1.0 - abs(2.0 * hsl_l(pr, pg, pb) - 1.0), 0.00001), 0.0, 1.0);
+// Attribute order matches the get_phase_from / add_phase_from enum:
+// 0 Zero, 1 Intensity, 2 Red, 3 Green, 4 Blue, 5 Hue, 6 Lightness, 7 Saturation, 8 Alpha.
+fn attr_val(sel, pr, pg, pb, pa) =
+  (sel == 1.0) ? clamp(0.2126 * pr + 0.7152 * pg + 0.0722 * pb, 0.0, 1.0) :
+  ((sel == 2.0) ? clamp(pr, 0.0, 1.0) :
+  ((sel == 3.0) ? clamp(pg, 0.0, 1.0) :
+  ((sel == 4.0) ? clamp(pb, 0.0, 1.0) :
+  ((sel == 5.0) ? hsl_h(pr, pg, pb) :
+  ((sel == 6.0) ? hsl_l(pr, pg, pb) :
+  ((sel == 7.0) ? hsl_s(pr, pg, pb) :
+  ((sel == 8.0) ? clamp(pa, 0.0, 1.0) : 0.0)))))));
+
+shader {
+  let inv_src = (a > 0.0) ? 1.0 / a : 0.0;
+  let src_r = clamp(r * inv_src, 0.0, 1.0);
+  let src_g = clamp(g * inv_src, 0.0, 1.0);
+  let src_b = clamp(b * inv_src, 0.0, 1.0);
+  let src_a = clamp(a, 0.0, 1.0);
+
+  // Optional second phase layer (add_phase image input); absent input reads 0.
+  let add_pr = input_r("add_phase", x, y, 1.0, 0.0);
+  let add_pg = input_g("add_phase", x, y, 1.0, 0.0);
+  let add_pb = input_b("add_phase", x, y, 1.0, 0.0);
+  let add_pa = clamp(input_a("add_phase", x, y, 1.0, 0.0), 0.0, 1.0);
+  let inv_add = (add_pa > 0.0) ? 1.0 / add_pa : 0.0;
+  let add_r = clamp(add_pr * inv_add, 0.0, 1.0);
+  let add_g = clamp(add_pg * inv_add, 0.0, 1.0);
+  let add_b = clamp(add_pb * inv_add, 0.0, 1.0);
+
+  let ph_main = clamp(attr_val(param("get_phase_from"), src_r, src_g, src_b, src_a), 0.0, 1.0);
+  let ph_extra = clamp(attr_val(param("add_phase_from"), add_r, add_g, add_b, add_pa), 0.0, 1.0);
+  let ph_mix = ph_main;
+  if (param_enum_is("add_mode", "Clamp")) { ph_mix = min(ph_main + ph_extra, 1.0); }
+  else if (param_enum_is("add_mode", "Average")) { ph_mix = 0.5 * (ph_main + ph_extra); }
+  else if (param_enum_is("add_mode", "Screen")) { ph_mix = 1.0 - (1.0 - ph_main) * (1.0 - ph_extra); }
+  else { ph_mix = mod(ph_main + ph_extra, 1.0); }
+
+  // Phase Shift moves the cycle start clockwise; repetitions tile the cycle.
+  let ph_shift = mod(param("phase_shift") / 360.0, 1.0);
+  let ph_reps = max(param("cycle_repetitions"), 1.0);
+  let cyc_u = mod(mod(ph_mix + ph_shift, 1.0) * ph_reps, 1.0);
+  let cyc_q = cyc_u;
+  if (!param_bool("interpolate_palette")) { cyc_q = floor(cyc_u * 8.0) / 8.0; }
+
+  let pal_r = clamp(gradient_r("output_cycle", cyc_q), 0.0, 1.0);
+  let pal_g = clamp(gradient_g("output_cycle", cyc_q), 0.0, 1.0);
+  let pal_b = clamp(gradient_b("output_cycle", cyc_q), 0.0, 1.0);
+  let pal_a = clamp(gradient_a("output_cycle", cyc_q), 0.0, 1.0);
+
+  // Source HSL for Modify Hue/Saturation/Lightness.
+  let s_max = max(src_r, max(src_g, src_b));
+  let s_min = min(src_r, min(src_g, src_b));
+  let s_del = s_max - s_min;
+  let s_l = 0.5 * (s_max + s_min);
+  let s_h = 0.0;
+  let s_s = 0.0;
+  if (s_del > 0.00001) {
+    s_s = clamp(s_del / max(1.0 - abs(2.0 * s_l - 1.0), 0.00001), 0.0, 1.0);
+    if (s_max == src_r) { s_h = mod((src_g - src_b) / s_del, 6.0) / 6.0; }
+    else if (s_max == src_g) { s_h = ((src_b - src_r) / s_del + 2.0) / 6.0; }
+    else { s_h = ((src_r - src_g) / s_del + 4.0) / 6.0; }
+  }
+  // Palette color HSL.
+  let p_max = max(pal_r, max(pal_g, pal_b));
+  let p_min = min(pal_r, min(pal_g, pal_b));
+  let p_del = p_max - p_min;
+  let p_l = 0.5 * (p_max + p_min);
+  let p_h = 0.0;
+  let p_s = 0.0;
+  if (p_del > 0.00001) {
+    p_s = clamp(p_del / max(1.0 - abs(2.0 * p_l - 1.0), 0.00001), 0.0, 1.0);
+    if (p_max == pal_r) { p_h = mod((pal_g - pal_b) / p_del, 6.0) / 6.0; }
+    else if (p_max == pal_g) { p_h = ((pal_b - pal_r) / p_del + 2.0) / 6.0; }
+    else { p_h = ((pal_r - pal_g) / p_del + 4.0) / 6.0; }
+  }
+
+  let mod_h = s_h;
+  let mod_s = s_s;
+  let mod_l = s_l;
+  if (param_enum_is("modify", "Hue")) { mod_h = p_h; }
+  else if (param_enum_is("modify", "Saturation")) { mod_s = p_s; }
+  else if (param_enum_is("modify", "Lightness")) { mod_l = p_l; }
+
+  let mod_c = (1.0 - abs(2.0 * mod_l - 1.0)) * mod_s;
+  let mod_hp = mod_h * 6.0;
+  let mod_x = mod_c * (1.0 - abs(mod(mod_hp, 2.0) - 1.0));
+  let mod_c1 = 0.0;
+  let mod_c2 = 0.0;
+  let mod_c3 = 0.0;
+  if (mod_hp < 1.0) { mod_c1 = mod_c; mod_c2 = mod_x; mod_c3 = 0.0; }
+  else if (mod_hp < 2.0) { mod_c1 = mod_x; mod_c2 = mod_c; mod_c3 = 0.0; }
+  else if (mod_hp < 3.0) { mod_c1 = 0.0; mod_c2 = mod_c; mod_c3 = mod_x; }
+  else if (mod_hp < 4.0) { mod_c1 = 0.0; mod_c2 = mod_x; mod_c3 = mod_c; }
+  else if (mod_hp < 5.0) { mod_c1 = mod_x; mod_c2 = 0.0; mod_c3 = mod_c; }
+  else { mod_c1 = mod_c; mod_c2 = 0.0; mod_c3 = mod_x; }
+  let mod_m = mod_l - 0.5 * mod_c;
+
+  let tgt_r = clamp(mod_c1 + mod_m, 0.0, 1.0);
+  let tgt_g = clamp(mod_c2 + mod_m, 0.0, 1.0);
+  let tgt_b = clamp(mod_c3 + mod_m, 0.0, 1.0);
+  if (param_enum_is("modify", "RGB")) { tgt_r = pal_r; tgt_g = pal_g; tgt_b = pal_b; }
+  else if (param_enum_is("modify", "None")) { tgt_r = src_r; tgt_g = src_g; tgt_b = src_b; }
+
+  // Matching mask (Off = every pixel matched).
+  let match_mask = 1.0;
+  if (!param_enum_is("matching_mode", "Off")) {
+    let mc_r = param_r("matching_color");
+    let mc_g = param_g("matching_color");
+    let mc_b = param_b("matching_color");
+    let m_dist = 0.0;
+    if (param_enum_is("matching_mode", "RGB")) {
+      let mr_d = src_r - mc_r;
+      let mg_d = src_g - mc_g;
+      let mb_d = src_b - mc_b;
+      m_dist = sqrt((mr_d * mr_d + mg_d * mg_d + mb_d * mb_d) / 3.0);
+    } else {
+      let sy_709 = 0.2126 * src_r + 0.7152 * src_g + 0.0722 * src_b;
+      let sb_cb = (src_b - sy_709) / 1.8556;
+      let sr_cr = (src_r - sy_709) / 1.5748;
+      let my_709 = 0.2126 * mc_r + 0.7152 * mc_g + 0.0722 * mc_b;
+      let mb_cb = (mc_b - my_709) / 1.8556;
+      let mr_cr = (mc_r - my_709) / 1.5748;
+      m_dist = clamp(hypot(sb_cb - mb_cb, sr_cr - mr_cr) / 1.41421356, 0.0, 1.0);
+    }
+    let m_tol = clamp(param("matching_tolerance"), 0.0, 1.0);
+    let m_soft = clamp(param("matching_softness"), 0.0, 1.0);
+    let m_outer = min(1.0, m_tol + m_soft * (1.0 - m_tol));
+    if (m_outer > m_tol + 0.00001) { match_mask = 1.0 - smoothstep(m_tol, m_outer, m_dist); }
+    else { match_mask = (m_dist <= m_tol) ? 1.0 : 0.0; }
+  }
+  if (param_bool("use_mask_layer")) {
+    let ml_r = input_r("mask_layer", x, y, 1.0, 0.0);
+    let ml_g = input_g("mask_layer", x, y, 1.0, 0.0);
+    let ml_b = input_b("mask_layer", x, y, 1.0, 0.0);
+    let ml_v = clamp(0.2126 * ml_r + 0.7152 * ml_g + 0.0722 * ml_b, 0.0, 1.0);
+    match_mask = match_mask * ml_v;
+  }
+
+  let do_alpha = param_bool("modify_alpha");
+  let empty_allowed = do_alpha && param_bool("change_empty_pixels");
+  let res_r = src_r;
+  let res_g = src_g;
+  let res_b = src_b;
+  let res_a = src_a;
+  if (!((src_a <= 0.00001) && !empty_allowed)) {
+    let mod_rgb_r = mix(src_r, tgt_r, match_mask);
+    let mod_rgb_g = mix(src_g, tgt_g, match_mask);
+    let mod_rgb_b = mix(src_b, tgt_b, match_mask);
+    let mod_rgb_a = src_a;
+    if (do_alpha) { mod_rgb_a = clamp(mix(src_a, pal_a, match_mask), 0.0, 1.0); }
+    if (param_bool("composite_over_layer")) {
+      let over_keep = 1.0 - mod_rgb_a;
+      let over_a = clamp(mod_rgb_a + src_a * over_keep, 0.0, 1.0);
+      let over_pr = mod_rgb_r * mod_rgb_a + src_r * src_a * over_keep;
+      let over_pg = mod_rgb_g * mod_rgb_a + src_g * src_a * over_keep;
+      let over_pb = mod_rgb_b * mod_rgb_a + src_b * src_a * over_keep;
+      if (over_a > 0.00001) {
+        res_r = clamp(over_pr / over_a, 0.0, 1.0);
+        res_g = clamp(over_pg / over_a, 0.0, 1.0);
+        res_b = clamp(over_pb / over_a, 0.0, 1.0);
+      } else { res_r = 0.0; res_g = 0.0; res_b = 0.0; }
+      res_a = over_a;
+    } else {
+      res_r = mod_rgb_r;
+      res_g = mod_rgb_g;
+      res_b = mod_rgb_b;
+      res_a = mod_rgb_a;
+    }
+  }
+  let blend_k = clamp(param("blend_with_original"), 0.0, 100.0) / 100.0;
+  r = clamp(mix(res_r * res_a, src_r * src_a, blend_k), 0.0, 1.0);
+  g = clamp(mix(res_g * res_a, src_g * src_a, blend_k), 0.0, 1.0);
+  b = clamp(mix(res_b * res_a, src_b * src_a, blend_k), 0.0, 1.0);
+  a = clamp(mix(res_a, src_a, blend_k), 0.0, 1.0);
+}

@@ -1,0 +1,158 @@
+// CC Glass - NinoCut MainFX (v3)
+output rgba8;
+
+pass glass_h : rgba32f {
+  let glh_soft = clamp(param("softness"), 0.0, 100.0);
+  let glh_prop = param_enum("property");
+  let glh_sum = 0.0;
+  let glh_wsum = 0.0;
+  for (let glh_i = -2.0; glh_i <= 2.0; glh_i += 1.0) {
+    let glh_u = glh_i * 0.5;
+    let glh_w = exp(-2.0 * glh_u * glh_u);
+    let glh_px = clamp(x + glh_u * glh_soft, 0.0, width - 1.0);
+    let glh_py = clamp(y, 0.0, height - 1.0);
+    let glh_val = 0.0;
+    if (glh_prop == 0.0) {
+      glh_val = input_r("bump", glh_px, glh_py, 1.0, 0.0);
+    } else if (glh_prop == 1.0) {
+      glh_val = input_g("bump", glh_px, glh_py, 1.0, 0.0);
+    } else if (glh_prop == 2.0) {
+      glh_val = input_b("bump", glh_px, glh_py, 1.0, 0.0);
+    } else if (glh_prop == 3.0) {
+      glh_val = input_a("bump", glh_px, glh_py, 1.0, 0.0);
+    } else {
+      let glh_lr = clamp(input_r("bump", glh_px, glh_py, 1.0, 0.0), 0.0, 1.0);
+      let glh_lg = clamp(input_g("bump", glh_px, glh_py, 1.0, 0.0), 0.0, 1.0);
+      let glh_lb = clamp(input_b("bump", glh_px, glh_py, 1.0, 0.0), 0.0, 1.0);
+      let glh_mx = max(glh_lr, max(glh_lg, glh_lb));
+      let glh_mn = min(glh_lr, min(glh_lg, glh_lb));
+      let glh_dv = glh_mx - glh_mn;
+      if (glh_prop == 4.0) {
+        glh_val = 0.2126 * glh_lr + 0.7152 * glh_lg + 0.0722 * glh_lb;
+      } else if (glh_prop == 5.0) {
+        glh_val = 0.5 * (glh_mx + glh_mn);
+      } else if (glh_prop == 6.0) {
+        if (glh_dv <= 0.00001) {
+          glh_val = 0.0;
+        } else if (glh_mx == glh_lr) {
+          glh_val = mod((glh_lg - glh_lb) / glh_dv, 6.0) / 6.0;
+        } else if (glh_mx == glh_lg) {
+          glh_val = ((glh_lb - glh_lr) / glh_dv + 2.0) / 6.0;
+        } else {
+          glh_val = ((glh_lr - glh_lg) / glh_dv + 4.0) / 6.0;
+        }
+      } else {
+        glh_val = (glh_mx > 0.00001) ? (glh_dv / glh_mx) : 0.0;
+      }
+    }
+    glh_sum += glh_val * glh_w;
+    glh_wsum += glh_w;
+  }
+  r = clamp(glh_sum / glh_wsum, 0.0, 1.0);
+  g = 0.0;
+  b = 0.0;
+  a = 1.0;
+}
+
+pass glass_v : rgba32f {
+  let glv_soft = clamp(param("softness"), 0.0, 100.0);
+  let glv_sum = 0.0;
+  let glv_wsum = 0.0;
+  for (let glv_j = -2.0; glv_j <= 2.0; glv_j += 1.0) {
+    let glv_u = glv_j * 0.5;
+    let glv_w = exp(-2.0 * glv_u * glv_u);
+    glv_sum += pass_r("glass_h", 0.0, glv_u * glv_soft, 1.0, 0.0) * glv_w;
+    glv_wsum += glv_w;
+  }
+  r = clamp(glv_sum / glv_wsum, 0.0, 1.0);
+  g = 0.0;
+  b = 0.0;
+  a = 1.0;
+}
+
+shader {
+  let gg_hgt = clamp(param("height"), 0.0, 200.0) / 100.0;
+  let gg_disp = clamp(param("displacement"), 0.0, 100.0);
+  let gg_relief = 24.0 * gg_hgt;
+
+  // Surface slope from central differences of the blurred bump height field.
+  let gg_gx = (pass_r("glass_v", 1.0, 0.0, 1.0, 0.0) - pass_r("glass_v", -1.0, 0.0, 1.0, 0.0)) * 0.5;
+  let gg_gy = (pass_r("glass_v", 0.0, 1.0, 1.0, 0.0) - pass_r("glass_v", 0.0, -1.0, 1.0, 0.0)) * 0.5;
+  let gg_dzx = gg_relief * gg_gx;
+  let gg_dzy = gg_relief * gg_gy;
+
+  // Glass surface normal.
+  let gg_nlen = max(0.0001, sqrt(gg_dzx * gg_dzx + gg_dzy * gg_dzy + 1.0));
+  let gg_nx = -gg_dzx / gg_nlen;
+  let gg_ny = -gg_dzy / gg_nlen;
+  let gg_nz = 1.0 / gg_nlen;
+
+  // Refracted / displaced source lookup (bilinear, clamped).
+  let gg_sx = x - gg_disp * gg_dzx;
+  let gg_sy = y - gg_disp * gg_dzy;
+  let gg_cr = input_r("source", gg_sx, gg_sy, 1.0, 0.0);
+  let gg_cg = input_g("source", gg_sx, gg_sy, 1.0, 0.0);
+  let gg_cb = input_b("source", gg_sx, gg_sy, 1.0, 0.0);
+  let gg_sa = clamp(input_a("source", gg_sx, gg_sy, 1.0, 0.0), 0.0, 1.0);
+  let gg_sinv = (gg_sa > 0.001) ? 1.0 / gg_sa : 0.0;
+  let gg_scr = clamp(gg_cr * gg_sinv, 0.0, 1.0);
+  let gg_scg = clamp(gg_cg * gg_sinv, 0.0, 1.0);
+  let gg_scb = clamp(gg_cb * gg_sinv, 0.0, 1.0);
+
+  // Light direction toward the effect light.
+  let gg_use_fx = param_enum_is("using", "Effect Light");
+  let gg_lx = 0.0;
+  let gg_ly = 0.0;
+  let gg_lz = 1.0;
+  if (gg_use_fx) {
+    if (param_enum_is("light_type", "Point Light")) {
+      let gg_plx = param_x("light_position") * width;
+      let gg_ply = param_y("light_position") * height;
+      let gg_pz = param("light_height");
+      let gg_pdx = gg_plx - x;
+      let gg_pdy = gg_ply - y;
+      let gg_pdl = max(0.0001, sqrt(gg_pdx * gg_pdx + gg_pdy * gg_pdy + gg_pz * gg_pz));
+      gg_lx = gg_pdx / gg_pdl;
+      gg_ly = gg_pdy / gg_pdl;
+      gg_lz = gg_pz / gg_pdl;
+    } else {
+      let gg_ldeg = radians(clamp(param("light_direction"), -360.0, 360.0));
+      let gg_lh = param("light_height") / max(1.0, 0.5 * max(width, height));
+      let gg_lnorm = max(0.0001, sqrt(1.0 + gg_lh * gg_lh));
+      gg_lx = cos(gg_ldeg) / gg_lnorm;
+      gg_ly = sin(gg_ldeg) / gg_lnorm;
+      gg_lz = gg_lh / gg_lnorm;
+    }
+  }
+
+  let gg_ndl = max(0.0, gg_nx * gg_lx + gg_ny * gg_ly + gg_nz * gg_lz);
+  let gg_hx = gg_lx;
+  let gg_hy = gg_ly;
+  let gg_hz = gg_lz + 1.0;
+  let gg_hn = max(0.0001, sqrt(gg_hx * gg_hx + gg_hy * gg_hy + gg_hz * gg_hz));
+  let gg_ndh = max(0.0, (gg_nx * gg_hx + gg_ny * gg_hy + gg_nz * gg_hz) / gg_hn);
+
+  let gg_rough = clamp(param("roughness"), 0.0, 100.0) / 100.0;
+  let gg_spec = clamp(param("specular"), 0.0, 100.0) / 100.0;
+  let gg_amb = clamp(param("ambient"), 0.0, 100.0) / 100.0;
+  let gg_diff = clamp(param("diffuse"), 0.0, 100.0) / 100.0;
+  let gg_metal = clamp(param("metal"), 0.0, 100.0) / 100.0;
+  let gg_int = clamp(param("light_intensity"), 0.0, 400.0) / 100.0;
+  let gg_pow = 2.0 + 128.0 * (1.0 - gg_rough) * (1.0 - gg_rough);
+  let gg_sp = 0.0;
+  if ((gg_ndh > 0.0) && (gg_spec > 0.0) && gg_use_fx) {
+    gg_sp = pow(gg_ndh, gg_pow) * gg_spec * gg_int;
+  }
+  let gg_on = gg_use_fx ? 1.0 : 0.0;
+  let gg_lcr = clamp(param_r("light_color"), 0.0, 1.0);
+  let gg_lcg = clamp(param_g("light_color"), 0.0, 1.0);
+  let gg_lcb = clamp(param_b("light_color"), 0.0, 1.0);
+  let gg_difk = gg_diff * gg_ndl * gg_int * gg_on;
+  let gg_ar = gg_scr * (gg_amb + gg_lcr * gg_difk) + gg_sp * mix(gg_lcr, gg_scr, gg_metal);
+  let gg_ag = gg_scg * (gg_amb + gg_lcg * gg_difk) + gg_sp * mix(gg_lcg, gg_scg, gg_metal);
+  let gg_ab = gg_scb * (gg_amb + gg_lcb * gg_difk) + gg_sp * mix(gg_lcb, gg_scb, gg_metal);
+  r = clamp(gg_ar, 0.0, 1.0) * gg_sa;
+  g = clamp(gg_ag, 0.0, 1.0) * gg_sa;
+  b = clamp(gg_ab, 0.0, 1.0) * gg_sa;
+  a = gg_sa;
+}

@@ -1,0 +1,312 @@
+// Advanced Lightning - NinoCut MainFX (v3)
+output rgba8;
+
+buffer AL_META[4];
+buffer AL_AX[64];
+buffer AL_AY[64];
+buffer AL_BX[64];
+buffer AL_BY[64];
+buffer AL_W[64];
+buffer AL_R[64];
+buffer AL_FK[64];
+
+fn mfx_blend_chan(fb, fs, fm) = (fm < 1.5) ? fs : ((fm < 2.5) ? min(1.0, fb + fs) : ((fm < 3.5) ? (fb + fs - fb * fs) : ((fm < 4.5) ? (fb * fs) : ((fm < 5.5) ? ((fb < 0.5) ? (2.0 * fb * fs) : (1.0 - 2.0 * (1.0 - fb) * (1.0 - fs))) : ((fm < 6.5) ? min(fb, fs) : max(fb, fs))))));
+
+// One fractal octave term (0..1 noise mapped to roughly -1..1).
+fn al_ft(v, sd, ft) =
+  (ft < 0.5) ? (noise1(v, sd) * 2.0 - 1.0) :
+  (ft < 1.5) ? (abs(noise1(v, sd) * 2.0 - 1.0) * 2.0 - 1.0) :
+  (ft < 2.5) ? (pow(1.0 - abs(noise1(v, sd) * 2.0 - 1.0), 2.0) * 2.0 - 1.0) :
+  (ft < 3.5) ? max(noise1(v, sd) * 2.0 - 1.0, noise1(v * 1.37 + 7.3, sd + 11.0) * 2.0 - 1.0) :
+  (hash2(floor(v + 0.5), sd) * 2.0 - 1.0);
+
+// Fractal turbulence sum: 1..5 octaves gated by Complexity.
+fn al_turb(v, sd, oct, ft) =
+  al_ft(v, sd, ft) +
+  ((oct > 1.5) ? 0.5 * al_ft(v * 2.13 + 3.7, sd + 17.0, ft) : 0.0) +
+  ((oct > 2.5) ? 0.25 * al_ft(v * 4.31 + 9.1, sd + 31.0, ft) : 0.0) +
+  ((oct > 3.5) ? 0.125 * al_ft(v * 8.57 + 15.3, sd + 47.0, ft) : 0.0) +
+  ((oct > 4.5) ? 0.0625 * al_ft(v * 17.11 + 21.7, sd + 61.0, ft) : 0.0);
+
+// Path envelope: pinned at both ends (4u(1-u)); Anywhere keeps interior vertices near full amplitude.
+fn al_env(u, anyf) = (anyf > 0.5) ? pow(max(4.0 * u * (1.0 - u), 0.0), 0.35) : (4.0 * u * (1.0 - u));
+
+// Gaussian core-drain sum from forks at t = (b+1)/(nf+1), clamped 0..1.
+fn al_drainsum(t, nf) =
+  clamp(
+    ((nf > 0.5) ? exp(-pow((t - 1.0 / (nf + 1.0)) / 0.07, 2.0)) : 0.0) +
+    ((nf > 1.5) ? exp(-pow((t - 2.0 / (nf + 1.0)) / 0.07, 2.0)) : 0.0) +
+    ((nf > 2.5) ? exp(-pow((t - 3.0 / (nf + 1.0)) / 0.07, 2.0)) : 0.0) +
+    ((nf > 3.5) ? exp(-pow((t - 4.0 / (nf + 1.0)) / 0.07, 2.0)) : 0.0),
+    0.0, 1.0);
+
+pass al_build : rgba8 {
+  r = 0.0;
+  g = 0.0;
+  b = 0.0;
+  a = 0.0;
+  if ((x < 0.5) && (y < 0.5)) {
+  let al_sx = param_x("start") * width;
+  let al_sy = param_y("start") * height;
+  let al_ex = param_x("end") * width;
+  let al_ey = param_y("end") * height;
+  let al_is_vert = param_enum_is("lightning_type", "Vertical");
+  let al_is_omni = param_enum_is("lightning_type", "Omni");
+  let al_is_any = param_enum_is("lightning_type", "Anywhere");
+  let al_is_dir = param_enum_is("lightning_type", "Direction");
+  let al_is_break = param_enum_is("lightning_type", "Breaking");
+  let al_is_bouncy = param_enum_is("lightning_type", "Bouncy");
+  let al_is_two = param_enum_is("lightning_type", "Two-Way Strike");
+  let al_outer = clamp(param("outer_radius"), 0.0, 512.0);
+  let al_edx = al_ex - al_sx;
+  let al_edy = al_ey - al_sy;
+  let al_elen = hypot(al_edx, al_edy);
+  let al_eux = (al_elen > 0.0001) ? (al_edx / al_elen) : 0.70710678;
+  let al_euy = (al_elen > 0.0001) ? (al_edy / al_elen) : -0.70710678;
+  let al_use_outer = (al_is_omni || al_is_any || al_is_dir) && (al_outer > 0.5);
+  let al_tx = al_use_outer ? (al_sx + al_eux * al_outer) : al_ex;
+  let al_ty = al_use_outer ? (al_sy + al_euy * al_outer) : al_ey;
+  if (al_is_vert) {
+    al_tx = al_sx;
+    al_ty = al_ey;
+  }
+  let al_vx = al_tx - al_sx;
+  let al_vy = al_ty - al_sy;
+  let al_plen0 = hypot(al_vx, al_vy);
+  let al_plen = (al_plen0 > 0.0001) ? al_plen0 : 1.0;
+  let al_ux = (al_plen0 > 0.0001) ? (al_vx / al_plen0) : 0.0;
+  let al_uy = (al_plen0 > 0.0001) ? (al_vy / al_plen0) : 1.0;
+  let al_px = -al_uy;
+  let al_py = al_ux;
+  let al_nseg = clamp(round(param("segments")), 2.0, 20.0);
+  let al_turbv = clamp(param("turbulence"), 0.0, 10.0);
+  let al_amp = 0.03 * al_turbv * al_plen;
+  let al_anyf = al_is_any ? 1.0 : 0.0;
+  let al_ftype = param_enum("fractal_type");
+  let al_comp = clamp(round(param("complexity")), 1.0, 5.0);
+  let al_cond = clamp(param("conductivity_state"), 0.0, 100.0);
+  let al_ph = al_cond * 0.37;
+  let al_rc = clamp(param("core_radius"), 0.5, 16.0);
+  let al_rg = clamp(param("glow_radius"), 0.0, 80.0);
+  let al_gop = clamp(param("glow_opacity"), 0.0, 100.0) / 100.0;
+  let al_decay = clamp(param("decay"), 0.0, 100.0) / 100.0;
+  let al_dmain = param_bool("decay_main_core");
+  let al_drain = clamp(param("core_drain"), 0.0, 100.0) / 100.0;
+  let al_fstrength = clamp(param("fork_strength"), 0.0, 100.0) / 100.0;
+  let al_fvar = clamp(param("fork_variation"), 0.0, 100.0) / 100.0;
+  let al_fork = clamp(param("forking"), 0.0, 100.0) / 100.0;
+  let al_minfd = max(param("min_forkdistance"), 1.0);
+  let al_obs = clamp(param("alpha_obstacle"), -1.0, 1.0);
+  let al_oabs = abs(al_obs);
+  let al_osign = (al_obs >= 0.0) ? 1.0 : -1.0;
+  let al_thr = clamp(param("termination_threshold"), 0.0, 100.0) / 100.0;
+  let al_ogain = al_oabs * mix(1.8, 0.35, al_thr);
+  let al_mco = param_bool("main_core_collision_only");
+
+  // Requested forks = floor(Forking * 4 + 0.25), capped by path length / Min. Forkdistance (max 4).
+  let al_nf = floor(al_fork * 4.0 + 0.25);
+  if (al_fork < 0.125) {
+    al_nf = 0.0;
+  }
+  let al_nf_cap = clamp(floor(al_plen / al_minfd), 0.0, 4.0);
+  if (al_nf > al_nf_cap) {
+    al_nf = al_nf_cap;
+  }
+  let al_spokes = al_is_omni ? 2.0 : 0.0;
+  let al_chains = al_nf + al_spokes;
+  let al_sc = 0.0;
+
+  // ---- Main core: one chain, or two chains (End -> Start) for Two-Way Strike ----
+  let al_two_n = al_is_two ? 2.0 : 1.0;
+  for (let al_ci = 0.0; al_ci < al_two_n; al_ci += 1.0) {
+    let al_csx = (al_ci < 0.5) ? al_sx : al_tx;
+    let al_csy = (al_ci < 0.5) ? al_sy : al_ty;
+    let al_cux = (al_ci < 0.5) ? al_ux : -al_ux;
+    let al_cuy = (al_ci < 0.5) ? al_uy : -al_uy;
+    let al_cpx = -al_cuy;
+    let al_cpy = al_cux;
+    let al_csd = 11.0 + al_ci * 101.0;
+    let al_cpo = al_ph + al_ci * 53.0;
+    let al_pax = al_csx;
+    let al_pay = al_csy;
+    for (let al_k = 0.0; al_k < al_nseg; al_k += 1.0) {
+      let al_m_u = (al_k + 1.0) / al_nseg;
+      let al_m_env = al_env(al_m_u, al_anyf);
+      let al_m_off = al_amp * al_m_env * al_turb(al_k * 1.37 + 1.0 + al_cpo, al_csd, al_comp, al_ftype);
+      if (al_is_bouncy) {
+        al_m_off = al_m_off + al_plen * 0.11 * al_m_env * sin(al_m_u * 18.8495559 + al_cpo * 0.31 + al_ci);
+      }
+      let al_m_bx = al_csx + al_cux * (al_m_u * al_plen) + al_cpx * al_m_off;
+      let al_m_by = al_csy + al_cuy * (al_m_u * al_plen) + al_cpy * al_m_off;
+      let al_m_tm = (al_k + 0.5) / al_nseg;
+      let al_m_ws = 1.0;
+      if (al_dmain) {
+        al_m_ws = 1.0 - al_decay * pow(al_m_tm, 1.5) * 0.92;
+      }
+      if (al_nf > 0.5) {
+        al_m_ws = al_m_ws * clamp(1.0 - al_drain * 0.45 * al_drainsum(al_m_tm, al_nf), 0.1, 1.0);
+      }
+      AL_AX[al_sc] = al_pax;
+      AL_AY[al_sc] = al_pay;
+      AL_BX[al_sc] = al_m_bx;
+      AL_BY[al_sc] = al_m_by;
+      AL_W[al_sc] = al_m_ws;
+      AL_R[al_sc] = al_rc;
+      AL_FK[al_sc] = 0.0;
+      al_sc = al_sc + 1.0;
+      al_pax = al_m_bx;
+      al_pay = al_m_by;
+    }
+  }
+
+  // ---- Forks (up to 4, 4 segments each) and Omni spokes (2, 4 segments each) ----
+  for (let al_b = 0.0; al_b < al_chains; al_b += 1.0) {
+    let al_f_isspoke = (al_b >= al_nf) ? 1.0 : 0.0;
+    let al_f_side = (mod(al_b, 2.0) < 0.5) ? 1.0 : -1.0;
+    let al_f_ox = al_sx;
+    let al_f_oy = al_sy;
+    let al_f_dirx = al_px * al_f_side;
+    let al_f_diry = al_py * al_f_side;
+    let al_f_len = (al_outer > 0.5) ? (al_outer * 0.85) : (al_plen * 0.85);
+    let al_f_base = al_fstrength * (1.0 - 0.4 * al_drain) * (1.0 - al_fvar * 0.8 * hash2(al_b + 7.0, 31.0));
+    if (al_f_isspoke > 0.5) {
+      al_f_len = (al_outer > 0.5) ? al_outer : al_plen;
+      al_f_base = 0.75 * (1.0 - 0.5 * al_fvar * hash2(al_b + 5.0, 43.0));
+    } else {
+      let al_f_tb = (al_b + 1.0) / (al_nf + 1.0);
+      let al_f_k0 = clamp(round(al_f_tb * al_nseg), 1.0, al_nseg - 1.0);
+      let al_f_u0 = al_f_k0 / al_nseg;
+      let al_f_e0 = al_env(al_f_u0, al_anyf);
+      let al_f_o0 = al_amp * al_f_e0 * al_turb(al_f_k0 * 1.37 + 1.0 + al_ph, 11.0, al_comp, al_ftype);
+      if (al_is_bouncy) {
+        al_f_o0 = al_f_o0 + al_plen * 0.11 * al_f_e0 * sin(al_f_u0 * 18.8495559 + al_ph * 0.31);
+      }
+      al_f_ox = al_sx + al_ux * (al_f_u0 * al_plen) + al_px * al_f_o0;
+      al_f_oy = al_sy + al_uy * (al_f_u0 * al_plen) + al_py * al_f_o0;
+      al_f_len = al_plen * 0.30 * (0.75 + 0.35 * hash2(al_b + 3.0, 23.0));
+      let al_f_d0x = al_px * al_f_side;
+      let al_f_d0y = al_py * al_f_side;
+      if (al_is_break) {
+        let al_f_tex = al_ex - al_f_ox;
+        let al_f_tey = al_ey - al_f_oy;
+        let al_f_tel = max(hypot(al_f_tex, al_f_tey), 0.0001);
+        let al_f_bias = 0.15 + 0.7 * clamp(al_elen / max(hypot(width, height), 1.0), 0.0, 1.0);
+        let al_f_d1x = mix(al_f_d0x, al_f_tex / al_f_tel, al_f_bias);
+        let al_f_d1y = mix(al_f_d0y, al_f_tey / al_f_tel, al_f_bias);
+        let al_f_d1l = max(hypot(al_f_d1x, al_f_d1y), 0.0001);
+        al_f_dirx = al_f_d1x / al_f_d1l;
+        al_f_diry = al_f_d1y / al_f_d1l;
+      } else {
+        al_f_dirx = al_f_d0x;
+        al_f_diry = al_f_d0y;
+      }
+    }
+    al_f_base = clamp(al_f_base, 0.03, 1.0);
+    let al_f_px = -al_f_diry;
+    let al_f_py = al_f_dirx;
+    let al_g_pax = al_f_ox;
+    let al_g_pay = al_f_oy;
+    for (let al_j = 1.0; al_j <= 4.0; al_j += 1.0) {
+      let al_g_v = al_j / 4.0;
+      let al_g_env = 4.0 * al_g_v * (1.0 - al_g_v);
+      let al_g_off = al_amp * 0.8 * al_g_env * al_turb(al_j * 1.43 + 5.0 + al_ph + al_b * 7.7, 37.0 + al_b * 13.0, al_comp, al_ftype);
+      let al_g_bx = al_f_ox + al_f_dirx * (al_g_v * al_f_len) + al_f_px * al_g_off;
+      let al_g_by = al_f_oy + al_f_diry * (al_g_v * al_f_len) + al_f_py * al_g_off;
+      let al_g_vm = (al_j - 0.5) / 4.0;
+      let al_g_w = al_f_base * (1.0 - al_decay * al_g_vm * 0.9);
+      let al_g_rc = al_rc * (0.80 - 0.35 * al_g_vm);
+      AL_AX[al_sc] = al_g_pax;
+      AL_AY[al_sc] = al_g_pay;
+      AL_BX[al_sc] = al_g_bx;
+      AL_BY[al_sc] = al_g_by;
+      AL_W[al_sc] = al_g_w;
+      AL_R[al_sc] = al_g_rc;
+      AL_FK[al_sc] = 1.0;
+      al_sc = al_sc + 1.0;
+      al_g_pax = al_g_bx;
+      al_g_pay = al_g_by;
+    }
+  }
+
+  AL_META[0] = al_sc;
+  }
+}
+
+shader {
+  let al_f_oabs = abs(clamp(param("alpha_obstacle"), -1.0, 1.0));
+  let al_f_osign = (param("alpha_obstacle") >= 0.0) ? 1.0 : -1.0;
+  let al_f_thr = clamp(param("termination_threshold"), 0.0, 100.0) / 100.0;
+  let al_f_ogain = al_f_oabs * mix(1.8, 0.35, al_f_thr);
+  let al_f_mco = param_bool("main_core_collision_only");
+  let al_f_rg = clamp(param("glow_radius"), 0.0, 80.0);
+  let al_f_gop = clamp(param("glow_opacity"), 0.0, 100.0) / 100.0;
+  let al_cov = 0.0;
+  let al_glv = 0.0;
+  let al_nsegc = AL_META[0];
+  for (let al_i = 0.0; al_i < al_nsegc; al_i += 1.0) {
+    let al_s_ax = AL_AX[al_i];
+    let al_s_ay = AL_AY[al_i];
+    let al_s_bx = AL_BX[al_i];
+    let al_s_by = AL_BY[al_i];
+    let al_s_abx = al_s_bx - al_s_ax;
+    let al_s_aby = al_s_by - al_s_ay;
+    let al_s_ab2 = al_s_abx * al_s_abx + al_s_aby * al_s_aby;
+    let al_s_tt = (al_s_ab2 > 0.00000001) ? clamp(((x - al_s_ax) * al_s_abx + (y - al_s_ay) * al_s_aby) / al_s_ab2, 0.0, 1.0) : 0.0;
+    let al_s_qx = al_s_ax + al_s_abx * al_s_tt;
+    let al_s_qy = al_s_ay + al_s_aby * al_s_tt;
+    let al_s_dd = hypot(x - al_s_qx, y - al_s_qy);
+    let al_s_ww = AL_W[al_i];
+    let al_s_rc = AL_R[al_i];
+    let al_s_fk = AL_FK[al_i];
+    if (al_f_oabs > 0.0001) {
+      if (!((al_f_mco) && (al_s_fk > 0.5))) {
+        let al_s_qa = clamp(input_a("source", al_s_qx, al_s_qy, 0.0, 0.0), 0.0, 1.0);
+        let al_s_o01 = (al_f_osign > 0.0) ? al_s_qa : (1.0 - al_s_qa);
+        al_s_ww = al_s_ww * clamp(1.0 - al_f_ogain * al_s_o01, 0.0, 1.0);
+      }
+    }
+    if (al_s_ww > 0.0005) {
+      al_cov = max(al_cov, clamp(al_s_rc + 0.5 - al_s_dd, 0.0, 1.0) * al_s_ww);
+      if (al_f_rg > 0.001) {
+        al_glv = max(al_glv, al_f_gop * al_s_ww * exp(-2.8 * max(al_s_dd - al_s_rc, 0.0) / al_f_rg));
+      }
+    }
+  }
+
+  let al_covc = clamp(al_cov, 0.0, 1.0);
+  let al_ca = clamp(param_a("core_color"), 0.0, 1.0);
+  let al_ga = clamp(param_a("glow_color"), 0.0, 1.0);
+  let al_gen_r = clamp(al_covc * clamp(param_r("core_color"), 0.0, 1.0) * al_ca + (1.0 - al_covc) * al_glv * clamp(param_r("glow_color"), 0.0, 1.0) * al_ga, 0.0, 1.0);
+  let al_gen_g = clamp(al_covc * clamp(param_g("core_color"), 0.0, 1.0) * al_ca + (1.0 - al_covc) * al_glv * clamp(param_g("glow_color"), 0.0, 1.0) * al_ga, 0.0, 1.0);
+  let al_gen_b = clamp(al_covc * clamp(param_b("core_color"), 0.0, 1.0) * al_ca + (1.0 - al_covc) * al_glv * clamp(param_b("glow_color"), 0.0, 1.0) * al_ga, 0.0, 1.0);
+  let al_gen_a = clamp(max(al_gen_r, max(al_gen_g, al_gen_b)), 0.0, 1.0);
+
+  if (param_bool("composite_on_original") && (!param_enum_is("blending_mode", "None"))) {
+    let al_bmode = param_enum("blending_mode");
+    let al_sr = clamp(sample_r(0.0, 0.0), 0.0, 1.0);
+    let al_sg = clamp(sample_g(0.0, 0.0), 0.0, 1.0);
+    let al_sb = clamp(sample_b(0.0, 0.0), 0.0, 1.0);
+    let al_sa = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+    let al_safe = max(al_sa, 0.00001);
+    let al_csafe = max(al_gen_a, 0.00001);
+    let al_br = clamp(al_sr / al_safe, 0.0, 1.0);
+    let al_bg = clamp(al_sg / al_safe, 0.0, 1.0);
+    let al_bb = clamp(al_sb / al_safe, 0.0, 1.0);
+    let al_csr = clamp(al_gen_r / al_csafe, 0.0, 1.0);
+    let al_csg = clamp(al_gen_g / al_csafe, 0.0, 1.0);
+    let al_csb = clamp(al_gen_b / al_csafe, 0.0, 1.0);
+    let al_blr = mfx_blend_chan(al_br, al_csr, al_bmode);
+    let al_blg = mfx_blend_chan(al_bg, al_csg, al_bmode);
+    let al_blb = mfx_blend_chan(al_bb, al_csb, al_bmode);
+    let al_ao = clamp(al_gen_a + al_sa * (1.0 - al_gen_a), 0.0, 1.0);
+    r = clamp(al_gen_r * (1.0 - al_sa) + al_sr * (1.0 - al_gen_a) + al_gen_a * al_sa * al_blr, 0.0, 1.0);
+    g = clamp(al_gen_g * (1.0 - al_sa) + al_sg * (1.0 - al_gen_a) + al_gen_a * al_sa * al_blg, 0.0, 1.0);
+    b = clamp(al_gen_b * (1.0 - al_sa) + al_sb * (1.0 - al_gen_a) + al_gen_a * al_sa * al_blb, 0.0, 1.0);
+    a = al_ao;
+  } else {
+    r = al_gen_r;
+    g = al_gen_g;
+    b = al_gen_b;
+    a = al_gen_a;
+  }
+}

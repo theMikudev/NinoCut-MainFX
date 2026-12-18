@@ -1,0 +1,296 @@
+// Match Grain - NinoCut MainFX (v3)
+output rgba8;
+
+fn mg_fd(t, sf) = mix(t, t * t * (3.0 - 2.0 * t), sf);
+
+fn mg_h(cx, cy, sl, sd) = hash3(cx + sd * 0.731 + 3.1, cy + sd * 0.517 + 7.7, sl * 1.37 + sd * 0.211 + 0.5) * 2.0 - 1.0;
+
+fn mg_vn(ux, uy, sl, sd, sf) =
+  mix(
+    mix(mg_h(floor(ux), floor(uy), sl, sd), mg_h(floor(ux) + 1.0, floor(uy), sl, sd), mg_fd(fract(ux), sf)),
+    mix(mg_h(floor(ux), floor(uy) + 1.0, sl, sd), mg_h(floor(ux) + 1.0, floor(uy) + 1.0, sl, sd), mg_fd(fract(ux), sf)),
+    mg_fd(fract(uy), sf));
+
+fn mg_grain(px, py, cpx, asp, sl, sd, sf) =
+  (sf > 0.01)
+  ? mix(mg_vn((px + 0.5) / (cpx * asp) + 17.0, (py + 0.5) / cpx + 9.0, sl, sd, clamp(sf, 0.0, 1.0)),
+        mg_vn((px + 0.5) / (cpx * asp * 2.0) + 5.3, (py + 0.5) / (cpx * 2.0) + 2.1, sl, sd + 19.0, clamp(sf, 0.0, 1.0)),
+        clamp(sf, 0.0, 1.0))
+  : mg_vn((px + 0.5) / (cpx * asp) + 17.0, (py + 0.5) / cpx + 9.0, sl, sd, 0.0);
+
+shader {
+  let mg_sa = clamp(a, 0.0, 1.0);
+  let mg_sinv = (mg_sa > 0.00001) ? (1.0 / mg_sa) : 0.0;
+  let mg_sr = clamp(r * mg_sinv, 0.0, 1.0);
+  let mg_sg = clamp(g * mg_sinv, 0.0, 1.0);
+  let mg_sb = clamp(b * mg_sinv, 0.0, 1.0);
+
+  // --- Sample the Noise Source layer: 8 fixed 2x2 quads across the sample patch ---
+  let mg_ssz = clamp(round(param("sample_size")), 8.0, 64.0);
+  let mg_scx = clamp(param_x("sample_position"), 0.0, 1.0) * width;
+  let mg_scy = clamp(param_y("sample_position"), 0.0, 1.0) * height;
+  let mg_maxx = max(width - 2.0, 0.0);
+  let mg_maxy = max(height - 2.0, 0.0);
+  let mg_sr2 = 0.0;
+  let mg_sg2 = 0.0;
+  let mg_sb2 = 0.0;
+  for (let mg_i = 0.0; mg_i < 8.0; mg_i += 1.0) {
+    let mg_tx = (mod(mg_i, 4.0) + 0.5) / 4.0;
+    let mg_ty = (floor(mg_i / 4.0) + 0.5) / 2.0;
+    let mg_px = clamp(floor(mg_scx + (mg_tx - 0.5) * mg_ssz), 0.0, mg_maxx);
+    let mg_py = clamp(floor(mg_scy + (mg_ty - 0.5) * mg_ssz), 0.0, mg_maxy);
+    let mg_r00 = input_r("noise_source", mg_px, mg_py, 0.0, 0.0);
+    let mg_r10 = input_r("noise_source", mg_px + 1.0, mg_py, 0.0, 0.0);
+    let mg_r01 = input_r("noise_source", mg_px, mg_py + 1.0, 0.0, 0.0);
+    let mg_r11 = input_r("noise_source", mg_px + 1.0, mg_py + 1.0, 0.0, 0.0);
+    let mg_g00 = input_g("noise_source", mg_px, mg_py, 0.0, 0.0);
+    let mg_g10 = input_g("noise_source", mg_px + 1.0, mg_py, 0.0, 0.0);
+    let mg_g01 = input_g("noise_source", mg_px, mg_py + 1.0, 0.0, 0.0);
+    let mg_g11 = input_g("noise_source", mg_px + 1.0, mg_py + 1.0, 0.0, 0.0);
+    let mg_b00 = input_b("noise_source", mg_px, mg_py, 0.0, 0.0);
+    let mg_b10 = input_b("noise_source", mg_px + 1.0, mg_py, 0.0, 0.0);
+    let mg_b01 = input_b("noise_source", mg_px, mg_py + 1.0, 0.0, 0.0);
+    let mg_b11 = input_b("noise_source", mg_px + 1.0, mg_py + 1.0, 0.0, 0.0);
+    let mg_hr = (mg_r00 + mg_r11 - mg_r10 - mg_r01) * 0.25;
+    let mg_hg = (mg_g00 + mg_g11 - mg_g10 - mg_g01) * 0.25;
+    let mg_hb = (mg_b00 + mg_b11 - mg_b10 - mg_b01) * 0.25;
+    mg_sr2 += mg_hr * mg_hr;
+    mg_sg2 += mg_hg * mg_hg;
+    mg_sb2 += mg_hb * mg_hb;
+  }
+  let mg_var_l = (0.2126 * mg_sr2 + 0.7152 * mg_sg2 + 0.0722 * mg_sb2) / 8.0;
+  let mg_rms_l = sqrt(max(mg_var_l, 0.0));
+
+  // --- Optional compensation: estimate destination grain variance ---
+  let mg_comp = clamp(param("compensate_for_existing_noise"), 0.0, 100.0) / 100.0;
+  let mg_scale_eff = 1.0;
+  if (mg_comp > 0.001) {
+    let mg_dr2 = 0.0;
+    let mg_dg2 = 0.0;
+    let mg_db2 = 0.0;
+    for (let mg_j = 0.0; mg_j < 8.0; mg_j += 1.0) {
+      let mg_ux = (mod(mg_j, 4.0) + 0.5) / 4.0;
+      let mg_uy = (floor(mg_j / 4.0) + 0.5) / 2.0;
+      let mg_dx = clamp(floor(mg_ux * mg_maxx), 0.0, mg_maxx);
+      let mg_dy = clamp(floor(mg_uy * mg_maxy), 0.0, mg_maxy);
+      let mg_dr00 = input_r("source", mg_dx, mg_dy, 0.0, 0.0);
+      let mg_dr10 = input_r("source", mg_dx + 1.0, mg_dy, 0.0, 0.0);
+      let mg_dr01 = input_r("source", mg_dx, mg_dy + 1.0, 0.0, 0.0);
+      let mg_dr11 = input_r("source", mg_dx + 1.0, mg_dy + 1.0, 0.0, 0.0);
+      let mg_dg00 = input_g("source", mg_dx, mg_dy, 0.0, 0.0);
+      let mg_dg10 = input_g("source", mg_dx + 1.0, mg_dy, 0.0, 0.0);
+      let mg_dg01 = input_g("source", mg_dx, mg_dy + 1.0, 0.0, 0.0);
+      let mg_dg11 = input_g("source", mg_dx + 1.0, mg_dy + 1.0, 0.0, 0.0);
+      let mg_db00 = input_b("source", mg_dx, mg_dy, 0.0, 0.0);
+      let mg_db10 = input_b("source", mg_dx + 1.0, mg_dy, 0.0, 0.0);
+      let mg_db01 = input_b("source", mg_dx, mg_dy + 1.0, 0.0, 0.0);
+      let mg_db11 = input_b("source", mg_dx + 1.0, mg_dy + 1.0, 0.0, 0.0);
+      let mg_dhr = (mg_dr00 + mg_dr11 - mg_dr10 - mg_dr01) * 0.25;
+      let mg_dhg = (mg_dg00 + mg_dg11 - mg_dg10 - mg_dg01) * 0.25;
+      let mg_dhb = (mg_db00 + mg_db11 - mg_db10 - mg_db01) * 0.25;
+      mg_dr2 += mg_dhr * mg_dhr;
+      mg_dg2 += mg_dhg * mg_dhg;
+      mg_db2 += mg_dhb * mg_dhb;
+    }
+    let mg_dvar = (0.2126 * mg_dr2 + 0.7152 * mg_dg2 + 0.0722 * mg_db2) / 8.0;
+    let mg_rem = max(mg_var_l - mg_comp * mg_dvar, 0.0);
+    mg_scale_eff = (mg_rms_l > 0.00001) ? (sqrt(mg_rem) / mg_rms_l) : 0.0;
+  }
+  let mg_rms_r = sqrt(mg_sr2 / 8.0) * mg_scale_eff;
+  let mg_rms_g = sqrt(mg_sg2 / 8.0) * mg_scale_eff;
+  let mg_rms_b = sqrt(mg_sb2 / 8.0) * mg_scale_eff;
+  let mg_rle = sqrt(max(0.2126 * mg_rms_r * mg_rms_r + 0.7152 * mg_rms_g * mg_rms_g + 0.0722 * mg_rms_b * mg_rms_b, 0.0));
+  let mg_wr = (mg_rle > 0.00001) ? clamp(mg_rms_r / mg_rle, 0.0, 3.0) : 0.0;
+  let mg_wg = (mg_rle > 0.00001) ? clamp(mg_rms_g / mg_rle, 0.0, 3.0) : 0.0;
+  let mg_wb = (mg_rle > 0.00001) ? clamp(mg_rms_b / mg_rle, 0.0, 3.0) : 0.0;
+  let mg_amt = clamp(5.5 * mg_rle, 0.0, 1.0) * clamp(param("intensity"), 0.0, 5.0);
+
+  // --- Synthesize matching grain ---
+  let mg_esize = max(0.25, param("size"));
+  let mg_soft = clamp(param("softness"), 0.0, 100.0) / 100.0;
+  let mg_asp = max(param("aspect_ratio"), 0.05);
+  let mg_t = frame * clamp(param("animation_speed"), 0.0, 5.0);
+  let mg_sl0 = floor(mg_t + 0.5);
+  let mg_sl1 = mg_sl0;
+  let mg_tw = 0.0;
+  if (param_bool("animate_smoothly")) {
+    mg_sl0 = floor(mg_t);
+    mg_sl1 = mg_sl0 + 1.0;
+    mg_tw = mg_t - mg_sl0;
+  }
+  let mg_seed = param("random_seed") * 3.17 + 1.0;
+  let mg_mono = param_bool("monochromatic");
+  let mg_cr = max(0.1, mg_esize * clamp(param("channel_size_red"), 0.25, 4.0));
+  let mg_cg = max(0.1, mg_esize * clamp(param("channel_size_green"), 0.25, 4.0));
+  let mg_cb = max(0.1, mg_esize * clamp(param("channel_size_blue"), 0.25, 4.0));
+  let mg_nr = 0.0;
+  let mg_ng = 0.0;
+  let mg_nb = 0.0;
+  if (mg_mono) {
+    let mg_m0 = mg_grain(x, y, mg_esize, mg_asp, mg_sl0, mg_seed + 4.1, mg_soft);
+    let mg_m1 = mg_m0;
+    if (mg_tw > 0.001) {
+      mg_m1 = mg_grain(x, y, mg_esize, mg_asp, mg_sl1, mg_seed + 4.1, mg_soft);
+    }
+    let mg_mn = mix(mg_m0, mg_m1, mg_tw);
+    mg_nr = mg_mn;
+    mg_ng = mg_mn;
+    mg_nb = mg_mn;
+  } else {
+    let mg_r0 = mg_grain(x, y, mg_cr, mg_asp, mg_sl0, mg_seed, mg_soft);
+    let mg_r1 = mg_r0;
+    if (mg_tw > 0.001) {
+      mg_r1 = mg_grain(x, y, mg_cr, mg_asp, mg_sl1, mg_seed, mg_soft);
+    }
+    mg_nr = mix(mg_r0, mg_r1, mg_tw) * mg_wr * clamp(param("channel_intensity_red"), 0.0, 2.0);
+    let mg_g0 = mg_grain(x, y, mg_cg, mg_asp, mg_sl0, mg_seed + 7.3, mg_soft);
+    let mg_g1 = mg_g0;
+    if (mg_tw > 0.001) {
+      mg_g1 = mg_grain(x, y, mg_cg, mg_asp, mg_sl1, mg_seed + 7.3, mg_soft);
+    }
+    mg_ng = mix(mg_g0, mg_g1, mg_tw) * mg_wg * clamp(param("channel_intensity_green"), 0.0, 2.0);
+    let mg_b0 = mg_grain(x, y, mg_cb, mg_asp, mg_sl0, mg_seed + 15.9, mg_soft);
+    let mg_b1 = mg_b0;
+    if (mg_tw > 0.001) {
+      mg_b1 = mg_grain(x, y, mg_cb, mg_asp, mg_sl1, mg_seed + 15.9, mg_soft);
+    }
+    mg_nb = mix(mg_b0, mg_b1, mg_tw) * mg_wb * clamp(param("channel_intensity_blue"), 0.0, 2.0);
+  }
+
+  let mg_ta = clamp(param("tint_amount"), 0.0, 100.0) / 100.0;
+  let mg_tcr = clamp(param_r("tint_color"), 0.0, 1.0);
+  let mg_tcg = clamp(param_g("tint_color"), 0.0, 1.0);
+  let mg_tcb = clamp(param_b("tint_color"), 0.0, 1.0);
+  if (mg_mono) {
+    mg_nr = mg_nr * mix(1.0, mg_tcr, mg_ta);
+    mg_ng = mg_ng * mix(1.0, mg_tcg, mg_ta);
+    mg_nb = mg_nb * mix(1.0, mg_tcb, mg_ta);
+  } else {
+    let mg_lum = (mg_nr + mg_ng + mg_nb) / 3.0;
+    let mg_sat = clamp(param("saturation"), 0.0, 2.0);
+    mg_nr = mix(mg_lum, mg_nr, mg_sat);
+    mg_ng = mix(mg_lum, mg_ng, mg_sat);
+    mg_nb = mix(mg_lum, mg_nb, mg_sat);
+    let mg_tmx = max(mg_tcr, max(mg_tcg, max(mg_tcb, 0.0001)));
+    mg_nr = mg_nr * mix(1.0, mg_tcr / mg_tmx, mg_ta);
+    mg_ng = mg_ng * mix(1.0, mg_tcg / mg_tmx, mg_ta);
+    mg_nb = mg_nb * mix(1.0, mg_tcb / mg_tmx, mg_ta);
+  }
+
+  // --- Application blending & tonal weighting ---
+  let mg_sh = clamp(param("shadows"), 0.0, 200.0) / 100.0;
+  let mg_mid = clamp(param("midtones"), 0.0, 200.0) / 100.0;
+  let mg_hi = clamp(param("highlights"), 0.0, 200.0) / 100.0;
+  let mg_mp = clamp(param("midpoint"), 0.01, 0.99);
+  let mg_balr = clamp(param("channel_balance_red"), 0.0, 200.0) / 100.0;
+  let mg_balg = clamp(param("channel_balance_green"), 0.0, 200.0) / 100.0;
+  let mg_balb = clamp(param("channel_balance_blue"), 0.0, 200.0) / 100.0;
+  let mg_mode = param_enum("blending_mode");
+
+  let mg_ksr = clamp(1.0 - mg_sr / mg_mp, 0.0, 1.0);
+  let mg_khr = clamp((mg_sr - mg_mp) / (1.0 - mg_mp), 0.0, 1.0);
+  let mg_kmr = clamp(1.0 - mg_ksr - mg_khr, 0.0, 1.0);
+  let mg_tone_r = (mg_ksr * mg_sh + mg_kmr * mg_mid + mg_khr * mg_hi) * mg_balr;
+  let mg_ksg = clamp(1.0 - mg_sg / mg_mp, 0.0, 1.0);
+  let mg_khg = clamp((mg_sg - mg_mp) / (1.0 - mg_mp), 0.0, 1.0);
+  let mg_kmg = clamp(1.0 - mg_ksg - mg_khg, 0.0, 1.0);
+  let mg_tone_g = (mg_ksg * mg_sh + mg_kmg * mg_mid + mg_khg * mg_hi) * mg_balg;
+  let mg_ksb = clamp(1.0 - mg_sb / mg_mp, 0.0, 1.0);
+  let mg_khb = clamp((mg_sb - mg_mp) / (1.0 - mg_mp), 0.0, 1.0);
+  let mg_kmb = clamp(1.0 - mg_ksb - mg_khb, 0.0, 1.0);
+  let mg_tone_b = (mg_ksb * mg_sh + mg_kmb * mg_mid + mg_khb * mg_hi) * mg_balb;
+
+  let mg_dr = mg_nr * mg_amt * mg_tone_r;
+  let mg_dg = mg_ng * mg_amt * mg_tone_g;
+  let mg_db = mg_nb * mg_amt * mg_tone_b;
+  let mg_pr = mg_sr;
+  let mg_pg = mg_sg;
+  let mg_pb = mg_sb;
+  if (mg_mode < 0.5) {
+    mg_pr = mg_sr + mg_dr * (1.0 - 0.55 * mg_sr);
+    mg_pg = mg_sg + mg_dg * (1.0 - 0.55 * mg_sg);
+    mg_pb = mg_sb + mg_db * (1.0 - 0.55 * mg_sb);
+  } else if (mg_mode < 1.5) {
+    mg_pr = mg_sr * (1.0 + mg_dr);
+    mg_pg = mg_sg * (1.0 + mg_dg);
+    mg_pb = mg_sb * (1.0 + mg_db);
+  } else if (mg_mode < 2.5) {
+    mg_pr = mg_sr + mg_dr;
+    mg_pg = mg_sg + mg_dg;
+    mg_pb = mg_sb + mg_db;
+  } else if (mg_mode < 3.5) {
+    mg_pr = 1.0 - (1.0 - mg_sr) * (1.0 - abs(mg_dr));
+    mg_pg = 1.0 - (1.0 - mg_sg) * (1.0 - abs(mg_dg));
+    mg_pb = 1.0 - (1.0 - mg_sb) * (1.0 - abs(mg_db));
+  } else {
+    mg_pr = mg_sr + mg_dr * 4.0 * mg_sr * (1.0 - mg_sr);
+    mg_pg = mg_sg + mg_dg * 4.0 * mg_sg * (1.0 - mg_sg);
+    mg_pb = mg_sb + mg_db * 4.0 * mg_sb * (1.0 - mg_sb);
+  }
+  mg_pr = clamp(mg_pr, 0.0, 1.0);
+  mg_pg = clamp(mg_pg, 0.0, 1.0);
+  mg_pb = clamp(mg_pb, 0.0, 1.0);
+
+  let mg_matte = 1.0;
+  if (param_bool("use_matte")) {
+    mg_matte = clamp(input_r("matte", x, y, 1.0, 0.0), 0.0, 1.0);
+  }
+  let mg_bwo = clamp(param("blend_with_original"), 0.0, 100.0) / 100.0;
+  let mg_k = clamp(mg_bwo * mg_matte, 0.0, 1.0);
+  let mg_fr = mix(mg_pr, mg_sr, mg_k);
+  let mg_fg = mix(mg_pg, mg_sg, mg_k);
+  let mg_fb = mix(mg_pb, mg_sb, mg_k);
+
+  let mg_view = param_enum("viewing_mode");
+  if (mg_view < 0.5) {
+    r = clamp(mg_fr * mg_sa, 0.0, 1.0);
+    g = clamp(mg_fg * mg_sa, 0.0, 1.0);
+    b = clamp(mg_fb * mg_sa, 0.0, 1.0);
+    a = mg_sa;
+  } else if (mg_view < 1.5) {
+    let mg_pcx = param_x("preview_center") * width;
+    let mg_pcy = param_y("preview_center") * height;
+    let mg_phw = clamp(param("preview_width"), 16.0, 8192.0) * 0.5;
+    let mg_phh = clamp(param("preview_height"), 16.0, 8192.0) * 0.5;
+    let mg_inx = abs(x - mg_pcx) <= mg_phw;
+    let mg_iny = abs(y - mg_pcy) <= mg_phh;
+    if (mg_inx && mg_iny) {
+      let mg_box = param_bool("show_box") && ((abs(abs(x - mg_pcx) - mg_phw) < 1.0) || (abs(abs(y - mg_pcy) - mg_phh) < 1.0));
+      if (mg_box) {
+        r = clamp(param_r("box_color"), 0.0, 1.0) * mg_sa;
+        g = clamp(param_g("box_color"), 0.0, 1.0) * mg_sa;
+        b = clamp(param_b("box_color"), 0.0, 1.0) * mg_sa;
+      } else {
+        r = clamp(mg_fr * mg_sa, 0.0, 1.0);
+        g = clamp(mg_fg * mg_sa, 0.0, 1.0);
+        b = clamp(mg_fb * mg_sa, 0.0, 1.0);
+      }
+      a = mg_sa;
+    } else {
+      r = clamp(r, 0.0, 1.0);
+      g = clamp(g, 0.0, 1.0);
+      b = clamp(b, 0.0, 1.0);
+      a = mg_sa;
+    }
+  } else if (mg_view < 2.5) {
+    r = mg_matte;
+    g = mg_matte;
+    b = mg_matte;
+    a = 1.0;
+  } else {
+    let mg_nb_r = input_r("noise_source", x, y, 1.0, 0.0) * 0.35;
+    let mg_nb_g = input_g("noise_source", x, y, 1.0, 0.0) * 0.35;
+    let mg_nb_b = input_b("noise_source", x, y, 1.0, 0.0) * 0.35;
+    let mg_inbox = (abs(x - mg_scx) <= mg_ssz * 0.5) && (abs(y - mg_scy) <= mg_ssz * 0.5);
+    if (mg_inbox) {
+      r = 1.0;
+      g = 1.0;
+      b = 1.0;
+    } else {
+      r = clamp(mg_nb_r, 0.0, 1.0);
+      g = clamp(mg_nb_g, 0.0, 1.0);
+      b = clamp(mg_nb_b, 0.0, 1.0);
+    }
+    a = 1.0;
+  }
+}

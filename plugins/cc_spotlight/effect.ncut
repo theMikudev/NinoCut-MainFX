@@ -1,0 +1,134 @@
+// CC Spotlight - NinoCut MainFX (v3)
+// Closed-form virtual spotlight cone over the source layer with optional projected gel.
+output rgba8;
+
+shader {
+  let spot_fx = param_x("from") * width;
+  let spot_fy = param_y("from") * height;
+  let spot_fz = clamp(param("height"), 1.0, 1000.0) * 0.01 * 0.5 * max(width, height);
+  let spot_tx = param_x("to") * width;
+  let spot_ty = param_y("to") * height;
+  let spot_ax = spot_tx - spot_fx;
+  let spot_ay = spot_ty - spot_fy;
+  let spot_az = -spot_fz;
+  let spot_al = max(sqrt(spot_ax * spot_ax + spot_ay * spot_ay + spot_az * spot_az), 0.00001);
+  let spot_axn = spot_ax / spot_al;
+  let spot_ayn = spot_ay / spot_al;
+  let spot_azn = spot_az / spot_al;
+
+  let spot_vx = x - spot_fx;
+  let spot_vy = y - spot_fy;
+  let spot_vz = -spot_fz;
+  let spot_vl = max(sqrt(spot_vx * spot_vx + spot_vy * spot_vy + spot_vz * spot_vz), 0.00001);
+  let spot_dx = spot_vx / spot_vl;
+  let spot_dy = spot_vy / spot_vl;
+  let spot_dz = spot_vz / spot_vl;
+  let spot_cos = spot_dx * spot_axn + spot_dy * spot_ayn + spot_dz * spot_azn;
+
+  let spot_half = radians(clamp(param("cone_angle"), 1.0, 179.0)) * 0.5;
+  let spot_soft = clamp(param("edge_softness"), 0.0, 100.0) * 0.01;
+  let spot_cout = cos(spot_half);
+  let spot_cin = cos(spot_half * (1.0 - spot_soft));
+  let spot_cone = 0.0;
+  if (spot_cos >= spot_cout) {
+    if ((spot_cos >= spot_cin) || ((spot_cin - spot_cout) < 0.000001)) {
+      spot_cone = 1.0;
+    } else {
+      let spot_edge_t = (spot_cos - spot_cout) / (spot_cin - spot_cout);
+      spot_cone = smoothstep(0.0, 1.0, spot_edge_t);
+    }
+  }
+
+  let spot_ux = 1.0;
+  let spot_uy = 0.0;
+  let spot_uz = 0.0;
+  let spot_ah = hypot(spot_axn, spot_azn);
+  if (spot_ah > 0.0001) {
+    spot_ux = -spot_azn / spot_ah;
+    spot_uy = 0.0;
+    spot_uz = spot_axn / spot_ah;
+  }
+  let spot_bx = spot_uy * spot_azn - spot_uz * spot_ayn;
+  let spot_by = spot_uz * spot_axn - spot_ux * spot_azn;
+  let spot_bz = spot_ux * spot_ayn - spot_uy * spot_axn;
+  let spot_da = max(spot_cos, 0.0001);
+  let spot_th = max(tan(spot_half), 0.0001);
+  let spot_gx = clamp((spot_dx * spot_ux + spot_dy * spot_uy + spot_dz * spot_uz) / spot_da / spot_th, -1.0, 1.0);
+  let spot_gy = clamp((spot_dx * spot_bx + spot_dy * spot_by + spot_dz * spot_bz) / spot_da / spot_th, -1.0, 1.0);
+  let spot_gsx = (0.5 + 0.5 * spot_gx) * (width - 1.0);
+  let spot_gsy = (0.5 + 0.5 * spot_gy) * (height - 1.0);
+  let spot_gr = input_r("gel", spot_gsx, spot_gsy, 1.0, 0.0);
+  let spot_gg = input_g("gel", spot_gsx, spot_gsy, 1.0, 0.0);
+  let spot_gb = input_b("gel", spot_gsx, spot_gsy, 1.0, 0.0);
+  let spot_ga = clamp(input_a("gel", spot_gsx, spot_gsy, 1.0, 0.0), 0.0, 1.0);
+
+  let spot_gain = clamp(param("intensity"), 0.0, 400.0) * 0.01;
+  let spot_si = spot_cone * spot_gain;
+  let spot_ambv = clamp(param("ambient"), 0.0, 100.0) * 0.01;
+  let spot_lr = param_r("light_color");
+  let spot_lg = param_g("light_color");
+  let spot_lb = param_b("light_color");
+  let spot_sr = r;
+  let spot_sg = g;
+  let spot_sb = b;
+  let spot_sa = clamp(a, 0.0, 1.0);
+  let spot_shf = spot_ambv + (1.0 - spot_ambv) * spot_cone;
+  let spot_gshf = spot_ambv + (1.0 - spot_ambv) * spot_cone * (1.0 - spot_ga);
+  let spot_or = spot_sr;
+  let spot_og = spot_sg;
+  let spot_ob = spot_sb;
+  let spot_oa = spot_sa;
+
+  if (param_enum_is("render", "Light Only")) {
+    spot_or = spot_lr * spot_si;
+    spot_og = spot_lg * spot_si;
+    spot_ob = spot_lb * spot_si;
+    spot_oa = clamp(spot_cone, 0.0, 1.0);
+  }
+  if (param_enum_is("render", "Light Add")) {
+    spot_or = spot_sr + spot_lr * spot_si * spot_sa;
+    spot_og = spot_sg + spot_lg * spot_si * spot_sa;
+    spot_ob = spot_sb + spot_lb * spot_si * spot_sa;
+    spot_oa = spot_sa;
+  }
+  if (param_enum_is("render", "Light Add+")) {
+    spot_or = spot_sr + spot_lr * spot_si;
+    spot_og = spot_sg + spot_lg * spot_si;
+    spot_ob = spot_sb + spot_lb * spot_si;
+    spot_oa = clamp(spot_sa + spot_cone * (1.0 - spot_sa), 0.0, 1.0);
+  }
+  if (param_enum_is("render", "Light Shadow")) {
+    spot_or = spot_sr * spot_shf;
+    spot_og = spot_sg * spot_shf;
+    spot_ob = spot_sb * spot_shf;
+    spot_oa = spot_sa;
+  }
+  if (param_enum_is("render", "Gel Only")) {
+    spot_or = spot_gr * spot_lr * spot_si;
+    spot_og = spot_gg * spot_lg * spot_si;
+    spot_ob = spot_gb * spot_lb * spot_si;
+    spot_oa = clamp(spot_ga * spot_cone, 0.0, 1.0);
+  }
+  if (param_enum_is("render", "Gel Add")) {
+    spot_or = spot_sr + spot_gr * spot_lr * spot_si * spot_sa;
+    spot_og = spot_sg + spot_gg * spot_lg * spot_si * spot_sa;
+    spot_ob = spot_sb + spot_gb * spot_lb * spot_si * spot_sa;
+    spot_oa = spot_sa;
+  }
+  if (param_enum_is("render", "Gel Add+")) {
+    spot_or = spot_sr + spot_gr * spot_lr * spot_si;
+    spot_og = spot_sg + spot_gg * spot_lg * spot_si;
+    spot_ob = spot_sb + spot_gb * spot_lb * spot_si;
+    spot_oa = clamp(spot_sa + spot_cone * spot_ga * (1.0 - spot_sa), 0.0, 1.0);
+  }
+  if (param_enum_is("render", "Gel Shadow")) {
+    spot_or = spot_sr * spot_gshf;
+    spot_og = spot_sg * spot_gshf;
+    spot_ob = spot_sb * spot_gshf;
+    spot_oa = spot_sa;
+  }
+  r = clamp(spot_or, 0.0, 1.0);
+  g = clamp(spot_og, 0.0, 1.0);
+  b = clamp(spot_ob, 0.0, 1.0);
+  a = clamp(spot_oa, 0.0, 1.0);
+}

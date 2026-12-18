@@ -1,0 +1,123 @@
+// Card Wipe - NinoCut MainFX (v3)
+output rgba8;
+
+shader {
+  let cw_w = width;
+  let cw_h = height;
+  let cw_c = clamp(param("transition_completion"), 0.0, 100.0) / 100.0;
+  let cw_tw = clamp(param("transition_width"), 0.0, 100.0) / 100.0;
+  let cw_u = (x + 0.5) / cw_w;
+  let cw_v = (y + 0.5) / cw_h;
+  let cw_rows = max(floor(clamp(param("rows"), 1.0, 1000.0) + 0.5), 1.0);
+  let cw_cols = max(floor(clamp(param("columns"), 1.0, 1000.0) + 0.5), 1.0);
+  if (param_enum_is("rows_columns", "Columns Follows Rows")) {
+    cw_cols = cw_rows;
+  }
+  let cw_scale = clamp(param("card_scale"), 0.05, 4.0);
+  let cw_cu = cw_u * cw_cols;
+  let cw_cv = cw_v * cw_rows;
+  let cw_ci = floor(cw_cu);
+  let cw_cj = floor(cw_cv);
+  let cw_lx = cw_cu - cw_ci - 0.5;
+  let cw_ly = cw_cv - cw_cj - 0.5;
+  // deterministic per-card jitter (position + in-plane rotation)
+  let cw_seedx = cw_ci * 12.9898 + cw_cj * 78.233 + 3.7;
+  let cw_seedy = cw_ci * 39.346 + cw_cj * 11.135 + 8.1;
+  let cw_spd = max(param("jitter_speed"), 0.0);
+  let cw_tt = frame / max(fps, 1.0) * cw_spd;
+  let cw_jx = (noise1(cw_seedx, cw_tt) - 0.5) * clamp(param("x_jitter"), 0.0, 100.0) * 0.01 * 0.6;
+  let cw_jy = (noise1(cw_seedy, cw_tt) - 0.5) * clamp(param("y_jitter"), 0.0, 100.0) * 0.01 * 0.6;
+  let cw_rspd = max(param("rotation_jitter_speed"), 0.0);
+  let cw_rt = frame / max(fps, 1.0) * cw_rspd;
+  let cw_rotj = radians((noise1(cw_seedx + 5.3, cw_rt) - 0.5) * 2.0 * clamp(param("rotation_jitter"), 0.0, 90.0));
+  let cw_lxr = cw_lx - cw_jx;
+  let cw_lyr = cw_ly - cw_jy;
+  let cw_crj = cos(cw_rotj);
+  let cw_srj = sin(cw_rotj);
+  let cw_px0 = cw_lxr * cw_crj - cw_lyr * cw_srj;
+  let cw_py0 = cw_lxr * cw_srj + cw_lyr * cw_crj;
+  // per-card start threshold from flip order + timing randomness
+  let cw_thr = 0.0;
+  if (param_enum_is("flip_order", "Right to Left")) {
+    cw_thr = 1.0 - ((cw_ci + 0.5) / cw_cols);
+  } else if (param_enum_is("flip_order", "Top to Bottom")) {
+    cw_thr = (cw_cj + 0.5) / cw_rows;
+  } else if (param_enum_is("flip_order", "Bottom to Top")) {
+    cw_thr = 1.0 - ((cw_cj + 0.5) / cw_rows);
+  } else if (param_enum_is("flip_order", "Random")) {
+    cw_thr = hash3(cw_ci + 0.31, cw_cj + 0.77, 19.19);
+  } else {
+    cw_thr = (cw_ci + 0.5) / cw_cols;
+  }
+  let cw_rnd = clamp(param("timing_randomness"), 0.0, 100.0) / 100.0;
+  let cw_rh1 = hash3(cw_ci + 0.13, cw_cj + 0.57, 71.3);
+  cw_thr = mix(cw_thr, cw_rh1, cw_rnd);
+  // card flip progress 0..1
+  let cw_p = 0.0;
+  if (cw_c <= 0.000001) {
+    cw_p = 0.0;
+  } else if (cw_c >= 0.999999) {
+    cw_p = 1.0;
+  } else if (cw_tw <= 0.0001) {
+    cw_p = (cw_c >= cw_thr) ? 1.0 : 0.0;
+  } else {
+    cw_p = clamp((cw_c * (1.0 + cw_tw) - cw_thr) / cw_tw, 0.0, 1.0);
+  }
+  let cw_theta = cw_p * 3.14159265358979;
+  let cw_ct = cos(cw_theta);
+  let cw_absct = max(abs(cw_ct), 0.0001);
+  let cw_front = cw_ct >= 0.0;
+  let cw_dir = 1.0;
+  if (param_enum_is("flip_direction", "Left") || param_enum_is("flip_direction", "Up")) {
+    cw_dir = -1.0;
+  }
+  let cw_cross0 = cw_px0;
+  let cw_along = cw_py0;
+  let cw_xaxis = param_enum_is("flip_axis", "X Axis");
+  if (cw_xaxis) {
+    cw_cross0 = cw_py0;
+    cw_along = cw_px0;
+  }
+  let cw_cross = cw_cross0 - cw_dir * 0.18 * sin(cw_theta) * cw_scale;
+  let cw_cellw = cw_w / cw_cols;
+  let cw_cellh = cw_h / cw_rows;
+  let cw_cx = (cw_ci + 0.5) * cw_cellw - 0.5;
+  let cw_cy = (cw_cj + 0.5) * cw_cellh - 0.5;
+  let cw_limc = min(0.5, 0.5 * cw_scale * cw_absct);
+  let cw_lima = min(0.5, 0.5 * cw_scale);
+  let cw_q = cw_cross / (cw_absct * cw_scale);
+  let cw_qa = cw_along / cw_scale;
+  let cw_tx = cw_cx + cw_q * cw_cellw;
+  let cw_ty = cw_cy + cw_qa * cw_cellh;
+  if (cw_xaxis) {
+    cw_tx = cw_cx + cw_qa * cw_cellw;
+    cw_ty = cw_cy + cw_q * cw_cellh;
+  }
+  let cw_inc = (abs(cw_cross) <= cw_limc) ? 1.0 : 0.0;
+  let cw_ina = (abs(cw_along) <= cw_lima) ? 1.0 : 0.0;
+  let cw_mask = cw_inc * cw_ina;
+  let cw_shade = 1.0 - 0.45 * (1.0 - cw_absct);
+  let cw_cr = 0.0;
+  let cw_cg = 0.0;
+  let cw_cb = 0.0;
+  let cw_ca = 0.0;
+  if (cw_front) {
+    cw_cr = input_r("source", cw_tx, cw_ty, 1.0, 0.0) * cw_shade;
+    cw_cg = input_g("source", cw_tx, cw_ty, 1.0, 0.0) * cw_shade;
+    cw_cb = input_b("source", cw_tx, cw_ty, 1.0, 0.0) * cw_shade;
+    cw_ca = input_a("source", cw_tx, cw_ty, 1.0, 0.0);
+  } else {
+    cw_cr = input_r("to", cw_tx, cw_ty, 1.0, 0.0) * cw_shade;
+    cw_cg = input_g("to", cw_tx, cw_ty, 1.0, 0.0) * cw_shade;
+    cw_cb = input_b("to", cw_tx, cw_ty, 1.0, 0.0) * cw_shade;
+    cw_ca = input_a("to", cw_tx, cw_ty, 1.0, 0.0);
+  }
+  let cw_bgr = input_r("to", x, y, 1.0, 0.0);
+  let cw_bgg = input_g("to", x, y, 1.0, 0.0);
+  let cw_bgb = input_b("to", x, y, 1.0, 0.0);
+  let cw_bga = input_a("to", x, y, 1.0, 0.0);
+  r = clamp(cw_cr * cw_mask + cw_bgr * (1.0 - cw_mask), 0.0, 1.0);
+  g = clamp(cw_cg * cw_mask + cw_bgg * (1.0 - cw_mask), 0.0, 1.0);
+  b = clamp(cw_cb * cw_mask + cw_bgb * (1.0 - cw_mask), 0.0, 1.0);
+  a = clamp(cw_ca * cw_mask + cw_bga * (1.0 - cw_mask), 0.0, 1.0);
+}

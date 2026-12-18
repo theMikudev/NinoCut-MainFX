@@ -1,0 +1,119 @@
+// VR Plane to Sphere - NinoCut MainFX (v3)
+output rgba8;
+
+shader {
+  // Frame Layout: per-eye local UV and eye side.
+  let vpt_mono = param_enum_is("frame_layout", "Monoscopic");
+  let vpt_ou = param_enum_is("frame_layout", "Stereoscopic Over/Under");
+  let vpt_eye_w = width;
+  let vpt_eye_h = height;
+  let vpt_lx = x;
+  let vpt_ly = y;
+  let vpt_left = 1.0;
+  if (vpt_ou) {
+    vpt_eye_h = height * 0.5;
+    let vpt_bot = (y >= vpt_eye_h);
+    vpt_ly = vpt_bot ? (y - vpt_eye_h) : y;
+    vpt_left = vpt_bot ? 0.0 : 1.0;
+  } else {
+    if (!vpt_mono) {
+      vpt_eye_w = width * 0.5;
+      let vpt_rgt = (x >= vpt_eye_w);
+      vpt_lx = vpt_rgt ? (x - vpt_eye_w) : x;
+      vpt_left = vpt_rgt ? 0.0 : 1.0;
+    }
+  }
+  let vpt_u = (vpt_lx + 0.5) / max(vpt_eye_w, 1.0);
+  let vpt_v = (vpt_ly + 0.5) / max(vpt_eye_h, 1.0);
+  let vpt_hf = radians(clamp(param("horizontal_fov"), 1.0, 360.0));
+  let vpt_vf = radians(clamp(param("vertical_fov"), 1.0, 180.0));
+  let vpt_lon = (vpt_u - 0.5) * vpt_hf;
+  let vpt_lat = (0.5 - vpt_v) * vpt_vf;
+
+  // Stereo Disparity: positive = crossed disparity (element appears closer / pops out).
+  // Left eye ray yawed by -d/2 and right eye by +d/2 so the element appears at +d/2 (left eye) and -d/2 (right eye).
+  let vpt_disp = radians(clamp(param("stereo_disparity_degrees"), -45.0, 45.0));
+  let vpt_yaw = 0.0;
+  if (!vpt_mono) {
+    vpt_yaw = (vpt_left > 0.5) ? (-vpt_disp * 0.5) : (vpt_disp * 0.5);
+  }
+  let vpt_vlon = vpt_lon + vpt_yaw;
+  let vpt_dx = cos(vpt_lat) * sin(vpt_vlon);
+  let vpt_dy = sin(vpt_lat);
+  let vpt_dz = cos(vpt_lat) * cos(vpt_vlon);
+
+  // Inverse Rotate Projection: content rotation R_proj = Ry(py) * Rx(px) * Rz(pz); ray uses R_proj^T.
+  let vpt_ppy = radians(clamp(param("rotate_projection_y"), -360.0, 360.0));
+  let vpt_ppx = radians(clamp(param("rotate_projection_x"), -360.0, 360.0));
+  let vpt_ppz = radians(clamp(param("rotate_projection_z"), -360.0, 360.0));
+  let vpt_p1x = vpt_dx * cos(vpt_ppy) - vpt_dz * sin(vpt_ppy);
+  let vpt_p1y = vpt_dy;
+  let vpt_p1z = vpt_dx * sin(vpt_ppy) + vpt_dz * cos(vpt_ppy);
+  let vpt_p2x = vpt_p1x;
+  let vpt_p2y = vpt_p1y * cos(vpt_ppx) + vpt_p1z * sin(vpt_ppx);
+  let vpt_p2z = -vpt_p1y * sin(vpt_ppx) + vpt_p1z * cos(vpt_ppx);
+  let vpt_p3x = vpt_p2x * cos(vpt_ppz) + vpt_p2y * sin(vpt_ppz);
+  let vpt_p3y = -vpt_p2x * sin(vpt_ppz) + vpt_p2y * cos(vpt_ppz);
+  let vpt_p3z = vpt_p2z;
+
+  // Rotate Source: card orientation R_src = Ry(sy) * Rx(sx) * Rz(sz) about the element's own anchor (card center C = (0,0,1)).
+  let vpt_spy = radians(clamp(param("rotate_source_y"), -360.0, 360.0));
+  let vpt_spx = radians(clamp(param("rotate_source_x"), -360.0, 360.0));
+  let vpt_spz = radians(clamp(param("rotate_source_z"), -360.0, 360.0));
+  let vpt_ca = cos(vpt_spy);
+  let vpt_sa = sin(vpt_spy);
+  let vpt_cb = cos(vpt_spx);
+  let vpt_sb = sin(vpt_spx);
+  let vpt_cc = cos(vpt_spz);
+  let vpt_sc = sin(vpt_spz);
+  // Columns X, Y, Z of R_src expressed in projection space.
+  let vpt_xx = vpt_cc * vpt_ca + vpt_sc * vpt_sb * vpt_sa;
+  let vpt_xy = vpt_sc * vpt_cb;
+  let vpt_xz = -vpt_cc * vpt_sa + vpt_sc * vpt_sb * vpt_ca;
+  let vpt_yx = -vpt_sc * vpt_ca + vpt_cc * vpt_sb * vpt_sa;
+  let vpt_yy = vpt_cc * vpt_cb;
+  let vpt_yz = vpt_sc * vpt_sa + vpt_cc * vpt_sb * vpt_ca;
+  let vpt_zx = vpt_cb * vpt_sa;
+  let vpt_zy = -vpt_sb;
+  let vpt_zz = vpt_cb * vpt_ca;
+
+  // Ray p = (p3x, p3y, p3z) from the sphere center hits the card plane through C with normal Z at t = Z.z / (Z . p); t > 0 required.
+  let vpt_zdotp = vpt_zx * vpt_p3x + vpt_zy * vpt_p3y + vpt_zz * vpt_p3z;
+  let vpt_t = 0.0;
+  if (abs(vpt_zdotp) > 0.000001) {
+    vpt_t = vpt_zz / vpt_zdotp;
+  }
+  let vpt_span = radians(clamp(param("scale_degrees"), 1.0, 179.0));
+  let vpt_hw = max(tan(vpt_span * 0.5), 0.0001);
+  let vpt_hh = max(vpt_hw * max(height, 1.0) / max(width, 1.0), 0.0001);
+  let vpt_qx = vpt_t * vpt_p3x;
+  let vpt_qy = vpt_t * vpt_p3y;
+  let vpt_qz = vpt_t * vpt_p3z - 1.0;
+  let vpt_a = vpt_qx * vpt_xx + vpt_qy * vpt_xy + vpt_qz * vpt_xz;
+  let vpt_b = vpt_qx * vpt_yx + vpt_qy * vpt_yy + vpt_qz * vpt_yz;
+  let vpt_su = 0.5 + vpt_a / (2.0 * vpt_hw);
+  let vpt_sv = 0.5 - vpt_b / (2.0 * vpt_hh);
+  let vpt_hit = (vpt_t > 0.0001) && (vpt_su >= 0.0) && (vpt_su <= 1.0) && (vpt_sv >= 0.0) && (vpt_sv <= 1.0);
+
+  // Feather mask over normalized card UV edges.
+  let vpt_f = clamp(param("feather"), 0.0, 100.0) * 0.005;
+  let vpt_edge = min(min(vpt_su, 1.0 - vpt_su), min(vpt_sv, 1.0 - vpt_sv));
+  let vpt_mask = 1.0;
+  if (vpt_f > 0.0001) {
+    vpt_mask = smoothstep(0.0, vpt_f, vpt_edge);
+  }
+
+  if (vpt_hit) {
+    let vpt_px = clamp(vpt_su * width - 0.5, 0.0, width - 1.0);
+    let vpt_py = clamp(vpt_sv * height - 0.5, 0.0, height - 1.0);
+    r = clamp(input_r("source", vpt_px, vpt_py, 1.0, 0.0) * vpt_mask, 0.0, 1.0);
+    g = clamp(input_g("source", vpt_px, vpt_py, 1.0, 0.0) * vpt_mask, 0.0, 1.0);
+    b = clamp(input_b("source", vpt_px, vpt_py, 1.0, 0.0) * vpt_mask, 0.0, 1.0);
+    a = clamp(input_a("source", vpt_px, vpt_py, 1.0, 0.0) * vpt_mask, 0.0, 1.0);
+  } else {
+    r = 0.0;
+    g = 0.0;
+    b = 0.0;
+    a = 0.0;
+  }
+}

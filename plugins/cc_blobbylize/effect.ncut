@@ -1,0 +1,135 @@
+// CC Blobbylize - NinoCut MainFX (v3)
+output rgba8;
+
+pass blob_h : rgba32f {
+  let bl_soft = clamp(param("softness"), 0.0, 100.0);
+  let bl_prop = param_enum("property");
+  let bl_sum = 0.0;
+  let bl_wsum = 0.0;
+  for (let bl_i = -2.0; bl_i <= 2.0; bl_i += 1.0) {
+    let bl_u = bl_i * 0.5;
+    let bl_w = exp(-2.0 * bl_u * bl_u);
+    let bl_px = clamp(x + bl_u * bl_soft, 0.0, width - 1.0);
+    let bl_py = clamp(y, 0.0, height - 1.0);
+    let bl_val = 0.0;
+    if (bl_prop == 0.0) {
+      bl_val = input_r("blob_layer", bl_px, bl_py, 1.0, 0.0);
+    } else if (bl_prop == 1.0) {
+      bl_val = input_g("blob_layer", bl_px, bl_py, 1.0, 0.0);
+    } else if (bl_prop == 2.0) {
+      bl_val = input_b("blob_layer", bl_px, bl_py, 1.0, 0.0);
+    } else if (bl_prop == 3.0) {
+      bl_val = input_a("blob_layer", bl_px, bl_py, 1.0, 0.0);
+    } else if (bl_prop == 4.0) {
+      let bl_lr = input_r("blob_layer", bl_px, bl_py, 1.0, 0.0);
+      let bl_lg = input_g("blob_layer", bl_px, bl_py, 1.0, 0.0);
+      let bl_lb = input_b("blob_layer", bl_px, bl_py, 1.0, 0.0);
+      bl_val = 0.2126 * bl_lr + 0.7152 * bl_lg + 0.0722 * bl_lb;
+    } else {
+      let bl_hr = input_r("blob_layer", bl_px, bl_py, 1.0, 0.0);
+      let bl_hg = input_g("blob_layer", bl_px, bl_py, 1.0, 0.0);
+      let bl_hb = input_b("blob_layer", bl_px, bl_py, 1.0, 0.0);
+      bl_val = 0.5 * (max(bl_hr, max(bl_hg, bl_hb)) + min(bl_hr, min(bl_hg, bl_hb)));
+    }
+    bl_sum += bl_val * bl_w;
+    bl_wsum += bl_w;
+  }
+  r = clamp(bl_sum / bl_wsum, 0.0, 1.0);
+  g = 0.0;
+  b = 0.0;
+  a = 1.0;
+}
+
+pass blob_v : rgba32f {
+  let bl_vsoft = clamp(param("softness"), 0.0, 100.0);
+  let bl_vsum = 0.0;
+  let bl_vwsum = 0.0;
+  for (let bl_j = -2.0; bl_j <= 2.0; bl_j += 1.0) {
+    let bl_vu = bl_j * 0.5;
+    let bl_vw = exp(-2.0 * bl_vu * bl_vu);
+    bl_vsum += pass_r("blob_h", 0.0, bl_vu * bl_vsoft, 1.0, 0.0) * bl_vw;
+    bl_vwsum += bl_vw;
+  }
+  r = clamp(bl_vsum / bl_vwsum, 0.0, 1.0);
+  g = 0.0;
+  b = 0.0;
+  a = 1.0;
+}
+
+shader {
+  let bl_s = pass_r("blob_v", 0.0, 0.0, 1.0, 0.0);
+  let bl_cut = clamp(param("cut_away"), 0.0, 100.0) / 100.0;
+  let bl_mask = 0.0;
+  if (bl_cut < 0.9995) {
+    bl_mask = clamp((bl_s - bl_cut) / (1.0 - bl_cut), 0.0, 1.0);
+  }
+  let bl_gx = (pass_r("blob_v", 1.0, 0.0, 1.0, 0.0) - pass_r("blob_v", -1.0, 0.0, 1.0, 0.0)) * 0.5;
+  let bl_gy = (pass_r("blob_v", 0.0, 1.0, 1.0, 0.0) - pass_r("blob_v", 0.0, -1.0, 1.0, 0.0)) * 0.5;
+  let bl_relief = 12.0;
+  let bl_sxr = bl_gx * bl_relief;
+  let bl_syr = bl_gy * bl_relief;
+  let bl_nlen = max(0.0001, sqrt(bl_sxr * bl_sxr + bl_syr * bl_syr + 1.0));
+  let bl_nx = -bl_sxr / bl_nlen;
+  let bl_ny = -bl_syr / bl_nlen;
+  let bl_nz = 1.0 / bl_nlen;
+  let bl_use_fx = param_enum_is("using", "Effect Light");
+  let bl_lx = 0.0;
+  let bl_ly = 0.0;
+  let bl_lz = 1.0;
+  if (bl_use_fx) {
+    if (param_enum_is("light_type", "Point Light")) {
+      let bl_plx = param_x("light_position") * width;
+      let bl_ply = param_y("light_position") * height;
+      let bl_pz = param("light_height");
+      let bl_pdx = bl_plx - x;
+      let bl_pdy = bl_ply - y;
+      let bl_pdl = max(0.0001, sqrt(bl_pdx * bl_pdx + bl_pdy * bl_pdy + bl_pz * bl_pz));
+      bl_lx = bl_pdx / bl_pdl;
+      bl_ly = bl_pdy / bl_pdl;
+      bl_lz = bl_pz / bl_pdl;
+    } else {
+      let bl_ldeg = radians(clamp(param("light_direction"), -360.0, 360.0));
+      let bl_lh = param("light_height") / max(1.0, 0.5 * max(width, height));
+      let bl_lnorm = max(0.0001, sqrt(1.0 + bl_lh * bl_lh));
+      bl_lx = cos(bl_ldeg) / bl_lnorm;
+      bl_ly = sin(bl_ldeg) / bl_lnorm;
+      bl_lz = bl_lh / bl_lnorm;
+    }
+  }
+  let bl_ndl = max(0.0, bl_nx * bl_lx + bl_ny * bl_ly + bl_nz * bl_lz);
+  let bl_hx = bl_lx;
+  let bl_hy = bl_ly;
+  let bl_hz = bl_lz + 1.0;
+  let bl_hn = max(0.0001, sqrt(bl_hx * bl_hx + bl_hy * bl_hy + bl_hz * bl_hz));
+  let bl_ndh = max(0.0, (bl_nx * bl_hx + bl_ny * bl_hy + bl_nz * bl_hz) / bl_hn);
+  let bl_rough = clamp(param("roughness"), 0.0, 100.0) / 100.0;
+  let bl_spec = clamp(param("specular"), 0.0, 100.0) / 100.0;
+  let bl_amb = clamp(param("ambient"), 0.0, 100.0) / 100.0;
+  let bl_diff = clamp(param("diffuse"), 0.0, 100.0) / 100.0;
+  let bl_metal = clamp(param("metal"), 0.0, 100.0) / 100.0;
+  let bl_int = clamp(param("light_intensity"), 0.0, 400.0) / 100.0;
+  let bl_pow = 2.0 + 128.0 * (1.0 - bl_rough) * (1.0 - bl_rough);
+  let bl_sp = 0.0;
+  if ((bl_ndh > 0.0) && (bl_spec > 0.0) && bl_use_fx) {
+    bl_sp = pow(bl_ndh, bl_pow) * bl_spec * bl_int;
+  }
+  let bl_on = 0.0;
+  if (bl_use_fx) { bl_on = 1.0; }
+  let bl_lcr = param_r("light_color");
+  let bl_lcg = param_g("light_color");
+  let bl_lcb = param_b("light_color");
+  let bl_difk = bl_diff * bl_ndl * bl_int * bl_on;
+  let bl_sa = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+  let bl_sinv = 1.0 / max(bl_sa, 0.001);
+  let bl_cr = clamp(sample_r(0.0, 0.0) * bl_sinv, 0.0, 1.0);
+  let bl_cg = clamp(sample_g(0.0, 0.0) * bl_sinv, 0.0, 1.0);
+  let bl_cb = clamp(sample_b(0.0, 0.0) * bl_sinv, 0.0, 1.0);
+  let bl_ar = bl_cr * (bl_amb + bl_lcr * bl_difk) + bl_sp * mix(bl_lcr, bl_cr, bl_metal);
+  let bl_ag = bl_cg * (bl_amb + bl_lcg * bl_difk) + bl_sp * mix(bl_lcg, bl_cg, bl_metal);
+  let bl_ab = bl_cb * (bl_amb + bl_lcb * bl_difk) + bl_sp * mix(bl_lcb, bl_cb, bl_metal);
+  let bl_outa = clamp(bl_sa * bl_mask, 0.0, 1.0);
+  r = clamp(bl_ar * bl_mask, 0.0, bl_outa);
+  g = clamp(bl_ag * bl_mask, 0.0, bl_outa);
+  b = clamp(bl_ab * bl_mask, 0.0, bl_outa);
+  a = bl_outa;
+}

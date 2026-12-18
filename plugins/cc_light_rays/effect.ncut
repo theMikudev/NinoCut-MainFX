@@ -1,0 +1,123 @@
+// CC Light Rays - NinoCut MainFX (v3)
+output rgba8;
+
+// Transfer Mode index: 0 None, 1 Add, 2 Lighten, 3 Screen.
+fn mfx_lr_blend(fb, fs, fm) =
+  (fm < 1.5) ? min(1.0, fb + fs) :
+  (fm < 2.5) ? max(fb, fs) :
+  (fm < 3.5) ? (fb + fs - fb * fs) : fs;
+
+shader {
+  let lr_cx = param_x("center") * width;
+  let lr_cy = param_y("center") * height;
+  let lr_px = x - lr_cx;
+  let lr_py = y - lr_cy;
+  let lr_rad = max(clamp(param("radius"), 0.0, 2048.0), 0.5);
+  let lr_sq = param_enum_is("shape", "Square");
+  let lr_rot = radians(clamp(param("direction"), -360.0, 360.0));
+  let lr_cosr = cos(lr_rot);
+  let lr_sinr = sin(lr_rot);
+  let lr_rx = lr_px * lr_cosr + lr_py * lr_sinr;
+  let lr_ry = -lr_px * lr_sinr + lr_py * lr_cosr;
+  let lr_dd = hypot(lr_px, lr_py);
+  // Shape metric distance: Euclidean for Round, rotated Chebyshev for Square.
+  let lr_dm = lr_dd;
+  if (lr_sq) {
+    lr_dm = max(abs(lr_rx), abs(lr_ry));
+  }
+  let lr_theta = atan2(lr_py, lr_px);
+  let lr_thuse = lr_theta;
+  if (lr_sq) {
+    lr_thuse = lr_theta - lr_rot;
+  }
+  let lr_soft = clamp(param("warp_softness"), 0.0, 100.0) / 100.0;
+  // Aperture boundary along this pixel's radial line: taps span s in [s_a, 1].
+  let lr_sa = clamp(lr_rad / max(lr_dm, 0.0001), 0.0, 1.0);
+  let lr_fall = mix(2.4, 0.75, lr_soft);
+  let lr_ta = 16.0;
+  let lr_ar = 0.0;
+  let lr_ag = 0.0;
+  let lr_ab = 0.0;
+  let lr_aa = 0.0;
+  let lr_ws = 0.0;
+
+  // 16 capped radial taps weighted toward the emitting aperture.
+  for (let lr_k = 0.0; lr_k < lr_ta; lr_k += 1.0) {
+    let lr_f = lr_k / (lr_ta - 1.0);
+    let lr_s = mix(lr_sa, 1.0, lr_f);
+    // Warp Softness fans taps across angles; 0 = strictly radial sharp rays.
+    let lr_warp = lr_soft * 0.30 * sin(lr_thuse * 3.0 + lr_k * 2.3999632 + lr_f * 4.0);
+    let lr_ang = lr_theta + lr_warp * (0.25 + 0.75 * lr_s);
+    let lr_radk = lr_dd * lr_s;
+    let lr_qx = lr_cx + cos(lr_ang) * lr_radk;
+    let lr_qy = lr_cy + sin(lr_ang) * lr_radk;
+    let lr_w = pow(max(1.0 - lr_f, 0.0), lr_fall) + 0.0001;
+    lr_ar += input_r("source", lr_qx, lr_qy, 1.0, 0.0) * lr_w;
+    lr_ag += input_g("source", lr_qx, lr_qy, 1.0, 0.0) * lr_w;
+    lr_ab += input_b("source", lr_qx, lr_qy, 1.0, 0.0) * lr_w;
+    lr_aa += input_a("source", lr_qx, lr_qy, 1.0, 0.0) * lr_w;
+    lr_ws += lr_w;
+  }
+  lr_ar = lr_ar / lr_ws;
+  lr_ag = lr_ag / lr_ws;
+  lr_ab = lr_ab / lr_ws;
+  lr_aa = lr_aa / lr_ws;
+
+  // Angular striation fades out as Warp Softness rises.
+  let lr_strip = 1.0 + (1.0 - lr_soft) * 0.30 * sin(lr_thuse * 11.0 + 1.5 * sin(lr_thuse * 3.0 + 0.7));
+  // Distance attenuation beyond the light-source radius.
+  let lr_att = 1.0 / (1.0 + 0.6 * max(lr_dm / lr_rad - 1.0, 0.0));
+  let lr_g = clamp(param("intensity"), 0.0, 1000.0) / 100.0;
+  let lr_ge = lr_g;
+  if (param_bool("allow_brightening")) {
+    lr_ge = lr_g * (1.0 + 0.5 * max(lr_g - 1.0, 0.0));
+  }
+  let lr_mod = lr_strip * lr_att * lr_ge;
+  let lr_rpm = lr_ar * lr_mod;
+  let lr_gpm = lr_ag * lr_mod;
+  let lr_bpm = lr_ab * lr_mod;
+  let lr_ra = clamp(lr_aa * lr_mod, 0.0, 1.0);
+
+  if (!param_bool("color_from_source")) {
+    let lr_ca = clamp(param_a("color"), 0.0, 1.0);
+    let lr_cr0 = clamp(param_r("color"), 0.0, 1.0);
+    let lr_cg0 = clamp(param_g("color"), 0.0, 1.0);
+    let lr_cb0 = clamp(param_b("color"), 0.0, 1.0);
+    let lr_lum = clamp(0.2126 * lr_ar + 0.7152 * lr_ag + 0.0722 * lr_ab, 0.0, 1.0);
+    lr_rpm = lr_cr0 * lr_ca * lr_lum * lr_mod;
+    lr_gpm = lr_cg0 * lr_ca * lr_lum * lr_mod;
+    lr_bpm = lr_cb0 * lr_ca * lr_lum * lr_mod;
+    lr_ra = clamp(lr_lum * lr_ca * lr_mod, 0.0, 1.0);
+  }
+
+  let lr_asafe = max(lr_ra, 0.00001);
+  let lr_tr = clamp(lr_rpm / lr_asafe, 0.0, 1.0);
+  let lr_tg = clamp(lr_gpm / lr_asafe, 0.0, 1.0);
+  let lr_tb = clamp(lr_bpm / lr_asafe, 0.0, 1.0);
+
+  let lr_sa0 = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+  let lr_sr = clamp(sample_r(0.0, 0.0), 0.0, 1.0);
+  let lr_sg = clamp(sample_g(0.0, 0.0), 0.0, 1.0);
+  let lr_sb = clamp(sample_b(0.0, 0.0), 0.0, 1.0);
+
+  if (param_enum_is("transfer_mode", "None")) {
+    r = clamp(lr_rpm, 0.0, 1.0);
+    g = clamp(lr_gpm, 0.0, 1.0);
+    b = clamp(lr_bpm, 0.0, 1.0);
+    a = lr_ra;
+  } else {
+    let lr_safe = max(lr_sa0, 0.00001);
+    let lr_br = clamp(lr_sr / lr_safe, 0.0, 1.0);
+    let lr_bg = clamp(lr_sg / lr_safe, 0.0, 1.0);
+    let lr_bb = clamp(lr_sb / lr_safe, 0.0, 1.0);
+    let lr_m = param_enum("transfer_mode");
+    let lr_bl_r = mfx_lr_blend(lr_br, lr_tr, lr_m);
+    let lr_bl_g = mfx_lr_blend(lr_bg, lr_tg, lr_m);
+    let lr_bl_b = mfx_lr_blend(lr_bb, lr_tb, lr_m);
+    let lr_ao = lr_ra + lr_sa0 * (1.0 - lr_ra);
+    r = clamp(lr_rpm * (1.0 - lr_sa0) + lr_sr * (1.0 - lr_ra) + lr_ra * lr_sa0 * lr_bl_r, 0.0, 1.0);
+    g = clamp(lr_gpm * (1.0 - lr_sa0) + lr_sg * (1.0 - lr_ra) + lr_ra * lr_sa0 * lr_bl_g, 0.0, 1.0);
+    b = clamp(lr_bpm * (1.0 - lr_sa0) + lr_sb * (1.0 - lr_ra) + lr_ra * lr_sa0 * lr_bl_b, 0.0, 1.0);
+    a = clamp(lr_ao, 0.0, 1.0);
+  }
+}

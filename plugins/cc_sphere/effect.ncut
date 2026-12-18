@@ -1,0 +1,232 @@
+// CC Sphere - NinoCut MainFX (v3)
+// Ray-cast sphere wrap with closed-form shading, equirectangular reflection and interior shadow approximation.
+output rgba8;
+
+shader {
+  let sph_px = x - 0.5 * width;
+  let sph_py = y - 0.5 * height;
+  let sph_ocx = (param_x("offset") - 0.5) * width;
+  let sph_ocy = (param_y("offset") - 0.5) * height;
+  let sph_rad = max(param("radius"), 1.0) * 0.01 * 0.5 * min(width, height);
+  let sph_rx = radians(param("rotation_x"));
+  let sph_ry = radians(param("rotation_y"));
+  let sph_rz = radians(param("rotation_z"));
+  let sph_cx = cos(sph_rx);
+  let sph_sx = sin(sph_rx);
+  let sph_cy = cos(sph_ry);
+  let sph_sy = sin(sph_ry);
+  let sph_cz = cos(sph_rz);
+  let sph_sz = sin(sph_rz);
+  let sph_cam = max(2.5 * hypot(width, height), 100.0);
+  let sph_w0x = -sph_ocx;
+  let sph_w0y = -sph_ocy;
+  let sph_w0z = sph_cam;
+  let sph_a2x = sph_w0x * sph_cz + sph_w0y * sph_sz;
+  let sph_a2y = -sph_w0x * sph_sz + sph_w0y * sph_cz;
+  let sph_a2z = sph_w0z;
+  let sph_a1x = sph_a2x;
+  let sph_a1y = sph_a2y * sph_cx + sph_a2z * sph_sx;
+  let sph_a1z = -sph_a2y * sph_sx + sph_a2z * sph_cx;
+  let sph_lox = sph_a1x * sph_cy - sph_a1z * sph_sy;
+  let sph_loy = sph_a1y;
+  let sph_loz = sph_a1x * sph_sy + sph_a1z * sph_cy;
+  let sph_d2x = sph_px * sph_cz + sph_py * sph_sz;
+  let sph_d2y = -sph_px * sph_sz + sph_py * sph_cz;
+  let sph_d2z = -sph_cam;
+  let sph_d1x = sph_d2x;
+  let sph_d1y = sph_d2y * sph_cx + sph_d2z * sph_sx;
+  let sph_d1z = -sph_d2y * sph_sx + sph_d2z * sph_cx;
+  let sph_ldx = sph_d1x * sph_cy - sph_d1z * sph_sy;
+  let sph_ldy = sph_d1y;
+  let sph_ldz = sph_d1x * sph_sy + sph_d1z * sph_cy;
+
+  let sph_qa = sph_ldx * sph_ldx + sph_ldy * sph_ldy + sph_ldz * sph_ldz;
+  let sph_qb = 2.0 * (sph_lox * sph_ldx + sph_loy * sph_ldy + sph_loz * sph_ldz);
+  let sph_qc = sph_lox * sph_lox + sph_loy * sph_loy + sph_loz * sph_loz - sph_rad * sph_rad;
+  let sph_disc = sph_qb * sph_qb - 4.0 * sph_qa * sph_qc;
+
+  let sph_has = (1.0 > 2.0);
+  let sph_ss = 0.0;
+  let sph_inner = (1.0 > 2.0);
+  let sph_mode_in = param_enum_is("render", "Inside");
+  if ((sph_disc >= 0.0) && (sph_qa > 0.000000001)) {
+    let sph_sq = sqrt(sph_disc);
+    let sph_sn = (-sph_qb - sph_sq) / (2.0 * sph_qa);
+    let sph_sf = (-sph_qb + sph_sq) / (2.0 * sph_qa);
+    if (sph_mode_in) {
+      if (sph_sf > 0.0001) {
+        sph_has = (1.0 < 2.0);
+        sph_ss = sph_sf;
+        sph_inner = (1.0 < 2.0);
+      }
+    } else {
+      if (sph_sn > 0.0001) {
+        sph_has = (1.0 < 2.0);
+        sph_ss = sph_sn;
+        sph_inner = (1.0 > 2.0);
+      }
+    }
+  }
+
+  if (sph_has) {
+    let sph_hx = sph_lox + sph_ss * sph_ldx;
+    let sph_hy = sph_loy + sph_ss * sph_ldy;
+    let sph_hz = sph_loz + sph_ss * sph_ldz;
+    let sph_nlx = sph_hx / sph_rad;
+    let sph_nly = sph_hy / sph_rad;
+    let sph_nlz = sph_hz / sph_rad;
+    let sph_n1x = sph_nlx * sph_cy + sph_nlz * sph_sy;
+    let sph_n1y = sph_nly;
+    let sph_n1z = -sph_nlx * sph_sy + sph_nlz * sph_cy;
+    let sph_n2x = sph_n1x;
+    let sph_n2y = sph_n1y * sph_cx - sph_n1z * sph_sx;
+    let sph_n2z = sph_n1y * sph_sx + sph_n1z * sph_cx;
+    let sph_nwx = sph_n2x * sph_cz - sph_n2y * sph_sz;
+    let sph_nwy = sph_n2x * sph_sz + sph_n2y * sph_cz;
+    let sph_nwz = sph_n2z;
+    let sph_flip = sph_inner ? -1.0 : 1.0;
+    let sph_nx = sph_nwx * sph_flip;
+    let sph_ny = sph_nwy * sph_flip;
+    let sph_nz = sph_nwz * sph_flip;
+
+    let sph_pwx = sph_ss * sph_px;
+    let sph_pwy = sph_ss * sph_py;
+    let sph_pwz = sph_cam * (1.0 - sph_ss);
+    let sph_vx = -sph_pwx;
+    let sph_vy = -sph_pwy;
+    let sph_vz = sph_cam - sph_pwz;
+    let sph_vl = max(sqrt(sph_vx * sph_vx + sph_vy * sph_vy + sph_vz * sph_vz), 0.00001);
+    let sph_ux = sph_vx / sph_vl;
+    let sph_uy = sph_vy / sph_vl;
+    let sph_uz = sph_vz / sph_vl;
+
+    let sph_lon = atan2(sph_nlx, sph_nlz);
+    let sph_lat = asin(clamp(-sph_nly, -1.0, 1.0));
+    let sph_u = fract(sph_lon / 6.28318530718 + 0.5);
+    let sph_v = clamp(0.5 - sph_lat / 3.14159265359, 0.0, 1.0);
+    let sph_tx = sph_u * width - 0.5;
+    let sph_ty = sph_v * (height - 1.0);
+    let sph_tr = input_r("source", sph_tx, sph_ty, 1.0, 1.0);
+    let sph_tg = input_g("source", sph_tx, sph_ty, 1.0, 1.0);
+    let sph_tb = input_b("source", sph_tx, sph_ty, 1.0, 1.0);
+    let sph_ta = clamp(input_a("source", sph_tx, sph_ty, 1.0, 1.0), 0.0, 1.0);
+
+    let sph_ldeg = radians(param("light_direction"));
+    let sph_lh = param("light_height") / max(1.0, 0.5 * max(width, height));
+    let sph_llx0 = cos(sph_ldeg);
+    let sph_lly0 = sin(sph_ldeg);
+    let sph_llz0 = sph_lh;
+    let sph_lln0 = max(sqrt(sph_llx0 * sph_llx0 + sph_lly0 * sph_lly0 + sph_llz0 * sph_llz0), 0.00001);
+    let sph_dlx = sph_llx0 / sph_lln0;
+    let sph_dly = sph_lly0 / sph_lln0;
+    let sph_dlz = sph_llz0 / sph_lln0;
+    let sph_mx = sph_dlx + sph_ux;
+    let sph_my = sph_dly + sph_uy;
+    let sph_mz = sph_dlz + sph_uz;
+    let sph_ml = max(sqrt(sph_mx * sph_mx + sph_my * sph_my + sph_mz * sph_mz), 0.00001);
+    let sph_mnx = sph_mx / sph_ml;
+    let sph_mny = sph_my / sph_ml;
+    let sph_mnz = sph_mz / sph_ml;
+
+    let sph_ndl = max(sph_nx * sph_dlx + sph_ny * sph_dly + sph_nz * sph_dlz, 0.0);
+    let sph_ndh = max(sph_nx * sph_mnx + sph_ny * sph_mny + sph_nz * sph_mnz, 0.0);
+    let sph_int = clamp(param("light_intensity"), 0.0, 400.0) * 0.01;
+    let sph_amb = clamp(param("ambient"), 0.0, 100.0) * 0.01;
+    let sph_diff = clamp(param("diffuse"), 0.0, 100.0) * 0.01;
+    let sph_spec = clamp(param("specular"), 0.0, 100.0) * 0.01;
+    let sph_rgh = clamp(param("roughness"), 0.0, 100.0) * 0.01;
+    let sph_met = clamp(param("metal"), 0.0, 100.0) * 0.01;
+    let sph_shin = 2.0 + 128.0 * (1.0 - sph_rgh) * (1.0 - sph_rgh);
+
+    let sph_occl = 1.0;
+    if (sph_inner && param_bool("internal_shadows")) {
+      let sph_l2x = sph_dlx * sph_cz + sph_dly * sph_sz;
+      let sph_l2y = -sph_dlx * sph_sz + sph_dly * sph_cz;
+      let sph_l2z = sph_dlz;
+      let sph_l1x = sph_l2x;
+      let sph_l1y = sph_l2y * sph_cx + sph_l2z * sph_sx;
+      let sph_l1z = -sph_l2y * sph_sx + sph_l2z * sph_cx;
+      let sph_ilx = sph_l1x * sph_cy - sph_l1z * sph_sy;
+      let sph_ily = sph_l1y;
+      let sph_ilz = sph_l1x * sph_sy + sph_l1z * sph_cy;
+      let sph_et = -2.0 * (sph_hx * sph_ilx + sph_hy * sph_ily + sph_hz * sph_ilz);
+      if (sph_et > 0.0001) {
+        let sph_ex = sph_hx + sph_et * sph_ilx;
+        let sph_ey = sph_hy + sph_et * sph_ily;
+        let sph_ez = sph_hz + sph_et * sph_ilz;
+        let sph_el = max(sqrt(sph_ex * sph_ex + sph_ey * sph_ey + sph_ez * sph_ez), 0.00001);
+        let sph_enx = sph_ex / sph_el;
+        let sph_eny = sph_ey / sph_el;
+        let sph_enz = sph_ez / sph_el;
+        let sph_elon = atan2(sph_enx, sph_enz);
+        let sph_elat = asin(clamp(-sph_eny, -1.0, 1.0));
+        let sph_eu = fract(sph_elon / 6.28318530718 + 0.5);
+        let sph_ev = clamp(0.5 - sph_elat / 3.14159265359, 0.0, 1.0);
+        let sph_eal = clamp(input_a("source", sph_eu * width - 0.5, sph_ev * (height - 1.0), 1.0, 1.0), 0.0, 1.0);
+        sph_occl = 1.0 - sph_eal;
+      } else {
+        sph_occl = 0.0;
+      }
+    }
+
+    let sph_kd = sph_diff * sph_ndl * sph_int * sph_occl;
+    let sph_ks = sph_spec * pow(sph_ndh, sph_shin) * sph_int * sph_occl;
+    let sph_lcr = param_r("light_color");
+    let sph_lcg = param_g("light_color");
+    let sph_lcb = param_b("light_color");
+
+    let sph_ref = clamp(param("reflective"), 0.0, 100.0) * 0.01;
+    let sph_envr = 0.0;
+    let sph_enrg = 0.0;
+    let sph_envb = 0.0;
+    if (sph_ref > 0.00001) {
+      let sph_ndv = sph_nx * sph_ux + sph_ny * sph_uy + sph_nz * sph_uz;
+      let sph_rfx = 2.0 * sph_ndv * sph_nx - sph_ux;
+      let sph_rfy = 2.0 * sph_ndv * sph_ny - sph_uy;
+      let sph_rfz = 2.0 * sph_ndv * sph_nz - sph_uz;
+      let sph_rlon = atan2(sph_rfx, sph_rfz);
+      let sph_rlat = asin(clamp(-sph_rfy, -1.0, 1.0));
+      let sph_ru = fract(sph_rlon / 6.28318530718 + 0.5);
+      let sph_rv = clamp(0.5 - sph_rlat / 3.14159265359, 0.0, 1.0);
+      let sph_rtx = sph_ru * width - 0.5;
+      let sph_rty = sph_rv * (height - 1.0);
+      let sph_er = input_r("reflection", sph_rtx, sph_rty, 1.0, 1.0);
+      let sph_eg = input_g("reflection", sph_rtx, sph_rty, 1.0, 1.0);
+      let sph_eb = input_b("reflection", sph_rtx, sph_rty, 1.0, 1.0);
+      let sph_eaa = input_a("reflection", sph_rtx, sph_rty, 1.0, 1.0);
+      if ((abs(sph_er) + abs(sph_eg) + abs(sph_eb) + abs(sph_eaa)) < 0.0000001) {
+        sph_envr = input_r("source", sph_rtx, sph_rty, 1.0, 1.0);
+        sph_enrg = input_g("source", sph_rtx, sph_rty, 1.0, 1.0);
+        sph_envb = input_b("source", sph_rtx, sph_rty, 1.0, 1.0);
+      } else {
+        sph_envr = sph_er;
+        sph_enrg = sph_eg;
+        sph_envb = sph_eb;
+      }
+    }
+
+    let sph_ia = (sph_ta > 0.0001) ? 1.0 / sph_ta : 0.0;
+    let sph_cr = clamp(sph_tr * sph_ia, 0.0, 1.0);
+    let sph_cg = clamp(sph_tg * sph_ia, 0.0, 1.0);
+    let sph_cb = clamp(sph_tb * sph_ia, 0.0, 1.0);
+    let sph_or = sph_cr * (sph_amb + sph_lcr * sph_kd) + sph_ks * mix(sph_lcr, sph_cr, sph_met) + sph_ref * sph_envr;
+    let sph_og = sph_cg * (sph_amb + sph_lcg * sph_kd) + sph_ks * mix(sph_lcg, sph_cg, sph_met) + sph_ref * sph_enrg;
+    let sph_ob = sph_cb * (sph_amb + sph_lcb * sph_kd) + sph_ks * mix(sph_lcb, sph_cb, sph_met) + sph_ref * sph_envb;
+
+    let sph_aout = sph_ta;
+    if (param_bool("transparency_falloff")) {
+      let sph_face = abs(sph_nx * sph_ux + sph_ny * sph_uy + sph_nz * sph_uz);
+      let sph_ed = 1.0 - clamp(sph_face, 0.0, 1.0);
+      sph_aout = clamp(sph_ta + (1.0 - sph_ta) * sph_ed * sph_ed, 0.0, 1.0);
+    }
+    r = clamp(sph_or * sph_aout, 0.0, 1.0);
+    g = clamp(sph_og * sph_aout, 0.0, 1.0);
+    b = clamp(sph_ob * sph_aout, 0.0, 1.0);
+    a = sph_aout;
+  } else {
+    r = 0.0;
+    g = 0.0;
+    b = 0.0;
+    a = 0.0;
+  }
+}

@@ -1,0 +1,165 @@
+// Compound Arithmetic - NinoCut MainFX (v3)
+// Combines premultiplied source RGBA with second_source per pixel on selected channels.
+output rgba8;
+
+// Per-channel math for operator indices 0..12 (bitwise 13..15 handled in the shader).
+// ls / lt are source and second_source luma, used only by Darker (6) and Lighter (7).
+fn ca_op(av, bv, ls, lt, op) =
+  (op == 0.0) ? (av + bv) :
+  (op == 1.0) ? (av - bv) :
+  (op == 2.0) ? (av * bv) :
+  (op == 3.0) ? (av + bv - av * bv) :
+  (op == 4.0) ? ((av < 0.5) ? (2.0 * av * bv) : (1.0 - 2.0 * (1.0 - av) * (1.0 - bv))) :
+  (op == 5.0) ? ((bv < 0.5) ? (2.0 * av * bv) : (1.0 - 2.0 * (1.0 - av) * (1.0 - bv))) :
+  (op == 6.0) ? ((ls <= lt) ? av : bv) :
+  (op == 7.0) ? ((ls >= lt) ? av : bv) :
+  (op == 8.0) ? abs(av - bv) :
+  (op == 9.0) ? max(av, bv) :
+  (op == 10.0) ? min(av, bv) :
+  (op == 11.0) ? (0.5 * (av + bv)) :
+  bv;
+
+// Overflow: Clip (mode 0) clamps; Wrap (mode 1) wraps 8-bit code values modulo 256.
+// Scale (mode 2) is handled per pixel in the shader.
+fn ca_overflow(v, mode) =
+  (mode == 1.0) ? (mod(floor(v * 255.0 + 0.5), 256.0) / 255.0) : clamp(v, 0.0, 1.0);
+
+// Bitwise operation on two bits (0/1): operator 13 And, 14 Or, 15 Xor.
+fn ca_bit(ba, bb, op) =
+  (op == 13.0) ? (((ba > 0.5) && (bb > 0.5)) ? 1.0 : 0.0) :
+  ((op == 14.0) ? (((ba > 0.5) || (bb > 0.5)) ? 1.0 : 0.0) :
+  ((abs(ba - bb) > 0.5) ? 1.0 : 0.0));
+
+shader {
+  // Stored premultiplied source and second_source values, normalized 0..1 (0..255 code values).
+  let ca_sr = clamp(r, 0.0, 1.0);
+  let ca_sg = clamp(g, 0.0, 1.0);
+  let ca_sb = clamp(b, 0.0, 1.0);
+  let ca_sa = clamp(a, 0.0, 1.0);
+  let ca_tr = clamp(input_r("second_source", x, y, 1.0, 0.0), 0.0, 1.0);
+  let ca_tg = clamp(input_g("second_source", x, y, 1.0, 0.0), 0.0, 1.0);
+  let ca_tb = clamp(input_b("second_source", x, y, 1.0, 0.0), 0.0, 1.0);
+  let ca_ta = clamp(input_a("second_source", x, y, 1.0, 0.0), 0.0, 1.0);
+  let ca_ls = 0.2126 * ca_sr + 0.7152 * ca_sg + 0.0722 * ca_sb;
+  let ca_lt = 0.2126 * ca_tr + 0.7152 * ca_tg + 0.0722 * ca_tb;
+  let ca_opidx = param_enum("operator");
+
+  // Raw combined values for R, G, B, A before channel selection and overflow.
+  let ca_br = 0.0;
+  let ca_bg = 0.0;
+  let ca_bb = 0.0;
+  let ca_ba = 0.0;
+  if (ca_opidx > 12.5) {
+    // Bitwise ops on 8-bit quantized values, LSB first.
+    let ca_q1r = floor(ca_sr * 255.0 + 0.5);
+    let ca_q1g = floor(ca_sg * 255.0 + 0.5);
+    let ca_q1b = floor(ca_sb * 255.0 + 0.5);
+    let ca_q1a = floor(ca_sa * 255.0 + 0.5);
+    let ca_q2r = floor(ca_tr * 255.0 + 0.5);
+    let ca_q2g = floor(ca_tg * 255.0 + 0.5);
+    let ca_q2b = floor(ca_tb * 255.0 + 0.5);
+    let ca_q2a = floor(ca_ta * 255.0 + 0.5);
+    let ca_acc_r = 0.0;
+    let ca_acc_g = 0.0;
+    let ca_acc_b = 0.0;
+    let ca_acc_a = 0.0;
+    let ca_pw = 1.0;
+    for (let ca_bi = 0.0; ca_bi < 8.0; ca_bi = ca_bi + 1.0) {
+      let ca_k1r = mod(ca_q1r, 2.0);
+      let ca_k1g = mod(ca_q1g, 2.0);
+      let ca_k1b = mod(ca_q1b, 2.0);
+      let ca_k1a = mod(ca_q1a, 2.0);
+      let ca_k2r = mod(ca_q2r, 2.0);
+      let ca_k2g = mod(ca_q2g, 2.0);
+      let ca_k2b = mod(ca_q2b, 2.0);
+      let ca_k2a = mod(ca_q2a, 2.0);
+      ca_acc_r += ca_bit(ca_k1r, ca_k2r, ca_opidx) * ca_pw;
+      ca_acc_g += ca_bit(ca_k1g, ca_k2g, ca_opidx) * ca_pw;
+      ca_acc_b += ca_bit(ca_k1b, ca_k2b, ca_opidx) * ca_pw;
+      ca_acc_a += ca_bit(ca_k1a, ca_k2a, ca_opidx) * ca_pw;
+      ca_q1r = floor(ca_q1r / 2.0);
+      ca_q1g = floor(ca_q1g / 2.0);
+      ca_q1b = floor(ca_q1b / 2.0);
+      ca_q1a = floor(ca_q1a / 2.0);
+      ca_q2r = floor(ca_q2r / 2.0);
+      ca_q2g = floor(ca_q2g / 2.0);
+      ca_q2b = floor(ca_q2b / 2.0);
+      ca_q2a = floor(ca_q2a / 2.0);
+      ca_pw *= 2.0;
+    }
+    ca_br = ca_acc_r / 255.0;
+    ca_bg = ca_acc_g / 255.0;
+    ca_bb = ca_acc_b / 255.0;
+    ca_ba = ca_acc_a / 255.0;
+  } else {
+    ca_br = ca_op(ca_sr, ca_tr, ca_ls, ca_lt, ca_opidx);
+    ca_bg = ca_op(ca_sg, ca_tg, ca_ls, ca_lt, ca_opidx);
+    ca_bb = ca_op(ca_sb, ca_tb, ca_ls, ca_lt, ca_opidx);
+    ca_ba = ca_op(ca_sa, ca_ta, ca_ls, ca_lt, ca_opidx);
+  }
+
+  // Channels: 0 RGB, 1 RGBA, 2 Red, 3 Green, 4 Blue, 5 Alpha.
+  let ca_ch = param_enum("channels");
+  let ca_rr = ca_sr;
+  let ca_rg = ca_sg;
+  let ca_rb = ca_sb;
+  let ca_ra = ca_sa;
+  if ((ca_ch < 0.5) || (ca_ch == 1.0) || (ca_ch == 2.0)) { ca_rr = ca_br; if (ca_ch == 2.0) { ca_rg = ca_sg; ca_rb = ca_sb; } }
+  if ((ca_ch < 1.5) || (ca_ch == 3.0)) {
+    if (ca_ch == 0.0) { ca_rg = ca_bg; }
+    else if (ca_ch == 1.0) { ca_rg = ca_bg; }
+    else { ca_rg = ca_bg; }
+  }
+  if (ca_ch < 1.5) { ca_rb = ca_bb; }
+  if (ca_ch == 4.0) { ca_rb = ca_bb; }
+  if (ca_ch == 1.0) { ca_ra = ca_ba; }
+  if (ca_ch == 5.0) { ca_ra = ca_ba; }
+
+  // Overflow behavior: 0 Clip, 1 Wrap, 2 Scale.
+  let ca_ov = param_enum("overflow_behavior");
+  let ca_multi = (ca_ch < 1.5);
+  let ca_or = 0.0;
+  let ca_og = 0.0;
+  let ca_ob = 0.0;
+  let ca_oa = 0.0;
+  if (ca_ov > 1.5) {
+    // Per-pixel Scale: normalize the minimum/maximum of the operated channels (RGB or RGBA).
+    let ca_smin = 0.0;
+    let ca_smax = 0.0;
+    let ca_span = 0.0;
+    if (ca_multi) {
+      ca_smin = min(ca_rr, min(ca_rg, ca_rb));
+      ca_smax = max(ca_rr, max(ca_rg, ca_rb));
+      if (ca_ch == 1.0) {
+        ca_smin = min(ca_smin, ca_ra);
+        ca_smax = max(ca_smax, ca_ra);
+      }
+      ca_span = ca_smax - ca_smin;
+    }
+    if (ca_multi && (ca_span > 0.000001)) {
+      ca_or = (ca_rr - ca_smin) / ca_span;
+      ca_og = (ca_rg - ca_smin) / ca_span;
+      ca_ob = (ca_rb - ca_smin) / ca_span;
+      if (ca_ch == 1.0) { ca_oa = (ca_ra - ca_smin) / ca_span; }
+      else { ca_oa = clamp(ca_ra, 0.0, 1.0); }
+    } else {
+      // Single-channel modes have no cross-channel range: Scale falls back to Clip.
+      ca_or = clamp(ca_rr, 0.0, 1.0);
+      ca_og = clamp(ca_rg, 0.0, 1.0);
+      ca_ob = clamp(ca_rb, 0.0, 1.0);
+      ca_oa = clamp(ca_ra, 0.0, 1.0);
+    }
+  } else {
+    ca_or = ca_overflow(ca_rr, ca_ov);
+    ca_og = ca_overflow(ca_rg, ca_ov);
+    ca_ob = ca_overflow(ca_rb, ca_ov);
+    ca_oa = ca_overflow(ca_ra, ca_ov);
+  }
+
+  // Blend With Original: 0% = full effect, 100% = original premultiplied source.
+  let ca_keep = clamp(param("blend_with_original"), 0.0, 100.0) / 100.0;
+  r = clamp(mix(clamp(ca_or, 0.0, 1.0), ca_sr, ca_keep), 0.0, 1.0);
+  g = clamp(mix(clamp(ca_og, 0.0, 1.0), ca_sg, ca_keep), 0.0, 1.0);
+  b = clamp(mix(clamp(ca_ob, 0.0, 1.0), ca_sb, ca_keep), 0.0, 1.0);
+  a = clamp(mix(clamp(ca_oa, 0.0, 1.0), ca_sa, ca_keep), 0.0, 1.0);
+}

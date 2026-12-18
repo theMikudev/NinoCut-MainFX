@@ -1,0 +1,68 @@
+// VR Rotate Sphere - NinoCut MainFX (v3)
+output rgba8;
+
+shader {
+  // Frame Layout: per-eye local UV.
+  let vrs_mono = param_enum_is("frame_layout", "Monoscopic");
+  let vrs_ou = param_enum_is("frame_layout", "Stereoscopic Over/Under");
+  let vrs_eye_w = width;
+  let vrs_eye_h = height;
+  let vrs_off_x = 0.0;
+  let vrs_off_y = 0.0;
+  let vrs_lx = x;
+  let vrs_ly = y;
+  if (vrs_ou) {
+    vrs_eye_h = height * 0.5;
+    let vrs_bot = (y >= vrs_eye_h);
+    vrs_off_y = vrs_bot ? vrs_eye_h : 0.0;
+    vrs_ly = y - vrs_off_y;
+  } else {
+    if (!vrs_mono) {
+      vrs_eye_w = width * 0.5;
+      let vrs_rgt = (x >= vrs_eye_w);
+      vrs_off_x = vrs_rgt ? vrs_eye_w : 0.0;
+      vrs_lx = x - vrs_off_x;
+    }
+  }
+  let vrs_u = (vrs_lx + 0.5) / max(vrs_eye_w, 1.0);
+  let vrs_v = (vrs_ly + 0.5) / max(vrs_eye_h, 1.0);
+  let vrs_hf = radians(clamp(param("horizontal_fov"), 1.0, 360.0));
+  let vrs_vf = radians(clamp(param("vertical_fov"), 1.0, 180.0));
+  let vrs_lon = (vrs_u - 0.5) * vrs_hf;
+  let vrs_lat = (0.5 - vrs_v) * vrs_vf;
+
+  // Output eye ray / sphere direction (Y up, +Z forward).
+  let vrs_dx = cos(vrs_lat) * sin(vrs_lon);
+  let vrs_dy = sin(vrs_lat);
+  let vrs_dz = cos(vrs_lat) * cos(vrs_lon);
+
+  // Invert Rotation negates Tilt, Pan and Roll.
+  let vrs_sgn = param_bool("invert_rotation") ? -1.0 : 1.0;
+  let vrs_pan = radians(clamp(param("pan_y"), -360.0, 360.0)) * vrs_sgn;
+  let vrs_tilt = radians(clamp(param("tilt_x"), -360.0, 360.0)) * vrs_sgn;
+  let vrs_roll = radians(clamp(param("roll_z"), -360.0, 360.0)) * vrs_sgn;
+
+  // Content rotation R = Ry(pan) * Rx(tilt) * Rz(roll); sampling ray = R^T * d = Rz(-roll) Rx(-tilt) Ry(-pan) d.
+  let vrs_x1 = vrs_dx * cos(vrs_pan) - vrs_dz * sin(vrs_pan);
+  let vrs_y1 = vrs_dy;
+  let vrs_z1 = vrs_dx * sin(vrs_pan) + vrs_dz * cos(vrs_pan);
+  let vrs_x2 = vrs_x1;
+  let vrs_y2 = vrs_y1 * cos(vrs_tilt) + vrs_z1 * sin(vrs_tilt);
+  let vrs_z2 = -vrs_y1 * sin(vrs_tilt) + vrs_z1 * cos(vrs_tilt);
+  let vrs_x3 = vrs_x2 * cos(vrs_roll) + vrs_y2 * sin(vrs_roll);
+  let vrs_y3 = -vrs_x2 * sin(vrs_roll) + vrs_y2 * cos(vrs_roll);
+  let vrs_z3 = vrs_z2;
+
+  // Inverse mapping to equirectangular source: longitude repeats, latitude clamps.
+  let vrs_slon = atan2(vrs_x3, vrs_z3);
+  let vrs_slat = asin(clamp(vrs_y3, -1.0, 1.0));
+  let vrs_us = mod(vrs_slon / vrs_hf + 0.5, 1.0);
+  let vrs_vs = clamp(0.5 - vrs_slat / vrs_vf, 0.0, 1.0);
+  let vrs_px = vrs_off_x + clamp(vrs_us * vrs_eye_w - 0.5, 0.0, vrs_eye_w - 1.0);
+  let vrs_py = vrs_off_y + clamp(vrs_vs * vrs_eye_h - 0.5, 0.0, vrs_eye_h - 1.0);
+
+  r = clamp(input_r("source", vrs_px, vrs_py, 1.0, 0.0), 0.0, 1.0);
+  g = clamp(input_g("source", vrs_px, vrs_py, 1.0, 0.0), 0.0, 1.0);
+  b = clamp(input_b("source", vrs_px, vrs_py, 1.0, 0.0), 0.0, 1.0);
+  a = clamp(input_a("source", vrs_px, vrs_py, 1.0, 0.0), 0.0, 1.0);
+}

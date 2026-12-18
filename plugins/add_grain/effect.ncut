@@ -1,0 +1,228 @@
+// Add Grain - NinoCut MainFX (v3)
+output rgba8;
+
+fn ag_fd(t, sf) = mix(t, t * t * (3.0 - 2.0 * t), sf);
+
+fn ag_h(cx, cy, sl, sd) = hash3(cx + sd * 0.731 + 3.1, cy + sd * 0.517 + 7.7, sl * 1.37 + sd * 0.211 + 0.5) * 2.0 - 1.0;
+
+fn ag_vn(ux, uy, sl, sd, sf) =
+  mix(
+    mix(ag_h(floor(ux), floor(uy), sl, sd), ag_h(floor(ux) + 1.0, floor(uy), sl, sd), ag_fd(fract(ux), sf)),
+    mix(ag_h(floor(ux), floor(uy) + 1.0, sl, sd), ag_h(floor(ux) + 1.0, floor(uy) + 1.0, sl, sd), ag_fd(fract(ux), sf)),
+    ag_fd(fract(uy), sf));
+
+fn ag_grain(px, py, cpx, asp, sl, sd, sf) =
+  (sf > 0.01)
+  ? mix(ag_vn((px + 0.5) / (cpx * asp) + 17.0, (py + 0.5) / cpx + 9.0, sl, sd, clamp(sf, 0.0, 1.0)),
+        ag_vn((px + 0.5) / (cpx * asp * 2.0) + 5.3, (py + 0.5) / (cpx * 2.0) + 2.1, sl, sd + 19.0, clamp(sf, 0.0, 1.0)),
+        clamp(sf, 0.0, 1.0))
+  : ag_vn((px + 0.5) / (cpx * asp) + 17.0, (py + 0.5) / cpx + 9.0, sl, sd, 0.0);
+
+shader {
+  let ag_pre = param_enum("preset");
+  let ag_psize = 2.0;
+  let ag_pamt = 0.16;
+  let ag_psoft = 0.20;
+  let ag_psat = 0.55;
+  if (ag_pre == 1.0) {
+    ag_psize = 3.2;
+    ag_pamt = 0.24;
+    ag_psoft = 0.45;
+    ag_psat = 0.45;
+  }
+  if (ag_pre == 2.0) {
+    ag_psize = 2.2;
+    ag_pamt = 0.20;
+    ag_psoft = 0.30;
+    ag_psat = 0.40;
+  }
+  if (ag_pre == 3.0) {
+    ag_psize = 1.5;
+    ag_pamt = 0.14;
+    ag_psoft = 0.18;
+    ag_psat = 0.35;
+  }
+  let ag_esize = max(0.25, ag_psize * clamp(param("size"), 0.1, 10.0));
+  let ag_amt = ag_pamt * clamp(param("intensity"), 0.0, 5.0);
+  let ag_soft = clamp(ag_psoft * clamp(param("softness"), 0.0, 4.0), 0.0, 1.0);
+  let ag_asp = max(param("aspect_ratio"), 0.05);
+  let ag_t = frame * clamp(param("animation_speed"), 0.0, 5.0);
+  let ag_sl0 = floor(ag_t + 0.5);
+  let ag_sl1 = ag_sl0;
+  let ag_tw = 0.0;
+  if (param_bool("animate_smoothly")) {
+    ag_sl0 = floor(ag_t);
+    ag_sl1 = ag_sl0 + 1.0;
+    ag_tw = ag_t - ag_sl0;
+  }
+  let ag_seed = param("random_seed") * 3.17 + 1.0;
+  let ag_mono = param_bool("monochromatic");
+  let ag_cr = max(0.1, ag_esize * clamp(param("channel_size_red"), 0.25, 4.0));
+  let ag_cg = max(0.1, ag_esize * clamp(param("channel_size_green"), 0.25, 4.0));
+  let ag_cb = max(0.1, ag_esize * clamp(param("channel_size_blue"), 0.25, 4.0));
+  let ag_nr = 0.0;
+  let ag_ng = 0.0;
+  let ag_nb = 0.0;
+  if (ag_mono) {
+    let ag_m0 = ag_grain(x, y, ag_esize, ag_asp, ag_sl0, ag_seed + 4.1, ag_soft);
+    let ag_m1 = ag_m0;
+    if (ag_tw > 0.001) {
+      ag_m1 = ag_grain(x, y, ag_esize, ag_asp, ag_sl1, ag_seed + 4.1, ag_soft);
+    }
+    let ag_mn = mix(ag_m0, ag_m1, ag_tw);
+    ag_nr = ag_mn;
+    ag_ng = ag_mn;
+    ag_nb = ag_mn;
+  } else {
+    let ag_r0 = ag_grain(x, y, ag_cr, ag_asp, ag_sl0, ag_seed, ag_soft);
+    let ag_r1 = ag_r0;
+    if (ag_tw > 0.001) {
+      ag_r1 = ag_grain(x, y, ag_cr, ag_asp, ag_sl1, ag_seed, ag_soft);
+    }
+    ag_nr = mix(ag_r0, ag_r1, ag_tw) * clamp(param("channel_intensity_red"), 0.0, 2.0);
+    let ag_g0 = ag_grain(x, y, ag_cg, ag_asp, ag_sl0, ag_seed + 7.3, ag_soft);
+    let ag_g1 = ag_g0;
+    if (ag_tw > 0.001) {
+      ag_g1 = ag_grain(x, y, ag_cg, ag_asp, ag_sl1, ag_seed + 7.3, ag_soft);
+    }
+    ag_ng = mix(ag_g0, ag_g1, ag_tw) * clamp(param("channel_intensity_green"), 0.0, 2.0);
+    let ag_b0 = ag_grain(x, y, ag_cb, ag_asp, ag_sl0, ag_seed + 15.9, ag_soft);
+    let ag_b1 = ag_b0;
+    if (ag_tw > 0.001) {
+      ag_b1 = ag_grain(x, y, ag_cb, ag_asp, ag_sl1, ag_seed + 15.9, ag_soft);
+    }
+    ag_nb = mix(ag_b0, ag_b1, ag_tw) * clamp(param("channel_intensity_blue"), 0.0, 2.0);
+  }
+
+  let ag_ta = clamp(param("tint_amount"), 0.0, 100.0) / 100.0;
+  let ag_tcr = clamp(param_r("tint_color"), 0.0, 1.0);
+  let ag_tcg = clamp(param_g("tint_color"), 0.0, 1.0);
+  let ag_tcb = clamp(param_b("tint_color"), 0.0, 1.0);
+  if (ag_mono) {
+    ag_nr = ag_nr * mix(1.0, ag_tcr, ag_ta);
+    ag_ng = ag_ng * mix(1.0, ag_tcg, ag_ta);
+    ag_nb = ag_nb * mix(1.0, ag_tcb, ag_ta);
+  } else {
+    let ag_lum = (ag_nr + ag_ng + ag_nb) / 3.0;
+    let ag_sat = clamp(ag_psat * clamp(param("saturation"), 0.0, 2.0), 0.0, 2.0);
+    ag_nr = mix(ag_lum, ag_nr, ag_sat);
+    ag_ng = mix(ag_lum, ag_ng, ag_sat);
+    ag_nb = mix(ag_lum, ag_nb, ag_sat);
+    let ag_tmx = max(ag_tcr, max(ag_tcg, max(ag_tcb, 0.0001)));
+    ag_nr = ag_nr * mix(1.0, ag_tcr / ag_tmx, ag_ta);
+    ag_ng = ag_ng * mix(1.0, ag_tcg / ag_tmx, ag_ta);
+    ag_nb = ag_nb * mix(1.0, ag_tcb / ag_tmx, ag_ta);
+  }
+  let ag_raw = clamp(0.5 + 0.35 * ((ag_nr + ag_ng + ag_nb) / 3.0), 0.0, 1.0);
+
+  let ag_sa = clamp(a, 0.0, 1.0);
+  let ag_sinv = (ag_sa > 0.00001) ? (1.0 / ag_sa) : 0.0;
+  let ag_sr = clamp(r * ag_sinv, 0.0, 1.0);
+  let ag_sg = clamp(g * ag_sinv, 0.0, 1.0);
+  let ag_sb = clamp(b * ag_sinv, 0.0, 1.0);
+  let ag_sh = clamp(param("shadows"), 0.0, 200.0) / 100.0;
+  let ag_mid = clamp(param("midtones"), 0.0, 200.0) / 100.0;
+  let ag_hi = clamp(param("highlights"), 0.0, 200.0) / 100.0;
+  let ag_mp = clamp(param("midpoint"), 0.01, 0.99);
+  let ag_balr = clamp(param("channel_balance_red"), 0.0, 200.0) / 100.0;
+  let ag_balg = clamp(param("channel_balance_green"), 0.0, 200.0) / 100.0;
+  let ag_balb = clamp(param("channel_balance_blue"), 0.0, 200.0) / 100.0;
+  let ag_mode = param_enum("blending_mode");
+
+  let ag_ksr = clamp(1.0 - ag_sr / ag_mp, 0.0, 1.0);
+  let ag_khr = clamp((ag_sr - ag_mp) / (1.0 - ag_mp), 0.0, 1.0);
+  let ag_kmr = clamp(1.0 - ag_ksr - ag_khr, 0.0, 1.0);
+  let ag_tone_r = (ag_ksr * ag_sh + ag_kmr * ag_mid + ag_khr * ag_hi) * ag_balr;
+  let ag_ksg = clamp(1.0 - ag_sg / ag_mp, 0.0, 1.0);
+  let ag_khg = clamp((ag_sg - ag_mp) / (1.0 - ag_mp), 0.0, 1.0);
+  let ag_kmg = clamp(1.0 - ag_ksg - ag_khg, 0.0, 1.0);
+  let ag_tone_g = (ag_ksg * ag_sh + ag_kmg * ag_mid + ag_khg * ag_hi) * ag_balg;
+  let ag_ksb = clamp(1.0 - ag_sb / ag_mp, 0.0, 1.0);
+  let ag_khb = clamp((ag_sb - ag_mp) / (1.0 - ag_mp), 0.0, 1.0);
+  let ag_kmb = clamp(1.0 - ag_ksb - ag_khb, 0.0, 1.0);
+  let ag_tone_b = (ag_ksb * ag_sh + ag_kmb * ag_mid + ag_khb * ag_hi) * ag_balb;
+
+  let ag_dr = ag_nr * ag_amt * ag_tone_r;
+  let ag_dg = ag_ng * ag_amt * ag_tone_g;
+  let ag_db = ag_nb * ag_amt * ag_tone_b;
+  let ag_pr = ag_sr;
+  let ag_pg = ag_sg;
+  let ag_pb = ag_sb;
+  if (ag_mode < 0.5) {
+    ag_pr = ag_sr + ag_dr * (1.0 - 0.55 * ag_sr);
+    ag_pg = ag_sg + ag_dg * (1.0 - 0.55 * ag_sg);
+    ag_pb = ag_sb + ag_db * (1.0 - 0.55 * ag_sb);
+  } else if (ag_mode < 1.5) {
+    ag_pr = ag_sr * (1.0 + ag_dr);
+    ag_pg = ag_sg * (1.0 + ag_dg);
+    ag_pb = ag_sb * (1.0 + ag_db);
+  } else if (ag_mode < 2.5) {
+    ag_pr = ag_sr + ag_dr;
+    ag_pg = ag_sg + ag_dg;
+    ag_pb = ag_sb + ag_db;
+  } else if (ag_mode < 3.5) {
+    ag_pr = 1.0 - (1.0 - ag_sr) * (1.0 - abs(ag_dr));
+    ag_pg = 1.0 - (1.0 - ag_sg) * (1.0 - abs(ag_dg));
+    ag_pb = 1.0 - (1.0 - ag_sb) * (1.0 - abs(ag_db));
+  } else {
+    ag_pr = ag_sr + ag_dr * 4.0 * ag_sr * (1.0 - ag_sr);
+    ag_pg = ag_sg + ag_dg * 4.0 * ag_sg * (1.0 - ag_sg);
+    ag_pb = ag_sb + ag_db * 4.0 * ag_sb * (1.0 - ag_sb);
+  }
+  ag_pr = clamp(ag_pr, 0.0, 1.0);
+  ag_pg = clamp(ag_pg, 0.0, 1.0);
+  ag_pb = clamp(ag_pb, 0.0, 1.0);
+
+  let ag_matte = 1.0;
+  if (param_bool("use_matte")) {
+    ag_matte = clamp(input_r("matte", x, y, 1.0, 0.0), 0.0, 1.0);
+  }
+  let ag_bwo = clamp(param("blend_with_original"), 0.0, 100.0) / 100.0;
+  let ag_k = clamp(ag_bwo * ag_matte, 0.0, 1.0);
+  let ag_fr = mix(ag_pr, ag_sr, ag_k);
+  let ag_fg = mix(ag_pg, ag_sg, ag_k);
+  let ag_fb = mix(ag_pb, ag_sb, ag_k);
+
+  let ag_view = param_enum("viewing_mode");
+  if (ag_view < 0.5) {
+    r = clamp(ag_fr * ag_sa, 0.0, 1.0);
+    g = clamp(ag_fg * ag_sa, 0.0, 1.0);
+    b = clamp(ag_fb * ag_sa, 0.0, 1.0);
+    a = ag_sa;
+  } else if (ag_view < 1.5) {
+    let ag_pcx = param_x("preview_center") * width;
+    let ag_pcy = param_y("preview_center") * height;
+    let ag_phw = clamp(param("preview_width"), 16.0, 8192.0) * 0.5;
+    let ag_phh = clamp(param("preview_height"), 16.0, 8192.0) * 0.5;
+    let ag_inx = abs(x - ag_pcx) <= ag_phw;
+    let ag_iny = abs(y - ag_pcy) <= ag_phh;
+    if (ag_inx && ag_iny) {
+      let ag_box = param_bool("show_box") && ((abs(abs(x - ag_pcx) - ag_phw) < 1.0) || (abs(abs(y - ag_pcy) - ag_phh) < 1.0));
+      if (ag_box) {
+        r = clamp(param_r("box_color"), 0.0, 1.0) * ag_sa;
+        g = clamp(param_g("box_color"), 0.0, 1.0) * ag_sa;
+        b = clamp(param_b("box_color"), 0.0, 1.0) * ag_sa;
+      } else {
+        r = clamp(ag_fr * ag_sa, 0.0, 1.0);
+        g = clamp(ag_fg * ag_sa, 0.0, 1.0);
+        b = clamp(ag_fb * ag_sa, 0.0, 1.0);
+      }
+      a = ag_sa;
+    } else {
+      r = clamp(r, 0.0, 1.0);
+      g = clamp(g, 0.0, 1.0);
+      b = clamp(b, 0.0, 1.0);
+      a = ag_sa;
+    }
+  } else if (ag_view < 2.5) {
+    r = ag_matte;
+    g = ag_matte;
+    b = ag_matte;
+    a = 1.0;
+  } else {
+    r = ag_raw;
+    g = ag_raw;
+    b = ag_raw;
+    a = 1.0;
+  }
+}

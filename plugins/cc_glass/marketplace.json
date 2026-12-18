@@ -1,0 +1,491 @@
+{
+  "schema": "ninocut.plugin/v3",
+  "id": "com.themikudev.mainfx.cc_glass",
+  "name": "CC Glass",
+  "type": "effect",
+  "description": "Gives the source a glassy, refracted look using a bump-map layer input, displacement, an effect light (or ambient-only AE Lights fallback) and glass shading.",
+  "author": "theMikudev",
+  "license": "MIT",
+  "skills": [
+    "SKILL.md"
+  ],
+  "effect": {
+    "name": "CC Glass",
+    "description": "Builds a height field by blurring (Softness) the selected Property channel of the required bump input, derives surface normals from central differences scaled by Height, displaces the bilinear source lookup by -Displacement * slope, and shades with Effect Light (Distant or Point) using Light Intensity/Color, Ambient, Diffuse, Specular, Roughness and Metal. Using = AE Lights disables the Light group and falls back to flat ambient-only shading because After Effects light objects are unavailable.",
+    "params": [
+      {
+        "name": "property",
+        "type": "enum",
+        "default": "Luminance",
+        "options": [
+          "Red",
+          "Green",
+          "Blue",
+          "Alpha",
+          "Luminance",
+          "Lightness",
+          "Hue",
+          "Saturation"
+        ],
+        "label": "Property",
+        "group": "Surface",
+        "animatable": false,
+        "description": "Channel of the Bump input that defines the height map (bright = high, dark = low). Red/Green/Blue/Alpha read that stored channel; Luminance = 0.2126 R + 0.7152 G + 0.0722 B; Lightness = (max(R,G,B) + min(R,G,B)) / 2; Hue and Saturation use the HSV formulas on stored RGB."
+      },
+      {
+        "name": "softness",
+        "type": "float",
+        "default": 10,
+        "min": 0,
+        "max": 100,
+        "label": "Softness",
+        "group": "Surface",
+        "unit": "pixels",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Blurring of the selected Bump channel in pixels (separable 5-tap Gaussian spanning +/- Softness). Higher values remove small details and reduce depth; 0 keeps the hard bump map."
+      },
+      {
+        "name": "height",
+        "type": "float",
+        "default": 50,
+        "min": 0,
+        "max": 200,
+        "label": "Height",
+        "group": "Surface",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Relative height of the bump map. Scales both the surface slope used for glass shading and the displacement (surface Z = Height/100 * 24 * blurred bump in pixel units)."
+      },
+      {
+        "name": "displacement",
+        "type": "float",
+        "default": 10,
+        "min": 0,
+        "max": 100,
+        "label": "Displacement",
+        "group": "Surface",
+        "unit": "pixels",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Amount of source distortion, relative to Bump Height: the source is sampled at (x, y) - Displacement * surface slope. 0 disables distortion but keeps shading."
+      },
+      {
+        "name": "using",
+        "type": "enum",
+        "default": "Effect Light",
+        "options": [
+          "Effect Light",
+          "AE Lights"
+        ],
+        "label": "Using",
+        "group": "Light",
+        "animatable": false,
+        "description": "Effect Light uses the Light group controls below. AE Lights disables the whole Light group; NinoCut cannot read After Effects light objects, so AE Lights mode is approximated by flat ambient-only shading (Light Color, Light Type and specular/diffuse are inactive)."
+      },
+      {
+        "name": "light_intensity",
+        "type": "float",
+        "default": 100,
+        "min": 0,
+        "max": 400,
+        "label": "Light Intensity",
+        "group": "Light",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Power of the effect light; scales diffuse and specular terms. Ignored when Using = AE Lights."
+      },
+      {
+        "name": "light_color",
+        "type": "color",
+        "default": "#ffffff",
+        "label": "Light Color",
+        "group": "Light",
+        "description": "Color of the effect light, multiplying diffuse light and the plastic (Metal < 100) part of the specular highlight. Ignored when Using = AE Lights."
+      },
+      {
+        "name": "light_type",
+        "type": "enum",
+        "default": "Distant Light",
+        "options": [
+          "Distant Light",
+          "Point Light"
+        ],
+        "label": "Light Type",
+        "group": "Light",
+        "animatable": false,
+        "description": "Distant Light: parallel rays from Light Direction with elevation from Light Height (Light Position unused). Point Light: rays from Light Position at depth Light Height (Light Direction unused)."
+      },
+      {
+        "name": "light_height",
+        "type": "float",
+        "default": 100,
+        "min": -500,
+        "max": 500,
+        "label": "Light Height",
+        "group": "Light",
+        "unit": "pixels",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Light distance in front of (positive) or behind (negative) the layer on Z. For Distant Light it sets elevation via h = Light Height / max(1, 0.5 * max(W, H)); for Point Light it is the light Z coordinate. Negative values light the layer from behind so front faces darken."
+      },
+      {
+        "name": "light_position",
+        "type": "vec2",
+        "default": [
+          0.25,
+          0.25
+        ],
+        "label": "Light Position",
+        "group": "Light",
+        "description": "XY position of a Point Light in normalized layer coordinates (0..1 = layer extents). Used only when Light Type = Point Light."
+      },
+      {
+        "name": "light_direction",
+        "type": "float",
+        "default": -135,
+        "min": -360,
+        "max": 360,
+        "label": "Light Direction",
+        "group": "Light",
+        "unit": "degrees",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Direction toward the Distant Light in degrees (0 = light from the right, +90 = from below, -90 = from above, -135 = from the upper-left). Used only when Light Type = Distant Light."
+      },
+      {
+        "name": "ambient",
+        "type": "float",
+        "default": 35,
+        "min": 0,
+        "max": 100,
+        "label": "Ambient",
+        "group": "Shading",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Amount of non-directional 100% white ambient light reflected by the glass; affects all visible surfaces including the unlit side. With AE Lights this is the only active shading term."
+      },
+      {
+        "name": "diffuse",
+        "type": "float",
+        "default": 65,
+        "min": 0,
+        "max": 100,
+        "label": "Diffuse",
+        "group": "Shading",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Amount of omnidirectional light reflected from surface normals facing the light (Lambert N dot L term)."
+      },
+      {
+        "name": "specular",
+        "type": "float",
+        "default": 45,
+        "min": 0,
+        "max": 100,
+        "label": "Specular",
+        "group": "Shading",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Intensity of the glossy specular highlight (Blinn-Phong N dot H term); 0 gives a matte surface, 100 a strong highlight."
+      },
+      {
+        "name": "roughness",
+        "type": "float",
+        "default": 25,
+        "min": 0,
+        "max": 100,
+        "label": "Roughness",
+        "group": "Shading",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Roughness of the glass material (the opposite of After Effects shininess). Lower values give a small sharp highlight; higher values spread a dimmer sheen (exponent = 2 + 128 * (1 - Roughness/100)^2)."
+      },
+      {
+        "name": "metal",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 100,
+        "label": "Metal",
+        "group": "Shading",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Color of the specular highlight: 0 = light-source color (plastic), 100 = layer color (metal), blended linearly."
+      }
+    ],
+    "output": {
+      "formats": [
+        "rgba8"
+      ],
+      "dimensions": "same"
+    },
+    "inputs": [
+      {
+        "name": "bump",
+        "role": "map",
+        "required": true,
+        "description": "Bump-map layer (--effect-input bump=<image>). Property selects the height channel (bright = high, dark = low); sampled bilinearly in layer pixel coordinates, so size it to the layer. AE's default \"Current layer\" bump map corresponds to supplying the source image itself here."
+      }
+    ],
+    "presets": [
+      {
+        "name": "default",
+        "description": "Balanced glass: Luminance bump, 10 px softness, 50% height, 10 px displacement, upper-left effect light and standard shading.",
+        "params": {
+          "property": "Luminance",
+          "softness": 10,
+          "height": 50,
+          "displacement": 10,
+          "using": "Effect Light",
+          "light_intensity": 100,
+          "light_color": "#ffffff",
+          "light_type": "Distant Light",
+          "light_height": 100,
+          "light_position": [
+            0.25,
+            0.25
+          ],
+          "light_direction": -135,
+          "ambient": 35,
+          "diffuse": 65,
+          "specular": 45,
+          "roughness": 25,
+          "metal": 0
+        }
+      },
+      {
+        "name": "smooth_glass",
+        "description": "Softer bump (20 px), taller 60% height and 18 px displacement with a broad glossy highlight.",
+        "params": {
+          "property": "Luminance",
+          "softness": 20,
+          "height": 60,
+          "displacement": 18,
+          "using": "Effect Light",
+          "light_intensity": 100,
+          "light_color": "#ffffff",
+          "light_type": "Distant Light",
+          "light_height": 100,
+          "light_position": [
+            0.25,
+            0.25
+          ],
+          "light_direction": -135,
+          "ambient": 30,
+          "diffuse": 65,
+          "specular": 70,
+          "roughness": 18,
+          "metal": 0
+        }
+      },
+      {
+        "name": "deep_glass",
+        "description": "Thick 100% height with 30 px displacement and strong tight highlight for heavy lens-like refraction.",
+        "params": {
+          "property": "Luminance",
+          "softness": 8,
+          "height": 100,
+          "displacement": 30,
+          "using": "Effect Light",
+          "light_intensity": 100,
+          "light_color": "#ffffff",
+          "light_type": "Distant Light",
+          "light_height": 100,
+          "light_position": [
+            0.25,
+            0.25
+          ],
+          "light_direction": -135,
+          "ambient": 25,
+          "diffuse": 75,
+          "specular": 80,
+          "roughness": 20,
+          "metal": 0
+        }
+      },
+      {
+        "name": "frosted",
+        "description": "High 30 px softness with weak, wide 80% roughness highlight: frosted glass.",
+        "params": {
+          "property": "Luminance",
+          "softness": 30,
+          "height": 40,
+          "displacement": 8,
+          "using": "Effect Light",
+          "light_intensity": 100,
+          "light_color": "#ffffff",
+          "light_type": "Distant Light",
+          "light_height": 100,
+          "light_position": [
+            0.25,
+            0.25
+          ],
+          "light_direction": -135,
+          "ambient": 40,
+          "diffuse": 60,
+          "specular": 15,
+          "roughness": 80,
+          "metal": 0
+        }
+      },
+      {
+        "name": "glossy_bevel",
+        "description": "Crisp 4 px softness with 80% height and full 100% specular at 8% roughness.",
+        "params": {
+          "property": "Luminance",
+          "softness": 4,
+          "height": 80,
+          "displacement": 12,
+          "using": "Effect Light",
+          "light_intensity": 120,
+          "light_color": "#ffffff",
+          "light_type": "Distant Light",
+          "light_height": 100,
+          "light_position": [
+            0.25,
+            0.25
+          ],
+          "light_direction": -135,
+          "ambient": 35,
+          "diffuse": 65,
+          "specular": 100,
+          "roughness": 8,
+          "metal": 0
+        }
+      },
+      {
+        "name": "chrome_metal",
+        "description": "Metal 100%: specular highlight takes the layer color for a chrome look.",
+        "params": {
+          "property": "Luminance",
+          "softness": 10,
+          "height": 60,
+          "displacement": 14,
+          "using": "Effect Light",
+          "light_intensity": 100,
+          "light_color": "#ffffff",
+          "light_type": "Distant Light",
+          "light_height": 100,
+          "light_position": [
+            0.25,
+            0.25
+          ],
+          "light_direction": -135,
+          "ambient": 20,
+          "diffuse": 75,
+          "specular": 95,
+          "roughness": 15,
+          "metal": 100
+        }
+      },
+      {
+        "name": "point_light",
+        "description": "Point Light at upper-left [0.25, 0.25], 60 px height, 130% intensity and a tight highlight.",
+        "params": {
+          "property": "Luminance",
+          "softness": 10,
+          "height": 50,
+          "displacement": 10,
+          "using": "Effect Light",
+          "light_intensity": 130,
+          "light_color": "#ffffff",
+          "light_type": "Point Light",
+          "light_height": 60,
+          "light_position": [
+            0.25,
+            0.25
+          ],
+          "light_direction": -135,
+          "ambient": 35,
+          "diffuse": 65,
+          "specular": 70,
+          "roughness": 20,
+          "metal": 0
+        }
+      },
+      {
+        "name": "top_light",
+        "description": "Distant light straight from above (-90 degrees) at 80 px height.",
+        "params": {
+          "property": "Luminance",
+          "softness": 10,
+          "height": 60,
+          "displacement": 14,
+          "using": "Effect Light",
+          "light_intensity": 100,
+          "light_color": "#ffffff",
+          "light_type": "Distant Light",
+          "light_height": 80,
+          "light_position": [
+            0.25,
+            0.25
+          ],
+          "light_direction": -90,
+          "ambient": 35,
+          "diffuse": 65,
+          "specular": 45,
+          "roughness": 25,
+          "metal": 0
+        }
+      },
+      {
+        "name": "ae_lights_ambient",
+        "description": "Using = AE Lights: Light group disabled; flat ambient-only shading (NinoCut has no After Effects light objects).",
+        "params": {
+          "property": "Luminance",
+          "softness": 10,
+          "height": 50,
+          "displacement": 10,
+          "using": "AE Lights",
+          "light_intensity": 100,
+          "light_color": "#ffffff",
+          "light_type": "Distant Light",
+          "light_height": 100,
+          "light_position": [
+            0.25,
+            0.25
+          ],
+          "light_direction": -135,
+          "ambient": 35,
+          "diffuse": 65,
+          "specular": 45,
+          "roughness": 25,
+          "metal": 0
+        }
+      },
+      {
+        "name": "hue_bump",
+        "description": "Uses the Hue channel of the Bump input with crisp 6 px softness and 60 px displacement-scaled height.",
+        "params": {
+          "property": "Hue",
+          "softness": 6,
+          "height": 60,
+          "displacement": 12,
+          "using": "Effect Light",
+          "light_intensity": 100,
+          "light_color": "#ffffff",
+          "light_type": "Distant Light",
+          "light_height": 100,
+          "light_position": [
+            0.25,
+            0.25
+          ],
+          "light_direction": -135,
+          "ambient": 35,
+          "diffuse": 65,
+          "specular": 60,
+          "roughness": 25,
+          "metal": 0
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,100 @@
+// CC Threads - NinoCut MainFX (v3)
+output rgba8;
+
+shader {
+  let th_w = max(param("width"), 2.0);
+  let th_h = max(param("height"), 2.0);
+  let th_l = clamp(round(param("overlaps")), 1.0, 8.0);
+  let th_dir = radians(clamp(param("direction"), -360.0, 360.0));
+  let th_cx = param_x("center") * width;
+  let th_cy = param_y("center") * height;
+  let th_px = x - th_cx;
+  let th_py = y - th_cy;
+  let th_cos = cos(th_dir);
+  let th_sin = sin(th_dir);
+  let th_u = th_px * th_cos + th_py * th_sin;
+  let th_v = -th_px * th_sin + th_py * th_cos;
+
+  // Thread cell coordinates: warp centers at u = i*width, weft centers at v = j*height.
+  let th_wu = th_u / th_w + 0.5;
+  let th_wv = th_v / th_h + 0.5;
+  let th_iw = floor(th_wu);
+  let th_jw = floor(th_wv);
+  let th_au = th_wu - th_iw - 0.5;
+  let th_bv = th_wv - th_jw - 0.5;
+  let th_cov = clamp(param("coverage"), 0.0, 100.0) / 100.0;
+  let th_pw = 0.5 * th_cov * th_w;
+  let th_ph = 0.5 * th_cov * th_h;
+  let th_absu = abs(th_au) * th_w;
+  let th_absv = abs(th_bv) * th_h;
+  // Anti-aliased strip coverage of the warp and weft thread at this pixel.
+  let th_mw = clamp(th_pw - th_absu + 0.5, 0.0, 1.0);
+  let th_mh = clamp(th_ph - th_absv + 0.5, 0.0, 1.0);
+
+  // Weave parity over blocks of Overlaps threads (true = warp on top).
+  let th_par = mod(floor(th_iw / th_l) + floor(th_jw / th_l), 2.0);
+  let th_wtop = th_par > 0.5;
+
+  // Rounded cylinder cross-profile.
+  let th_qw = clamp(th_absu / max(th_pw, 0.0001), 0.0, 1.0);
+  let th_qh = clamp(th_absv / max(th_ph, 0.0001), 0.0, 1.0);
+  let th_cylw = sqrt(max(1.0 - th_qw * th_qw, 0.0));
+  let th_cylh = sqrt(max(1.0 - th_qh * th_qh, 0.0));
+
+  let th_tex = clamp(param("texture"), 0.0, 100.0) / 100.0;
+  let th_shd = clamp(param("shadowing"), 0.0, 100.0) / 100.0;
+
+  // Fiber striation along each thread plus deterministic low-frequency grain.
+  let th_fibw = 0.5 + 0.5 * sin(th_au * 16.0 + 1.6 * sin(th_v * 0.09 + th_iw * 1.3) + th_iw * 2.1);
+  let th_fibh = 0.5 + 0.5 * sin(th_bv * 16.0 + 1.6 * sin(th_u * 0.09 + th_jw * 1.9) + th_jw * 1.3);
+  let th_grw = noise2(th_v * 0.22 + 3.1, th_iw * 5.7 + 1.3, 11.0);
+  let th_grh = noise2(th_u * 0.22 + 7.3, th_jw * 4.9 + 2.7, 17.0);
+  let th_modw = mix(1.0, 0.70 + 0.60 * (0.55 * th_fibw + 0.45 * th_grw), th_tex);
+  let th_modh = mix(1.0, 0.70 + 0.60 * (0.55 * th_fibh + 0.45 * th_grh), th_tex);
+
+  let th_shw = 0.26 + 0.68 * th_cylw + 0.16 * pow(th_cylw, 5.0);
+  let th_shh = 0.26 + 0.68 * th_cylh + 0.16 * pow(th_cylh, 5.0);
+  // Texture pushes perpendicular tints apart (warp warm, weft cool).
+  let th_wr = th_shw * th_modw;
+  let th_wg = (1.0 - 0.06 * th_tex) * th_shw * th_modw;
+  let th_wb = (1.0 - 0.16 * th_tex) * th_shw * th_modw;
+  let th_hr = (1.0 - 0.20 * th_tex) * th_shh * th_modh;
+  let th_hg = (1.0 - 0.10 * th_tex) * th_shh * th_modh;
+  let th_hb = th_shh * th_modh;
+
+  // Ambient shadowing: a top thread darkens the thread/gap beneath near its edges.
+  let th_dw = max(th_absu - th_pw, 0.0);
+  let th_dh = max(th_absv - th_ph, 0.0);
+  let th_sh_warp = clamp(1.0 - th_shd * (0.45 * exp(-th_dw / (0.16 * th_w + 1.0)) + 0.35 * exp(-th_dw / (0.05 * th_w + 0.5))), 0.0, 1.0);
+  let th_sh_weft = clamp(1.0 - th_shd * (0.45 * exp(-th_dh / (0.16 * th_h + 1.0)) + 0.35 * exp(-th_dh / (0.05 * th_h + 0.5))), 0.0, 1.0);
+  let th_bg_sh = clamp(1.0 - th_shd * 0.55 * (exp(-th_dw / (0.12 * th_w + 1.0)) + exp(-th_dh / (0.12 * th_h + 1.0))), 0.08, 1.0);
+
+  let th_bg = 0.030 * th_bg_sh;
+  let th_out_r = th_bg;
+  let th_out_g = th_bg * 1.02;
+  let th_out_b = th_bg * 1.10;
+
+  if ((th_mw > 0.0) && (th_mh > 0.0)) {
+    if (th_wtop) {
+      th_out_r = mix(th_hr * th_sh_warp, th_wr, th_mw);
+      th_out_g = mix(th_hg * th_sh_warp, th_wg, th_mw);
+      th_out_b = mix(th_hb * th_sh_warp, th_wb, th_mw);
+    } else {
+      th_out_r = mix(th_wr * th_sh_weft, th_hr, th_mh);
+      th_out_g = mix(th_wg * th_sh_weft, th_hg, th_mh);
+      th_out_b = mix(th_wb * th_sh_weft, th_hb, th_mh);
+    }
+  } else if (th_mw > 0.0) {
+    th_out_r = th_wr;
+    th_out_g = th_wg;
+    th_out_b = th_wb;
+  } else if (th_mh > 0.0) {
+    th_out_r = th_hr;
+    th_out_g = th_hg;
+    th_out_b = th_hb;
+  }
+  r = clamp(th_out_r, 0.0, 1.0);
+  g = clamp(th_out_g, 0.0, 1.0);
+  b = clamp(th_out_b, 0.0, 1.0);
+  a = 1.0;
+}

@@ -1,0 +1,209 @@
+// Lens Flare - NinoCut MainFX (v3)
+output rgba8;
+
+fn mfx_blend_chan(fb, fs, fm) = (fm < 1.5) ? fs : ((fm < 2.5) ? min(1.0, fb + fs) : ((fm < 3.5) ? (fb + fs - fb * fs) : ((fm < 4.5) ? (fb * fs) : ((fm < 5.5) ? ((fb < 0.5) ? (2.0 * fb * fs) : (1.0 - 2.0 * (1.0 - fb) * (1.0 - fs))) : ((fm < 6.5) ? min(fb, fs) : max(fb, fs))))));
+
+// Ghost position factors, radius factors (x min(width,height)/2) and deterministic palette per ghost index.
+fn lf_gfac(i) = (i < 0.5) ? 1.25 : ((i < 1.5) ? 1.62 : ((i < 2.5) ? 2.05 : ((i < 3.5) ? 2.55 : ((i < 4.5) ? 3.10 : 3.70))));
+fn lf_gsize(i) = (i < 0.5) ? 0.22 : ((i < 1.5) ? 0.34 : ((i < 2.5) ? 0.16 : ((i < 3.5) ? 0.28 : ((i < 4.5) ? 0.13 : 0.40))));
+fn lf_gpal(i, ch) =
+  (i < 0.5) ? ((ch < 0.5) ? 0.45 : ((ch < 1.5) ? 0.85 : 1.00)) :
+  (i < 1.5) ? ((ch < 0.5) ? 1.00 : ((ch < 1.5) ? 0.62 : 0.30)) :
+  (i < 2.5) ? ((ch < 0.5) ? 0.65 : ((ch < 1.5) ? 0.55 : 1.00)) :
+  (i < 3.5) ? ((ch < 0.5) ? 0.55 : ((ch < 1.5) ? 1.00 : 0.65)) :
+  (i < 4.5) ? ((ch < 0.5) ? 1.00 : ((ch < 1.5) ? 0.50 : 0.75)) :
+  ((ch < 0.5) ? 1.00 : ((ch < 1.5) ? 0.88 : 0.50));
+
+// Ring SDF band (1 at |d - rr| = 0, 0 at |d - rr| >= rw) and soft disc (1 inside rr - sf, 0 outside rr + sf).
+fn lf_ring(d, rr, rw) = 1.0 - smoothstep(0.0, max(rw, 0.001), abs(d - rr));
+fn lf_disc(d, rr, sf) = 1.0 - smoothstep(max(rr - sf, 0.0), rr + sf, d);
+
+shader {
+  let lf_cx = param_x("center") * width;
+  let lf_cy = param_y("center") * height;
+  let lf_ox = (width - 1.0) * 0.5;
+  let lf_oy = (height - 1.0) * 0.5;
+  let lf_bright = clamp(param("brightness"), 0.0, 4.0);
+  let lf_fscale = clamp(param("flare_scale"), 0.05, 4.0);
+
+  // Lens Type character: halo/ghost scale, ghost spacing, ray length factor, anamorphic flag.
+  let lf_lscale = 1.0;
+  let lf_spacing = 1.0;
+  let lf_sfactor = 1.0;
+  let lf_anam = 0.0;
+  if (param_enum_is("lens_type", "35mm Prime")) {
+    lf_lscale = 0.78;
+    lf_spacing = 0.82;
+    lf_sfactor = 1.20;
+  } else if (param_enum_is("lens_type", "105mm Prime")) {
+    lf_lscale = 1.42;
+    lf_spacing = 1.24;
+    lf_sfactor = 0.78;
+  } else if (param_enum_is("lens_type", "50-300mm Zoom")) {
+    lf_lscale = 1.15;
+    lf_spacing = 1.08;
+    lf_sfactor = 1.05;
+  } else if (param_enum_is("lens_type", "Anamorphic")) {
+    lf_lscale = 1.0;
+    lf_spacing = 0.92;
+    lf_sfactor = 0.90;
+    lf_anam = 1.0;
+  }
+  let lf_scale = lf_fscale * lf_lscale;
+  let lf_tint_r = clamp(param_r("tint"), 0.0, 1.0);
+  let lf_tint_g = clamp(param_g("tint"), 0.0, 1.0);
+  let lf_tint_b = clamp(param_b("tint"), 0.0, 1.0);
+  let lf_chroma = clamp(param("chroma"), 0.0, 1.0);
+  let lf_short = min(width, height);
+  let lf_rx = x - lf_cx;
+  let lf_ry = y - lf_cy;
+  let lf_rad = hypot(lf_rx, lf_ry);
+
+  // ---- Core glow: soft Gaussian + tight hot spot ----
+  let lf_gsig = max(clamp(param("glow_radius"), 0.5, 50.0) / 100.0 * lf_short * lf_fscale, 0.5);
+  let lf_gq = lf_rad / lf_gsig;
+  let lf_coreg = exp(-0.5 * lf_gq * lf_gq) + 0.35 * exp(-4.5 * lf_gq * lf_gq);
+  let lf_gi = clamp(param("glow_intensity"), 0.0, 4.0);
+  let lf_glow_r = lf_gi * lf_coreg * lf_tint_r;
+  let lf_glow_g = lf_gi * lf_coreg * lf_tint_g;
+  let lf_glow_b = lf_gi * lf_coreg * lf_tint_b;
+
+  // ---- Halo rings (two concentric bands, channel-shifted radii for chroma) ----
+  let lf_hr = max(clamp(param("halo_radius"), 2.0, 100.0) / 100.0 * lf_short * lf_scale, 1.0);
+  let lf_hw = max(clamp(param("halo_width"), 0.5, 25.0) / 100.0 * lf_short * lf_fscale, 0.5);
+  let lf_hi = clamp(param("halo_intensity"), 0.0, 4.0);
+  let lf_hdel = lf_chroma * lf_hw * 0.8;
+  let lf_h2r = max(lf_hr * 0.58 - lf_hdel, 0.1);
+  let lf_h2w = lf_hw * 0.7;
+  let lf_h_r = 0.0;
+  let lf_h_g = 0.0;
+  let lf_h_b = 0.0;
+  if (lf_hi > 0.0001) {
+    let lf_hrp = lf_hr + lf_hdel;
+    let lf_hrm = max(lf_hr - lf_hdel, 0.1);
+    let lf_veil = 0.10 * (1.0 - smoothstep(0.0, lf_hr * 1.15, lf_rad));
+    lf_h_r = (lf_ring(lf_rad, lf_hrp, lf_hw) + 0.5 * lf_ring(lf_rad, lf_h2r + lf_hdel, lf_h2w) + lf_veil) * lf_tint_r * lf_hi;
+    lf_h_g = (lf_ring(lf_rad, lf_hr, lf_hw) + 0.5 * lf_ring(lf_rad, lf_hr * 0.58, lf_h2w) + lf_veil) * lf_tint_g * lf_hi;
+    lf_h_b = (lf_ring(lf_rad, lf_hrm, lf_hw) + 0.5 * lf_ring(lf_rad, lf_h2r, lf_h2w) + lf_veil) * lf_tint_b * lf_hi;
+  }
+
+  // ---- Radial streak rays (segment SDF from center) + optional anamorphic blue streak ----
+  let lf_sint = clamp(param("streak_intensity"), 0.0, 4.0);
+  let lf_srot = radians(clamp(param("streak_rotation"), -180.0, 180.0));
+  let lf_scnt = clamp(round(param("streak_count")), 2.0, 6.0);
+  let lf_slfrac = clamp(param("streak_length"), 0.05, 1.5);
+  let lf_slen = max(lf_slfrac * width * lf_scale * lf_sfactor, 0.001);
+  let lf_sw = max(clamp(param("streak_width"), 0.5, 25.0) / 100.0 * lf_short * lf_fscale, 0.3);
+  let lf_st_r = 0.0;
+  let lf_st_g = 0.0;
+  let lf_st_b = 0.0;
+  if (lf_sint > 0.0001) {
+    for (let lf_si = 0.0; lf_si < lf_scnt; lf_si += 1.0) {
+      let lf_sang = lf_srot + lf_si * 6.28318530718 / lf_scnt;
+      let lf_sdx = cos(lf_sang);
+      let lf_sdy = sin(lf_sang);
+      let lf_sal = lf_rx * lf_sdx + lf_ry * lf_sdy;
+      let lf_spe = -lf_rx * lf_sdy + lf_ry * lf_sdx;
+      let lf_scl = clamp(lf_sal / lf_slen, 0.0, 1.0);
+      let lf_sda = lf_sal - lf_scl * lf_slen;
+      let lf_sds = hypot(lf_spe, lf_sda);
+      let lf_srw = lf_sw * 0.55;
+      let lf_sray = exp(-0.5 * (lf_sds / lf_srw) * (lf_sds / lf_srw)) * pow(max(1.0 - lf_scl, 0.0), 1.3);
+      lf_st_r = lf_st_r + lf_sray;
+      lf_st_g = lf_st_g + lf_sray;
+      lf_st_b = lf_st_b + lf_sray;
+    }
+    if (lf_anam > 0.5) {
+      let lf_adx = cos(lf_srot);
+      let lf_ady = sin(lf_srot);
+      let lf_aal = lf_rx * lf_adx + lf_ry * lf_ady;
+      let lf_ape = -lf_rx * lf_ady + lf_ry * lf_adx;
+      let lf_alen = max(lf_slfrac * width * lf_fscale * 2.6, 0.001);
+      let lf_acl = clamp(lf_aal / lf_alen, 0.0, 1.0);
+      let lf_ada = lf_aal - lf_acl * lf_alen;
+      let lf_ads = hypot(lf_ape, lf_ada);
+      let lf_aw = lf_sw * 0.8;
+      let lf_aray = 1.5 * exp(-0.5 * (lf_ads / lf_aw) * (lf_ads / lf_aw)) * pow(max(1.0 - lf_acl, 0.0), 1.2);
+      lf_st_r = lf_st_r + lf_aray * 0.45;
+      lf_st_g = lf_st_g + lf_aray * 0.72;
+      lf_st_b = lf_st_b + lf_aray * 1.00;
+    }
+    lf_st_r = clamp(lf_st_r, 0.0, 1.5) * lf_sint * lf_tint_r;
+    lf_st_g = clamp(lf_st_g, 0.0, 1.5) * lf_sint * lf_tint_g;
+    lf_st_b = clamp(lf_st_b, 0.0, 1.5) * lf_sint * lf_tint_b;
+  }
+
+  // ---- Ghosts: soft discs and rings mirrored through the frame center ----
+  let lf_ghint = clamp(param("ghosts_intensity"), 0.0, 4.0);
+  let lf_gcnt = clamp(round(param("ghost_count")), 0.0, 6.0);
+  let lf_r0 = min(width, height) * 0.5;
+  let lf_gh_r = 0.0;
+  let lf_gh_g = 0.0;
+  let lf_gh_b = 0.0;
+  if ((lf_ghint > 0.0001) && (lf_gcnt > 0.5)) {
+    for (let lf_gi = 0.0; lf_gi < lf_gcnt; lf_gi += 1.0) {
+      let lf_ga = lf_gfac(lf_gi) * lf_spacing;
+      let lf_gx = lf_cx + (lf_ox - lf_cx) * lf_ga;
+      let lf_gy = lf_cy + (lf_oy - lf_cy) * lf_ga;
+      let lf_gr = max(lf_r0 * lf_gsize(lf_gi) * lf_scale, 1.0);
+      let lf_gd = hypot(x - lf_gx, y - lf_gy);
+      let lf_gdel = lf_chroma * lf_gr * 0.22;
+      let lf_gsoft = max(lf_gr * 0.30, 0.75);
+      let lf_grw = max(lf_gr * 0.28, 0.9);
+      let lf_gw = 1.0 - 0.08 * lf_gi;
+      let lf_cr = 0.0;
+      let lf_cg = 0.0;
+      let lf_cb = 0.0;
+      if (mod(lf_gi, 2.0) > 0.5) {
+        lf_cr = lf_ring(lf_gd, max(lf_gr + lf_gdel, 0.2), lf_grw);
+        lf_cg = lf_ring(lf_gd, lf_gr, lf_grw);
+        lf_cb = lf_ring(lf_gd, max(lf_gr - lf_gdel, 0.2), lf_grw);
+      } else {
+        lf_cr = lf_disc(lf_gd, max(lf_gr + lf_gdel, 0.2), lf_gsoft);
+        lf_cg = lf_disc(lf_gd, lf_gr, lf_gsoft);
+        lf_cb = lf_disc(lf_gd, max(lf_gr - lf_gdel, 0.2), lf_gsoft);
+      }
+      lf_gh_r = lf_gh_r + lf_gw * lf_cr * lf_gpal(lf_gi, 0.0);
+      lf_gh_g = lf_gh_g + lf_gw * lf_cg * lf_gpal(lf_gi, 1.0);
+      lf_gh_b = lf_gh_b + lf_gw * lf_cb * lf_gpal(lf_gi, 2.0);
+    }
+    lf_gh_r = lf_gh_r * lf_ghint * lf_tint_r;
+    lf_gh_g = lf_gh_g * lf_ghint * lf_tint_g;
+    lf_gh_b = lf_gh_b * lf_ghint * lf_tint_b;
+  }
+
+  // ---- Additive sun/light sum, overall brightness, premultiplied alpha ----
+  let lf_gen_r = clamp(lf_bright * (lf_glow_r + lf_h_r + lf_st_r + lf_gh_r), 0.0, 1.0);
+  let lf_gen_g = clamp(lf_bright * (lf_glow_g + lf_h_g + lf_st_g + lf_gh_g), 0.0, 1.0);
+  let lf_gen_b = clamp(lf_bright * (lf_glow_b + lf_h_b + lf_st_b + lf_gh_b), 0.0, 1.0);
+  let lf_gen_a = clamp(max(lf_gen_r, max(lf_gen_g, lf_gen_b)), 0.0, 1.0);
+
+  if (param_enum_is("blending_mode", "None")) {
+    r = lf_gen_r;
+    g = lf_gen_g;
+    b = lf_gen_b;
+    a = lf_gen_a;
+  } else {
+    let lf_bmode = param_enum("blending_mode");
+    let lf_sr = clamp(sample_r(0.0, 0.0), 0.0, 1.0);
+    let lf_sg = clamp(sample_g(0.0, 0.0), 0.0, 1.0);
+    let lf_sb = clamp(sample_b(0.0, 0.0), 0.0, 1.0);
+    let lf_sa = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+    let lf_safe = max(lf_sa, 0.00001);
+    let lf_csafe = max(lf_gen_a, 0.00001);
+    let lf_br = clamp(lf_sr / lf_safe, 0.0, 1.0);
+    let lf_bg = clamp(lf_sg / lf_safe, 0.0, 1.0);
+    let lf_bb = clamp(lf_sb / lf_safe, 0.0, 1.0);
+    let lf_csr = clamp(lf_gen_r / lf_csafe, 0.0, 1.0);
+    let lf_csg = clamp(lf_gen_g / lf_csafe, 0.0, 1.0);
+    let lf_csb = clamp(lf_gen_b / lf_csafe, 0.0, 1.0);
+    let lf_blr = mfx_blend_chan(lf_br, lf_csr, lf_bmode);
+    let lf_blg = mfx_blend_chan(lf_bg, lf_csg, lf_bmode);
+    let lf_blb = mfx_blend_chan(lf_bb, lf_csb, lf_bmode);
+    let lf_ao = clamp(lf_gen_a + lf_sa * (1.0 - lf_gen_a), 0.0, 1.0);
+    r = clamp(lf_gen_r * (1.0 - lf_sa) + lf_sr * (1.0 - lf_gen_a) + lf_gen_a * lf_sa * lf_blr, 0.0, 1.0);
+    g = clamp(lf_gen_g * (1.0 - lf_sa) + lf_sg * (1.0 - lf_gen_a) + lf_gen_a * lf_sa * lf_blg, 0.0, 1.0);
+    b = clamp(lf_gen_b * (1.0 - lf_sa) + lf_sb * (1.0 - lf_gen_a) + lf_gen_a * lf_sa * lf_blb, 0.0, 1.0);
+    a = lf_ao;
+  }
+}

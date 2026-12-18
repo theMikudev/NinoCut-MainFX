@@ -1,0 +1,103 @@
+// VR Blur - NinoCut MainFX (v3)
+output rgba8;
+
+shader {
+  let vb_lay = param_enum("frame_layout");
+  let vb_ew = width;
+  let vb_eh = height;
+  let vb_ex0 = 0.0;
+  let vb_ey0 = 0.0;
+  if (vb_lay > 1.5) {
+    vb_ew = width * 0.5;
+    vb_ex0 = (x >= vb_ew) ? vb_ew : 0.0;
+  } else if (vb_lay > 0.5) {
+    vb_eh = height * 0.5;
+    vb_ey0 = (y >= vb_eh) ? vb_eh : 0.0;
+  }
+  let vb_hfr = radians(clamp(param("horizontal_fov"), 1.0, 360.0));
+  let vb_vfr = radians(clamp(param("vertical_fov"), 1.0, 180.0));
+  let vb_eu = (x - vb_ex0 + 0.5) / max(vb_ew, 1.0);
+  let vb_ev = (y - vb_ey0 + 0.5) / max(vb_eh, 1.0);
+  let vb_lon = (vb_eu - 0.5) * vb_hfr;
+  let vb_lat = (0.5 - vb_ev) * vb_vfr;
+  let vb_cl = cos(vb_lat);
+  let vb_dx = vb_cl * sin(vb_lon);
+  let vb_dy = sin(vb_lat);
+  let vb_dz = vb_cl * cos(vb_lon);
+  let vb_ex = cos(vb_lon);
+  let vb_ez = -sin(vb_lon);
+  let vb_nx = -sin(vb_lat) * sin(vb_lon);
+  let vb_ny = vb_cl;
+  let vb_nz = -sin(vb_lat) * cos(vb_lon);
+  let vb_mono = (vb_lay < 0.5);
+  let vb_sig = radians(clamp(param("blurriness"), 0.0, 60.0));
+  let vb_or = 0.0;
+  let vb_og = 0.0;
+  let vb_ob = 0.0;
+  let vb_oa = 0.0;
+  if (vb_sig < 0.001) {
+    vb_or = sample_r(0.0, 0.0);
+    vb_og = sample_g(0.0, 0.0);
+    vb_ob = sample_b(0.0, 0.0);
+    vb_oa = sample_a(0.0, 0.0);
+  } else {
+    let vb_wsum = 0.0;
+    for (let vb_i = -1.0; vb_i <= 1.0; vb_i += 1.0) {
+      for (let vb_j = -1.0; vb_j <= 1.0; vb_j += 1.0) {
+        let vb_w1 = exp(-0.5 * (vb_i * vb_i + vb_j * vb_j));
+        let vb_t1_te = vb_i * vb_sig;
+        let vb_t1_tn = vb_j * vb_sig;
+        let vb_t1_wx = vb_dx + vb_t1_te * vb_ex + vb_t1_tn * vb_nx;
+        let vb_t1_wy = vb_dy + vb_t1_tn * vb_ny;
+        let vb_t1_wz = vb_dz + vb_t1_te * vb_ez + vb_t1_tn * vb_nz;
+        let vb_t1_wl = sqrt(vb_t1_wx * vb_t1_wx + vb_t1_wy * vb_t1_wy + vb_t1_wz * vb_t1_wz);
+        let vb_t1_tlat = asin(clamp(vb_t1_wy / max(vb_t1_wl, 0.000001), -1.0, 1.0));
+        let vb_t1_tlon = atan2(vb_t1_wx, vb_t1_wz);
+        let vb_t1_tu = mod(vb_t1_tlon / vb_hfr + 0.5, 1.0);
+        let vb_t1_tv = clamp(0.5 - vb_t1_tlat / vb_vfr, 0.0, 1.0);
+        let vb_t1_qx = vb_ex0 + vb_t1_tu * vb_ew - 0.5;
+        let vb_t1_qy = vb_ey0 + clamp(vb_t1_tv * vb_eh - 0.5, 0.0, max(vb_eh - 1.0, 0.0));
+        let vb_t1_sx = vb_mono ? vb_t1_qx : clamp(vb_t1_qx, vb_ex0, vb_ex0 + max(vb_ew - 1.0, 0.0));
+        let vb_t1_sy = vb_t1_qy;
+        let vb_t1_wr = vb_mono ? 1.0 : 0.0;
+        vb_wsum += vb_w1;
+        vb_or += vb_w1 * input_r("source", vb_t1_sx, vb_t1_sy, 1.0, vb_t1_wr);
+        vb_og += vb_w1 * input_g("source", vb_t1_sx, vb_t1_sy, 1.0, vb_t1_wr);
+        vb_ob += vb_w1 * input_b("source", vb_t1_sx, vb_t1_sy, 1.0, vb_t1_wr);
+        vb_oa += vb_w1 * input_a("source", vb_t1_sx, vb_t1_sy, 1.0, vb_t1_wr);
+      }
+    }
+    for (let vb_k = 0.0; vb_k < 4.0; vb_k += 1.0) {
+      let vb_ang = vb_k * 1.57079632679;
+      let vb_w2 = exp(-2.0);
+      let vb_t2_te = 2.0 * vb_sig * cos(vb_ang);
+      let vb_t2_tn = 2.0 * vb_sig * sin(vb_ang);
+      let vb_t2_wx = vb_dx + vb_t2_te * vb_ex + vb_t2_tn * vb_nx;
+      let vb_t2_wy = vb_dy + vb_t2_tn * vb_ny;
+      let vb_t2_wz = vb_dz + vb_t2_te * vb_ez + vb_t2_tn * vb_nz;
+      let vb_t2_wl = sqrt(vb_t2_wx * vb_t2_wx + vb_t2_wy * vb_t2_wy + vb_t2_wz * vb_t2_wz);
+      let vb_t2_tlat = asin(clamp(vb_t2_wy / max(vb_t2_wl, 0.000001), -1.0, 1.0));
+      let vb_t2_tlon = atan2(vb_t2_wx, vb_t2_wz);
+      let vb_t2_tu = mod(vb_t2_tlon / vb_hfr + 0.5, 1.0);
+      let vb_t2_tv = clamp(0.5 - vb_t2_tlat / vb_vfr, 0.0, 1.0);
+      let vb_t2_qx = vb_ex0 + vb_t2_tu * vb_ew - 0.5;
+      let vb_t2_qy = vb_ey0 + clamp(vb_t2_tv * vb_eh - 0.5, 0.0, max(vb_eh - 1.0, 0.0));
+      let vb_t2_sx = vb_mono ? vb_t2_qx : clamp(vb_t2_qx, vb_ex0, vb_ex0 + max(vb_ew - 1.0, 0.0));
+      let vb_t2_sy = vb_t2_qy;
+      let vb_t2_wr = vb_mono ? 1.0 : 0.0;
+      vb_wsum += vb_w2;
+      vb_or += vb_w2 * input_r("source", vb_t2_sx, vb_t2_sy, 1.0, vb_t2_wr);
+      vb_og += vb_w2 * input_g("source", vb_t2_sx, vb_t2_sy, 1.0, vb_t2_wr);
+      vb_ob += vb_w2 * input_b("source", vb_t2_sx, vb_t2_sy, 1.0, vb_t2_wr);
+      vb_oa += vb_w2 * input_a("source", vb_t2_sx, vb_t2_sy, 1.0, vb_t2_wr);
+    }
+    vb_or = vb_or / vb_wsum;
+    vb_og = vb_og / vb_wsum;
+    vb_ob = vb_ob / vb_wsum;
+    vb_oa = vb_oa / vb_wsum;
+  }
+  r = clamp(vb_or, 0.0, 1.0);
+  g = clamp(vb_og, 0.0, 1.0);
+  b = clamp(vb_ob, 0.0, 1.0);
+  a = clamp(vb_oa, 0.0, 1.0);
+}

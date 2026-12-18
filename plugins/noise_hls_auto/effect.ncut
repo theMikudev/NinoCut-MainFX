@@ -1,0 +1,79 @@
+// Noise HLS Auto - NinoCut MainFX (v3)
+// Same deterministic HSL noise model as Noise HLS, but noise phase is driven
+// automatically by elapsed time * Noise Animation Speed (revolutions/second).
+output rgba8;
+
+fn na_hash_u(ux, uy, up, useed) =
+  hash3(ux * 0.731 + useed * 3.17 + 5.0, uy * 0.613 + useed * 1.73 + 11.0, up + useed * 0.5);
+
+fn na_raw(rx, ry, rp, rseed, rgrain, rgs) =
+  (rgrain > 0.5)
+  ? (0.65 * noise3(rx / rgs + rseed * 0.31, ry / rgs + rseed * 0.57, rp * 0.5 + rseed * 0.17, 3.0)
+     + 0.35 * noise3(rx * 2.0 / rgs + 17.3 + rseed * 0.31, ry * 2.0 / rgs + 9.1 + rseed * 0.57, rp * 0.5 + rseed * 0.17, 7.0))
+  : na_hash_u(rx, ry, rp, rseed);
+
+shader {
+  let na_inva = (a > 0.0) ? 1.0 / a : 0.0;
+  let na_sr = clamp(r * na_inva, 0.0, 1.0);
+  let na_sg = clamp(g * na_inva, 0.0, 1.0);
+  let na_sb = clamp(b * na_inva, 0.0, 1.0);
+
+  let na_mx = max(na_sr, max(na_sg, na_sb));
+  let na_mn = min(na_sr, min(na_sg, na_sb));
+  let na_hl = 0.5 * (na_mx + na_mn);
+  let na_hd = na_mx - na_mn;
+  let na_hh = 0.0;
+  let na_hs = 0.0;
+  if (na_hd > 0.00001) {
+    na_hs = na_hd / max(1.0 - abs(2.0 * na_hl - 1.0), 0.00001);
+    if (na_mx == na_sr) { na_hh = mod((na_sg - na_sb) / na_hd, 6.0) / 6.0; }
+    else if (na_mx == na_sg) { na_hh = ((na_sb - na_sr) / na_hd + 2.0) / 6.0; }
+    else { na_hh = ((na_sr - na_sg) / na_hd + 4.0) / 6.0; }
+  }
+
+  let na_gtype = param_enum_is("noise", "Grain") ? 1.0 : 0.0;
+  let na_sqd = param_enum_is("noise", "Squared") ? 1.0 : 0.0;
+  let na_gs = max(param("grain_size"), 0.25);
+  let na_speed = param("noise_animation_speed");
+  // Automatic phase: elapsed seconds * speed in revolutions/second. No ambient randomness.
+  let na_phase = time * na_speed;
+
+  let na_nh = na_raw(x, y, na_phase, 1.0, na_gtype, na_gs);
+  let na_nl = na_raw(x, y, na_phase, 2.0, na_gtype, na_gs);
+  let na_ns = na_raw(x, y, na_phase, 3.0, na_gtype, na_gs);
+  let na_vh = na_nh * 2.0 - 1.0;
+  let na_vl = na_nl * 2.0 - 1.0;
+  let na_vs = na_ns * 2.0 - 1.0;
+  if (na_sqd > 0.5) {
+    na_vh = sign(na_vh) * sqrt(abs(na_vh));
+    na_vl = sign(na_vl) * sqrt(abs(na_vl));
+    na_vs = sign(na_vs) * sqrt(abs(na_vs));
+  }
+
+  let na_wh = clamp(param("hue"), 0.0, 100.0) / 100.0;
+  let na_wl = clamp(param("lightness"), 0.0, 100.0) / 100.0;
+  let na_ws = clamp(param("saturation"), 0.0, 100.0) / 100.0;
+
+  let na_h2 = mod(na_hh + na_vh * na_wh * 0.5, 1.0);
+  let na_l2 = clamp(na_hl + na_vl * na_wl * 0.5, 0.0, 1.0);
+  let na_s2 = clamp(na_hs + na_vs * na_ws * 0.5, 0.0, 1.0);
+
+  let na_c = (1.0 - abs(2.0 * na_l2 - 1.0)) * na_s2;
+  let na_hp = na_h2 * 6.0;
+  let na_hx = na_c * (1.0 - abs(mod(na_hp, 2.0) - 1.0));
+  let na_r1 = 0.0;
+  let na_g1 = 0.0;
+  let na_b1 = 0.0;
+  if (na_hp < 1.0) { na_r1 = na_c; na_g1 = na_hx; na_b1 = 0.0; }
+  else if (na_hp < 2.0) { na_r1 = na_hx; na_g1 = na_c; na_b1 = 0.0; }
+  else if (na_hp < 3.0) { na_r1 = 0.0; na_g1 = na_c; na_b1 = na_hx; }
+  else if (na_hp < 4.0) { na_r1 = 0.0; na_g1 = na_hx; na_b1 = na_c; }
+  else if (na_hp < 5.0) { na_r1 = na_hx; na_g1 = 0.0; na_b1 = na_c; }
+  else { na_r1 = na_c; na_g1 = 0.0; na_b1 = na_hx; }
+  let na_m = na_l2 - 0.5 * na_c;
+
+  // Straight RGB noise is re-premultiplied by the unchanged source alpha.
+  r = clamp(na_r1 + na_m, 0.0, 1.0) * a;
+  g = clamp(na_g1 + na_m, 0.0, 1.0) * a;
+  b = clamp(na_b1 + na_m, 0.0, 1.0) * a;
+}

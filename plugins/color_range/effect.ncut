@@ -1,0 +1,137 @@
+// Color Range - NinoCut MainFX (v3)
+// Single-pass color-range keyer (no passes; 1 sample per pixel).
+// Spaces: Lab (CIE L*a*b* D65, normalized L/100 and (a+128)/255, (b+128)/255),
+// YUV (BT.709 Y'CbCr: Y 0..1, U=Cb+0.5, V=Cr+0.5),
+// RGB (0..1 channels), HSV (H/360, S, V; NinoCut extension).
+// Key-centered hard box per component c: [key_c - min_c, key_c + max_c].
+// Outside distance e_c = max(v_c - hi_c, lo_c - v_c, 0);
+// ed = sqrt(e1^2 + e2^2 + e3^2) / sqrt(3).
+// Keep matte = smoothstep(0, fuzziness/100, ed); hard step at fuzziness = 0.
+// invert_matte -> 1 - keep matte.
+output rgba8;
+
+fn cr_to_lin(c) = (c <= 0.04045) ? (c / 12.92) : pow((c + 0.055) / 1.055, 2.4);
+
+fn cr_lab_f(t) = (t > 0.008856) ? pow(t, 0.3333333) : (7.787 * t + 0.13793103);
+
+shader {
+  let cr_inva = (a > 0.0) ? 1.0 / a : 0.0;
+  let cr_sr = clamp(r * cr_inva, 0.0, 1.0);
+  let cr_sg = clamp(g * cr_inva, 0.0, 1.0);
+  let cr_sb = clamp(b * cr_inva, 0.0, 1.0);
+  let cr_kr = clamp(param_r("key_color"), 0.0, 1.0);
+  let cr_kg = clamp(param_g("key_color"), 0.0, 1.0);
+  let cr_kb = clamp(param_b("key_color"), 0.0, 1.0);
+  let cr_v1 = 0.0;
+  let cr_v2 = 0.0;
+  let cr_v3 = 0.0;
+  let cr_k1 = 0.0;
+  let cr_k2 = 0.0;
+  let cr_k3 = 0.0;
+  if (param_enum_is("color_space", "Lab")) {
+    let crp_lr = cr_to_lin(cr_sr);
+    let crp_lg = cr_to_lin(cr_sg);
+    let crp_lb = cr_to_lin(cr_sb);
+    let crp_xx = 0.4124564 * crp_lr + 0.3575761 * crp_lg + 0.1804375 * crp_lb;
+    let crp_yy = 0.2126729 * crp_lr + 0.7151522 * crp_lg + 0.0721750 * crp_lb;
+    let crp_zz = 0.0193339 * crp_lr + 0.1191920 * crp_lg + 0.9503041 * crp_lb;
+    let crp_fx = cr_lab_f(crp_xx / 0.95047);
+    let crp_fy = cr_lab_f(crp_yy);
+    let crp_fz = cr_lab_f(crp_zz / 1.08883);
+    cr_v1 = clamp((116.0 * crp_fy - 16.0) / 100.0, 0.0, 1.0);
+    cr_v2 = clamp((500.0 * (crp_fx - crp_fy) + 128.0) / 255.0, 0.0, 1.0);
+    cr_v3 = clamp((200.0 * (crp_fy - crp_fz) + 128.0) / 255.0, 0.0, 1.0);
+    let crk_lr = cr_to_lin(cr_kr);
+    let crk_lg = cr_to_lin(cr_kg);
+    let crk_lb = cr_to_lin(cr_kb);
+    let crk_xx = 0.4124564 * crk_lr + 0.3575761 * crk_lg + 0.1804375 * crk_lb;
+    let crk_yy = 0.2126729 * crk_lr + 0.7151522 * crk_lg + 0.0721750 * crk_lb;
+    let crk_zz = 0.0193339 * crk_lr + 0.1191920 * crk_lg + 0.9503041 * crk_lb;
+    let crk_fx = cr_lab_f(crk_xx / 0.95047);
+    let crk_fy = cr_lab_f(crk_yy);
+    let crk_fz = cr_lab_f(crk_zz / 1.08883);
+    cr_k1 = clamp((116.0 * crk_fy - 16.0) / 100.0, 0.0, 1.0);
+    cr_k2 = clamp((500.0 * (crk_fx - crk_fy) + 128.0) / 255.0, 0.0, 1.0);
+    cr_k3 = clamp((200.0 * (crk_fy - crk_fz) + 128.0) / 255.0, 0.0, 1.0);
+  } else if (param_enum_is("color_space", "YUV")) {
+    let cry_py = 0.2126 * cr_sr + 0.7152 * cr_sg + 0.0722 * cr_sb;
+    cr_v1 = clamp(cry_py, 0.0, 1.0);
+    cr_v2 = clamp(0.5 + (cr_sb - cry_py) / 1.8556, 0.0, 1.0);
+    cr_v3 = clamp(0.5 + (cr_sr - cry_py) / 1.5748, 0.0, 1.0);
+    let cry_ky = 0.2126 * cr_kr + 0.7152 * cr_kg + 0.0722 * cr_kb;
+    cr_k1 = clamp(cry_ky, 0.0, 1.0);
+    cr_k2 = clamp(0.5 + (cr_kb - cry_ky) / 1.8556, 0.0, 1.0);
+    cr_k3 = clamp(0.5 + (cr_kr - cry_ky) / 1.5748, 0.0, 1.0);
+  } else if (param_enum_is("color_space", "HSV")) {
+    let crh_mx = max(cr_sr, max(cr_sg, cr_sb));
+    let crh_mn = min(cr_sr, min(cr_sg, cr_sb));
+    let crh_d = crh_mx - crh_mn;
+    let crh_h = 0.0;
+    if (crh_d > 0.000001) {
+      if (crh_mx == cr_sr) {
+        crh_h = mod((cr_sg - cr_sb) / crh_d, 6.0) / 6.0;
+      } else if (crh_mx == cr_sg) {
+        crh_h = ((cr_sb - cr_sr) / crh_d + 2.0) / 6.0;
+      } else {
+        crh_h = ((cr_sr - cr_sg) / crh_d + 4.0) / 6.0;
+      }
+    }
+    cr_v1 = clamp(crh_h, 0.0, 1.0);
+    cr_v2 = clamp((crh_mx > 0.000001) ? (crh_d / crh_mx) : 0.0, 0.0, 1.0);
+    cr_v3 = clamp(crh_mx, 0.0, 1.0);
+    let crk_mx = max(cr_kr, max(cr_kg, cr_kb));
+    let crk_mn = min(cr_kr, min(cr_kg, cr_kb));
+    let crk_d = crk_mx - crk_mn;
+    let crk_h = 0.0;
+    if (crk_d > 0.000001) {
+      if (crk_mx == cr_kr) {
+        crk_h = mod((cr_kg - cr_kb) / crk_d, 6.0) / 6.0;
+      } else if (crk_mx == cr_kg) {
+        crk_h = ((cr_kb - cr_kr) / crk_d + 2.0) / 6.0;
+      } else {
+        crk_h = ((cr_kr - cr_kg) / crk_d + 4.0) / 6.0;
+      }
+    }
+    cr_k1 = clamp(crk_h, 0.0, 1.0);
+    cr_k2 = clamp((crk_mx > 0.000001) ? (crk_d / crk_mx) : 0.0, 0.0, 1.0);
+    cr_k3 = clamp(crk_mx, 0.0, 1.0);
+  } else {
+    cr_v1 = cr_sr;
+    cr_v2 = cr_sg;
+    cr_v3 = cr_sb;
+    cr_k1 = cr_kr;
+    cr_k2 = cr_kg;
+    cr_k3 = cr_kb;
+  }
+  let cr_m1 = clamp(param("min_c1"), 0.0, 1.0);
+  let cr_x1 = clamp(param("max_c1"), 0.0, 1.0);
+  let cr_m2 = clamp(param("min_c2"), 0.0, 1.0);
+  let cr_x2 = clamp(param("max_c2"), 0.0, 1.0);
+  let cr_m3 = clamp(param("min_c3"), 0.0, 1.0);
+  let cr_x3 = clamp(param("max_c3"), 0.0, 1.0);
+  let cr_e1 = max(max(cr_v1 - (cr_k1 + cr_x1), (cr_k1 - cr_m1) - cr_v1), 0.0);
+  let cr_e2 = max(max(cr_v2 - (cr_k2 + cr_x2), (cr_k2 - cr_m2) - cr_v2), 0.0);
+  let cr_e3 = max(max(cr_v3 - (cr_k3 + cr_x3), (cr_k3 - cr_m3) - cr_v3), 0.0);
+  let cr_ed = sqrt(cr_e1 * cr_e1 + cr_e2 * cr_e2 + cr_e3 * cr_e3) / 1.7320508;
+  let cr_fz = clamp(param("fuzziness"), 0.0, 100.0) / 100.0;
+  let cr_keep = 1.0;
+  if (cr_fz <= 0.0001) {
+    cr_keep = (cr_ed > 0.00001) ? 1.0 : 0.0;
+  } else {
+    cr_keep = smoothstep(0.0, cr_fz, cr_ed);
+  }
+  let cr_inv = param_bool("invert_matte");
+  let cr_matte = cr_inv ? (1.0 - cr_keep) : cr_keep;
+  if (param_enum_is("view", "Matte")) {
+    r = cr_matte;
+    g = cr_matte;
+    b = cr_matte;
+    a = 1.0;
+  } else {
+    let cr_oa = clamp(sample_a(0.0, 0.0) * cr_matte, 0.0, 1.0);
+    r = clamp(cr_sr * cr_oa, 0.0, 1.0);
+    g = clamp(cr_sg * cr_oa, 0.0, 1.0);
+    b = clamp(cr_sb * cr_oa, 0.0, 1.0);
+    a = cr_oa;
+  }
+}

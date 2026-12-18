@@ -1,0 +1,210 @@
+// VR Fractal Noise - NinoCut MainFX (v3)
+output rgba8;
+
+fn vr_fd(t) = t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+
+fn vr_ch(cx, cy, cz, sd) = hash3(cx + sd * 0.731 + 11.3, cy + sd * 0.517 + 5.9, cz + sd * 0.373 + 2.7);
+
+fn vr_vn3(ux, uy, uz, sd) =
+  mix(
+    mix(
+      mix(vr_ch(floor(ux), floor(uy), floor(uz), sd), vr_ch(floor(ux) + 1.0, floor(uy), floor(uz), sd), vr_fd(fract(ux))),
+      mix(vr_ch(floor(ux), floor(uy) + 1.0, floor(uz), sd), vr_ch(floor(ux) + 1.0, floor(uy) + 1.0, floor(uz), sd), vr_fd(fract(ux))),
+      vr_fd(fract(uy))),
+    mix(
+      mix(vr_ch(floor(ux), floor(uy), floor(uz) + 1.0, sd), vr_ch(floor(ux) + 1.0, floor(uy), floor(uz) + 1.0, sd), vr_fd(fract(ux))),
+      mix(vr_ch(floor(ux), floor(uy) + 1.0, floor(uz) + 1.0, sd), vr_ch(floor(ux) + 1.0, floor(uy) + 1.0, floor(uz) + 1.0, sd), vr_fd(fract(ux))),
+      vr_fd(fract(uy))),
+    vr_fd(fract(uz)));
+
+fn vf_blend(fb, fs, fm) =
+  (fm < 1.5) ? fs :
+  ((fm < 2.5) ? (fb + fs) :
+  ((fm < 3.5) ? (fb + fs - fb * fs) :
+  ((fm < 4.5) ? (fb * fs) :
+  ((fm < 5.5) ? ((fb < 0.5) ? (2.0 * fb * fs) : (1.0 - 2.0 * (1.0 - fb) * (1.0 - fs))) :
+  ((fm < 6.5) ? min(fb, fs) :
+  ((fm < 7.5) ? max(fb, fs) :
+  ((fm < 8.5) ? ((fs <= 0.5) ? (fb - (1.0 - 2.0 * fs) * fb * (1.0 - fb)) : (fb + (2.0 * fs - 1.0) * (((fb <= 0.25) ? (((16.0 * fb - 12.0) * fb + 4.0) * fb) : sqrt(fb)) - fb))) :
+  ((fm < 9.5) ? ((fs <= 0.5) ? (2.0 * fb * fs) : (1.0 - 2.0 * (1.0 - fb) * (1.0 - fs))) : abs(fb - fs)))))))));
+
+shader {
+  let vf_lay = param_enum("frame_layout");
+  let vf_ew = width;
+  let vf_eh = height;
+  let vf_ex0 = 0.0;
+  let vf_ey0 = 0.0;
+  if (vf_lay > 1.5) {
+    vf_ew = width * 0.5;
+    vf_ex0 = (x >= vf_ew) ? vf_ew : 0.0;
+  } else if (vf_lay > 0.5) {
+    vf_eh = height * 0.5;
+    vf_ey0 = (y >= vf_eh) ? vf_eh : 0.0;
+  }
+  let vf_hfr = radians(clamp(param("horizontal_fov"), 1.0, 360.0));
+  let vf_vfr = radians(clamp(param("vertical_fov"), 1.0, 180.0));
+  let vf_eu = (x - vf_ex0 + 0.5) / max(vf_ew, 1.0);
+  let vf_ev = (y - vf_ey0 + 0.5) / max(vf_eh, 1.0);
+  let vf_lon = (vf_eu - 0.5) * vf_hfr;
+  let vf_lat = (0.5 - vf_ev) * vf_vfr;
+  let vf_cl = cos(vf_lat);
+  let vf_dx = vf_cl * sin(vf_lon);
+  let vf_dy = sin(vf_lat);
+  let vf_dz = vf_cl * cos(vf_lon);
+  let vf_ex = cos(vf_lon);
+  let vf_ez = -sin(vf_lon);
+  let vf_nx = -sin(vf_lat) * sin(vf_lon);
+  let vf_ny = vf_cl;
+  let vf_nz = -sin(vf_lat) * cos(vf_lon);
+  let vf_mono = (vf_lay < 0.5);
+  let vf_tx = radians(clamp(param("tilt"), -360.0, 360.0));
+  let vf_py = radians(clamp(param("pan"), -360.0, 360.0));
+  let vf_rz = radians(clamp(param("roll"), -360.0, 360.0));
+  let vf_cz = cos(vf_rz);
+  let vf_sz = sin(vf_rz);
+  let vf_r1x = vf_dx * vf_cz - vf_dy * vf_sz;
+  let vf_r1y = vf_dx * vf_sz + vf_dy * vf_cz;
+  let vf_r1z = vf_dz;
+  let vf_cx0 = cos(vf_tx);
+  let vf_sx0 = sin(vf_tx);
+  let vf_r2y = vf_r1y * vf_cx0 - vf_r1z * vf_sx0;
+  let vf_r2z = vf_r1y * vf_sx0 + vf_r1z * vf_cx0;
+  let vf_cy0 = cos(vf_py);
+  let vf_sy0 = sin(vf_py);
+  let vf_mx = vf_r1x * vf_cy0 + vf_r2z * vf_sy0;
+  let vf_my = vf_r2y;
+  let vf_mz = -vf_r1x * vf_sy0 + vf_r2z * vf_cy0;
+  let vf_sc = clamp(param("scale"), 5.0, 500.0) / 100.0;
+  let vf_freq = 2.5 / vf_sc;
+  let vf_eang = 6.28318530718 * param("evolution");
+  let vf_ecos = cos(vf_eang);
+  let vf_esin = sin(vf_eang);
+  let vf_tdr = clamp(param("random_speed"), 0.0, 100.0) / 100.0 * time * 2.0;
+  let vf_p0x = vf_mx * vf_freq;
+  let vf_p0y = vf_my * vf_freq;
+  let vf_p0z = vf_mz * vf_freq;
+  let vf_orx = vf_p0x - 2.2;
+  let vf_ory = vf_p0y;
+  let vf_bx = 2.2 + vf_orx * vf_ecos - vf_ory * vf_esin;
+  let vf_by = vf_orx * vf_esin + vf_ory * vf_ecos;
+  let vf_bz = vf_p0z;
+  let vf_type = param_enum("fractal_type");
+  let vf_octs = clamp(round(param("complexity")), 1.0, 5.0);
+  let vf_seed = 3.7;
+  let vf_fs = 1.0;
+  let vf_wt = 1.0;
+  let vf_sum = 0.0;
+  let vf_wsum = 0.0;
+  let vf_vmax = 0.0;
+  for (let vf_k = 0.0; vf_k < vf_octs; vf_k += 1.0) {
+    let vf_dk = vf_tdr * (1.0 + 0.35 * vf_k);
+    let vf_qx = vf_bx * vf_fs + vf_k * 1.7 + vf_dk * 0.31;
+    let vf_qy = vf_by * vf_fs + vf_k * 2.3 + vf_dk * 0.53;
+    let vf_qz = vf_bz * vf_fs + vf_k * 3.1 + vf_dk * 0.71;
+    let vf_nv = vr_vn3(vf_qx, vf_qy, vf_qz, vf_seed + vf_k * 13.37);
+    let vf_val = vf_nv;
+    if (vf_type > 3.5) {
+      vf_val = 0.5 + 0.5 * sin(12.5663706144 * (vf_nv - 0.5));
+    } else if (vf_type > 2.5) {
+      vf_val = 1.0 - abs(2.0 * vf_nv - 1.0);
+    } else if (vf_type > 0.5) {
+      vf_val = pow(1.0 - abs(2.0 * vf_nv - 1.0), 2.0);
+    }
+    vf_vmax = max(vf_vmax, vf_val);
+    vf_sum += vf_wt * vf_val;
+    vf_wsum += vf_wt;
+    vf_fs *= 2.0;
+    vf_wt *= 0.5;
+  }
+  let vf_main = ((vf_type > 2.5) && (vf_type < 3.5)) ? vf_vmax : (vf_sum / max(vf_wsum, 0.000001));
+  let vf_val2 = vf_main;
+  let vf_inf = clamp(param("sub_influence"), 0.0, 100.0) / 100.0;
+  if (vf_inf > 0.0001) {
+    let vf_stx = vf_tx + radians(clamp(param("sub_tilt"), -360.0, 360.0));
+    let vf_spy = vf_py + radians(clamp(param("sub_pan"), -360.0, 360.0));
+    let vf_srz = vf_rz + radians(clamp(param("sub_roll"), -360.0, 360.0));
+    let vf_scz = cos(vf_srz);
+    let vf_ssz = sin(vf_srz);
+    let vf_s1x = vf_dx * vf_scz - vf_dy * vf_ssz;
+    let vf_s1y = vf_dx * vf_ssz + vf_dy * vf_scz;
+    let vf_s1z = vf_dz;
+    let vf_scx = cos(vf_stx);
+    let vf_ssx = sin(vf_stx);
+    let vf_s2y = vf_s1y * vf_scx - vf_s1z * vf_ssx;
+    let vf_s2z = vf_s1y * vf_ssx + vf_s1z * vf_scx;
+    let vf_scy = cos(vf_spy);
+    let vf_ssy = sin(vf_spy);
+    let vf_smx = vf_s1x * vf_scy + vf_s2z * vf_ssy;
+    let vf_smy = vf_s2y;
+    let vf_smz = -vf_s1x * vf_ssy + vf_s2z * vf_scy;
+    let vf_subsc = clamp(param("sub_scaling"), 1.0, 200.0) / 100.0;
+    let vf_sfreq = vf_freq / max(vf_subsc, 0.01);
+    let vf_sp0x = vf_smx * vf_sfreq;
+    let vf_sp0y = vf_smy * vf_sfreq;
+    let vf_sp0z = vf_smz * vf_sfreq;
+    let vf_sorx = vf_sp0x - 2.2;
+    let vf_sory = vf_sp0y;
+    let vf_sbx = 2.2 + vf_sorx * vf_ecos - vf_sory * vf_esin;
+    let vf_sby = vf_sorx * vf_esin + vf_sory * vf_ecos;
+    let vf_sbz = vf_sp0z;
+    let vf_socts = min(vf_octs, 2.0);
+    let vf_sfs = 1.0;
+    let vf_swt = 1.0;
+    let vf_ssum = 0.0;
+    let vf_swsum = 0.0;
+    let vf_smax = 0.0;
+    for (let vf_sjk = 0.0; vf_sjk < vf_socts; vf_sjk += 1.0) {
+      let vf_sdk = vf_tdr * (1.0 + 0.35 * vf_sjk);
+      let vf_sqx = vf_sbx * vf_sfs + vf_sjk * 1.7 + vf_sdk * 0.31;
+      let vf_sqy = vf_sby * vf_sfs + vf_sjk * 2.3 + vf_sdk * 0.53;
+      let vf_sqz = vf_sbz * vf_sfs + vf_sjk * 3.1 + vf_sdk * 0.71;
+      let vf_snv = vr_vn3(vf_sqx, vf_sqy, vf_sqz, vf_seed + 57.0 + vf_sjk * 13.37);
+      let vf_sval = vf_snv;
+      if (vf_type > 3.5) {
+        vf_sval = 0.5 + 0.5 * sin(12.5663706144 * (vf_snv - 0.5));
+      } else if (vf_type > 2.5) {
+        vf_sval = 1.0 - abs(2.0 * vf_snv - 1.0);
+      } else if (vf_type > 0.5) {
+        vf_sval = pow(1.0 - abs(2.0 * vf_snv - 1.0), 2.0);
+      }
+      vf_smax = max(vf_smax, vf_sval);
+      vf_ssum += vf_swt * vf_sval;
+      vf_swsum += vf_swt;
+      vf_sfs *= 2.0;
+      vf_swt *= 0.5;
+    }
+    let vf_sub = ((vf_type > 2.5) && (vf_type < 3.5)) ? vf_smax : (vf_ssum / max(vf_swsum, 0.000001));
+    vf_val2 = mix(vf_main, vf_sub, vf_inf);
+  }
+  if (param_bool("invert")) {
+    vf_val2 = 1.0 - vf_val2;
+  }
+  let vf_con = clamp(param("contrast"), 0.0, 400.0) / 100.0;
+  let vf_bri = clamp(param("brightness"), -100.0, 100.0) / 100.0;
+  vf_val2 = clamp((vf_val2 - 0.5) * vf_con + 0.5 + vf_bri, 0.0, 1.0);
+  let vf_pa = clamp(param("opacity"), 0.0, 100.0) / 100.0;
+  let vf_mode = param_enum("blend_mode");
+  if (vf_mode < 0.5) {
+    let vf_only = clamp(vf_val2 * vf_pa, 0.0, 1.0);
+    r = vf_only;
+    g = vf_only;
+    b = vf_only;
+    a = vf_pa;
+  } else {
+    let vf_sa = clamp(a, 0.0, 1.0);
+    let vf_inva = (vf_sa > 0.00001) ? (1.0 / vf_sa) : 0.0;
+    let vf_br = clamp(r * vf_inva, 0.0, 1.0);
+    let vf_bg = clamp(g * vf_inva, 0.0, 1.0);
+    let vf_bb = clamp(b * vf_inva, 0.0, 1.0);
+    let vf_cr = vf_blend(vf_br, vf_val2, vf_mode);
+    let vf_cg = vf_blend(vf_bg, vf_val2, vf_mode);
+    let vf_cb = vf_blend(vf_bb, vf_val2, vf_mode);
+    let vf_t0 = vf_pa * vf_val2 * (1.0 - vf_sa);
+    let vf_t1 = 1.0 - vf_pa;
+    let vf_t2 = vf_pa * vf_sa;
+    r = clamp(vf_t0 + r * vf_t1 + vf_t2 * vf_cr, 0.0, 1.0);
+    g = clamp(vf_t0 + g * vf_t1 + vf_t2 * vf_cg, 0.0, 1.0);
+    b = clamp(vf_t0 + b * vf_t1 + vf_t2 * vf_cb, 0.0, 1.0);
+    a = clamp(vf_pa + vf_sa * (1.0 - vf_pa), 0.0, 1.0);
+  }
+}

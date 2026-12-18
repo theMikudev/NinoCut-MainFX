@@ -1,0 +1,86 @@
+// VR Color Gradients - NinoCut MainFX (v3)
+output rgba8;
+
+fn vcg_blend(fb, fs, fm) = (fm < 1.5) ? fs : ((fm < 2.5) ? min(1.0, fb + fs) : ((fm < 3.5) ? (fb + fs - fb * fs) : ((fm < 4.5) ? (fb * fs) : ((fm < 5.5) ? ((fb < 0.5) ? (2.0 * fb * fs) : (1.0 - 2.0 * (1.0 - fb) * (1.0 - fs))) : ((fm < 6.5) ? min(fb, fs) : max(fb, fs))))));
+fn vcg_cosang(l1, b1, l2, b2) = sin(b1) * sin(b2) + cos(b1) * cos(b2) * cos(l1 - l2);
+fn vcg_raw(ca, pw) = pow(max(0.0, 1.0 - acos(clamp(ca, -1.0, 1.0)) / 1.57079632679), pw);
+
+shader {
+  // Frame Layout: per-eye local UV.
+  let vcg_mono = param_enum_is("frame_layout", "Monoscopic");
+  let vcg_ou = param_enum_is("frame_layout", "Stereoscopic Over/Under");
+  let vcg_eye_w = width;
+  let vcg_eye_h = height;
+  let vcg_lx = x;
+  let vcg_ly = y;
+  if (vcg_ou) {
+    vcg_eye_h = height * 0.5;
+    let vcg_bot = (y >= vcg_eye_h);
+    vcg_ly = vcg_bot ? (y - vcg_eye_h) : y;
+  } else {
+    if (!vcg_mono) {
+      vcg_eye_w = width * 0.5;
+      let vcg_rgt = (x >= vcg_eye_w);
+      vcg_lx = vcg_rgt ? (x - vcg_eye_w) : x;
+    }
+  }
+  let vcg_u = (vcg_lx + 0.5) / max(vcg_eye_w, 1.0);
+  let vcg_v = (vcg_ly + 0.5) / max(vcg_eye_h, 1.0);
+  let vcg_hf = radians(clamp(param("horizontal_fov"), 1.0, 360.0));
+  let vcg_vf = radians(clamp(param("vertical_fov"), 1.0, 180.0));
+  let vcg_lon = (vcg_u - 0.5) * vcg_hf;
+  let vcg_lat = (0.5 - vcg_v) * vcg_vf;
+
+  // Active points, power and blend exponent.
+  let vcg_np = clamp(round(param("points_number")), 1.0, 4.0);
+  let vcg_pw = clamp(param("gradient_power"), 0.05, 8.0);
+  let vcg_bl = clamp(param("gradient_blend"), 0.0, 100.0) * 0.01;
+  let vcg_e = 6.0 - 5.0 * vcg_bl;
+
+  // Point directions from eye-local normalized POI positions and current FOV.
+  let vcg_l1 = (param_x("point_1_position") - 0.5) * vcg_hf;
+  let vcg_b1 = (0.5 - param_y("point_1_position")) * vcg_vf;
+  let vcg_l2 = (param_x("point_2_position") - 0.5) * vcg_hf;
+  let vcg_b2 = (0.5 - param_y("point_2_position")) * vcg_vf;
+  let vcg_l3 = (param_x("point_3_position") - 0.5) * vcg_hf;
+  let vcg_b3 = (0.5 - param_y("point_3_position")) * vcg_vf;
+  let vcg_l4 = (param_x("point_4_position") - 0.5) * vcg_hf;
+  let vcg_b4 = (0.5 - param_y("point_4_position")) * vcg_vf;
+
+  // Raw angular weights: support within 90 degrees great-circle distance.
+  let vcg_rw1 = (vcg_np >= 1.0) ? vcg_raw(vcg_cosang(vcg_lon, vcg_lat, vcg_l1, vcg_b1), vcg_pw) : 0.0;
+  let vcg_rw2 = (vcg_np >= 2.0) ? vcg_raw(vcg_cosang(vcg_lon, vcg_lat, vcg_l2, vcg_b2), vcg_pw) : 0.0;
+  let vcg_rw3 = (vcg_np >= 3.0) ? vcg_raw(vcg_cosang(vcg_lon, vcg_lat, vcg_l3, vcg_b3), vcg_pw) : 0.0;
+  let vcg_rw4 = (vcg_np >= 4.0) ? vcg_raw(vcg_cosang(vcg_lon, vcg_lat, vcg_l4, vcg_b4), vcg_pw) : 0.0;
+
+  // Blend weights: higher Gradient Blend lowers the sharpening exponent.
+  let vcg_w1 = pow(vcg_rw1, vcg_e);
+  let vcg_w2 = pow(vcg_rw2, vcg_e);
+  let vcg_w3 = pow(vcg_rw3, vcg_e);
+  let vcg_w4 = pow(vcg_rw4, vcg_e);
+  let vcg_ws = max(vcg_w1 + vcg_w2 + vcg_w3 + vcg_w4, 0.000001);
+
+  let vcg_cr = (vcg_w1 * param_r("point_1_color") + vcg_w2 * param_r("point_2_color") + vcg_w3 * param_r("point_3_color") + vcg_w4 * param_r("point_4_color")) / vcg_ws;
+  let vcg_cg = (vcg_w1 * param_g("point_1_color") + vcg_w2 * param_g("point_2_color") + vcg_w3 * param_g("point_3_color") + vcg_w4 * param_g("point_4_color")) / vcg_ws;
+  let vcg_cb = (vcg_w1 * param_b("point_1_color") + vcg_w2 * param_b("point_2_color") + vcg_w3 * param_b("point_3_color") + vcg_w4 * param_b("point_4_color")) / vcg_ws;
+
+  // Gradient layer coverage and opacity.
+  let vcg_cov = clamp(vcg_rw1 + vcg_rw2 + vcg_rw3 + vcg_rw4, 0.0, 1.0);
+  let vcg_ga = clamp(vcg_cov * clamp(param("opacity"), 0.0, 100.0) * 0.01, 0.0, 1.0);
+
+  // Composite gradient overlay over the original source pixel.
+  let vcg_sr = clamp(sample_r(0.0, 0.0), 0.0, 1.0);
+  let vcg_sg = clamp(sample_g(0.0, 0.0), 0.0, 1.0);
+  let vcg_sb = clamp(sample_b(0.0, 0.0), 0.0, 1.0);
+  let vcg_sa = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+  let vcg_sden = max(vcg_sa, 0.00001);
+  let vcg_bm = param_enum("blending_mode");
+  let vcg_blr = vcg_blend(clamp(vcg_sr / vcg_sden, 0.0, 1.0), clamp(vcg_cr, 0.0, 1.0), vcg_bm);
+  let vcg_blg = vcg_blend(clamp(vcg_sg / vcg_sden, 0.0, 1.0), clamp(vcg_cg, 0.0, 1.0), vcg_bm);
+  let vcg_blb = vcg_blend(clamp(vcg_sb / vcg_sden, 0.0, 1.0), clamp(vcg_cb, 0.0, 1.0), vcg_bm);
+
+  r = clamp(vcg_cr * vcg_ga * (1.0 - vcg_sa) + vcg_sr * (1.0 - vcg_ga) + vcg_ga * vcg_sa * vcg_blr, 0.0, 1.0);
+  g = clamp(vcg_cg * vcg_ga * (1.0 - vcg_sa) + vcg_sg * (1.0 - vcg_ga) + vcg_ga * vcg_sa * vcg_blg, 0.0, 1.0);
+  b = clamp(vcg_cb * vcg_ga * (1.0 - vcg_sa) + vcg_sb * (1.0 - vcg_ga) + vcg_ga * vcg_sa * vcg_blb, 0.0, 1.0);
+  a = clamp(vcg_ga + vcg_sa * (1.0 - vcg_ga), 0.0, 1.0);
+}
