@@ -1,0 +1,135 @@
+// Parametric EQ (native After Effects Audio effect) - NinoCut MainFX (v3, audio ABI ninocut.audio-effect/v1)
+// Clean-room three-band peaking parametric equalizer.
+// Each active band is an RBJ Audio EQ Cookbook peaking biquad (constant peak gain, Q from
+// Bandwidth in octaves) run in transposed Direct Form II per channel, bands cascaded 1 -> 2 -> 3.
+// Persistent state (60 floats = 240 bytes):
+//   eq_filter[48] = 8 channels * 3 bands * 2 delay slots (s1, s2)
+//   eq_coef[12]   = normalized coefficients b0, b1, b2, a2 for bands 1..3 (a1 equals b1)
+
+state eq_filter[48];
+state eq_coef[12];
+
+// A = 10^(dB/40) = 2^(dB * log2(10) / 40)
+fn eq_amp_from_db(db_val) = exp2(db_val * 0.08304820237218405);
+
+// Bandwidth in octaves -> biquad Q (RBJ cookbook): Q = sqrt(2^BW) / (2^BW - 1)
+fn eq_q_from_oct(bw_val) = sqrt(exp2(bw_val)) / max(exp2(bw_val) - 1.0, 0.000001);
+
+audio {
+  // Parameters are constant for a whole process_audio call, so the three band biquads are
+  // designed once on the first sample of each call (index 0, channel 0).
+  if (index == 0.0 && channel == 0.0) {
+    let p_on1 = param("band1_enabled");
+    let p_on2 = param("band2_enabled");
+    let p_on3 = param("band3_enabled");
+    let p_gn1 = param("band1_boost_cut");
+    let p_gn2 = param("band2_boost_cut");
+    let p_gn3 = param("band3_boost_cut");
+    let p_sr = sample_rate;
+
+    // Band 1 coefficients
+    let cf1 = clamp(param("band1_frequency"), 20.0, p_sr * 0.49);
+    let om1 = 6.283185307179586 * cf1 / p_sr;
+    let cs1 = cos(om1);
+    let al1 = sin(om1) / (2.0 * eq_q_from_oct(param("band1_bandwidth")));
+    let am1 = eq_amp_from_db(p_gn1);
+    let dn1 = 1.0 + al1 / am1;
+    eq_coef[0] = (1.0 + al1 * am1) / dn1;
+    eq_coef[1] = (-2.0 * cs1) / dn1;
+    eq_coef[2] = (1.0 - al1 * am1) / dn1;
+    eq_coef[3] = (1.0 - al1 / am1) / dn1;
+
+    // Band 2 coefficients
+    let cf2 = clamp(param("band2_frequency"), 20.0, p_sr * 0.49);
+    let om2 = 6.283185307179586 * cf2 / p_sr;
+    let cs2 = cos(om2);
+    let al2 = sin(om2) / (2.0 * eq_q_from_oct(param("band2_bandwidth")));
+    let am2 = eq_amp_from_db(p_gn2);
+    let dn2 = 1.0 + al2 / am2;
+    eq_coef[4] = (1.0 + al2 * am2) / dn2;
+    eq_coef[5] = (-2.0 * cs2) / dn2;
+    eq_coef[6] = (1.0 - al2 * am2) / dn2;
+    eq_coef[7] = (1.0 - al2 / am2) / dn2;
+
+    // Band 3 coefficients
+    let cf3 = clamp(param("band3_frequency"), 20.0, p_sr * 0.49);
+    let om3 = 6.283185307179586 * cf3 / p_sr;
+    let cs3 = cos(om3);
+    let al3 = sin(om3) / (2.0 * eq_q_from_oct(param("band3_bandwidth")));
+    let am3 = eq_amp_from_db(p_gn3);
+    let dn3 = 1.0 + al3 / am3;
+    eq_coef[8] = (1.0 + al3 * am3) / dn3;
+    eq_coef[9] = (-2.0 * cs3) / dn3;
+    eq_coef[10] = (1.0 - al3 * am3) / dn3;
+    eq_coef[11] = (1.0 - al3 / am3) / dn3;
+
+    // Clear the delay memory of disabled or 0 dB bands so activating them starts clean.
+    if (p_on1 < 0.5 || p_gn1 == 0.0) {
+      for (let ci1 = 0.0; ci1 < 8.0; ci1 += 1.0) {
+        let di1 = ci1 * 6.0;
+        eq_filter[di1] = 0.0;
+        eq_filter[di1 + 1.0] = 0.0;
+      }
+    }
+    if (p_on2 < 0.5 || p_gn2 == 0.0) {
+      for (let ci2 = 0.0; ci2 < 8.0; ci2 += 1.0) {
+        let di2 = ci2 * 6.0 + 2.0;
+        eq_filter[di2] = 0.0;
+        eq_filter[di2 + 1.0] = 0.0;
+      }
+    }
+    if (p_on3 < 0.5 || p_gn3 == 0.0) {
+      for (let ci3 = 0.0; ci3 < 8.0; ci3 += 1.0) {
+        let di3 = ci3 * 6.0 + 4.0;
+        eq_filter[di3] = 0.0;
+        eq_filter[di3 + 1.0] = 0.0;
+      }
+    }
+  }
+
+  // Cascade the active (enabled and non-zero gain) bands through per-channel TDF-II biquads.
+  let acc = sample;
+  let ix1 = channel * 6.0;
+  if (param("band1_boost_cut") != 0.0 && param("band1_enabled") > 0.5) {
+    let k10 = eq_coef[0];
+    let k11 = eq_coef[1];
+    let k12 = eq_coef[2];
+    let k13 = eq_coef[3];
+    let sv1a = eq_filter[ix1];
+    let sv1b = eq_filter[ix1 + 1.0];
+    let yv1 = k10 * acc + sv1a;
+    eq_filter[ix1] = k11 * acc - k11 * yv1 + sv1b;
+    eq_filter[ix1 + 1.0] = k12 * acc - k13 * yv1;
+    acc = yv1;
+  }
+
+  let ix2 = channel * 6.0 + 2.0;
+  if (param("band2_boost_cut") != 0.0 && param("band2_enabled") > 0.5) {
+    let k20 = eq_coef[4];
+    let k21 = eq_coef[5];
+    let k22 = eq_coef[6];
+    let k23 = eq_coef[7];
+    let sv2a = eq_filter[ix2];
+    let sv2b = eq_filter[ix2 + 1.0];
+    let yv2 = k20 * acc + sv2a;
+    eq_filter[ix2] = k21 * acc - k21 * yv2 + sv2b;
+    eq_filter[ix2 + 1.0] = k22 * acc - k23 * yv2;
+    acc = yv2;
+  }
+
+  let ix3 = channel * 6.0 + 4.0;
+  if (param("band3_boost_cut") != 0.0 && param("band3_enabled") > 0.5) {
+    let k30 = eq_coef[8];
+    let k31 = eq_coef[9];
+    let k32 = eq_coef[10];
+    let k33 = eq_coef[11];
+    let sv3a = eq_filter[ix3];
+    let sv3b = eq_filter[ix3 + 1.0];
+    let yv3 = k30 * acc + sv3a;
+    eq_filter[ix3] = k31 * acc - k31 * yv3 + sv3b;
+    eq_filter[ix3 + 1.0] = k32 * acc - k33 * yv3;
+    acc = yv3;
+  }
+
+  out = acc;
+}

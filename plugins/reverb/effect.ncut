@@ -1,0 +1,248 @@
+// Reverb - NinoCut MainFX (v3 audio, ABI ninocut.audio-effect/v1)
+// Clean-room Schroeder-style reverb:
+//   dry -> pre-delay ("Reverb Time") -> input allpass diffuser ("Diffusion")
+//       -> 6 parallel lowpass-feedback combs ("Decay", "Brightness")
+//       -> output allpass -> wet mix ("Wet Out"); dry mix by "Dry Out".
+// Stereo: channel 0 drives network L, channel 1 drives network R.
+// Channels >= 2 receive the average of the current frame's stereo wet signal.
+// Ring positions are derived from a persistent cumulative frame counter in
+// meta[0] (advanced once per frame on channel 0), so delay lines stay
+// continuous across sequential process calls.
+
+state meta[8];       // 0 = cumulative frame counter (persistent), 1 = wet L, 2 = wet R
+state pdL0[4096];    // pre-delay ring L (4 x 4096 = 16384 samples)
+state pdL1[4096];
+state pdL2[4096];
+state pdL3[4096];
+state pdR0[4096];    // pre-delay ring R
+state pdR1[4096];
+state pdR2[4096];
+state pdR3[4096];
+state cL0[1822];     // comb lines L (2x base lengths for sample rates up to 96 kHz)
+state cL1[2066];
+state cL2[2362];
+state cL3[2606];
+state cL4[2854];
+state cL5[3118];
+state cR0[1822];     // comb lines R
+state cR1[2066];
+state cR2[2362];
+state cR3[2606];
+state cR4[2854];
+state cR5[3118];
+state aL0[502];      // allpass lines L
+state aL1[842];
+state aR0[502];      // allpass lines R
+state aR1[842];
+
+audio {
+  // ---- delay lengths in samples (scale with sample rate, capped 0.25x..2x) ----
+  let sr_scale = clamp(sample_rate / 48000.0, 0.25, 2.0);
+  let len_a1 = round(251.0 * sr_scale);
+  let len_a2 = round(421.0 * sr_scale);
+  let len_c0 = round(911.0 * sr_scale);
+  let len_c1 = round(1033.0 * sr_scale);
+  let len_c2 = round(1181.0 * sr_scale);
+  let len_c3 = round(1303.0 * sr_scale);
+  let len_c4 = round(1427.0 * sr_scale);
+  let len_c5 = round(1559.0 * sr_scale);
+
+  // ---- frame position: meta[0] is the cumulative frame counter C + index read on channel 0
+  // (C = frames processed by earlier calls); channel 0 advances it by 1 once per frame.
+  let fbase = meta[0];
+  let fpos = fbase;
+  if (channel > 0.5) { fpos = fbase - 1.0; }
+
+  // ---- parameters (typed params are host-validated within their declared min/max) ----
+  let pre_ms = param("reverb_time");
+  let pre_len = min(16384.0, round(pre_ms * sample_rate / 1000.0));
+  let diff_in = param("diffusion") * 0.01;
+  let ap_coef = 0.72 * diff_in;
+  let dec_in = param("decay") * 0.01;
+  let rt60_s = 0.12 + 5.88 * dec_in * sqrt(dec_in);
+  let k_decay = -6.9077553 / (rt60_s * sample_rate);
+  let bright_in = param("brightness") * 0.01;
+  let damp_f = (1.0 - bright_in) * 0.92;
+  let keep_f = 1.0 - damp_f;
+  let dry_gain = param("dry_out") * 0.01;
+  let wet_gain = param("wet_out") * 0.01;
+
+  // ---- comb feedback gains gfb = exp(k_decay * D) via Pade [3/3] ----
+  let x_c0 = k_decay * len_c0;
+  let x2_c0 = x_c0 * x_c0;
+  let gfb_c0 = (120.0 + 60.0 * x_c0 + 12.0 * x2_c0 + x2_c0 * x_c0) / (120.0 - 60.0 * x_c0 + 12.0 * x2_c0 - x2_c0 * x_c0);
+  let x_c1 = k_decay * len_c1;
+  let x2_c1 = x_c1 * x_c1;
+  let gfb_c1 = (120.0 + 60.0 * x_c1 + 12.0 * x2_c1 + x2_c1 * x_c1) / (120.0 - 60.0 * x_c1 + 12.0 * x2_c1 - x2_c1 * x_c1);
+  let x_c2 = k_decay * len_c2;
+  let x2_c2 = x_c2 * x_c2;
+  let gfb_c2 = (120.0 + 60.0 * x_c2 + 12.0 * x2_c2 + x2_c2 * x_c2) / (120.0 - 60.0 * x_c2 + 12.0 * x2_c2 - x2_c2 * x_c2);
+  let x_c3 = k_decay * len_c3;
+  let x2_c3 = x_c3 * x_c3;
+  let gfb_c3 = (120.0 + 60.0 * x_c3 + 12.0 * x2_c3 + x2_c3 * x_c3) / (120.0 - 60.0 * x_c3 + 12.0 * x2_c3 - x2_c3 * x_c3);
+  let x_c4 = k_decay * len_c4;
+  let x2_c4 = x_c4 * x_c4;
+  let gfb_c4 = (120.0 + 60.0 * x_c4 + 12.0 * x2_c4 + x2_c4 * x_c4) / (120.0 - 60.0 * x_c4 + 12.0 * x2_c4 - x2_c4 * x_c4);
+  let x_c5 = k_decay * len_c5;
+  let x2_c5 = x_c5 * x_c5;
+  let gfb_c5 = (120.0 + 60.0 * x_c5 + 12.0 * x2_c5 + x2_c5 * x_c5) / (120.0 - 60.0 * x_c5 + 12.0 * x2_c5 - x2_c5 * x_c5);
+
+  if (channel < 0.5) {
+    // ================= left network (channel 0) =================
+    let in_l = sample;
+    let wp_l = mod(fpos, 16384.0);
+    let x_l = in_l;
+    if (pre_len >= 0.5) {
+      let rp_l = wp_l - pre_len;
+      if (rp_l < 0.0) { rp_l += 16384.0; }
+      let rl = 0.0;
+      if (rp_l < 4096.0) { rl = pdL0[rp_l]; }
+      else if (rp_l < 8192.0) { rl = pdL1[rp_l - 4096.0]; }
+      else if (rp_l < 12288.0) { rl = pdL2[rp_l - 8192.0]; }
+      else { rl = pdL3[rp_l - 12288.0]; }
+      x_l = rl;
+    }
+    if (wp_l < 4096.0) { pdL0[wp_l] = in_l; }
+    else if (wp_l < 8192.0) { pdL1[wp_l - 4096.0] = in_l; }
+    else if (wp_l < 12288.0) { pdL2[wp_l - 8192.0] = in_l; }
+    else { pdL3[wp_l - 12288.0] = in_l; }
+
+    // input diffusion allpass
+    let pa1_l = mod(fpos, len_a1);
+    let rd_a1l = aL0[pa1_l];
+    let v_a1l = x_l + ap_coef * rd_a1l;
+    aL0[pa1_l] = v_a1l;
+    let y_a1l = rd_a1l - ap_coef * v_a1l;
+
+    // 6 parallel lowpass-feedback combs (feedback lowpass state lives in the previous line slot)
+    let p0_l = mod(fpos, len_c0);
+    let d0_l = cL0[p0_l];
+    let q0_l = p0_l - 1.0;
+    if (q0_l < 0.0) { q0_l += len_c0; }
+    cL0[p0_l] = keep_f * (y_a1l + gfb_c0 * d0_l) + damp_f * cL0[q0_l];
+
+    let p1_l = mod(fpos, len_c1);
+    let d1_l = cL1[p1_l];
+    let q1_l = p1_l - 1.0;
+    if (q1_l < 0.0) { q1_l += len_c1; }
+    cL1[p1_l] = keep_f * (y_a1l + gfb_c1 * d1_l) + damp_f * cL1[q1_l];
+
+    let p2_l = mod(fpos, len_c2);
+    let d2_l = cL2[p2_l];
+    let q2_l = p2_l - 1.0;
+    if (q2_l < 0.0) { q2_l += len_c2; }
+    cL2[p2_l] = keep_f * (y_a1l + gfb_c2 * d2_l) + damp_f * cL2[q2_l];
+
+    let p3_l = mod(fpos, len_c3);
+    let d3_l = cL3[p3_l];
+    let q3_l = p3_l - 1.0;
+    if (q3_l < 0.0) { q3_l += len_c3; }
+    cL3[p3_l] = keep_f * (y_a1l + gfb_c3 * d3_l) + damp_f * cL3[q3_l];
+
+    let p4_l = mod(fpos, len_c4);
+    let d4_l = cL4[p4_l];
+    let q4_l = p4_l - 1.0;
+    if (q4_l < 0.0) { q4_l += len_c4; }
+    cL4[p4_l] = keep_f * (y_a1l + gfb_c4 * d4_l) + damp_f * cL4[q4_l];
+
+    let p5_l = mod(fpos, len_c5);
+    let d5_l = cL5[p5_l];
+    let q5_l = p5_l - 1.0;
+    if (q5_l < 0.0) { q5_l += len_c5; }
+    cL5[p5_l] = keep_f * (y_a1l + gfb_c5 * d5_l) + damp_f * cL5[q5_l];
+
+    let sum_l = (d0_l + d1_l + d2_l + d3_l + d4_l + d5_l) * 0.16666667;
+
+    // output diffusion allpass
+    let pa2_l = mod(fpos, len_a2);
+    let rd_a2l = aL1[pa2_l];
+    let v_a2l = sum_l + ap_coef * rd_a2l;
+    aL1[pa2_l] = v_a2l;
+    let y_a2l = rd_a2l - ap_coef * v_a2l;
+
+    let wet_l = y_a2l;
+    meta[0] = fbase + 1.0;
+    meta[1] = wet_l;
+    out = in_l * dry_gain + wet_l * wet_gain;
+  } else if (channel < 1.5) {
+    // ================= right network (channel 1) =================
+    let in_r = sample;
+    let wp_r = mod(fpos, 16384.0);
+    let x_r = in_r;
+    if (pre_len >= 0.5) {
+      let rp_r = wp_r - pre_len;
+      if (rp_r < 0.0) { rp_r += 16384.0; }
+      let rr = 0.0;
+      if (rp_r < 4096.0) { rr = pdR0[rp_r]; }
+      else if (rp_r < 8192.0) { rr = pdR1[rp_r - 4096.0]; }
+      else if (rp_r < 12288.0) { rr = pdR2[rp_r - 8192.0]; }
+      else { rr = pdR3[rp_r - 12288.0]; }
+      x_r = rr;
+    }
+    if (wp_r < 4096.0) { pdR0[wp_r] = in_r; }
+    else if (wp_r < 8192.0) { pdR1[wp_r - 4096.0] = in_r; }
+    else if (wp_r < 12288.0) { pdR2[wp_r - 8192.0] = in_r; }
+    else { pdR3[wp_r - 12288.0] = in_r; }
+
+    // input diffusion allpass
+    let pa1_r = mod(fpos, len_a1);
+    let rd_a1r = aR0[pa1_r];
+    let v_a1r = x_r + ap_coef * rd_a1r;
+    aR0[pa1_r] = v_a1r;
+    let y_a1r = rd_a1r - ap_coef * v_a1r;
+
+    // 6 parallel lowpass-feedback combs
+    let p0_r = mod(fpos, len_c0);
+    let d0_r = cR0[p0_r];
+    let q0_r = p0_r - 1.0;
+    if (q0_r < 0.0) { q0_r += len_c0; }
+    cR0[p0_r] = keep_f * (y_a1r + gfb_c0 * d0_r) + damp_f * cR0[q0_r];
+
+    let p1_r = mod(fpos, len_c1);
+    let d1_r = cR1[p1_r];
+    let q1_r = p1_r - 1.0;
+    if (q1_r < 0.0) { q1_r += len_c1; }
+    cR1[p1_r] = keep_f * (y_a1r + gfb_c1 * d1_r) + damp_f * cR1[q1_r];
+
+    let p2_r = mod(fpos, len_c2);
+    let d2_r = cR2[p2_r];
+    let q2_r = p2_r - 1.0;
+    if (q2_r < 0.0) { q2_r += len_c2; }
+    cR2[p2_r] = keep_f * (y_a1r + gfb_c2 * d2_r) + damp_f * cR2[q2_r];
+
+    let p3_r = mod(fpos, len_c3);
+    let d3_r = cR3[p3_r];
+    let q3_r = p3_r - 1.0;
+    if (q3_r < 0.0) { q3_r += len_c3; }
+    cR3[p3_r] = keep_f * (y_a1r + gfb_c3 * d3_r) + damp_f * cR3[q3_r];
+
+    let p4_r = mod(fpos, len_c4);
+    let d4_r = cR4[p4_r];
+    let q4_r = p4_r - 1.0;
+    if (q4_r < 0.0) { q4_r += len_c4; }
+    cR4[p4_r] = keep_f * (y_a1r + gfb_c4 * d4_r) + damp_f * cR4[q4_r];
+
+    let p5_r = mod(fpos, len_c5);
+    let d5_r = cR5[p5_r];
+    let q5_r = p5_r - 1.0;
+    if (q5_r < 0.0) { q5_r += len_c5; }
+    cR5[p5_r] = keep_f * (y_a1r + gfb_c5 * d5_r) + damp_f * cR5[q5_r];
+
+    let sum_r = (d0_r + d1_r + d2_r + d3_r + d4_r + d5_r) * 0.16666667;
+
+    // output diffusion allpass
+    let pa2_r = mod(fpos, len_a2);
+    let rd_a2r = aR1[pa2_r];
+    let v_a2r = sum_r + ap_coef * rd_a2r;
+    aR1[pa2_r] = v_a2r;
+    let y_a2r = rd_a2r - ap_coef * v_a2r;
+
+    let wet_r = y_a2r;
+    meta[2] = wet_r;
+    out = in_r * dry_gain + wet_r * wet_gain;
+  } else {
+    // channels beyond stereo share the averaged stereo wet signal
+    let wet_x = 0.5 * (meta[1] + meta[2]);
+    out = sample * dry_gain + wet_x * wet_gain;
+  }
+}

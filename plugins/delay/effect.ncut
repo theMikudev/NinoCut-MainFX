@@ -1,0 +1,94 @@
+// Delay - NinoCut MainFX (v3 audio, ABI ninocut.audio-effect/v1)
+// Clean-room feedback comb delay:
+//   read = line[pos - D]; line[pos] = x + feedback * read; wet = delay_amount * read
+//   out = dry_out/100 * x + wet_out/100 * wet
+// Stereo channels 0/1 use 32768-frame persistent ring lines (16 state arrays).
+// Channels 2..7 use the closed-form expansion of the same recursion (up to 32 input taps).
+state bufL0[4096];
+state bufL1[4096];
+state bufL2[4096];
+state bufL3[4096];
+state bufL4[4096];
+state bufL5[4096];
+state bufL6[4096];
+state bufL7[4096];
+state bufR0[4096];
+state bufR1[4096];
+state bufR2[4096];
+state bufR3[4096];
+state bufR4[4096];
+state bufR5[4096];
+state bufR6[4096];
+state bufR7[4096];
+
+audio {
+  let dlyReq = floor(param("delay_time_ms") * 0.001 * sample_rate + 0.5);
+  let dlySamples = min(dlyReq, 32768.0);
+  let fbAmt = param("feedback");
+  let echoGain = param("wet_out") * 0.01 * param("delay_amount");
+  let dryGain = param("dry_out") * 0.01;
+  let acc = sample * dryGain;
+  if (channel < 0.5) {
+    let rPos = mod(index, 32768.0);
+    let rIdx = rPos - dlySamples;
+    if (rIdx < 0.0) { rIdx = rIdx + 32768.0; }
+    let rEcho = 0.0;
+    if (dlySamples >= 1.0) {
+      if (rIdx < 4096.0) { rEcho = bufL0[rIdx]; }
+      else if (rIdx < 8192.0) { rEcho = bufL1[rIdx - 4096.0]; }
+      else if (rIdx < 12288.0) { rEcho = bufL2[rIdx - 8192.0]; }
+      else if (rIdx < 16384.0) { rEcho = bufL3[rIdx - 12288.0]; }
+      else if (rIdx < 20480.0) { rEcho = bufL4[rIdx - 16384.0]; }
+      else if (rIdx < 24576.0) { rEcho = bufL5[rIdx - 20480.0]; }
+      else if (rIdx < 28672.0) { rEcho = bufL6[rIdx - 24576.0]; }
+      else if (rIdx < 32768.0) { rEcho = bufL7[rIdx - 28672.0]; }
+    }
+    acc = acc + echoGain * rEcho;
+    let rNew = sample + fbAmt * rEcho;
+    if (rPos < 4096.0) { bufL0[rPos] = rNew; }
+    else if (rPos < 8192.0) { bufL1[rPos - 4096.0] = rNew; }
+    else if (rPos < 12288.0) { bufL2[rPos - 8192.0] = rNew; }
+    else if (rPos < 16384.0) { bufL3[rPos - 12288.0] = rNew; }
+    else if (rPos < 20480.0) { bufL4[rPos - 16384.0] = rNew; }
+    else if (rPos < 24576.0) { bufL5[rPos - 20480.0] = rNew; }
+    else if (rPos < 28672.0) { bufL6[rPos - 24576.0] = rNew; }
+    else if (rPos < 32768.0) { bufL7[rPos - 28672.0] = rNew; }
+  } else if (channel < 1.5) {
+    let lPos = mod(index, 32768.0);
+    let lIdx = lPos - dlySamples;
+    if (lIdx < 0.0) { lIdx = lIdx + 32768.0; }
+    let lEcho = 0.0;
+    if (dlySamples >= 1.0) {
+      if (lIdx < 4096.0) { lEcho = bufR0[lIdx]; }
+      else if (lIdx < 8192.0) { lEcho = bufR1[lIdx - 4096.0]; }
+      else if (lIdx < 12288.0) { lEcho = bufR2[lIdx - 8192.0]; }
+      else if (lIdx < 16384.0) { lEcho = bufR3[lIdx - 12288.0]; }
+      else if (lIdx < 20480.0) { lEcho = bufR4[lIdx - 16384.0]; }
+      else if (lIdx < 24576.0) { lEcho = bufR5[lIdx - 20480.0]; }
+      else if (lIdx < 28672.0) { lEcho = bufR6[lIdx - 24576.0]; }
+      else if (lIdx < 32768.0) { lEcho = bufR7[lIdx - 28672.0]; }
+    }
+    acc = acc + echoGain * lEcho;
+    let lNew = sample + fbAmt * lEcho;
+    if (lPos < 4096.0) { bufR0[lPos] = lNew; }
+    else if (lPos < 8192.0) { bufR1[lPos - 4096.0] = lNew; }
+    else if (lPos < 12288.0) { bufR2[lPos - 8192.0] = lNew; }
+    else if (lPos < 16384.0) { bufR3[lPos - 12288.0] = lNew; }
+    else if (lPos < 20480.0) { bufR4[lPos - 16384.0] = lNew; }
+    else if (lPos < 24576.0) { bufR5[lPos - 20480.0] = lNew; }
+    else if (lPos < 28672.0) { bufR6[lPos - 24576.0] = lNew; }
+    else if (lPos < 32768.0) { bufR7[lPos - 28672.0] = lNew; }
+  } else {
+    let tSteps = max(dlyReq, 1.0);
+    let tLeft = (dlyReq >= 1.0) ? min(floor(index / tSteps), 32.0) : 0.0;
+    let tPos = index - dlyReq;
+    let tGain = echoGain;
+    while (tLeft > 0.0 && tGain > 0.00003) {
+      acc = acc + tGain * input_at(channel, tPos);
+      tPos = tPos - dlyReq;
+      tGain = tGain * fbAmt;
+      tLeft = tLeft - 1.0;
+    }
+  }
+  out = acc;
+}

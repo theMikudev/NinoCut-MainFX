@@ -1,0 +1,532 @@
+{
+  "schema": "ninocut.plugin/v3",
+  "id": "com.themikudev.mainfx.wave_world",
+  "name": "Wave World",
+  "type": "effect",
+  "description": "Stateful clean-room After Effects Wave World: a persistent-grid liquid wave simulation driven by two Ring/Line wave producers with ground elevation, depth-dependent wave speed, edge reflection, pre-roll, Height Map output and a Wireframe Preview.",
+  "author": "theMikudev",
+  "license": "MIT",
+  "skills": [
+    "SKILL.md"
+  ],
+  "effect": {
+    "name": "Wave World",
+    "description": "Simulates liquid waves on a persistent state grid (cur/prv/show/ground in 7x4096 state arrays + 16 meta floats = 114752 bytes): 5-point finite-difference wave equation with per-cell depth-based CFL-clamped speed, velocity damping, Reflect Edges mirror/absorbing borders, optional pre-roll, ground elevation from the source layer (first frame only) or optional ground map input, ground-animation impulses (Wave Strength), two Ring/Line producers (position, height/length, width, angle, amplitude, frequency, phase), Height Map output with Brightness/Contrast/Gamma, Render Dry Areas As, Transparency alpha, or a 64x64-rasterized Wireframe Preview (cyan/violet reference rectangles, green ground grid, white water grid) with Horizontal/Vertical Rotation and Vertical Scale.",
+    "state_bytes": 114752,
+    "inputs": [
+      {
+        "name": "ground",
+        "role": "map",
+        "required": false,
+        "description": "Optional grayscale ground elevation layer (white = high, black = low). Sampled only on the first frame when ground_layer = Ground Input."
+      }
+    ],
+    "params": [
+      {
+        "name": "view",
+        "type": "enum",
+        "default": "Height Map",
+        "options": [
+          "Height Map",
+          "Wireframe Preview"
+        ],
+        "label": "View",
+        "group": "View",
+        "animatable": false,
+        "description": "Height Map outputs the grayscale wave height map; Wireframe Preview draws the simulated surface and ground grids plus cyan (white) and violet (black) reference rectangles."
+      },
+      {
+        "name": "horizontal_rotation",
+        "type": "float",
+        "default": 20,
+        "min": -180,
+        "max": 180,
+        "label": "Horizontal Rotation",
+        "group": "Wireframe Preview",
+        "unit": "deg",
+        "description": "Wireframe-only pitch rotation around the horizontal axis; never affects Height Map output."
+      },
+      {
+        "name": "vertical_rotation",
+        "type": "float",
+        "default": 20,
+        "min": -180,
+        "max": 180,
+        "label": "Vertical Rotation",
+        "group": "Wireframe Preview",
+        "unit": "deg",
+        "description": "Wireframe-only yaw rotation around the vertical axis; never affects Height Map output."
+      },
+      {
+        "name": "vertical_scale",
+        "type": "float",
+        "default": 1,
+        "min": 0.05,
+        "max": 5,
+        "label": "Vertical Scale",
+        "group": "Wireframe Preview",
+        "unit": "x",
+        "description": "Wireframe-only vertical height exaggeration for the preview projection."
+      },
+      {
+        "name": "brightness",
+        "type": "float",
+        "default": 0,
+        "min": -1,
+        "max": 1,
+        "label": "Brightness",
+        "group": "Height Map Output",
+        "ui": "slider",
+        "description": "Shifts the overall height of the water surface in the height map (0.5 pivot)."
+      },
+      {
+        "name": "contrast",
+        "type": "float",
+        "default": 1,
+        "min": 0,
+        "max": 4,
+        "label": "Contrast",
+        "group": "Height Map Output",
+        "ui": "slider",
+        "description": "Scales the difference between peaks and troughs around 0.5; values above 1 can clip at pure white/black."
+      },
+      {
+        "name": "gamma_adjustment",
+        "type": "float",
+        "default": 1,
+        "min": 0.1,
+        "max": 5,
+        "label": "Gamma Adjustment",
+        "group": "Height Map Output",
+        "description": "Height Map only: slope of the waves relative to Brightness. Higher values give rounder peaks and narrower valleys, lower values smoother valleys and pointier peaks."
+      },
+      {
+        "name": "render_dry_areas_as",
+        "type": "enum",
+        "default": "Same as Water",
+        "options": [
+          "Same as Water",
+          "Transparent",
+          "Black",
+          "White"
+        ],
+        "label": "Render Dry Areas As",
+        "group": "Height Map Output",
+        "animatable": false,
+        "description": "How ground that rises above the water rest level is rendered: like the water surface, transparent, opaque black, or opaque white."
+      },
+      {
+        "name": "transparency",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 100,
+        "label": "Transparency",
+        "group": "Height Map Output",
+        "unit": "%",
+        "ui": "slider",
+        "description": "Clarity of the water: increases alpha transparency in shallow water and dry areas (0 = opaque, 100 = fully transparent shallows)."
+      },
+      {
+        "name": "grid_res_x",
+        "type": "int",
+        "default": 40,
+        "min": 8,
+        "max": 60,
+        "label": "Grid Resolution Horizontal",
+        "group": "Simulation",
+        "unit": "divisions",
+        "animatable": false,
+        "description": "Horizontal divisions of the water and ground simulation grids (capacity 60x60, padded into 4096-cell state arrays)."
+      },
+      {
+        "name": "grid_res_y",
+        "type": "int",
+        "default": 40,
+        "min": 8,
+        "max": 60,
+        "label": "Grid Resolution Vertical",
+        "group": "Simulation",
+        "unit": "divisions",
+        "animatable": false,
+        "description": "Vertical divisions of the water and ground simulation grids (capacity 60x60)."
+      },
+      {
+        "name": "grid_res_downsamples",
+        "type": "int",
+        "default": 1,
+        "min": 1,
+        "max": 8,
+        "label": "Grid Res Downsamples",
+        "group": "Simulation",
+        "animatable": false,
+        "description": "When greater than 1, lowers the effective simulation resolution for output smaller than 64 px on its short side (divisor = clamp(floor(64 / shortSide), 1, value))."
+      },
+      {
+        "name": "wave_speed",
+        "type": "float",
+        "default": 1,
+        "min": 0,
+        "max": 3,
+        "label": "Wave Speed",
+        "group": "Simulation",
+        "ui": "slider",
+        "description": "Propagation speed of waves; speed is further scaled by local water depth and clamped to the stable CFL limit."
+      },
+      {
+        "name": "damping",
+        "type": "float",
+        "default": 10,
+        "min": 0,
+        "max": 100,
+        "label": "Damping",
+        "group": "Simulation",
+        "ui": "slider",
+        "description": "How quickly wave energy is absorbed (per-step velocity retention 1 - 0.003 * damping, clamped to 0.4..1)."
+      },
+      {
+        "name": "reflect_edges",
+        "type": "bool",
+        "default": true,
+        "label": "Reflect Edges",
+        "group": "Simulation",
+        "description": "True reflects waves at the layer edges (mirror boundary); false absorbs them at zero-displacement borders."
+      },
+      {
+        "name": "pre_roll",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 10,
+        "label": "Pre-roll",
+        "group": "Simulation",
+        "unit": "s",
+        "description": "Seconds simulated before the layer starts using the first-frame settings (capped at 240 steps). 0 starts from a still surface with no waves."
+      },
+      {
+        "name": "ground_layer",
+        "type": "enum",
+        "default": "Source Layer",
+        "options": [
+          "Source Layer",
+          "Ground Input"
+        ],
+        "label": "Ground",
+        "group": "Simulation",
+        "animatable": false,
+        "description": "Ground elevation source: the effect's source layer luma, or the optional ground input (map role). Only the first frame of the ground is sampled."
+      },
+      {
+        "name": "steepness",
+        "type": "float",
+        "default": 0.5,
+        "min": 0,
+        "max": 2,
+        "label": "Steepness",
+        "group": "Simulation",
+        "ui": "slider",
+        "description": "Expands or contracts the ground height (ground elevation = luma * steepness, locked at black 0); values above height create dry areas."
+      },
+      {
+        "name": "height",
+        "type": "float",
+        "default": 0.5,
+        "min": 0.05,
+        "max": 1.5,
+        "label": "Height",
+        "group": "Simulation",
+        "ui": "slider",
+        "description": "Distance between the water rest surface and the deepest ground (black = 0); deeper water propagates waves faster."
+      },
+      {
+        "name": "wave_strength",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 4,
+        "label": "Wave Strength",
+        "group": "Simulation",
+        "ui": "slider",
+        "description": "Amplifies waves generated when steepness or height animate between frames (0 = no ground-animation waves)."
+      },
+      {
+        "name": "prod1_type",
+        "type": "enum",
+        "default": "Ring",
+        "options": [
+          "Ring",
+          "Line"
+        ],
+        "label": "Producer 1 Type",
+        "group": "Producer 1",
+        "animatable": false,
+        "description": "Ring emits concentric waves from an ellipse; Line emits waves perpendicular to a line segment."
+      },
+      {
+        "name": "prod1_position",
+        "type": "vec2",
+        "default": [
+          0.35,
+          0.5
+        ],
+        "label": "Producer 1 Position",
+        "group": "Producer 1",
+        "description": "Center of Producer 1 in normalized layer coordinates (0..1)."
+      },
+      {
+        "name": "prod1_height_length",
+        "type": "float",
+        "default": 0.45,
+        "min": 0,
+        "max": 2,
+        "label": "Producer 1 Height/Length",
+        "group": "Producer 1",
+        "description": "Ring: vertical diameter of the producer ellipse; Line: length of the line producer (normalized layer units)."
+      },
+      {
+        "name": "prod1_width",
+        "type": "float",
+        "default": 0.25,
+        "min": 0,
+        "max": 2,
+        "label": "Producer 1 Width",
+        "group": "Producer 1",
+        "description": "Horizontal width of the producer area (Ring ellipse width; Line band thickness)."
+      },
+      {
+        "name": "prod1_angle",
+        "type": "float",
+        "default": 0,
+        "min": -360,
+        "max": 360,
+        "label": "Producer 1 Angle",
+        "group": "Producer 1",
+        "unit": "deg",
+        "description": "Orientation of the Line producer; waves emanate from both sides perpendicular to the line."
+      },
+      {
+        "name": "prod1_amplitude",
+        "type": "float",
+        "default": 0.6,
+        "min": 0,
+        "max": 3,
+        "label": "Producer 1 Amplitude",
+        "group": "Producer 1",
+        "ui": "slider",
+        "description": "Height of the produced wave; 0 disables Producer 1."
+      },
+      {
+        "name": "prod1_frequency",
+        "type": "float",
+        "default": 0.8,
+        "min": 0,
+        "max": 10,
+        "label": "Producer 1 Frequency",
+        "group": "Producer 1",
+        "unit": "Hz",
+        "description": "Waves produced per second."
+      },
+      {
+        "name": "prod1_phase",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 360,
+        "label": "Producer 1 Phase",
+        "group": "Producer 1",
+        "unit": "deg",
+        "description": "Wave phase: 0 deg starts with a convex (upward) disturbance, 180 deg with a concave one."
+      },
+      {
+        "name": "prod2_type",
+        "type": "enum",
+        "default": "Ring",
+        "options": [
+          "Ring",
+          "Line"
+        ],
+        "label": "Producer 2 Type",
+        "group": "Producer 2",
+        "animatable": false,
+        "description": "Ring or Line producer 2."
+      },
+      {
+        "name": "prod2_position",
+        "type": "vec2",
+        "default": [
+          0.68,
+          0.42
+        ],
+        "label": "Producer 2 Position",
+        "group": "Producer 2",
+        "description": "Center of Producer 2 in normalized layer coordinates (0..1)."
+      },
+      {
+        "name": "prod2_height_length",
+        "type": "float",
+        "default": 0.3,
+        "min": 0,
+        "max": 2,
+        "label": "Producer 2 Height/Length",
+        "group": "Producer 2",
+        "description": "Ring vertical height or Line length for Producer 2."
+      },
+      {
+        "name": "prod2_width",
+        "type": "float",
+        "default": 0.2,
+        "min": 0,
+        "max": 2,
+        "label": "Producer 2 Width",
+        "group": "Producer 2",
+        "description": "Horizontal width of the Producer 2 area."
+      },
+      {
+        "name": "prod2_angle",
+        "type": "float",
+        "default": 45,
+        "min": -360,
+        "max": 360,
+        "label": "Producer 2 Angle",
+        "group": "Producer 2",
+        "unit": "deg",
+        "description": "Angle of the Producer 2 line/ring area."
+      },
+      {
+        "name": "prod2_amplitude",
+        "type": "float",
+        "default": 0.4,
+        "min": 0,
+        "max": 3,
+        "label": "Producer 2 Amplitude",
+        "group": "Producer 2",
+        "ui": "slider",
+        "description": "Height of the wave produced by Producer 2; 0 disables Producer 2."
+      },
+      {
+        "name": "prod2_frequency",
+        "type": "float",
+        "default": 0.6,
+        "min": 0,
+        "max": 10,
+        "label": "Producer 2 Frequency",
+        "group": "Producer 2",
+        "unit": "Hz",
+        "description": "Waves per second produced by Producer 2."
+      },
+      {
+        "name": "prod2_phase",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 360,
+        "label": "Producer 2 Phase",
+        "group": "Producer 2",
+        "unit": "deg",
+        "description": "Wave phase of Producer 2 (0 deg convex first, 180 deg concave first)."
+      }
+    ],
+    "output": {
+      "formats": [
+        "rgba8"
+      ],
+      "dimensions": "same"
+    },
+    "presets": [
+      {
+        "name": "calm_rings",
+        "description": "Pre-rolled concentric Ring ripples on a calm pond.",
+        "params": {
+          "pre_roll": 1.8,
+          "prod1_type": "Ring",
+          "prod1_amplitude": 0.7,
+          "prod1_frequency": 0.7,
+          "prod2_amplitude": 0.25,
+          "prod2_frequency": 0.5,
+          "damping": 10,
+          "contrast": 1.1,
+          "grid_res_x": 48,
+          "grid_res_y": 48
+        }
+      },
+      {
+        "name": "line_swell",
+        "description": "Two crossing Line producers with a wider tone curve.",
+        "params": {
+          "pre_roll": 1.6,
+          "prod1_type": "Line",
+          "prod1_width": 0.18,
+          "prod1_angle": 25,
+          "prod1_amplitude": 0.8,
+          "prod1_frequency": 0.7,
+          "prod2_type": "Line",
+          "prod2_angle": -40,
+          "prod2_amplitude": 0.55,
+          "prod2_frequency": 0.9,
+          "damping": 10,
+          "grid_res_x": 48,
+          "grid_res_y": 48,
+          "gamma_adjustment": 1.3,
+          "contrast": 1.25
+        }
+      },
+      {
+        "name": "shallow_shore",
+        "description": "High ground with transparent shallows and dry areas rendered transparent.",
+        "params": {
+          "steepness": 0.95,
+          "height": 0.55,
+          "transparency": 75,
+          "render_dry_areas_as": "Transparent",
+          "pre_roll": 1,
+          "prod1_amplitude": 0.7,
+          "grid_res_x": 48,
+          "grid_res_y": 48,
+          "wave_speed": 1.3
+        }
+      },
+      {
+        "name": "pulsing_ground",
+        "description": "Ground-animation impulses amplified by Wave Strength on a shallow pond.",
+        "params": {
+          "wave_strength": 1.6,
+          "steepness": 0.6,
+          "height": 0.5,
+          "pre_roll": 1.2,
+          "prod1_amplitude": 0.5,
+          "prod2_amplitude": 0.2,
+          "damping": 10,
+          "contrast": 1.15
+        }
+      },
+      {
+        "name": "wireframe_preview",
+        "description": "Wireframe Preview with rotated, vertically exaggerated grids.",
+        "params": {
+          "view": "Wireframe Preview",
+          "horizontal_rotation": 28,
+          "vertical_rotation": 32,
+          "vertical_scale": 1.4,
+          "pre_roll": 1.5,
+          "prod1_amplitude": 0.7,
+          "prod1_frequency": 0.7,
+          "grid_res_x": 32,
+          "grid_res_y": 32
+        }
+      },
+      {
+        "name": "dense_60",
+        "description": "Full 60x60 simulation grid with two interfering Ring producers.",
+        "params": {
+          "grid_res_x": 60,
+          "grid_res_y": 60,
+          "pre_roll": 2,
+          "damping": 10,
+          "contrast": 1.15,
+          "prod1_amplitude": 0.6,
+          "prod2_amplitude": 0.4
+        }
+      }
+    ]
+  }
+}

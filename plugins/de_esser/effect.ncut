@@ -1,0 +1,67 @@
+// De-esser (native After Effects Audio effect) - NinoCut MainFX (v3, audio)
+// Clean-room DSP: RBJ constant-0dB-peak band-pass biquad (DF2T) for detection,
+// peak envelope follower with attack/release smoothing, threshold gain clamp.
+
+state bp_d1[8];
+state bp_d2[8];
+state env_f[8];
+
+buffer coef[7];
+
+audio {
+  let ci = clamp(channel, 0.0, 7.0);
+
+  if (index == 0.0 && channel == 0.0) {
+    let sr_hz = max(sample_rate, 8000.0);
+    let f_center = clamp(param("frequency"), 20.0, 0.45 * sr_hz);
+    let bw_hz = max(param("bandwidth"), 1.0);
+    let q_band = clamp(f_center / bw_hz, 0.1, 20.0);
+    let w0_rad = 6.28318530718 * f_center / sr_hz;
+    let alpha_bp = sin(w0_rad) / (2.0 * q_band);
+    let a0_bp = 1.0 + alpha_bp;
+    coef[0] = alpha_bp / a0_bp;
+    coef[1] = (-2.0 * cos(w0_rad)) / a0_bp;
+    coef[2] = (1.0 - alpha_bp) / a0_bp;
+    let att_ms = max(param("attack"), 0.05);
+    let rel_ms = max(param("release"), 0.5);
+    coef[3] = exp(-1.0 / (sr_hz * att_ms * 0.001));
+    coef[4] = exp(-1.0 / (sr_hz * rel_ms * 0.001));
+    let thr_db = clamp(param("threshold"), -60.0, 0.0);
+    coef[5] = exp(thr_db * 0.11512925465);
+    coef[6] = param_bool("sibilance_only") ? 1.0 : 0.0;
+  }
+
+  let cb0 = coef[0];
+  let ca1 = coef[1];
+  let ca2 = coef[2];
+  let catt = coef[3];
+  let crel = coef[4];
+  let cthr = coef[5];
+  let csib = coef[6];
+
+  let bp_x = sample;
+  let bp_y = cb0 * bp_x + bp_d1[ci];
+  let df1_next = bp_d2[ci] - ca1 * bp_y;
+  let df2_next = -cb0 * bp_x - ca2 * bp_y;
+  bp_d1[ci] = df1_next;
+  bp_d2[ci] = df2_next;
+
+  let det_lvl = abs(bp_y);
+  let old_env = env_f[ci];
+  let new_env = crel * old_env + (1.0 - crel) * det_lvl;
+  if (det_lvl > old_env) {
+    new_env = catt * old_env + (1.0 - catt) * det_lvl;
+  }
+  env_f[ci] = new_env;
+
+  let gain_lin = 1.0;
+  if (new_env > cthr) {
+    gain_lin = max(cthr / max(new_env, 0.000000001), 0.01);
+  }
+
+  if (csib > 0.5) {
+    out = bp_y;
+  } else {
+    out = sample * gain_lin;
+  }
+}

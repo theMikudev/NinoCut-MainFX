@@ -1,0 +1,657 @@
+{
+  "schema": "ninocut.plugin/v3",
+  "id": "com.themikudev.mainfx.cc_mr_mercury",
+  "name": "CC Mr. Mercury",
+  "type": "effect",
+  "description": "Stateful clean-room remake of CC Mr. Mercury: persistent liquid-blob particle simulation with producer ellipse, 12 animation models, Blob Influence merging, 5 Influence Map envelopes and reflection-mapped Blob lighting.",
+  "author": "theMikudev",
+  "license": "MIT",
+  "skills": [
+    "SKILL.md"
+  ],
+  "effect": {
+    "name": "CC Mr. Mercury",
+    "description": "Persistent particle simulation stored in v3 state arrays (128-slot blob pool, 5184 bytes): deterministic producer emission and integration of velocity, resistance, gravity, mode flows, blob-to-blob attraction and birth/death envelopes; rendering smooth-unions the blobs per pixel and shades them with the source layer as reflection map using a Distant/Point Effect Light or a fixed neutral AE Lights fallback. Output premultiplied RGBA8 blobs on transparent background.",
+    "state_bytes": 5184,
+    "params": [
+      {
+        "name": "radius_x",
+        "type": "float",
+        "default": 0.26,
+        "min": 0,
+        "max": 1,
+        "label": "Radius X",
+        "group": "Producer",
+        "unit": "fraction of layer width",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Horizontal semi-axis of the elliptical blob producer area."
+      },
+      {
+        "name": "radius_y",
+        "type": "float",
+        "default": 0.18,
+        "min": 0,
+        "max": 1,
+        "label": "Radius Y",
+        "group": "Producer",
+        "unit": "fraction of layer height",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Vertical semi-axis of the elliptical blob producer area."
+      },
+      {
+        "name": "producer",
+        "type": "vec2",
+        "default": [
+          0.5,
+          0.55
+        ],
+        "label": "Producer",
+        "group": "Producer",
+        "animatable": true,
+        "description": "Centre of the blob producer as normalized layer coordinates (X, Y); also the anchor for Direction, Twirl and Vortex animations."
+      },
+      {
+        "name": "direction",
+        "type": "float",
+        "default": 0,
+        "min": -360,
+        "max": 360,
+        "label": "Direction",
+        "group": "Motion",
+        "unit": "degrees",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Flow direction in degrees (0 = right, positive = clockwise on screen). Also drives the Fractal Explosive model, Twirl/Twirly swirl phase and Vortex rotation speed."
+      },
+      {
+        "name": "velocity",
+        "type": "float",
+        "default": 24,
+        "min": -300,
+        "max": 300,
+        "label": "Velocity",
+        "group": "Motion",
+        "unit": "% of layer height per second at birth",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Initial blob speed. Negative values reverse the direction of motion."
+      },
+      {
+        "name": "birth_rate",
+        "type": "float",
+        "default": 4.2,
+        "min": 0,
+        "max": 60,
+        "label": "Birth Rate",
+        "group": "Emission",
+        "unit": "blobs per second",
+        "ui": "slider",
+        "animatable": true,
+        "description": "New blobs emitted per second. The live pool holds at most 128 blobs (Birth Rate x Longevity above 128 is clipped); keep Birth Rate x Longevity around 16 or less so 256px renders stay well inside the 200M fuel budget."
+      },
+      {
+        "name": "longevity",
+        "type": "float",
+        "default": 3.2,
+        "min": 0.2,
+        "max": 10,
+        "label": "Longevity (sec)",
+        "group": "Emission",
+        "unit": "seconds",
+        "ui": "slider",
+        "animatable": false,
+        "description": "Lifetime of each blob (varied deterministically by +/-8 %). Per the manual this control should remain static and is not animatable."
+      },
+      {
+        "name": "resistance",
+        "type": "float",
+        "default": 0.9,
+        "min": 0,
+        "max": 8,
+        "label": "Resistance",
+        "group": "Motion",
+        "unit": "1/s",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Viscous drag rate: velocity decays by exp(-Resistance * dt) per step."
+      },
+      {
+        "name": "gravity",
+        "type": "float",
+        "default": 30,
+        "min": -200,
+        "max": 200,
+        "label": "Gravity",
+        "group": "Motion",
+        "unit": "% of layer height per second squared",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Downward acceleration; negative values make blobs fall upward. In Fire and Vortex modes positive Gravity pushes blobs upward."
+      },
+      {
+        "name": "extra",
+        "type": "float",
+        "default": 15,
+        "min": 0,
+        "max": 100,
+        "label": "Extra",
+        "group": "Motion",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Mode-dependent extra: nozzle cone angle in degrees for Direction/Bi-Directional (0..100 deg), oscillation amplitude for Fire, random motion for Jet/Jet Sideways, fractal variation for Fractal Explosive (unused by Explosive), and swirl deceleration for Twirl/Twirly/Vortex."
+      },
+      {
+        "name": "animation",
+        "type": "enum",
+        "default": "Explosive",
+        "options": [
+          "Explosive",
+          "Fractal Explosive",
+          "Twirl",
+          "Twirly",
+          "Vortex",
+          "Fire",
+          "Direction",
+          "Direction Normalized",
+          "Bi-Directional",
+          "Bi-Directional Normalized",
+          "Jet",
+          "Jet Sideways"
+        ],
+        "label": "Animation",
+        "group": "Motion",
+        "animatable": true,
+        "description": "Blob motion model after birth."
+      },
+      {
+        "name": "blob_influence",
+        "type": "float",
+        "default": 45,
+        "min": 0,
+        "max": 100,
+        "label": "Blob Influence",
+        "group": "Blobs",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Attraction force that accelerates smaller blobs toward larger blobs so blobs merge and rejoin."
+      },
+      {
+        "name": "influence_map",
+        "type": "enum",
+        "default": "Blob in & out",
+        "options": [
+          "Blob out",
+          "Blob in",
+          "Blob in & out",
+          "Blob out sharp",
+          "Constant Blobs"
+        ],
+        "label": "Influence Map",
+        "group": "Blobs",
+        "animatable": true,
+        "description": "Size envelope over a blob's life: shrinks smoothly at death (Blob out), grows smoothly at birth (Blob in), both (Blob in & out), holds then shrinks sharply (Blob out sharp), or stays near constant (Constant Blobs)."
+      },
+      {
+        "name": "blob_birth_size",
+        "type": "float",
+        "default": 10,
+        "min": 0,
+        "max": 40,
+        "label": "Blob Birth Size",
+        "group": "Blobs",
+        "unit": "% of layer height (radius)",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Nominal blob radius at birth."
+      },
+      {
+        "name": "blob_death_size",
+        "type": "float",
+        "default": 19,
+        "min": 0,
+        "max": 40,
+        "label": "Blob Death Size",
+        "group": "Blobs",
+        "unit": "% of layer height (radius)",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Nominal blob radius just before death; radius blends linearly from birth to death size before the Influence Map envelope."
+      },
+      {
+        "name": "using",
+        "type": "enum",
+        "default": "Effect Light",
+        "options": [
+          "Effect Light",
+          "AE Lights"
+        ],
+        "label": "Using",
+        "group": "Light",
+        "animatable": true,
+        "description": "Effect Light uses the Light group controls. AE Lights ignores them and uses a fixed neutral studio key light (NinoCut has no composition lights)."
+      },
+      {
+        "name": "light_intensity",
+        "type": "float",
+        "default": 110,
+        "min": 0,
+        "max": 400,
+        "label": "Light Intensity (Supervised)",
+        "group": "Light",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Power (strength) of the Effect Light."
+      },
+      {
+        "name": "light_color",
+        "type": "color",
+        "default": "#ffffff",
+        "label": "Light Color (Supervised)",
+        "group": "Light",
+        "animatable": true,
+        "description": "Color tint of the Effect Light."
+      },
+      {
+        "name": "light_type",
+        "type": "enum",
+        "default": "Distant Light",
+        "options": [
+          "Distant Light",
+          "Point Light"
+        ],
+        "label": "Light Type (Supervised)",
+        "group": "Light",
+        "animatable": true,
+        "description": "Distant Light shines from an angle set by Light Direction and Light Height; Point Light shines from Light Position and Light Height."
+      },
+      {
+        "name": "light_height",
+        "type": "float",
+        "default": 65,
+        "min": -150,
+        "max": 300,
+        "label": "Light Height (Supervised)",
+        "group": "Light",
+        "unit": "% of layer height (Z)",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Light distance in Z above the layer plane. Negative values move the light behind the layer."
+      },
+      {
+        "name": "light_position",
+        "type": "vec2",
+        "default": [
+          0.35,
+          0.3
+        ],
+        "label": "Light Position (Supervised)",
+        "group": "Light",
+        "animatable": true,
+        "description": "Point Light position on the layer as normalized (X, Y) coordinates; unused for Distant Light."
+      },
+      {
+        "name": "light_direction",
+        "type": "float",
+        "default": -55,
+        "min": -360,
+        "max": 360,
+        "label": "Light Direction (Supervised)",
+        "group": "Light",
+        "unit": "degrees",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Direction toward the Distant Light source in degrees (0 = right, 90 = down, -55 = upper right); unused for Point Light."
+      },
+      {
+        "name": "ambient",
+        "type": "float",
+        "default": 28,
+        "min": 0,
+        "max": 200,
+        "label": "Ambient",
+        "group": "Shading",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Amount of ambient (non-directional, white) light reflected by the blobs."
+      },
+      {
+        "name": "diffuse",
+        "type": "float",
+        "default": 72,
+        "min": 0,
+        "max": 200,
+        "label": "Diffuse",
+        "group": "Shading",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Amount of diffuse light reflected from lit surfaces."
+      },
+      {
+        "name": "specular",
+        "type": "float",
+        "default": 85,
+        "min": 0,
+        "max": 200,
+        "label": "Specular",
+        "group": "Shading",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Intensity of the specular highlight."
+      },
+      {
+        "name": "roughness",
+        "type": "float",
+        "default": 22,
+        "min": 0,
+        "max": 100,
+        "label": "Roughness",
+        "group": "Shading",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Surface roughness, the opposite of shininess: higher values spread the highlight (exponent 2 + 180*(1-Roughness/100)^2)."
+      },
+      {
+        "name": "metal",
+        "type": "float",
+        "default": 65,
+        "min": 0,
+        "max": 100,
+        "label": "Metal",
+        "group": "Shading",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Specular highlight color: 100 reflects the layer (reflection-map) color, 0 reflects the light source color."
+      }
+    ],
+    "output": {
+      "formats": [
+        "rgba8"
+      ],
+      "dimensions": "same"
+    },
+    "presets": [
+      {
+        "name": "liquid_fountain",
+        "description": "Upward nozzle (Direction, -90 deg) with gravity 100 and Blob in & out envelopes.",
+        "params": {
+          "animation": "Direction",
+          "producer": [
+            0.5,
+            0.82
+          ],
+          "radius_x": 0.15,
+          "radius_y": 0.06,
+          "direction": -90,
+          "velocity": 78,
+          "extra": 48,
+          "birth_rate": 5.2,
+          "longevity": 2.6,
+          "resistance": 0.5,
+          "gravity": 100,
+          "blob_influence": 35,
+          "influence_map": "Blob in & out",
+          "blob_birth_size": 9,
+          "blob_death_size": 15
+        }
+      },
+      {
+        "name": "explosive_burst",
+        "description": "Explosive spread with Blob out shrink.",
+        "params": {
+          "animation": "Explosive",
+          "producer": [
+            0.5,
+            0.55
+          ],
+          "radius_x": 0.18,
+          "radius_y": 0.12,
+          "velocity": 85,
+          "birth_rate": 4.6,
+          "longevity": 2.7,
+          "resistance": 0.8,
+          "gravity": 55,
+          "blob_influence": 25,
+          "influence_map": "Blob out",
+          "blob_birth_size": 8,
+          "blob_death_size": 15
+        }
+      },
+      {
+        "name": "molten_drip",
+        "description": "Slow heavy warm-lit drips from the top edge.",
+        "params": {
+          "animation": "Direction",
+          "producer": [
+            0.5,
+            0.1
+          ],
+          "radius_x": 0.25,
+          "radius_y": 0.04,
+          "direction": 90,
+          "velocity": 10,
+          "extra": 14,
+          "birth_rate": 4,
+          "longevity": 3.4,
+          "resistance": 0.6,
+          "gravity": 70,
+          "blob_influence": 35,
+          "influence_map": "Blob out sharp",
+          "blob_birth_size": 10,
+          "blob_death_size": 16,
+          "ambient": 22,
+          "diffuse": 75,
+          "specular": 95,
+          "roughness": 16,
+          "metal": 75,
+          "light_color": "#ffd9a0",
+          "light_intensity": 125
+        }
+      },
+      {
+        "name": "chrome_twirl",
+        "description": "Twirl swirl in Blob in mode with high specular chrome.",
+        "params": {
+          "animation": "Twirl",
+          "producer": [
+            0.5,
+            0.5
+          ],
+          "radius_x": 0.28,
+          "radius_y": 0.22,
+          "direction": 30,
+          "velocity": 32,
+          "birth_rate": 3.8,
+          "longevity": 3,
+          "resistance": 1,
+          "gravity": 16,
+          "extra": 55,
+          "blob_influence": 40,
+          "influence_map": "Blob in",
+          "blob_birth_size": 9,
+          "blob_death_size": 13,
+          "ambient": 24,
+          "diffuse": 68,
+          "specular": 125,
+          "roughness": 8,
+          "metal": 90
+        }
+      },
+      {
+        "name": "vortex_funnel",
+        "description": "Orbital Vortex funnel lifted and narrowed by Gravity.",
+        "params": {
+          "animation": "Vortex",
+          "producer": [
+            0.5,
+            0.68
+          ],
+          "radius_x": 0.24,
+          "radius_y": 0.16,
+          "direction": 120,
+          "velocity": 40,
+          "birth_rate": 4.2,
+          "longevity": 3.2,
+          "resistance": 0.5,
+          "gravity": 42,
+          "extra": 30,
+          "blob_influence": 15,
+          "influence_map": "Blob in & out",
+          "blob_birth_size": 8,
+          "blob_death_size": 14
+        }
+      },
+      {
+        "name": "fire_plume",
+        "description": "Rising Fire blobs with Extra oscillation, warm tint.",
+        "params": {
+          "animation": "Fire",
+          "producer": [
+            0.5,
+            0.85
+          ],
+          "radius_x": 0.24,
+          "radius_y": 0.08,
+          "velocity": 14,
+          "birth_rate": 4.4,
+          "longevity": 2.9,
+          "resistance": 1.2,
+          "gravity": 22,
+          "extra": 50,
+          "blob_influence": 15,
+          "influence_map": "Blob in & out",
+          "blob_birth_size": 10,
+          "blob_death_size": 5,
+          "light_color": "#ffb46b",
+          "light_intensity": 130,
+          "metal": 45,
+          "roughness": 30
+        }
+      },
+      {
+        "name": "bi_jet",
+        "description": "Equal-speed Bi-Directional Normalized jets with merging.",
+        "params": {
+          "animation": "Bi-Directional Normalized",
+          "producer": [
+            0.5,
+            0.5
+          ],
+          "radius_x": 0.12,
+          "radius_y": 0.24,
+          "direction": 0,
+          "velocity": 55,
+          "extra": 30,
+          "birth_rate": 4.4,
+          "longevity": 2.9,
+          "resistance": 0.8,
+          "gravity": 14,
+          "blob_influence": 45,
+          "influence_map": "Blob in & out",
+          "blob_birth_size": 9,
+          "blob_death_size": 15
+        }
+      },
+      {
+        "name": "gooey_metaballs",
+        "description": "Slow dense Explosive pool with maximum Blob Influence merging.",
+        "params": {
+          "animation": "Explosive",
+          "producer": [
+            0.5,
+            0.55
+          ],
+          "radius_x": 0.26,
+          "radius_y": 0.18,
+          "velocity": 14,
+          "birth_rate": 3.6,
+          "longevity": 3.4,
+          "resistance": 1.5,
+          "gravity": 16,
+          "blob_influence": 90,
+          "influence_map": "Blob in & out",
+          "blob_birth_size": 11,
+          "blob_death_size": 15,
+          "ambient": 30,
+          "diffuse": 70,
+          "specular": 75,
+          "roughness": 34,
+          "metal": 55
+        }
+      },
+      {
+        "name": "molten_gold",
+        "description": "Twirly gold look with Point Light and Constant Blobs.",
+        "params": {
+          "animation": "Twirly",
+          "producer": [
+            0.5,
+            0.48
+          ],
+          "radius_x": 0.24,
+          "radius_y": 0.18,
+          "velocity": 28,
+          "birth_rate": 3.6,
+          "longevity": 3,
+          "resistance": 0.8,
+          "gravity": 22,
+          "extra": 50,
+          "blob_influence": 35,
+          "influence_map": "Constant Blobs",
+          "blob_birth_size": 10,
+          "blob_death_size": 10,
+          "light_type": "Point Light",
+          "light_position": [
+            0.3,
+            0.25
+          ],
+          "light_height": 55,
+          "light_intensity": 140,
+          "light_color": "#ffcf7a",
+          "ambient": 20,
+          "diffuse": 80,
+          "specular": 115,
+          "roughness": 12,
+          "metal": 100
+        }
+      },
+      {
+        "name": "ae_lights_teal",
+        "description": "Twirly blobs with the AE Lights neutral fallback light and Blob out envelopes.",
+        "params": {
+          "animation": "Twirly",
+          "producer": [
+            0.5,
+            0.55
+          ],
+          "radius_x": 0.2,
+          "radius_y": 0.14,
+          "velocity": 48,
+          "birth_rate": 4.2,
+          "longevity": 3.2,
+          "resistance": 0.6,
+          "gravity": 34,
+          "extra": 20,
+          "using": "AE Lights",
+          "blob_influence": 25,
+          "influence_map": "Blob out",
+          "blob_birth_size": 9,
+          "blob_death_size": 14,
+          "ambient": 26,
+          "diffuse": 74,
+          "specular": 100,
+          "roughness": 16,
+          "metal": 72
+        }
+      }
+    ]
+  }
+}

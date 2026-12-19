@@ -1,0 +1,119 @@
+// Detail-preserving Upscale - NinoCut MainFX (v3, clean-room remake of the After Effects Distort effect)
+// Custom-sized output: output dimensions = round(source * effective Scale); bounds origin (0, 0).
+output {
+  format = rgba8;
+  width = width * ((param_bool("fit_to_comp_width") || param_bool("fit_to_comp_height")) ? 1.0 : clamp(param("scale"), 100.0, 400.0) / 100.0);
+  height = height * ((param_bool("fit_to_comp_width") || param_bool("fit_to_comp_height")) ? 1.0 : clamp(param("scale"), 100.0, 400.0) / 100.0);
+  offset_x = 0.0;
+  offset_y = 0.0;
+}
+
+// Bilinear blend of the 4 gathered source taps.
+fn dp_bil(p00, p10, p01, p11, tx, ty) = mix(mix(p00, p10, tx), mix(p01, p11, tx), ty);
+
+shader {
+  // Effective scale: Fit To Comp Width/Height override Scale to 100% (the rendered frame is comp-sized).
+  let dp_fit = param_bool("fit_to_comp_width") || param_bool("fit_to_comp_height");
+  let dp_sc = dp_fit ? 1.0 : clamp(param("scale"), 100.0, 400.0) / 100.0;
+  // Source coordinate of this output pixel center (pixel centers at integers; border samples clamp).
+  let dp_sx = (x + 0.5) / dp_sc - 0.5;
+  let dp_sy = (y + 0.5) / dp_sc - 0.5;
+  let dp_x0 = floor(dp_sx);
+  let dp_y0 = floor(dp_sy);
+  let dp_tx = clamp(dp_sx - dp_x0, 0.0, 1.0);
+  let dp_ty = clamp(dp_sy - dp_y0, 0.0, 1.0);
+  let dp_d = clamp(param("detail"), 0.0, 100.0) / 100.0;
+  let dp_k = 2.0 * dp_d;
+  let dp_nt = clamp(param("reduce_noise"), 0.0, 100.0) / 100.0;
+  let dp_tsig = mix(0.015, 0.135, dp_nt);
+  let dp_inv = 1.0 / (dp_tsig * dp_tsig);
+
+  // R channel: 4 source taps -> joint-bilateral pre-denoise -> edge-directed interpolation scaled by Detail.
+  let dp_r00 = input_r("source", dp_x0, dp_y0, 1.0, 0.0);
+  let dp_r10 = input_r("source", dp_x0 + 1.0, dp_y0, 1.0, 0.0);
+  let dp_r01 = input_r("source", dp_x0, dp_y0 + 1.0, 1.0, 0.0);
+  let dp_r11 = input_r("source", dp_x0 + 1.0, dp_y0 + 1.0, 1.0, 0.0);
+  let dp_rb = dp_bil(dp_r00, dp_r10, dp_r01, dp_r11, dp_tx, dp_ty);
+  let dp_rw00 = 1.0 / (1.0 + (dp_r00 - dp_rb) * (dp_r00 - dp_rb) * dp_inv);
+  let dp_rw10 = 1.0 / (1.0 + (dp_r10 - dp_rb) * (dp_r10 - dp_rb) * dp_inv);
+  let dp_rw01 = 1.0 / (1.0 + (dp_r01 - dp_rb) * (dp_r01 - dp_rb) * dp_inv);
+  let dp_rw11 = 1.0 / (1.0 + (dp_r11 - dp_rb) * (dp_r11 - dp_rb) * dp_inv);
+  let dp_rws = dp_rw00 + dp_rw10 + dp_rw01 + dp_rw11 + 0.0000001;
+  let dp_rjp = (dp_rw00 * dp_r00 + dp_rw10 * dp_r10 + dp_rw01 * dp_r01 + dp_rw11 * dp_r11) / dp_rws;
+  let dp_rn00 = mix(dp_r00, dp_rjp, dp_nt);
+  let dp_rn10 = mix(dp_r10, dp_rjp, dp_nt);
+  let dp_rn01 = mix(dp_r01, dp_rjp, dp_nt);
+  let dp_rn11 = mix(dp_r11, dp_rjp, dp_nt);
+  let dp_rnb = dp_bil(dp_rn00, dp_rn10, dp_rn01, dp_rn11, dp_tx, dp_ty);
+  let dp_rs1 = abs(dp_rn11 - dp_rn00);
+  let dp_rs2 = abs(dp_rn10 - dp_rn01);
+  let dp_rq1 = max(0.0, 1.0 - abs(dp_tx - dp_ty));
+  let dp_rq2 = max(0.0, 1.0 - abs(dp_tx + dp_ty - 1.0));
+  let dp_rc1 = clamp((dp_rs2 - dp_rs1) / (dp_rs1 + dp_rs2 + 0.004), 0.0, 1.0);
+  let dp_rc2 = clamp((dp_rs1 - dp_rs2) / (dp_rs1 + dp_rs2 + 0.004), 0.0, 1.0);
+  let dp_re1 = mix(dp_rn00, dp_rn11, 0.5 * (dp_tx + dp_ty));
+  let dp_re2 = mix(dp_rn10, dp_rn01, 0.5 * (1.0 - dp_tx + dp_ty));
+  let dp_red = dp_rnb + dp_k * (dp_rq1 * dp_rc1 * (dp_re1 - dp_rnb) + dp_rq2 * dp_rc2 * (dp_re2 - dp_rnb));
+  r = clamp(dp_red, 0.0, 1.0);
+
+  // G channel: 4 source taps -> joint-bilateral pre-denoise -> edge-directed interpolation scaled by Detail.
+  let dp_g00 = input_g("source", dp_x0, dp_y0, 1.0, 0.0);
+  let dp_g10 = input_g("source", dp_x0 + 1.0, dp_y0, 1.0, 0.0);
+  let dp_g01 = input_g("source", dp_x0, dp_y0 + 1.0, 1.0, 0.0);
+  let dp_g11 = input_g("source", dp_x0 + 1.0, dp_y0 + 1.0, 1.0, 0.0);
+  let dp_gb = dp_bil(dp_g00, dp_g10, dp_g01, dp_g11, dp_tx, dp_ty);
+  let dp_gw00 = 1.0 / (1.0 + (dp_g00 - dp_gb) * (dp_g00 - dp_gb) * dp_inv);
+  let dp_gw10 = 1.0 / (1.0 + (dp_g10 - dp_gb) * (dp_g10 - dp_gb) * dp_inv);
+  let dp_gw01 = 1.0 / (1.0 + (dp_g01 - dp_gb) * (dp_g01 - dp_gb) * dp_inv);
+  let dp_gw11 = 1.0 / (1.0 + (dp_g11 - dp_gb) * (dp_g11 - dp_gb) * dp_inv);
+  let dp_gws = dp_gw00 + dp_gw10 + dp_gw01 + dp_gw11 + 0.0000001;
+  let dp_gjp = (dp_gw00 * dp_g00 + dp_gw10 * dp_g10 + dp_gw01 * dp_g01 + dp_gw11 * dp_g11) / dp_gws;
+  let dp_gn00 = mix(dp_g00, dp_gjp, dp_nt);
+  let dp_gn10 = mix(dp_g10, dp_gjp, dp_nt);
+  let dp_gn01 = mix(dp_g01, dp_gjp, dp_nt);
+  let dp_gn11 = mix(dp_g11, dp_gjp, dp_nt);
+  let dp_gnb = dp_bil(dp_gn00, dp_gn10, dp_gn01, dp_gn11, dp_tx, dp_ty);
+  let dp_gs1 = abs(dp_gn11 - dp_gn00);
+  let dp_gs2 = abs(dp_gn10 - dp_gn01);
+  let dp_gq1 = max(0.0, 1.0 - abs(dp_tx - dp_ty));
+  let dp_gq2 = max(0.0, 1.0 - abs(dp_tx + dp_ty - 1.0));
+  let dp_gc1 = clamp((dp_gs2 - dp_gs1) / (dp_gs1 + dp_gs2 + 0.004), 0.0, 1.0);
+  let dp_gc2 = clamp((dp_gs1 - dp_gs2) / (dp_gs1 + dp_gs2 + 0.004), 0.0, 1.0);
+  let dp_ge1 = mix(dp_gn00, dp_gn11, 0.5 * (dp_tx + dp_ty));
+  let dp_ge2 = mix(dp_gn10, dp_gn01, 0.5 * (1.0 - dp_tx + dp_ty));
+  let dp_ged = dp_gnb + dp_k * (dp_gq1 * dp_gc1 * (dp_ge1 - dp_gnb) + dp_gq2 * dp_gc2 * (dp_ge2 - dp_gnb));
+  g = clamp(dp_ged, 0.0, 1.0);
+
+  // B channel: 4 source taps -> joint-bilateral pre-denoise -> edge-directed interpolation scaled by Detail.
+  let dp_b00 = input_b("source", dp_x0, dp_y0, 1.0, 0.0);
+  let dp_b10 = input_b("source", dp_x0 + 1.0, dp_y0, 1.0, 0.0);
+  let dp_b01 = input_b("source", dp_x0, dp_y0 + 1.0, 1.0, 0.0);
+  let dp_b11 = input_b("source", dp_x0 + 1.0, dp_y0 + 1.0, 1.0, 0.0);
+  let dp_bb = dp_bil(dp_b00, dp_b10, dp_b01, dp_b11, dp_tx, dp_ty);
+  let dp_bw00 = 1.0 / (1.0 + (dp_b00 - dp_bb) * (dp_b00 - dp_bb) * dp_inv);
+  let dp_bw10 = 1.0 / (1.0 + (dp_b10 - dp_bb) * (dp_b10 - dp_bb) * dp_inv);
+  let dp_bw01 = 1.0 / (1.0 + (dp_b01 - dp_bb) * (dp_b01 - dp_bb) * dp_inv);
+  let dp_bw11 = 1.0 / (1.0 + (dp_b11 - dp_bb) * (dp_b11 - dp_bb) * dp_inv);
+  let dp_bws = dp_bw00 + dp_bw10 + dp_bw01 + dp_bw11 + 0.0000001;
+  let dp_bjp = (dp_bw00 * dp_b00 + dp_bw10 * dp_b10 + dp_bw01 * dp_b01 + dp_bw11 * dp_b11) / dp_bws;
+  let dp_bn00 = mix(dp_b00, dp_bjp, dp_nt);
+  let dp_bn10 = mix(dp_b10, dp_bjp, dp_nt);
+  let dp_bn01 = mix(dp_b01, dp_bjp, dp_nt);
+  let dp_bn11 = mix(dp_b11, dp_bjp, dp_nt);
+  let dp_bnb = dp_bil(dp_bn00, dp_bn10, dp_bn01, dp_bn11, dp_tx, dp_ty);
+  let dp_bs1 = abs(dp_bn11 - dp_bn00);
+  let dp_bs2 = abs(dp_bn10 - dp_bn01);
+  let dp_bq1 = max(0.0, 1.0 - abs(dp_tx - dp_ty));
+  let dp_bq2 = max(0.0, 1.0 - abs(dp_tx + dp_ty - 1.0));
+  let dp_bc1 = clamp((dp_bs2 - dp_bs1) / (dp_bs1 + dp_bs2 + 0.004), 0.0, 1.0);
+  let dp_bc2 = clamp((dp_bs1 - dp_bs2) / (dp_bs1 + dp_bs2 + 0.004), 0.0, 1.0);
+  let dp_be1 = mix(dp_bn00, dp_bn11, 0.5 * (dp_tx + dp_ty));
+  let dp_be2 = mix(dp_bn10, dp_bn01, 0.5 * (1.0 - dp_tx + dp_ty));
+  let dp_bed = dp_bnb + dp_k * (dp_bq1 * dp_bc1 * (dp_be1 - dp_bnb) + dp_bq2 * dp_bc2 * (dp_be2 - dp_bnb));
+  b = clamp(dp_bed, 0.0, 1.0);
+
+  // Alpha channel: processed separately with the chosen filter (1 = Bilinear, 2 = Catmull-Rom Bicubic).
+  let dp_af = param_enum_is("alpha", "Bilinear") ? 1.0 : 2.0;
+  let dp_av = input_a("source", dp_sx, dp_sy, dp_af, 0.0);
+  a = clamp(dp_av, 0.0, 1.0);
+}

@@ -1,7 +1,7 @@
-# NinoCut MainFX — SDK 1.5.1 / Plugin v3 Gap and Skip Report
+# NinoCut MainFX — SDK 1.7.0 / Plugin v3 Gap and Skip Report
 
 Date: 2026-12-18. Supersedes the v1.3 report in SDK_GAPS.md (kept as historical record).
-Toolchain: NinoCut CLI 1.5.1, NinoCut plugin SDK 1.5.1 (Build.exe 1.5.1), manifest ninocut.plugin/v3, suite manifest ninocut.plugin-suite/v1.
+Toolchain: NinoCut CLI 1.7.0, NinoCut plugin SDK 1.7.0 (Build.exe 1.7.0), manifest ninocut.plugin/v3, suite manifest ninocut.plugin-suite/v1.
 
 ## 1. Outcome
 
@@ -11,14 +11,15 @@ Catalog totals (inventory/effects.json):
 
 | Status | Count | Meaning |
 | --- | --- | --- |
-| implemented | 256 | Clean-room NinoCut plugin v3 projects ported from AE / third-party research docs, built with SDK 1.5.1, installed and rendered with NinoCut CLI 1.5.1. |
-| skipped | 905 | Temporarily skipped ONLY where a real SDK/host gap blocks expression (native: 97; third-party: 808). Listed below with gap codes. |
+| implemented | 279 | 256 plugins listed in the official root suite manifest (SDK cap) + 23 implemented locally beyond SUITE-MANIFEST-256-CAP. Clean-room plugin v3 projects built with SDK 1.7.0 and rendered with NinoCut CLI 1.7.0. |
+| skipped | 882 | Temporarily skipped ONLY where a real SDK/host gap blocks expression (native: 74; third-party: 808). Listed below with gap codes. |
 | deferred | 0 | Clean-room 1:1 remake backlog still to port (native: 0; third-party: 0). Closed-source third-party effects are NOT skipped as proprietary. |
 | pending | 0 | Catalog entries not yet audited. |
 | total catalog | 1161 | 1,161 entries from AFTER_EFFECTS_EFFECT_CATALOG.md. |
 
-Native After Effects 27.0.1 triage: **303 = 206 implemented + 97 skipped + 0 deferred**. Of the implementation set, 5 effects existed before (upgraded to v3) and 251 are new ports.
+Native After Effects 27.0.1 triage: **303 = 229 implemented + 74 skipped + 0 deferred**. Of the implementation set, 5 effects existed before (upgraded to v3) and 274 are new ports.
 Third-party catalog: **858 = 50 implemented + 808 skipped + 0 deferred + 0 pending** (clean-room 1:1 remakes allowed; skipped only for true SDK/host gaps).
+Official root suite manifest: **256 entries** (hard schema cap 256); **23 implemented plugins beyond the cap** (backwards, bass_treble, cc_mr_mercury, cc_particle_systems_ii, cc_particle_world, compressor, de_esser, delay, detail_preserving_upscale, distortion, flange_chorus, foam, gate, grow_bounds, high_low_pass, modulator, parametric_eq, reverb, stereo_mixer, tone, vr_converter, vr_sphere_to_plane, wave_world) are built/tested locally but cannot be listed in the capped root suite manifest until the SDK limit is raised (issue #11).
 
 ## 2. What SDK v3 unblocked
 
@@ -26,8 +27,9 @@ Third-party catalog: **858 = 50 implemented + 808 skipped + 0 deferred + 0 pendi
 - Up to 16 extra inputs (image/matte/map/background/previous_frame/next_frame/data) and required second image inputs for transitions.
 - Up to 8 passes, buffers, functions, loops/if, full math (trig, pow, exp, log, hypot, smoothstep, mod), deterministic hash/noise/fbm/worley.
 - Bilinear/bicubic sampling with clamp/repeat/mirror addressing, previous/next frame sampling, and plugin SKILL.md files delivered via --get-skills.
+- SDK 1.7.0 additions now used: audio effect ABI (effect.media = audio, audio { ... }), persistent plugin state (effect.state_bytes + state arrays), and custom-sized output/bounds (dimensions: custom + output { width; height; offset_x; offset_y; }).
 
-## 3. Implemented effects (256)
+## 3. Implemented effects (279)
 
 ### Adjust (8)
 
@@ -41,6 +43,25 @@ Third-party catalog: **858 = 50 implemented + 808 skipped + 0 deferred + 0 pendi
 | plugins/sapphire_threshold | Threshold | fx-sapphire-threshold | 11 | 6 | mask:matte |
 | plugins/sapphire_tint | Tint | fx-sapphire-tint | 8 | 6 | matte:matte |
 | plugins/sapphire_tritone | TriTone | fx-sapphire-tritone | 14 | 8 | mask:matte |
+
+### Audio (14)
+
+| Directory | After Effects effect | Catalog ID | Params | Presets | Extra inputs |
+| --- | --- | --- | --- | --- | --- |
+| plugins/backwards | Backwards | fx-native-backwards | 1 | 4 | — |
+| plugins/bass_treble | Bass & Treble | fx-native-bass-treble | 5 | 7 | — |
+| plugins/compressor | Compressor | fx-native-compressor | 8 | 6 | — |
+| plugins/de_esser | De-esser | fx-native-de-esser | 6 | 5 | — |
+| plugins/delay | Delay | fx-native-delay | 5 | 6 | — |
+| plugins/distortion | Distortion | fx-native-distortion | 7 | 6 | — |
+| plugins/flange_chorus | Flange & Chorus | fx-native-flange-chorus | 9 | 6 | — |
+| plugins/gate | Gate | fx-native-gate | 4 | 5 | — |
+| plugins/high_low_pass | High-Low Pass | fx-native-high-low-pass | 4 | 6 | — |
+| plugins/modulator | Modulator | fx-native-modulator | 4 | 5 | — |
+| plugins/parametric_eq | Parametric EQ | fx-native-parametric-eq | 12 | 6 | — |
+| plugins/reverb | Reverb | fx-native-reverb | 6 | 6 | — |
+| plugins/stereo_mixer | Stereo Mixer | fx-native-stereo-mixer | 6 | 6 | — |
+| plugins/tone | Tone | fx-native-tone | 7 | 7 | — |
 
 ### BCC Blur (4)
 
@@ -158,7 +179,7 @@ Third-party catalog: **858 = 50 implemented + 808 skipped + 0 deferred + 0 pendi
 | plugins/vibrance | Vibrance | fx-native-vibrance | 2 | 2 | — |
 | plugins/video_limiter | Video Limiter | fx-native-video-limiter | 6 | 5 | — |
 
-### Distort (28)
+### Distort (29)
 
 | Directory | After Effects effect | Catalog ID | Params | Presets | Extra inputs |
 | --- | --- | --- | --- | --- | --- |
@@ -178,6 +199,7 @@ Third-party catalog: **858 = 50 implemented + 808 skipped + 0 deferred + 0 pendi
 | plugins/cc_split_2 | CC Split 2 | fx-native-cc-split-2 | 6 | 8 | — |
 | plugins/cc_tiler | CC Tiler | fx-native-cc-tiler | 3 | 7 | — |
 | plugins/corner_pin | Corner Pin | fx-native-corner-pin | 4 | 4 | — |
+| plugins/detail_preserving_upscale | Detail-preserving Upscale | fx-native-detail-preserving-upscale | 6 | 9 | — |
 | plugins/displacement_map | Displacement Map | fx-native-displacement-map | 5 | 6 | map:map |
 | plugins/magnify | Magnify | fx-native-magnify | 10 | 6 | — |
 | plugins/mirror | Mirror | fx-native-mirror | 2 | 2 | — |
@@ -248,13 +270,14 @@ Third-party catalog: **858 = 50 implemented + 808 skipped + 0 deferred + 0 pendi
 | plugins/sapphire_grid | Grid | fx-sapphire-grid | 26 | 8 | mask:matte |
 | plugins/sapphire_shape | Shape | fx-sapphire-shape | 22 | 6 | matte:matte |
 
-### Immersive Video (10)
+### Immersive Video (12)
 
 | Directory | After Effects effect | Catalog ID | Params | Presets | Extra inputs |
 | --- | --- | --- | --- | --- | --- |
 | plugins/vr_blur | VR Blur | fx-native-vr-blur | 4 | 6 | — |
 | plugins/vr_chromatic_aberrations | VR Chromatic Aberrations | fx-native-vr-chromatic-aberrations | 9 | 6 | — |
 | plugins/vr_color_gradients | VR Color Gradients | fx-native-vr-color-gradients | 16 | 7 | — |
+| plugins/vr_converter | VR Converter | fx-native-vr-converter | 5 | 13 | — |
 | plugins/vr_de_noise | VR De-Noise | fx-native-vr-de-noise | 5 | 7 | — |
 | plugins/vr_digital_glitch | VR Digital Glitch | fx-native-vr-digital-glitch | 30 | 8 | — |
 | plugins/vr_fractal_noise | VR Fractal Noise | fx-native-vr-fractal-noise | 21 | 6 | — |
@@ -262,6 +285,7 @@ Third-party catalog: **858 = 50 implemented + 808 skipped + 0 deferred + 0 pendi
 | plugins/vr_plane_to_sphere | VR Plane to Sphere | fx-native-vr-plane-to-sphere | 12 | 8 | — |
 | plugins/vr_rotate_sphere | VR Rotate Sphere | fx-native-vr-rotate-sphere | 7 | 8 | — |
 | plugins/vr_sharpen | VR Sharpen | fx-native-vr-sharpen | 4 | 6 | — |
+| plugins/vr_sphere_to_plane | VR Sphere to Plane | fx-native-vr-sphere-to-plane | 6 | 8 | — |
 
 ### Keying (10)
 
@@ -341,7 +365,7 @@ Third-party catalog: **858 = 50 implemented + 808 skipped + 0 deferred + 0 pendi
 | plugins/drop_shadow | Drop Shadow | fx-native-drop-shadow | 6 | 3 | — |
 | plugins/radial_shadow | Radial Shadow | fx-native-radial-shadow | 9 | 7 | — |
 
-### Simulation (12)
+### Simulation (17)
 
 | Directory | After Effects effect | Catalog ID | Params | Presets | Extra inputs |
 | --- | --- | --- | --- | --- | --- |
@@ -351,12 +375,17 @@ Third-party catalog: **858 = 50 implemented + 808 skipped + 0 deferred + 0 pendi
 | plugins/cc_bubbles | CC Bubbles | fx-native-cc-bubbles | 7 | 8 | — |
 | plugins/cc_drizzle | CC Drizzle | fx-native-cc-drizzle | 18 | 7 | — |
 | plugins/cc_hair | CC Hair | fx-native-cc-hair | 18 | 7 | hairfall_map:map |
+| plugins/cc_mr_mercury | CC Mr. Mercury | fx-native-cc-mr-mercury | 27 | 10 | — |
+| plugins/cc_particle_systems_ii | CC Particle Systems II | fx-native-cc-particle-systems-ii | 24 | 8 | — |
+| plugins/cc_particle_world | CC Particle World | fx-native-cc-particle-world | 62 | 8 | — |
 | plugins/cc_pixel_polly | CC Pixel Polly | fx-native-cc-pixel-polly | 9 | 6 | — |
 | plugins/cc_rainfall | CC Rainfall | fx-native-cc-rainfall | 19 | 6 | — |
 | plugins/cc_scatterize | CC Scatterize | fx-native-cc-scatterize | 4 | 8 | — |
 | plugins/cc_snowfall | CC Snowfall | fx-native-cc-snowfall | 26 | 6 | — |
 | plugins/cc_star_burst | CC Star Burst | fx-native-cc-star-burst | 7 | 6 | — |
+| plugins/foam | Foam | fx-native-foam | 33 | 12 | flow_map:map, bubble_texture_layer:image, environment_map:image |
 | plugins/shatter | Shatter | fx-native-shatter | 59 | 7 | custom_map:map, gradient_layer:map, front_layer:image, side_layer:image, back_layer:image |
+| plugins/wave_world | Wave World | fx-native-wave-world | 36 | 6 | ground:map |
 
 ### Stylize (26)
 
@@ -419,35 +448,35 @@ Third-party catalog: **858 = 50 implemented + 808 skipped + 0 deferred + 0 pendi
 | plugins/radial_wipe | Radial Wipe | fx-native-radial-wipe | 5 | 2 | to:image |
 | plugins/venetian_blinds | Venetian Blinds | fx-native-venetian-blinds | 3 | 3 | to:image |
 
-### Utility (1)
+### Utility (2)
 
 | Directory | After Effects effect | Catalog ID | Params | Presets | Extra inputs |
 | --- | --- | --- | --- | --- | --- |
 | plugins/cineon_converter | Cineon Converter | fx-native-cineon-converter | 7 | 6 | — |
+| plugins/grow_bounds | Grow Bounds | fx-native-grow-bounds | 3 | 8 | — |
 
-## 4. Skipped — native After Effects (97)
+## 4. Skipped — native After Effects (74)
 
 Gap codes may co-occur on one effect. Definitions:
 
 | Gap code | Effects | What is missing |
 | --- | --- | --- |
-| AUDIO-ABI | 16 | Audio sample/DSP processing; v3 has no audio buffers or audio ABI. |
 | HOST-MASK-PATH | 12 | Needs host layer masks / animated mask paths (or mask-mode combinations) selected inside the effect; v3 path params are static, <=64 points and not host masks. |
 | 3D-CHANNEL-EXR | 8 | Reads auxiliary 3D/EXR channels (Z-depth, Object/Material ID, normals, Cryptomatte and ProEXR metadata) unavailable to v3, whose inputs are RGBA8 only. |
 | HOST-EXPRESSION | 8 | Non-image Expression Controls controller consumed by host expressions on other properties; v3 effects only transform pixels and cannot expose linked controls. |
 | MULTI-FRAME-HISTORY | 7 | Needs arbitrary neighbouring/reference frames beyond the declared nearest +/-1 previous_frame/next_frame inputs (temporal smoothing, pivot frames, multi-frame windows). |
-| SIMULATION-STATEFUL | 7 | Needs persistent simulation state across frames. |
 | GLOBAL-STATS | 6 | Needs frame-wide or cross-pixel reduction/statistics (histogram, percentile, mean, clustering) that independent per-pixel passes cannot compute. |
 | FONT-TEXT | 5 | Requires font glyph rasterization/text layout (AE fonts/styles); v3 has no fonts or text rasterizer. |
 | OCIO-ENGINE | 5 | Needs OpenColorIO config-driven transforms/looks and/or external .ccc/.cube files. |
 | TEMPORAL-FRAME-FETCH | 5 | Needs arbitrary past/future frame sampling or another layer time-offset frame beyond nearest +/-1 prev/next inputs. |
 | HOST-TRACKING | 4 | Host-level motion/planar tracking, camera solve, stabilization or external roto/tracking data. |
 | OPTICAL-FLOW | 4 | Needs dense optical-flow/motion-vector estimation across frames. |
-| OUTPUT-DIMENSIONS | 4 | Needs output/layer-bounds growth or changed output dimensions/layout; host ABI renders same-size layers and does not grow bounds. |
 | PARAM-HISTORY | 4 | Needs past animated parameter/brush keyframe history over a trailing time window (pulse waveform, painted brush path), unavailable in the per-frame ABI. |
 | EXTERNAL-DATA | 3 | Needs user-selected external files/formats (3D LUT .cube/.3dl, Photoshop .acv arbitrary map, Lumetri Looks) not representable by v3 params/inputs. |
 | HDR-INPUT | 3 | Needs >1.0 float/HDR source values; v3 implicit source and image inputs are RGBA8 premultiplied (rgba32f applies only to passes/output). |
 | HOST-MOTION-BLUR | 3 | Needs host subframe/intermediate motion-blur sampling or synthesized motion-vector subframes. |
+| AUDIO-ABI | 2 | Audio sample/DSP processing; v3 has no audio buffers or audio ABI. |
+| SIMULATION-STATEFUL | 2 | Needs persistent simulation state across frames. |
 | CONTOUR-TRACE | 1 | Needs ordered connected contour/edge-chain tracing along pixel topology. |
 | EXTERNAL-RENDER-ENGINE | 1 | Depends on an external proprietary render engine/scene format (Cinema 4D / CineRender, Live Link). |
 | FLOOD-FILL | 1 | Needs seed-based connected-region flood fill / region growing across pixels. |
@@ -458,7 +487,6 @@ Gap codes may co-occur on one effect. Definitions:
 | ICC-PROFILE | 1 | Needs ICC profile parsing/color-management transform engine (embedded profiles, rendering intents, black-point compensation). |
 | LEGACY-HOST-DATA | 1 | Requires legacy host/plugin data whose generating pipeline no longer exists (legacy Mocha shape paste data). |
 | MESH-GRID-DATA | 1 | Needs host interactive mesh-editor data (up to 31x31 Bezier patch grid with animatable vertices/tangents) exceeding v3 param limits. |
-| ML-UPSCALE | 1 | Relies on a proprietary/ML detail-preserving upscale model. |
 | PARAM-COMPLEX | 1 | Documented gap. |
 
 ### 3D Channel (8)
@@ -473,25 +501,6 @@ Gap codes may co-occur on one effect. Definitions:
 | Fog 3D | fx-native-fog-3d | 3D-CHANNEL-EXR | Depth-based fog using the auxiliary depth channel (optional gradient layer); no auxiliary channel access. |
 | ID Matte | fx-native-id-matte | 3D-CHANNEL-EXR | Isolates via Object/Material ID and coverage auxiliary channels of RLA/RPF/EXR; unavailable. |
 | IDentifier | fx-native-identifier | 3D-CHANNEL-EXR | fnord ProEXR plugin extracting non-image OpenEXR ID channels (Object/Material IDs) as colors/luma/alpha/raw; unavailable. |
-
-### Audio (14)
-
-| Effect | Catalog ID | Gaps | Missing capability / note |
-| --- | --- | --- | --- |
-| Backwards | fx-native-backwards | AUDIO-ABI | Reverses layer audio waveform with channel swap; audio-only, v3 has no audio buffers. |
-| Bass & Treble | fx-native-bass-treble | AUDIO-ABI | Audio tone shaping (low/high frequency boost/cut); audio-only DSP, no audio ABI. |
-| Compressor | fx-native-compressor | AUDIO-ABI | Dynamics compression with attack/release/makeup gain; audio-only DSP, no audio ABI. |
-| De-esser | fx-native-de-esser | AUDIO-ABI | Sibilance-band attenuation on audio; audio-only DSP, no audio ABI. |
-| Delay | fx-native-delay | AUDIO-ABI | Audio delay/echo effect; audio-only DSP, no audio ABI. |
-| Distortion | fx-native-distortion | AUDIO-ABI | Audio waveshaping distortion; audio-only DSP, no audio ABI. |
-| Flange & Chorus | fx-native-flange-chorus | AUDIO-ABI | Audio modulation/flanging/chorus; audio-only DSP, no audio ABI. |
-| Gate | fx-native-gate | AUDIO-ABI | Audio noise gate; audio-only DSP, no audio ABI. |
-| High-Low Pass | fx-native-high-low-pass | AUDIO-ABI | Audio high-pass/low-pass filtering; audio-only DSP, no audio ABI. |
-| Modulator | fx-native-modulator | AUDIO-ABI | Audio modulation effect; audio-only DSP, no audio ABI. |
-| Parametric EQ | fx-native-parametric-eq | AUDIO-ABI | Multi-band parametric equalizer; audio-only DSP, no audio ABI. |
-| Reverb | fx-native-reverb | AUDIO-ABI | Audio reverberation; audio-only DSP, no audio ABI. |
-| Stereo Mixer | fx-native-stereo-mixer | AUDIO-ABI | Stereo channel level/pan mixing; audio-only DSP, no audio ABI. |
-| Tone | fx-native-tone | AUDIO-ABI | Audio tone generator/filter; audio-only DSP, no audio ABI. |
 
 ### Blur & Sharpen (1)
 
@@ -536,12 +545,11 @@ Gap codes may co-occur on one effect. Definitions:
 | PS Arbitrary Map | fx-native-ps-arbitrary-map | EXTERNAL-DATA | Loads a Photoshop .acv arbitrary map file and cycles phase; external legacy map file/datatype unavailable. |
 | Shadow/Highlight | fx-native-shadow-highlight | GLOBAL-STATS, MULTI-FRAME-HISTORY | Auto Amounts, Temporal Smoothing and Scene Detect need frame-wide analysis and adjacent-frame history; manual spatial mode alone would be expressible. |
 
-### Distort (9)
+### Distort (8)
 
 | Effect | Catalog ID | Gaps | Missing capability / note |
 | --- | --- | --- | --- |
 | CC Ripple Pulse | fx-native-cc-ripple-pulse | PARAM-HISTORY | Ripples span past Time Span of animated Pulse Level keyframes; per-frame ABI lacks historical parameter waveform. |
-| Detail-preserving Upscale | fx-native-detail-preserving-upscale | OUTPUT-DIMENSIONS, ML-UPSCALE | Requires upscaled output/layer-bounds growth plus a proprietary ML/detail-preserving upscale model; host ABI renders same-size layers and cannot grow bounds; skipped pending SDK output-dimension API. |
 | Liquify | fx-native-liquify | HOST-BRUSH-MESH, HOST-MASK-PATH | Interactive brush-painted distortion mesh with reconstruction tools and freeze-area mask; host brush/mesh UI data not expressible as params. |
 | Mesh Warp | fx-native-mesh-warp | MESH-GRID-DATA | Up to 31x31 Bezier patch mesh edited interactively with per-vertex tangents; exceeds v3 param limits. |
 | Reshape | fx-native-reshape | HOST-MASK-PATH | Morphs between source/destination/boundary masks on the layer with correspondence pairs; needs host mask selection. |
@@ -578,13 +586,6 @@ Gap codes may co-occur on one effect. Definitions:
 | Vegas | fx-native-vegas | CONTOUR-TRACE, HOST-MASK-PATH | Places running-light strokes along ordered image contours or mask/path; needs connected contour tracing and host masks. |
 | Write-on | fx-native-write-on | PARAM-HISTORY | Deposits brush marks along animated Brush Position with stroke/brush lifetime history tied to past keyframes. |
 
-### Immersive Video (2)
-
-| Effect | Catalog ID | Gaps | Missing capability / note |
-| --- | --- | --- | --- |
-| VR Converter | fx-native-vr-converter | OUTPUT-DIMENSIONS | Converts between 2D/equirectangular/cubic/spherical formats with different output layouts/canvas shapes; host cannot change output dimensions/layout. |
-| VR Sphere to Plane | fx-native-vr-sphere-to-plane | OUTPUT-DIMENSIONS | Renders flat 2D view from 360 sphere with user-set Output Frame Width and Output Frame Ratio; requires custom output dimensions that host does not support. |
-
 ### Keying (1)
 
 | Effect | Catalog ID | Gaps | Missing capability / note |
@@ -611,16 +612,11 @@ Gap codes may co-occur on one effect. Definitions:
 | 3D Camera Tracker | fx-native-3d-camera-tracker | HOST-TRACKING | Background analysis/solve of 3D camera and track points from footage; host-level tracking solver. |
 | CC Environment | fx-native-cc-environment | HOST-3D-CAMERA | Maps spherical/light-probe/cross environment viewed through an active host After Effects composition camera; v3 has no host camera transform. |
 
-### Simulation (6)
+### Simulation (1)
 
 | Effect | Catalog ID | Gaps | Missing capability / note |
 | --- | --- | --- | --- |
-| CC Mr. Mercury | fx-native-cc-mr-mercury | SIMULATION-STATEFUL | Blob particles split/merge with attraction/influence maps and birth/longevity dynamics over time; needs persistent particle simulation. |
-| CC Particle Systems II | fx-native-cc-particle-systems-ii | SIMULATION-STATEFUL | Particle system with birth rate/longevity, per-particle birth-time parameter capture and dynamic physics; stateless per-frame ABI cannot hold particle state. |
-| CC Particle World | fx-native-cc-particle-world | SIMULATION-STATEFUL | 3D particle environment with birth/longevity physics, comp-camera linkage and particle history; needs stateful simulation. |
-| Foam | fx-native-foam | SIMULATION-STATEFUL | Bubble/foam physics simulation with repulsion, stickiness, viscosity, popping and pre-roll recalc; stateful. |
 | Particle Playground | fx-native-particle-playground | SIMULATION-STATEFUL, FONT-TEXT | Large particle simulation with birth/age, property mappers, gravity/repel/wall, layer exploders and text-character particles; stateful plus fonts. |
-| Wave World | fx-native-wave-world | SIMULATION-STATEFUL | Finite-difference liquid wave simulation with pre-roll, damping, reflections and ground map; needs persistent grid/PDE state across frames. |
 
 ### Text (2)
 
@@ -642,14 +638,13 @@ Gap codes may co-occur on one effect. Definitions:
 | Time Displacement | fx-native-time-displacement | TEMPORAL-FRAME-FETCH | Per-pixel time displacement samples source frames up to +/-Max Displacement Time based on map luminance; arbitrary frame fetch needed. |
 | Timewarp | fx-native-timewarp | TEMPORAL-FRAME-FETCH, OPTICAL-FLOW | Speed/pixel-motion retiming with optical flow, shutter samples and matte/warp layers across arbitrary frames. |
 
-### Utility (6)
+### Utility (5)
 
 | Effect | Catalog ID | Gaps | Missing capability / note |
 | --- | --- | --- | --- |
 | Apply Color LUT | fx-native-apply-color-lut | EXTERNAL-DATA | Browses user .3dl/.cube 3D LUT files (up to 64^3 points); v3 has only a 1D 64-entry lut param and no external LUT file datatype. |
 | CC Overbrights | fx-native-cc-overbrights | HDR-INPUT | Detects/isolates overbright values above 1.0 in 32-bpc footage; v3 source inputs are RGBA8 and cannot carry HDR values. |
 | Color Profile Converter | fx-native-color-profile-converter | ICC-PROFILE | Converts between embedded ICC input/output profiles with rendering intent and black-point compensation; needs ICC/color-management engine. |
-| Grow Bounds | fx-native-grow-bounds | OUTPUT-DIMENSIONS | Grows layer buffer for the following effect in the stack; host stack/bounds manipulation and output-size ABI unavailable. |
 | HDR Compander | fx-native-hdr-compander | HDR-INPUT | Compresses/expands >1.0 HDR values around LDR effects; requires float source input, v3 inputs are RGBA8. |
 | HDR Highlight Compression | fx-native-hdr-highlight-compression | HDR-INPUT | Compresses HDR (>1.0) highlights into the 0-1 range; requires float/HDR input unavailable in v3. |
 
@@ -709,7 +704,7 @@ These effects are eligible clean-room remakes, but the official suite root marke
 
 ## 7. Host runtime constraints found during validation
 
-- **HOST-FUEL-BUDGET (per-frame WASM fuel = 200M):** NinoCut 1.5.1 resets 200,000,000 fuel units per process_v2 call and consumption scales with width x height. Heavy shaders were rewritten with fuel-bounded kernels (5-tap Gaussian kernels, 2x2 Mosaic averaging, 16-direction key thinning, sample caps on directional/radial blur and noise loops) so that all presets pass at 64x64. Max-cost multi-tap/iterative effects can still exhaust fuel at 128x128 or HD; there is no fuel override in v1.5.1 manifest/render CLI. A host/SDK change (adaptive/tiled fuel budget) is needed for HD multi-tap effects.
+- **HOST-FUEL-BUDGET (per-frame WASM fuel = 200M):** NinoCut 1.7.0 resets 200,000,000 fuel units per process_v2 call and consumption scales with width x height. Heavy shaders were rewritten with fuel-bounded kernels (5-tap Gaussian kernels, 2x2 Mosaic averaging, 16-direction key thinning, sample caps on directional/radial blur and noise loops) so that all presets pass at 64x64. Max-cost multi-tap/iterative effects can still exhaust fuel at 128x128 or HD; there is no fuel override in v1.7.0 manifest/render CLI. A host/SDK change (adaptive/tiled fuel budget) is needed for HD multi-tap effects.
 - **Output dimensions:** host ABI renders layer-sized output; effects that grow bounds or change dimensions are skipped or implemented within the same frame.
 - **HDR input:** source and declared image inputs are RGBA8 premultiplied; rgba32f only applies to passes/output.
 - **External files/fonts/audio/3D/EXR/host tracking/masks/expression controllers/particle simulation/3D rendering:** outside the effect ABI; see gap codes above.
@@ -719,7 +714,7 @@ These effects are eligible clean-room remakes, but the official suite root marke
 ~~~powershell
 Build.exe --dir plugins\<slug> --check --json
 Build.exe --dir plugins\<slug> --json
-ninocut plugin install plugins\<slug> --version 1.5.1 --json
+ninocut plugin install plugins\<slug> --version 1.7.0 --json
 ninocut render start project.json --output out.png --frame 0 --effect-plugin com.themikudev.mainfx.<slug> --session-id <ID> --json
 ~~~
 

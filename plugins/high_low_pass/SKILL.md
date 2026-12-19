@@ -1,0 +1,6 @@
+---
+name: mainfx-high-low-pass
+description: mainfx-high-low-pass usage notes for the NinoCut MainFX suite.
+---
+
+Use com.themikudev.mainfx.high_low_pass (audio-only effect, media "audio") to filter audio above or below a cutoff. filter_options is the non-animatable enum "High Pass" (default, lets highs through) or "Low Pass" (lets lows through). cutoff_frequency is animatable, default 1000 Hz, range 20..20000 Hz, clamped internally to min(20000, 0.45 * sample rate). dry_out (default 0) and wet_out (default 100) are animatable 0..100 percent mix amounts; use dry_out 0 / wet_out 100 to remove frequencies. DSP: 2nd-order (12 dB/oct) TPT state-variable Butterworth filter, k = sqrt(2), with 19 persistent state floats (76 bytes: coefficients a1..a3 plus 2 integrator states per channel for up to 8 channels); coefficients refresh on every call so animated cutoff works per audio block. Presets: rumble_cut (HP 80 Hz), voice_clarity (HP 150 Hz), hiss_reduction (LP 6000 Hz), subwoofer (LP 120 Hz), low_pass_1000 (LP 1000 Hz, opposite-Option preview), parallel_blend (LP 1000 Hz, 50/50). Apply with: ninocut audio effect input.wav output.wav --plugin com.themikudev.mainfx.high_low_pass --effect-preset rumble_cut --session-id <ID> --json.

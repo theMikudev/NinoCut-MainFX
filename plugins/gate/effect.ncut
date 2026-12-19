@@ -1,0 +1,52 @@
+// Gate (native After Effects Audio effect) - NinoCut MainFX (v3 audio, ninocut.audio-effect/v1)
+// Clean-room implementation of the documented After Effects Gate controls.
+//
+// Per-channel persistent state (2 arrays x 8 floats = 16 floats = 64 bytes):
+//   gate_gain[c] = current linear gate gain in [0, 1] (starts closed at 0)
+//   gate_hold[c] = remaining hold time in samples (starts at 0)
+//
+// Per sample and channel:
+//   linear_threshold = 10^(clamp(threshold, -60, 0) / 20)
+//   attack_step      = 1 / max(1, attack_ms  * 0.001 * sample_rate)
+//   release_step     = 1 / max(1, release_ms * 0.001 * sample_rate)
+//   hold_samples     = max(0, hold_ms * 0.001 * sample_rate)
+//   level = abs(input sample)
+//   if level > linear_threshold: hold counter = hold_samples, gate wants open
+//   else if hold counter > 0: hold counter -= 1 sample, gate wants open
+//   open:   gain = min(1, gain + attack_step)
+//   closed: gain = max(0, gain - release_step)
+//   output  = input sample * gain
+
+state gate_gain[8];
+state gate_hold[8];
+
+audio {
+  let threshold_db = clamp(param("threshold"), -60.0, 0.0);
+  let linear_threshold = pow(10.0, threshold_db / 20.0);
+  let effective_rate = max(1.0, sample_rate);
+  let attack_step = 1.0 / max(1.0, param("attack") * 0.001 * effective_rate);
+  let release_step = 1.0 / max(1.0, param("release") * 0.001 * effective_rate);
+  let hold_samples = max(0.0, param("hold") * 0.001 * effective_rate);
+  let slot = clamp(floor(channel), 0.0, 7.0);
+  let current_gain = gate_gain[slot];
+  let remaining_hold = gate_hold[slot];
+  let input_level = abs(sample);
+  let keep_open = 0.0;
+  if (input_level > linear_threshold) {
+    remaining_hold = hold_samples;
+    keep_open = 1.0;
+  } else {
+    if (remaining_hold > 0.0) {
+      remaining_hold = remaining_hold - 1.0;
+      keep_open = 1.0;
+    }
+  }
+  if (keep_open > 0.5) {
+    current_gain = min(1.0, current_gain + attack_step);
+  } else {
+    current_gain = max(0.0, current_gain - release_step);
+  }
+  gate_gain[slot] = current_gain;
+  gate_hold[slot] = remaining_hold;
+  out = sample * current_gain;
+}

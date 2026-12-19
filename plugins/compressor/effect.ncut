@@ -1,0 +1,83 @@
+// Compressor - NinoCut MainFX (v3, audio ABI ninocut.audio-effect/v1)
+// Clean-room feed-forward dynamics compressor:
+//   log-domain soft-knee gain computer -> attack/release envelope in gain-reduction dB
+//   -> makeup gain -> final peak limiter.
+// Persistent state: one envelope and one limiter reduction per channel (8 channels max).
+state env[8];
+state lim[8];
+
+audio {
+  let thr_db = param("threshold_db");
+  let ratio_val = param("ratio");
+  let knee_db = param("knee_db");
+  let auto_rel = param_bool("auto_release");
+  let makeup_db = param("makeup_gain_db");
+  let limit_db = param("output_limit_db");
+
+  // Detector: rectified input sample in dBFS.
+  let level_db = 8.685889638 * log(max(abs(sample), 0.000000001));
+  let over_db = level_db - thr_db;
+
+  // Branchless static gain computer with quadratic soft knee:
+  //   gain_db = (1/ratio - 1) * (t^2 / (2*knee) + max(over - knee/2, 0)),
+  //   t = clamp(over + knee/2, 0, knee). Reduces to hard knee at knee = 0.
+  let knee_half = 0.5 * knee_db;
+  let knee_t = clamp(over_db + knee_half, 0.0, knee_db);
+  let knee_den = max(2.0 * knee_db, 0.000001);
+  let curve_db = knee_t * knee_t / knee_den + max(over_db - knee_half, 0.0);
+  let target_red = (1.0 - 1.0 / ratio_val) * curve_db;
+
+  // Attack coefficient: rational 2nd-order approximation of exp(-1/(t*sr)).
+  let att_ms = max(param("attack_ms"), 0.0);
+  let x_att = 1.0 / max(att_ms * 0.001 * sample_rate, 0.000001);
+  let att_coef = 1.0 / (1.0 + x_att + 0.5 * x_att * x_att);
+
+  // Release: bucketed Auto Release time (80 + 140*b ms) or manual Release.
+  let rel_ms = 0.0;
+  if (auto_rel) {
+    let bucket_i = clamp(floor(max(over_db, 0.0) * 0.1714285714), 0.0, 8.0);
+    rel_ms = 80.0 + 140.0 * bucket_i;
+  } else {
+    rel_ms = max(param("release_ms"), 1.0);
+  }
+  let x_rel = 1.0 / max(rel_ms * 0.001 * sample_rate, 0.000001);
+  let rel_coef = 1.0 / (1.0 + x_rel + 0.5 * x_rel * x_rel);
+
+  // Ballistic envelope in gain-reduction dB: attack when reduction grows, release otherwise.
+  let env_prev = env[channel];
+  let env_weight = (target_red > env_prev) ? (1.0 - att_coef) : (1.0 - rel_coef);
+  let env_next = env_prev + env_weight * (target_red - env_prev);
+  env[channel] = env_next;
+
+  // Apply smoothed gain reduction plus makeup gain:
+  // 10^((makeup - env)/20) = exp(z/32)^32 with degree-6 Taylor polynomial on |z/32| <= 0.5.
+  let gain_lin = 1.0;
+  let z_gain = (makeup_db - env_next) * 0.003597789208;
+  let p_gain = 1.0 + z_gain * (1.0 + z_gain * (0.5 + z_gain * (0.16666667 + z_gain * (0.041666668 + z_gain * (0.008333334 + z_gain * 0.001388889)))));
+  let g2 = p_gain * p_gain;
+  let g4 = g2 * g2;
+  let g8 = g4 * g4;
+  let g16 = g8 * g8;
+  gain_lin = g16 * g16;
+  let pre_y = sample * gain_lin;
+
+  // Final peak limiter: instantaneous attack, 50 ms one-pole release, ceiling clamp.
+  // lim[channel] stores gain reduction 0..1 (fresh zero state = unity gain).
+  let z_ceil = limit_db * 0.003597789208;
+  let p_ceil = 1.0 + z_ceil * (1.0 + z_ceil * (0.5 + z_ceil * (0.16666667 + z_ceil * (0.041666668 + z_ceil * (0.008333334 + z_ceil * 0.001388889)))));
+  let c2 = p_ceil * p_ceil;
+  let c4 = c2 * c2;
+  let c8 = c4 * c4;
+  let c16 = c8 * c8;
+  let ceil_lin = c16 * c16;
+
+  let red_prev = lim[channel];
+  let red_target = max(1.0 - ceil_lin / max(abs(pre_y), 0.000000001), 0.0);
+  let x_lim = 1.0 / max(50.0 * 0.001 * sample_rate, 1.0);
+  let lim_coef = 1.0 / (1.0 + x_lim + 0.5 * x_lim * x_lim);
+  let red_smooth = lim_coef * red_prev + (1.0 - lim_coef) * red_target;
+  let red_next = max(red_target, red_smooth);
+  lim[channel] = red_next;
+
+  out = clamp(pre_y * (1.0 - red_next), -ceil_lin, ceil_lin);
+}

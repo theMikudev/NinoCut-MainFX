@@ -1,0 +1,69 @@
+// Bass & Treble - clean-room NinoCut audio effect (ninocut.audio-effect/v1)
+// Two first-order TPT (bilinear) one-pole shelving filters: low shelf then
+// high shelf, per-channel lowpass state, coefficients precomputed once per
+// process_audio call. Flat (0 dB / 0 dB) and single-band paths skip idle work.
+state lp_lo[8];
+state lp_hi[8];
+buffer kbuf[8];
+
+audio {
+  if (index == 0.0 && channel == 0.0) {
+    let rate_hz = sample_rate;
+    let lo_arg = 3.141592653589793 * clamp(param("bass_frequency"), 20.0, rate_hz * 0.45) / rate_hz;
+    let lo_tan = tan(lo_arg);
+    kbuf[0] = lo_tan / (1.0 + lo_tan);
+    kbuf[1] = exp(param("bass") * 0.11512925464970229) - 1.0;
+    let hi_arg = 3.141592653589793 * clamp(param("treble_frequency"), 20.0, rate_hz * 0.45) / rate_hz;
+    let hi_tan = tan(hi_arg);
+    kbuf[2] = hi_tan / (1.0 + hi_tan);
+    kbuf[3] = exp(param("treble") * 0.11512925464970229) - 1.0;
+    kbuf[4] = exp(param("output_gain") * 0.11512925464970229);
+  }
+
+  let bass_db = param("bass");
+  let treble_db = param("treble");
+  if (bass_db == 0.0 && treble_db == 0.0) {
+    out = sample * kbuf[4];
+  } else {
+    if (bass_db == 0.0) {
+      let c_hi_t = kbuf[2];
+      let g_hi_t = kbuf[3];
+      let g_out_t = kbuf[4];
+      let x_t = sample;
+      let s_hi_t = lp_hi[channel];
+      let v_hi_t = (x_t - s_hi_t) * c_hi_t;
+      let y_hi_t = v_hi_t + s_hi_t;
+      lp_hi[channel] = y_hi_t + v_hi_t;
+      out = (x_t + g_hi_t * (x_t - y_hi_t)) * g_out_t;
+    } else {
+      if (treble_db == 0.0) {
+        let c_lo_b = kbuf[0];
+        let g_lo_b = kbuf[1];
+        let g_out_b = kbuf[4];
+        let x_b = sample;
+        let s_lo_b = lp_lo[channel];
+        let v_lo_b = (x_b - s_lo_b) * c_lo_b;
+        let y_lo_b = v_lo_b + s_lo_b;
+        lp_lo[channel] = y_lo_b + v_lo_b;
+        out = (x_b + g_lo_b * y_lo_b) * g_out_b;
+      } else {
+        let c_lo_f = kbuf[0];
+        let g_lo_f = kbuf[1];
+        let c_hi_f = kbuf[2];
+        let g_hi_f = kbuf[3];
+        let g_out_f = kbuf[4];
+        let x_f = sample;
+        let s_lo_f = lp_lo[channel];
+        let v_lo_f = (x_f - s_lo_f) * c_lo_f;
+        let y_lo_f = v_lo_f + s_lo_f;
+        lp_lo[channel] = y_lo_f + v_lo_f;
+        let x_mid_f = x_f + g_lo_f * y_lo_f;
+        let s_hi_f = lp_hi[channel];
+        let v_hi_f = (x_mid_f - s_hi_f) * c_hi_f;
+        let y_hi_f = v_hi_f + s_hi_f;
+        lp_hi[channel] = y_hi_f + v_hi_f;
+        out = (x_mid_f + g_hi_f * (x_mid_f - y_hi_f)) * g_out_f;
+      }
+    }
+  }
+}

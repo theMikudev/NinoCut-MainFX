@@ -1,0 +1,358 @@
+// VR Converter - NinoCut MainFX (v3, custom-sized output)
+// Clean-room NinoCut definition of the After Effects Immersive Video VR Converter.
+// Sphere convention (shared VR batch): Y up, +Z forward, +X right;
+// d = (cos(lat)*sin(lon), sin(lat), cos(lat)*cos(lon)).
+
+// Output grid size derivation from the source frame:
+// half = max(1, round(min(source width, source height) / 2)).
+fn vc_ohalf(sw, sh) = max(1.0, round(min(sw, sh) * 0.5));
+fn vc_ok9(hf) = max(1.0, round(2.0 * hf / 9.0));
+fn vc_ow(sw, sh) = param_enum_is("output_format", "Cube-map GearVR 6:1") ? (6.0 * vc_ohalf(sw, sh)) : (param_enum_is("output_format", "Fisheye (FullDome)") ? (2.0 * vc_ohalf(sw, sh)) : ((param_enum_is("output_format", "Cube-map Pano2VR 3:2") || param_enum_is("output_format", "Cube-map Facebook 3:2")) ? (3.0 * vc_ohalf(sw, sh)) : (param_enum_is("output_format", "Equirectangular 16:9") ? (16.0 * vc_ok9(vc_ohalf(sw, sh))) : (4.0 * vc_ohalf(sw, sh)))));
+fn vc_oh(sw, sh) = param_enum_is("output_format", "Cube-map GearVR 6:1") ? vc_ohalf(sw, sh) : (param_enum_is("output_format", "Fisheye (FullDome)") ? (2.0 * vc_ohalf(sw, sh)) : ((param_enum_is("output_format", "Cube-map Pano2VR 3:2") || param_enum_is("output_format", "Cube-map Facebook 3:2")) ? (2.0 * vc_ohalf(sw, sh)) : (param_enum_is("output_format", "Equirectangular 16:9") ? (9.0 * vc_ok9(vc_ohalf(sw, sh))) : (2.0 * vc_ohalf(sw, sh)))));
+
+output {
+  format = rgba8;
+  width = vc_ow(width, height);
+  height = vc_oh(width, height);
+  // Bounds origin: the output frame centered on the source frame.
+  offset_x = round((width - vc_ow(width, height)) * 0.5);
+  offset_y = round((height - vc_oh(width, height)) * 0.5);
+}
+
+shader {
+  // Premultiplied output starts transparent; outside valid regions stays (0,0,0,0).
+  r = 0.0;
+  g = 0.0;
+  b = 0.0;
+  a = 0.0;
+
+  // ---- Output layout -> output-frame direction ----
+  let vc_out_p2v = param_enum_is("output_format", "Cube-map Pano2VR 3:2");
+  let vc_out_gear = param_enum_is("output_format", "Cube-map GearVR 6:1");
+  let vc_out_fish = param_enum_is("output_format", "Fisheye (FullDome)");
+  let vc_out_fb = param_enum_is("output_format", "Cube-map Facebook 3:2");
+  let vc_ou = (x + 0.5) / max(out_width, 1.0);
+  let vc_ov = (y + 0.5) / max(out_height, 1.0);
+  let vc_odx = 0.0;
+  let vc_ody = 0.0;
+  let vc_odz = 0.0;
+  let vc_out_ok = (1.0 > 0.0);
+
+  if (vc_out_fish) {
+    // 180-degree forward-hemisphere azimuthal-equidistant fisheye inscribed in the square frame.
+    let vc_fo_px = 2.0 * vc_ou - 1.0;
+    let vc_fo_py = 1.0 - 2.0 * vc_ov;
+    let vc_fo_r = sqrt(vc_fo_px * vc_fo_px + vc_fo_py * vc_fo_py);
+    if (vc_fo_r <= 1.0) {
+      let vc_fo_th = vc_fo_r * 1.57079632679;
+      if (vc_fo_r < 0.000001) {
+        vc_odx = 0.0;
+        vc_ody = 0.0;
+        vc_odz = 1.0;
+      } else {
+        let vc_fo_s = sin(vc_fo_th) / vc_fo_r;
+        vc_odx = vc_fo_s * vc_fo_px;
+        vc_ody = vc_fo_s * vc_fo_py;
+        vc_odz = cos(vc_fo_th);
+      }
+    } else {
+      vc_out_ok = (0.0 > 1.0);
+    }
+  } else {
+    if (vc_out_p2v || vc_out_fb || vc_out_gear) {
+      // Output cube-map atlas cell -> canonical face index and local face UV.
+      // Canonical faces: 0=+X right, 1=-X left, 2=+Y up, 3=-Y down, 4=+Z front, 5=-Z back.
+      let vc_o_face = 0.0;
+      let vc_o_fu = 0.0;
+      let vc_o_fv = 0.0;
+      if (vc_out_gear) {
+        let vc_g_col = floor(vc_ou * 6.0);
+        if (vc_g_col > 5.0) { vc_g_col = 5.0; }
+        if (vc_g_col < 0.0) { vc_g_col = 0.0; }
+        vc_o_face = vc_g_col;
+        vc_o_fu = vc_ou * 6.0 - vc_g_col;
+        vc_o_fv = vc_ov;
+      } else {
+        let vc_c_col = floor(vc_ou * 3.0);
+        let vc_c_row = floor(vc_ov * 2.0);
+        if (vc_c_col > 2.0) { vc_c_col = 2.0; }
+        if (vc_c_col < 0.0) { vc_c_col = 0.0; }
+        if (vc_c_row > 1.0) { vc_c_row = 1.0; }
+        if (vc_c_row < 0.0) { vc_c_row = 0.0; }
+        vc_o_fu = vc_ou * 3.0 - vc_c_col;
+        vc_o_fv = vc_ov * 2.0 - vc_c_row;
+        if (vc_out_fb) {
+          // Facebook 3:2 grid: top row [right, left, up], bottom row [down, front, back].
+          vc_o_face = vc_c_row * 3.0 + vc_c_col;
+        } else {
+          // Pano2VR 3:2 grid: top row [left, up, right], bottom row [down, front, back].
+          if (vc_c_row < 0.5) {
+            if (vc_c_col < 0.5) {
+              vc_o_face = 1.0;
+            } else {
+              if (vc_c_col < 1.5) {
+                vc_o_face = 2.0;
+              } else {
+                vc_o_face = 0.0;
+              }
+            }
+          } else {
+            vc_o_face = vc_c_col + 3.0;
+          }
+        }
+      }
+      // Face-local (a,b) -> orthonormal face basis -> direction.
+      let vc_o_fa = 2.0 * vc_o_fu - 1.0;
+      let vc_o_fb = 1.0 - 2.0 * vc_o_fv;
+      let vc_o_ux = 0.0;
+      let vc_o_uy = 0.0;
+      let vc_o_uz = 0.0;
+      if (vc_o_face < 0.5) {
+        vc_o_ux = 1.0; vc_o_uy = -vc_o_fa; vc_o_uz = vc_o_fb;
+      } else {
+        if (vc_o_face < 1.5) {
+          vc_o_ux = -1.0; vc_o_uy = vc_o_fa; vc_o_uz = vc_o_fb;
+        } else {
+          if (vc_o_face < 2.5) {
+            vc_o_ux = vc_o_fa; vc_o_uy = 1.0; vc_o_uz = -vc_o_fb;
+          } else {
+            if (vc_o_face < 3.5) {
+              vc_o_ux = vc_o_fa; vc_o_uy = -1.0; vc_o_uz = vc_o_fb;
+            } else {
+              if (vc_o_face < 4.5) {
+                vc_o_ux = vc_o_fa; vc_o_uy = vc_o_fb; vc_o_uz = 1.0;
+              } else {
+                vc_o_ux = -vc_o_fa; vc_o_uy = vc_o_fb; vc_o_uz = -1.0;
+              }
+            }
+          }
+        }
+      }
+      let vc_o_ul = sqrt(vc_o_ux * vc_o_ux + vc_o_uy * vc_o_uy + vc_o_uz * vc_o_uz);
+      vc_odx = vc_o_ux / vc_o_ul;
+      vc_ody = vc_o_uy / vc_o_ul;
+      vc_odz = vc_o_uz / vc_o_ul;
+    } else {
+      // Equirectangular 2:1 and 16:9 output: full sphere (360 x 180) over the output frame.
+      let vc_o_lon = (vc_ou - 0.5) * 6.28318530718;
+      let vc_o_lat = (0.5 - vc_ov) * 3.14159265359;
+      let vc_o_cl = cos(vc_o_lat);
+      vc_odx = vc_o_cl * sin(vc_o_lon);
+      vc_ody = sin(vc_o_lat);
+      vc_odz = vc_o_cl * cos(vc_o_lon);
+    }
+  }
+
+  if (vc_out_ok) {
+    // ---- Re-orient Camera View: content rotation R = Ry(pan) * Rx(tilt) * Rz(roll);
+    // the sampling ray is R^T * d_out = Rz(-roll) * Rx(-tilt) * Ry(-pan) * d_out.
+    let vc_rot_pan = radians(clamp(param("pan_y"), -360.0, 360.0));
+    let vc_rot_tilt = radians(clamp(param("tilt_x"), -360.0, 360.0));
+    let vc_rot_roll = radians(clamp(param("roll_z"), -360.0, 360.0));
+    let vc_ry_x = vc_odx * cos(vc_rot_pan) - vc_odz * sin(vc_rot_pan);
+    let vc_ry_y = vc_ody;
+    let vc_ry_z = vc_odx * sin(vc_rot_pan) + vc_odz * cos(vc_rot_pan);
+    let vc_rx_x = vc_ry_x;
+    let vc_rx_y = vc_ry_y * cos(vc_rot_tilt) + vc_ry_z * sin(vc_rot_tilt);
+    let vc_rx_z = -vc_ry_y * sin(vc_rot_tilt) + vc_ry_z * cos(vc_rot_tilt);
+    let vc_ray_x = vc_rx_x * cos(vc_rot_roll) + vc_rx_y * sin(vc_rot_roll);
+    let vc_ray_y = -vc_rx_x * sin(vc_rot_roll) + vc_rx_y * cos(vc_rot_roll);
+    let vc_ray_z = vc_rx_z;
+
+    // ---- Input layout flags ----
+    let vc_if_fish = param_enum_is("input_format", "Fisheye (FullDome)");
+    let vc_if_fb = param_enum_is("input_format", "Cube-map Facebook 3:2");
+    let vc_if_p2v = param_enum_is("input_format", "Cube-map Pano2VR 3:2");
+    let vc_if_gear = param_enum_is("input_format", "Cube-map GearVR 6:1");
+    let vc_if_eq169 = param_enum_is("input_format", "Equirectangular 16:9");
+    let vc_if_2d = param_enum_is("input_format", "2D Source");
+    let vc_if_c43 = param_enum_is("input_format", "Cube-map 4:3");
+    let vc_if_smap = param_enum_is("input_format", "Sphere-map");
+    let vc_if_eq21 = param_enum_is("input_format", "Equirectangular 2:1");
+    let vc_if_cube = vc_if_fb || vc_if_p2v || vc_if_gear || vc_if_c43;
+    let vc_if_equi = vc_if_eq169 || vc_if_eq21;
+
+    // Source layout UV for the rotated ray.
+    let vc_su = 0.0;
+    let vc_sv = 0.0;
+    let vc_valid = (0.0 > 1.0);
+    let vc_wrap = (0.0 > 1.0);
+
+    if (vc_if_equi) {
+      // Full-sphere equirectangular source (2:1 and 16:9 share the mapping; only frame aspect differs).
+      let vc_lon = atan2(vc_ray_x, vc_ray_z);
+      let vc_lat = asin(clamp(vc_ray_y, -1.0, 1.0));
+      vc_su = mod(vc_lon / 6.28318530718 + 0.5, 1.0);
+      vc_sv = clamp(0.5 - vc_lat / 3.14159265359, 0.0, 1.0);
+      vc_valid = (1.0 > 0.0);
+      vc_wrap = (1.0 > 0.0);
+    } else {
+      if (vc_if_2d) {
+        // 2D Source: flat gnomonic image, 90 x 90 degrees forward view centered on +Z.
+        if (vc_ray_z > 0.0001) {
+          let vc_pu = 0.5 + 0.5 * vc_ray_x / vc_ray_z;
+          let vc_pv = 0.5 - 0.5 * vc_ray_y / vc_ray_z;
+          if (vc_pu >= 0.0 && vc_pu <= 1.0 && vc_pv >= 0.0 && vc_pv <= 1.0) {
+            vc_su = vc_pu;
+            vc_sv = vc_pv;
+            vc_valid = (1.0 > 0.0);
+          }
+        }
+      } else {
+        if (vc_if_fish) {
+          // Fisheye (FullDome) source: forward hemisphere, equidistant, disk inscribed in the frame.
+          if (vc_ray_z >= 0.0) {
+            let vc_fish_xy = sqrt(max(vc_ray_x * vc_ray_x + vc_ray_y * vc_ray_y, 0.0));
+            let vc_fish_th = atan2(vc_fish_xy, vc_ray_z);
+            let vc_fish_r = vc_fish_th / 1.57079632679;
+            if (vc_fish_xy > 0.000001) {
+              vc_su = 0.5 + 0.5 * vc_fish_r * vc_ray_x / vc_fish_xy;
+              vc_sv = 0.5 - 0.5 * vc_fish_r * vc_ray_y / vc_fish_xy;
+            } else {
+              vc_su = 0.5;
+              vc_sv = 0.5;
+            }
+            vc_valid = (1.0 > 0.0);
+          }
+        } else {
+          if (vc_if_smap) {
+            // Sphere-map (mirror-ball): disk centered in the frame showing +Z at center, -Z at rim.
+            let vc_sm_k = 2.0 * sqrt(vc_ray_x * vc_ray_x + vc_ray_y * vc_ray_y + (vc_ray_z + 1.0) * (vc_ray_z + 1.0));
+            if (vc_sm_k > 0.000001) {
+              vc_su = 0.5 + vc_ray_x / vc_sm_k;
+              vc_sv = 0.5 - vc_ray_y / vc_sm_k;
+              vc_valid = (1.0 > 0.0);
+            }
+          } else {
+            if (vc_if_cube) {
+              // Direction -> canonical cube face + face-local (a,b).
+              let vc_cube_ax = abs(vc_ray_x);
+              let vc_cube_ay = abs(vc_ray_y);
+              let vc_cube_az = abs(vc_ray_z);
+              let vc_cube_face = 0.0;
+              let vc_cube_a = 0.0;
+              let vc_cube_b = 0.0;
+              if (vc_cube_ax >= vc_cube_ay && vc_cube_ax >= vc_cube_az) {
+                if (vc_ray_x >= 0.0) {
+                  vc_cube_face = 0.0;
+                  vc_cube_a = -vc_ray_z / vc_cube_ax;
+                  vc_cube_b = vc_ray_y / vc_cube_ax;
+                } else {
+                  vc_cube_face = 1.0;
+                  vc_cube_a = vc_ray_z / vc_cube_ax;
+                  vc_cube_b = vc_ray_y / vc_cube_ax;
+                }
+              } else {
+                if (vc_cube_ay >= vc_cube_az) {
+                  if (vc_ray_y >= 0.0) {
+                    vc_cube_face = 2.0;
+                    vc_cube_a = vc_ray_x / vc_cube_ay;
+                    vc_cube_b = -vc_ray_z / vc_cube_ay;
+                  } else {
+                    vc_cube_face = 3.0;
+                    vc_cube_a = vc_ray_x / vc_cube_ay;
+                    vc_cube_b = vc_ray_z / vc_cube_ay;
+                  }
+                } else {
+                  if (vc_ray_z >= 0.0) {
+                    vc_cube_face = 4.0;
+                    vc_cube_a = vc_ray_x / vc_cube_az;
+                    vc_cube_b = vc_ray_y / vc_cube_az;
+                  } else {
+                    vc_cube_face = 5.0;
+                    vc_cube_a = -vc_ray_x / vc_cube_az;
+                    vc_cube_b = vc_ray_y / vc_cube_az;
+                  }
+                }
+              }
+              let vc_cube_fu = 0.5 * (vc_cube_a + 1.0);
+              let vc_cube_fv = 0.5 * (1.0 - vc_cube_b);
+              if (vc_if_gear) {
+                // GearVR 6:1 strip: [right, left, up, down, front, back].
+                vc_su = (vc_cube_face + vc_cube_fu) / 6.0;
+                vc_sv = vc_cube_fv;
+              } else {
+                if (vc_if_fb) {
+                  // Facebook 3:2 grid: top row [right, left, up], bottom row [down, front, back].
+                  let vc_at_col = mod(vc_cube_face, 3.0);
+                  let vc_at_row = floor(vc_cube_face / 3.0);
+                  vc_su = (vc_at_col + vc_cube_fu) / 3.0;
+                  vc_sv = (vc_at_row + vc_cube_fv) / 2.0;
+                } else {
+                  if (vc_if_p2v) {
+                    // Pano2VR 3:2 grid: top row [left, up, right], bottom row [down, front, back].
+                    let vc_at_col2 = 0.0;
+                    let vc_at_row2 = 0.0;
+                    if (vc_cube_face < 0.5) {
+                      vc_at_col2 = 2.0; vc_at_row2 = 0.0;
+                    } else {
+                      if (vc_cube_face < 1.5) {
+                        vc_at_col2 = 0.0; vc_at_row2 = 0.0;
+                      } else {
+                        if (vc_cube_face < 2.5) {
+                          vc_at_col2 = 1.0; vc_at_row2 = 0.0;
+                        } else {
+                          if (vc_cube_face < 3.5) {
+                            vc_at_col2 = 0.0; vc_at_row2 = 1.0;
+                          } else {
+                            if (vc_cube_face < 4.5) {
+                              vc_at_col2 = 1.0; vc_at_row2 = 1.0;
+                            } else {
+                              vc_at_col2 = 2.0; vc_at_row2 = 1.0;
+                            }
+                          }
+                        }
+                      }
+                    }
+                    vc_su = (vc_at_col2 + vc_cube_fu) / 3.0;
+                    vc_sv = (vc_at_row2 + vc_cube_fv) / 2.0;
+                  } else {
+                    // Cube-map 4:3 cross: up at (1,0), left/front/right/back at row 1 cols 0..3, down at (1,2).
+                    let vc_c43_col = 1.0;
+                    let vc_c43_row = 1.0;
+                    if (vc_cube_face < 0.5) {
+                      vc_c43_col = 2.0; vc_c43_row = 1.0;
+                    } else {
+                      if (vc_cube_face < 1.5) {
+                        vc_c43_col = 0.0; vc_c43_row = 1.0;
+                      } else {
+                        if (vc_cube_face < 2.5) {
+                          vc_c43_col = 1.0; vc_c43_row = 0.0;
+                        } else {
+                          if (vc_cube_face < 3.5) {
+                            vc_c43_col = 1.0; vc_c43_row = 2.0;
+                          } else {
+                            if (vc_cube_face < 4.5) {
+                              vc_c43_col = 1.0; vc_c43_row = 1.0;
+                            } else {
+                              vc_c43_col = 3.0; vc_c43_row = 1.0;
+                            }
+                          }
+                        }
+                      }
+                    }
+                    vc_su = (vc_c43_col + vc_cube_fu) / 4.0;
+                    vc_sv = (vc_c43_row + vc_cube_fv) / 3.0;
+                  }
+                }
+              }
+              vc_valid = (1.0 > 0.0);
+            }
+          }
+        }
+      }
+    }
+
+    // ---- Bilinear source sample (premultiplied RGBA8) ----
+    if (vc_valid) {
+      let vc_sx = vc_su * width - 0.5;
+      let vc_sy = clamp(vc_sv * height - 0.5, 0.0, max(height - 1.0, 0.0));
+      let vc_qx = vc_wrap ? vc_sx : clamp(vc_sx, 0.0, max(width - 1.0, 0.0));
+      let vc_wrapf = vc_wrap ? 1.0 : 0.0;
+      r = clamp(input_r("source", vc_qx, vc_sy, 1.0, vc_wrapf), 0.0, 1.0);
+      g = clamp(input_g("source", vc_qx, vc_sy, 1.0, vc_wrapf), 0.0, 1.0);
+      b = clamp(input_b("source", vc_qx, vc_sy, 1.0, vc_wrapf), 0.0, 1.0);
+      a = clamp(input_a("source", vc_qx, vc_sy, 1.0, vc_wrapf), 0.0, 1.0);
+    }
+  }
+}

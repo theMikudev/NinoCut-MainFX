@@ -1,0 +1,696 @@
+// Foam (native After Effects Simulation effect) - NinoCut MainFX v3
+// Clean-room stateful bubble/foam particle simulation with persistent state arrays.
+
+state glob[8];       // 0 init flag, 1 last_time, 2 emit carry, 3 slot cursor, 4 spawn counter, 5 node count, 6 last substep, 7 reserved
+state ppx[128];
+state ppy[128];
+state pvx[128];
+state pvy[128];
+state page[128];
+state plife[128];
+state prad[128];
+state pseed[128];
+state palive[128];
+state pori[128];
+state pspin[128];
+state ph[256];       // render grid heads: 4 age buckets x 64 cells (8x8 universe cells)
+state pnext[4096];   // per-cell insertion nodes (up to 4096 nodes per frame)
+state pnode[4096];
+
+fn luma3(c0, c1, c2) = 0.299 * c0 + 0.587 * c1 + 0.114 * c2;
+fn hue_chan(hv) = clamp(abs(fract(hv) * 6.0 - 3.0) - 1.0, 0.0, 1.0);
+fn flow_lum(sx, sy) = 0.299 * input_r("flow_map", sx, sy, 1.0, 0.0) + 0.587 * input_g("flow_map", sx, sy, 1.0, 0.0) + 0.114 * input_b("flow_map", sx, sy, 1.0, 0.0);
+
+pass sim : rgba8 {
+  r = 0.0;
+  g = 0.0;
+  b = 0.0;
+  a = 0.0;
+  if (x == 0.0 && y == 0.0) {
+    let u_w = width;
+    let u_h = height;
+    let u_mind = min(u_w, u_h);
+    let u_us = max(0.01, param("universe_size"));
+    let u_zoom = max(0.001, param("zoom"));
+    let u_scale = max(0.0001, u_us * u_zoom);
+    let u_seed = round(param("random_seed"));
+    let u_rate = max(0.0, param("production_rate"));
+    let u_life = max(0.05, param("lifespan"));
+    let u_growth = max(0.0, param("bubble_growth_speed"));
+    let u_size = max(0.0, param("size"));
+    let u_var = clamp(param("size_variance"), 0.0, 1.0);
+    let u_initspd = param("initial_speed");
+    let u_initdir = param("initial_direction");
+    let u_windspd = param("wind_speed");
+    let u_winddir = param("wind_direction");
+    let u_turb = max(0.0, param("turbulence"));
+    let u_rep = clamp(param("repulsion"), 0.0, 1.0);
+    let u_pop = max(0.0, param("pop_velocity"));
+    let u_visc = max(0.0, param("viscosity"));
+    let u_stick = clamp(param("stickiness"), 0.0, 1.0);
+    let u_strength = clamp(param("strength"), 0.0, 1.0);
+    let u_flowsteep = param("flow_map_steepness");
+    let u_flowuniv = param_enum_is("flow_map_fits", "Universe");
+    let u_q = param("simulation_quality");
+    let u_qsteps = 1.0;
+    if (u_q > 0.5) { u_qsteps = 2.0; }
+    if (u_q > 1.5) { u_qsteps = 4.0; }
+    let u_pdx = param_x("producer_point");
+    let u_pdy = param_y("producer_point");
+    let u_pxs = max(0.001, param("producer_x_size"));
+    let u_pys = max(0.001, param("producer_y_size"));
+    let u_pori = radians(param("producer_orientation"));
+    let u_zprod = param_bool("zoom_producer_point");
+    let u_ppx = 0.5 + (u_pdx - 0.5) / (u_zprod ? u_us : u_scale);
+    let u_ppy = 0.5 + (u_pdy - 0.5) / (u_zprod ? u_us : u_scale);
+    let u_windvx = cos(radians(u_winddir)) * u_windspd / u_us;
+    let u_windvy = -sin(radians(u_winddir)) * u_windspd / u_us;
+    let u_dragk = u_visc * 0.8 + 0.05;
+    let u_now = time;
+    let u_reset = 0.0;
+    if (glob[0] < 0.5) { u_reset = 1.0; }
+    if (glob[0] > 0.5 && u_now < glob[1] - 0.0001) { u_reset = 1.0; }
+    let u_nsteps = 0.0;
+    let u_stepdt = 0.0;
+    let u_tstart = u_now;
+    let u_dt = 0.0;
+    let u_i = 0.0;
+    let u_k = 0.0;
+    let u_s = 0.0;
+    let u_t = 0.0;
+    let u_emit = 0.0;
+    let u_slot = 0.0;
+    let u_try = 0.0;
+    let u_cand = 0.0;
+    let u_nodes = 0.0;
+    if (u_reset > 0.5) {
+      glob[0] = 1.0;
+      glob[1] = u_now;
+      glob[2] = 0.0;
+      glob[3] = 0.0;
+      glob[4] = 0.0;
+      glob[5] = 0.0;
+      glob[6] = 0.0;
+      glob[7] = 0.0;
+      u_i = 0.0;
+      while (u_i < 128.0) {
+        let r_ix = round(u_i);
+        palive[r_ix] = 0.0;
+        ppx[r_ix] = 0.0;
+        ppy[r_ix] = 0.0;
+        pvx[r_ix] = 0.0;
+        pvy[r_ix] = 0.0;
+        page[r_ix] = 0.0;
+        plife[r_ix] = 0.0;
+        prad[r_ix] = 0.0;
+        pseed[r_ix] = 0.0;
+        pori[r_ix] = 0.0;
+        pspin[r_ix] = 0.0;
+        u_i += 1.0;
+      }
+      u_k = 0.0;
+      while (u_k < 256.0) {
+        ph[round(u_k)] = -1.0;
+        u_k += 1.0;
+      }
+      let r_pre = min(u_life, 2.0);
+      let r_pres = clamp(floor(r_pre * 30.0 + 0.5), 0.0, 60.0);
+      u_nsteps = r_pres;
+      u_stepdt = 0.033333335;
+      u_tstart = u_now - r_pres * u_stepdt;
+    } else {
+      u_dt = max(0.0, u_now - glob[1]);
+      if (u_dt > 0.000001) {
+        let r_frames = clamp(round(u_dt * fps), 1.0, 4.0);
+        u_nsteps = r_frames * u_qsteps;
+        u_stepdt = u_dt / u_nsteps;
+        u_tstart = glob[1];
+      }
+    }
+    if (u_nsteps > 0.0) {
+      u_s = 0.0;
+      while (u_s < u_nsteps) {
+        u_t = u_tstart + u_s * u_stepdt;
+        glob[6] = u_s;
+        // --- emission ---
+        glob[2] = glob[2] + u_rate * 30.0 * u_stepdt;
+        if (glob[2] > 64.0) { glob[2] = 64.0; }
+        u_emit = 0.0;
+        while (glob[2] >= 1.0 && u_emit < 64.0) {
+          glob[2] = glob[2] - 1.0;
+          u_slot = -1.0;
+          u_try = 0.0;
+          while (u_try < 128.0 && u_slot < 0.0) {
+            u_cand = round(mod(glob[3] + u_try, 128.0));
+            if (palive[round(u_cand)] < 0.5) { u_slot = u_cand; }
+            u_try += 1.0;
+          }
+          if (u_slot >= 0.0) {
+            let e_sp = glob[4];
+            let e_h1 = hash2(e_sp, u_seed + 11.0);
+            let e_h2 = hash2(e_sp, u_seed + 23.0);
+            let e_h3 = hash2(e_sp, u_seed + 37.0);
+            let e_h4 = hash2(e_sp, u_seed + 41.0);
+            let e_h5 = hash2(e_sp, u_seed + 53.0);
+            let e_h6 = hash2(e_sp, u_seed + 67.0);
+            let e_h7 = hash2(e_sp, u_seed + 79.0);
+            let e_ix = round(u_slot);
+            let e_rad = clamp(u_size * (1.0 + u_var * (2.0 * e_h1 - 1.0)) * 0.25, 0.004, 0.75);
+            let e_r0 = sqrt(e_h2);
+            let e_th = e_h3 * 6.2831853;
+            let e_dx = cos(e_th) * e_r0 * (u_pxs * u_w * 0.5);
+            let e_dy = sin(e_th) * e_r0 * (u_pys * u_h * 0.5);
+            let e_co = cos(u_pori);
+            let e_si = sin(u_pori);
+            let e_dxr = e_dx * e_co - e_dy * e_si;
+            let e_dyr = e_dx * e_si + e_dy * e_co;
+            ppx[e_ix] = u_ppx + e_dxr / (u_w * u_us);
+            ppy[e_ix] = u_ppy + e_dyr / (u_h * u_us);
+            let e_ang = radians(u_initdir) + (e_h4 - 0.5) * 0.5;
+            let e_spd = u_initspd / u_us;
+            pvx[e_ix] = cos(e_ang) * e_spd;
+            pvy[e_ix] = -sin(e_ang) * e_spd;
+            page[e_ix] = 0.0;
+            plife[e_ix] = u_life * (0.6 + 0.8 * e_h5);
+            prad[e_ix] = e_rad;
+            pseed[e_ix] = e_sp * 17.0 + u_seed * 131.0 + e_h6 * 97.0 + 1.0;
+            palive[e_ix] = 1.0;
+            pori[e_ix] = (e_h7 * 2.0 - 1.0) * 3.1415927;
+            pspin[e_ix] = (e_h6 * 2.0 - 1.0) * 4.0;
+            glob[3] = mod(u_slot + 1.0, 128.0);
+          }
+          glob[4] = glob[4] + 1.0;
+          u_emit += 1.0;
+        }
+        // --- particle integration ---
+        u_i = 0.0;
+        while (u_i < 128.0) {
+          let q_ix = round(u_i);
+          if (palive[round(q_ix)] > 0.5) {
+            let q_x = ppx[q_ix];
+            let q_y = ppy[q_ix];
+            let q_vx = pvx[q_ix];
+            let q_vy = pvy[q_ix];
+            let q_age = page[q_ix] + u_stepdt;
+            let q_life = plife[q_ix];
+            let q_seed = pseed[q_ix];
+            let q_rad = prad[q_ix];
+            let q_dead = 0.0;
+            if (q_age >= q_life) { q_dead = 1.0; }
+            let q_grow = 1.0 - 0.85 * exp(-u_growth * q_age);
+            let q_rpx = q_rad * q_grow * u_mind;
+            let q_ru = q_rpx / (u_w * u_scale);
+            let q_rv = q_rpx / (u_h * u_scale);
+            let q_fx = u_windvx * 1.0;
+            let q_fy = u_windvy * 1.0;
+            let q_tx = noise2(q_x * 3.1 + u_t * 0.7, q_y * 3.1, q_seed + 3.0) * 2.0 - 1.0;
+            let q_ty = noise2(q_x * 3.1 + 53.0, q_y * 3.1 - u_t * 0.7, q_seed + 19.0) * 2.0 - 1.0;
+            q_fx += q_tx * u_turb * 2.0;
+            q_fy += q_ty * u_turb * 2.0;
+            let q_fsx = (0.5 + (q_x - 0.5) * u_scale) * u_w;
+            let q_fsy = (0.5 + (q_y - 0.5) * u_scale) * u_h;
+            if (abs(u_flowsteep) > 0.0001) {
+              let q_ffx = u_flowuniv ? q_x * u_w : q_fsx;
+              let q_ffy = u_flowuniv ? q_y * u_h : q_fsy;
+              let q_feps = 2.0;
+              if (u_q > 0.5) { q_feps = 1.0; }
+              if (u_q > 1.5) { q_feps = 0.5; }
+              let q_hx1 = flow_lum(q_ffx + q_feps, q_ffy);
+              let q_hx0 = flow_lum(q_ffx - q_feps, q_ffy);
+              let q_hy1 = flow_lum(q_ffx, q_ffy + q_feps);
+              let q_hy0 = flow_lum(q_ffx, q_ffy - q_feps);
+              let q_gx = (q_hx1 - q_hx0) / (2.0 * q_feps);
+              let q_gy = (q_hy1 - q_hy0) / (2.0 * q_feps);
+              let q_fdu = u_flowuniv ? u_w : (u_w * u_scale);
+              let q_fdv = u_flowuniv ? u_h : (u_h * u_scale);
+              q_fx -= q_gx * u_flowsteep * 400.0 / q_fdu;
+              q_fy -= q_gy * u_flowsteep * 400.0 / q_fdv;
+            }
+            let q_fmag = hypot(q_fx, q_fy) * u_us;
+            let q_haz = (1.0 - u_strength) * (0.06 + q_fmag * 2.0 + u_turb * 0.6) * 0.8;
+            if (q_dead < 0.5 && hash2(q_seed * 1.37 + q_age * 3.1, u_t * 2.3) < q_haz * u_stepdt) { q_dead = 1.0; }
+            let q_ncx = clamp(floor(q_x * 8.0), 0.0, 7.0);
+            let q_ncy = clamp(floor(q_y * 8.0), 0.0, 7.0);
+            let q_nfound = 0.0;
+            let q_nb = 0.0;
+            while (q_nb < 4.0 && q_nfound < 6.0) {
+              let q_nhead = ph[round(q_nb * 64.0 + q_ncy * 8.0 + q_ncx)];
+              let q_nnode = q_nhead;
+              let q_nvis = 0.0;
+              while (q_nnode >= 0.0 && q_nvis < 2.0 && q_nfound < 6.0) {
+                let q_nj = round(pnode[round(q_nnode)]);
+                if (q_nj != q_ix && palive[round(q_nj)] > 0.5) {
+                  let q_npx = ppx[round(q_nj)];
+                  let q_npy = ppy[round(q_nj)];
+                  let q_nage = page[round(q_nj)];
+                  let q_nrad = prad[round(q_nj)];
+                  let q_ngrow = 1.0 - 0.85 * exp(-u_growth * q_nage);
+                  let q_nrpx = q_nrad * q_ngrow * u_mind;
+                  let q_ndx = (q_x - q_npx) * (u_w / u_h);
+                  let q_ndy = q_y - q_npy;
+                  let q_ndist = hypot(q_ndx, q_ndy) + 0.000001;
+                  let q_nsum = q_rpx / u_h + q_nrpx / u_h;
+                  if (q_ndist < q_nsum * 2.0 && q_nsum > 0.000001) {
+                    let q_nox = q_ndx / q_ndist;
+                    let q_noy = q_ndy / q_ndist;
+                    if (q_dead < 0.5) {
+                      if (q_ndist < q_nsum && u_rep > 0.0) {
+                        let q_nforce = u_rep * 3.0 * (q_nsum - q_ndist) / q_nsum;
+                        q_fx += q_nox * q_nforce * (u_h / u_w);
+                        q_fy += q_noy * q_nforce;
+                      }
+                      if (u_stick > 0.0) {
+                        let q_npull = u_stick * 0.9 * clamp(1.6 - q_ndist / q_nsum, 0.0, 1.0);
+                        q_fx -= q_nox * q_npull * (u_h / u_w);
+                        q_fy -= q_noy * q_npull;
+                        let q_ndvx = (q_vx - pvx[round(q_nj)]) * (u_w / u_h);
+                        let q_ndvy = q_vy - pvy[round(q_nj)];
+                        let q_ndamp = u_stick * 2.0 * u_stepdt;
+                        q_vx -= (q_ndvx * (u_h / u_w)) * q_ndamp;
+                        q_vy -= q_ndvy * q_ndamp;
+                      }
+                    } else {
+                      if (u_pop > 0.0) {
+                        let q_npush = u_pop * 5.0 * clamp(1.2 - q_ndist / q_nsum, 0.0, 1.0);
+                        pvx[round(q_nj)] = pvx[round(q_nj)] + q_nox * q_npush * 0.15 * (u_h / u_w);
+                        pvy[round(q_nj)] = pvy[round(q_nj)] + q_noy * q_npush * 0.15;
+                        let q_nkill = clamp(u_pop * 0.06, 0.0, 0.45);
+                        if (hash2(pseed[round(q_nj)] + q_seed * 0.37, u_t * 5.0 + q_nj) < q_nkill) {
+                          plife[round(q_nj)] = 0.0;
+                        }
+                      }
+                    }
+                    q_nfound += 1.0;
+                  }
+                }
+                q_nnode = pnext[round(q_nnode)];
+                q_nvis += 1.0;
+              }
+              q_nb += 1.0;
+            }
+            if (q_dead < 0.5) {
+              let q_drag = exp(-u_dragk * u_stepdt);
+              q_vx = q_vx * q_drag + q_fx * u_stepdt;
+              q_vy = q_vy * q_drag + q_fy * u_stepdt;
+              let q_spd = hypot(q_vx, q_vy);
+              if (q_spd > 4.0) { q_vx = q_vx * 4.0 / q_spd; q_vy = q_vy * 4.0 / q_spd; }
+              q_x = q_x + q_vx * u_stepdt;
+              q_y = q_y + q_vy * u_stepdt;
+              let q_oru = pori[round(q_ix)] + pspin[round(q_ix)] * u_stepdt;
+              let q_spn = pspin[round(q_ix)] * exp(-0.8 * u_stepdt) + (noise2(q_seed * 0.13, u_t * 1.7, q_ix + 5.0) * 2.0 - 1.0) * (u_turb + 0.02) * 12.0 * u_stepdt;
+              if (q_spn > 8.0) { q_spn = 8.0; }
+              if (q_spn < -8.0) { q_spn = -8.0; }
+              pori[round(q_ix)] = q_oru;
+              pspin[round(q_ix)] = q_spn;
+              if (q_x + q_ru < 0.0 || q_x - q_ru > 1.0 || q_y + q_rv < 0.0 || q_y - q_rv > 1.0) { q_dead = 1.0; }
+              if (q_dead < 0.5) {
+                ppx[round(q_ix)] = q_x;
+                ppy[round(q_ix)] = q_y;
+                pvx[round(q_ix)] = q_vx;
+                pvy[round(q_ix)] = q_vy;
+                page[round(q_ix)] = q_age;
+              } else {
+                palive[round(q_ix)] = 0.0;
+              }
+            } else {
+              palive[round(q_ix)] = 0.0;
+            }
+          }
+          u_i += 1.0;
+        }
+        // --- rebuild render grid (4 age buckets x 8x8 cells) ---
+        u_k = 0.0;
+        while (u_k < 256.0) {
+          ph[round(u_k)] = -1.0;
+          u_k += 1.0;
+        }
+        u_nodes = 0.0;
+        u_i = 0.0;
+        while (u_i < 128.0) {
+          let g_ix = round(u_i);
+          if (palive[round(g_ix)] > 0.5) {
+            let g_u = ppx[g_ix];
+            let g_v = ppy[g_ix];
+            let g_age = page[g_ix];
+            let g_life = max(plife[g_ix], 0.001);
+            let g_b = clamp(floor(clamp(g_age / g_life, 0.0, 0.9999) * 4.0), 0.0, 3.0);
+            let g_gr = 1.0 - 0.85 * exp(-u_growth * g_age);
+            let g_rpx = prad[g_ix] * g_gr * u_mind;
+            let g_ru = g_rpx / (u_w * u_scale);
+            let g_rv = g_rpx / (u_h * u_scale);
+            let g_x0 = clamp(floor((g_u - g_ru) * 8.0), 0.0, 7.0);
+            let g_x1 = clamp(floor((g_u + g_ru) * 8.0), 0.0, 7.0);
+            let g_y0 = clamp(floor((g_v - g_rv) * 8.0), 0.0, 7.0);
+            let g_y1 = clamp(floor((g_v + g_rv) * 8.0), 0.0, 7.0);
+            let g_xi = g_x0;
+            while (g_xi <= g_x1) {
+              let g_yi = g_y0;
+              while (g_yi <= g_y1) {
+                if (u_nodes < 4096.0) {
+                  let g_head = round(g_b * 64.0 + g_yi * 8.0 + g_xi);
+                  let g_ni = round(u_nodes);
+                  pnode[g_ni] = g_ix;
+                  pnext[g_ni] = ph[g_head];
+                  ph[g_head] = u_nodes;
+                  u_nodes += 1.0;
+                }
+                g_yi += 1.0;
+              }
+              g_xi += 1.0;
+            }
+          }
+          u_i += 1.0;
+        }
+        glob[5] = u_nodes;
+        u_s += 1.0;
+      }
+    }
+    glob[1] = u_now;
+  }
+}
+shader {
+  let v_w = width;
+  let v_h = height;
+  let v_mind = min(v_w, v_h);
+  let v_us = max(0.01, param("universe_size"));
+  let v_zm = max(0.001, param("zoom"));
+  let v_sc = max(0.0001, v_us * v_zm);
+  let v_px = x + 0.5;
+  let v_py = y + 0.5;
+  let v_u = 0.5 + (v_px / v_w - 0.5) / v_sc;
+  let v_v = 0.5 + (v_py / v_h - 0.5) / v_sc;
+  let v_cx = clamp(floor(v_u * 8.0), 0.0, 7.0);
+  let v_cy = clamp(floor(v_v * 8.0), 0.0, 7.0);
+  let v_growth = max(0.0, param("bubble_growth_speed"));
+  let v_wob = clamp(param("wobble_amount"), 0.0, 1.0);
+  let v_omode = param("bubble_orientation");
+  let v_tb = param("bubble_texture");
+  let v_refl = clamp(param("reflection_strength"), 0.0, 1.0);
+  let v_conv = clamp(param("reflection_convergence"), 0.0, 1.0);
+  let v_is_draft = param_enum_is("view", "Draft") || param_enum_is("view", "Draft + Flow Map");
+  let v_is_dmap = param_enum_is("view", "Draft + Flow Map");
+  let v_solid_old = param_enum_is("blend_mode", "Solid Old On Top");
+  let v_solid_new = param_enum_is("blend_mode", "Solid New On Top");
+  let v_solid = v_solid_old || v_solid_new;
+  let v_src_r = r;
+  let v_src_g = g;
+  let v_src_b = b;
+  let v_src_a = a;
+
+  if (v_is_draft) {
+    let d_bgr = 0.0;
+    let d_bgg = 0.0;
+    let d_bgb = 0.0;
+    if (v_is_dmap) {
+      let d_fl = luma3(input_r("flow_map", x, y, 1.0, 0.0), input_g("flow_map", x, y, 1.0, 0.0), input_b("flow_map", x, y, 1.0, 0.0));
+      d_bgr = d_fl;
+      d_bgg = d_fl;
+      d_bgb = d_fl;
+    }
+    let d_blue = 0.0;
+    let d_bi = 0.0;
+    while (d_bi < 4.0) {
+      let d_bk = 3.0 - d_bi;
+      let d_head = ph[round(d_bk * 64.0 + v_cy * 8.0 + v_cx)];
+      let d_node = d_head;
+      let d_vis = 0.0;
+      while (d_node >= 0.0 && d_vis < 6.0) {
+        let d_pi = round(pnode[round(d_node)]);
+        if (palive[round(d_pi)] > 0.5) {
+          let d_ux = ppx[round(d_pi)];
+          let d_uy = ppy[round(d_pi)];
+          let d_age = page[round(d_pi)];
+          let d_rad = prad[round(d_pi)];
+          let d_seed = pseed[round(d_pi)];
+          let d_ori = pori[round(d_pi)];
+          let d_vx = pvx[round(d_pi)];
+          let d_vy = pvy[round(d_pi)];
+          let d_gr = 1.0 - 0.85 * exp(-v_growth * d_age);
+          let d_rpx = d_rad * d_gr * v_mind;
+          let d_bcx = (0.5 + (d_ux - 0.5) * v_sc) * v_w;
+          let d_bcy = (0.5 + (d_uy - 0.5) * v_sc) * v_h;
+          let d_dx = v_px - d_bcx;
+          let d_dy = v_py - d_bcy;
+          let d_phi = 0.0;
+          if (v_omode > 0.5 && v_omode < 1.5) { d_phi = d_ori; }
+          if (v_omode > 1.5) {
+            let d_svx = d_vx * v_sc * v_w;
+            let d_svy = d_vy * v_sc * v_h;
+            if (abs(d_svx) + abs(d_svy) > 0.0001) { d_phi = atan2(d_svy, d_svx) + 1.5707963; } else { d_phi = d_ori; }
+          }
+          let d_ecc = v_wob * 0.45 * (hash2(d_seed, 7.0) * 2.0 - 1.0);
+          let d_alp = (v_omode > 0.5 && v_omode < 1.5) ? d_ori * 1.3 : hash2(d_seed, 11.0) * 6.2831853;
+          let d_tot = -(d_phi + d_alp);
+          let d_ct = cos(d_tot);
+          let d_stt = sin(d_tot);
+          let d_lx = d_dx * d_ct - d_dy * d_stt;
+          let d_ly = d_dx * d_stt + d_dy * d_ct;
+          if (d_rpx > 0.05) {
+            let d_axl = d_rpx * (1.0 + d_ecc);
+            let d_ayl = d_rpx * max(0.15, 1.0 - d_ecc);
+            let d_nd = hypot(d_lx / max(0.001, d_axl), d_ly / max(0.001, d_ayl));
+            let d_edge = abs(d_nd - 1.0) * min(d_axl, d_ayl);
+            let d_ring = clamp(1.25 - d_edge, 0.0, 1.0) * ((d_nd < 1.6) ? 1.0 : 0.0);
+            if (d_ring > d_blue) { d_blue = d_ring; }
+          }
+        }
+        d_node = pnext[round(d_node)];
+        d_vis += 1.0;
+      }
+      d_bi += 1.0;
+    }
+    let d_pxs = max(0.001, param("producer_x_size"));
+    let d_pys = max(0.001, param("producer_y_size"));
+    let d_pori = radians(param("producer_orientation"));
+    let d_zprod = param_bool("zoom_producer_point");
+    let d_pux = 0.5 + (param_x("producer_point") - 0.5) / (d_zprod ? v_us : v_sc);
+    let d_puy = 0.5 + (param_y("producer_point") - 0.5) / (d_zprod ? v_us : v_sc);
+    let d_pcx = (0.5 + (d_pux - 0.5) * v_sc) * v_w;
+    let d_pcy = (0.5 + (d_puy - 0.5) * v_sc) * v_h;
+    let d_prx = max(0.5, d_pxs * v_w * 0.5 * v_sc);
+    let d_pry = max(0.5, d_pys * v_h * 0.5 * v_sc);
+    let d_pdx = v_px - d_pcx;
+    let d_pdy = v_py - d_pcy;
+    let d_pco = cos(d_pori);
+    let d_psi = sin(d_pori);
+    let d_plx = d_pdx * d_pco + d_pdy * d_psi;
+    let d_ply = -d_pdx * d_psi + d_pdy * d_pco;
+    let d_pnd = hypot(d_plx / d_prx, d_ply / d_pry);
+    let d_pedge = abs(d_pnd - 1.0) * min(d_prx, d_pry);
+    let d_pred = clamp(1.25 - d_pedge, 0.0, 1.0) * ((d_pnd < 1.6) ? 1.0 : 0.0);
+    let d_ux0 = 0.5 * v_w * (1.0 - v_sc);
+    let d_ux1 = 0.5 * v_w * (1.0 + v_sc);
+    let d_uy0 = 0.5 * v_h * (1.0 - v_sc);
+    let d_uy1 = 0.5 * v_h * (1.0 + v_sc);
+    let d_rede = min(min(abs(v_px - d_ux0), abs(v_px - d_ux1)), min(abs(v_py - d_uy0), abs(v_py - d_uy1)));
+    let d_rin = (v_px > d_ux0 - 1.5 && v_px < d_ux1 + 1.5 && v_py > d_uy0 - 1.5 && v_py < d_uy1 + 1.5) ? 1.0 : 0.0;
+    let d_rred = clamp(1.25 - d_rede, 0.0, 1.0) * d_rin;
+    let d_red = max(d_pred, d_rred);
+    let d_or = mix(d_bgr, 0.18, d_blue);
+    let d_og = mix(d_bgg, 0.52, d_blue);
+    let d_ob = mix(d_bgb, 1.0, d_blue);
+    d_or = mix(d_or, 1.0, d_red);
+    d_og = mix(d_og, 0.12, d_red);
+    d_ob = mix(d_ob, 0.12, d_red);
+    r = clamp(d_or, 0.0, 1.0);
+    g = clamp(d_og, 0.0, 1.0);
+    b = clamp(d_ob, 0.0, 1.0);
+    a = 1.0;
+  } else {
+    let o_r = v_src_r;
+    let o_g = v_src_g;
+    let o_b = v_src_b;
+    let o_a = v_src_a;
+    let o_bi = 0.0;
+    while (o_bi < 4.0) {
+      let o_bk = o_bi;
+      if (v_solid_new) { o_bk = 3.0 - o_bi; }
+      let o_head = ph[round(o_bk * 64.0 + v_cy * 8.0 + v_cx)];
+      let o_node = o_head;
+      let o_vis = 0.0;
+      while (o_node >= 0.0 && o_vis < 6.0) {
+        let o_pi = round(pnode[round(o_node)]);
+        if (palive[round(o_pi)] > 0.5) {
+          let o_ux = ppx[round(o_pi)];
+          let o_uy = ppy[round(o_pi)];
+          let o_age = page[round(o_pi)];
+          let o_rad = prad[round(o_pi)];
+          let o_seed = pseed[round(o_pi)];
+          let o_ori = pori[round(o_pi)];
+          let o_vx = pvx[round(o_pi)];
+          let o_vy = pvy[round(o_pi)];
+          let o_gr = 1.0 - 0.85 * exp(-v_growth * o_age);
+          let o_rpx = o_rad * o_gr * v_mind;
+          if (o_rpx > 0.05) {
+            let o_bcx = (0.5 + (o_ux - 0.5) * v_sc) * v_w;
+            let o_bcy = (0.5 + (o_uy - 0.5) * v_sc) * v_h;
+            let o_dx = v_px - o_bcx;
+            let o_dy = v_py - o_bcy;
+            if (abs(o_dx) < o_rpx * 1.55 && abs(o_dy) < o_rpx * 1.55) {
+              let o_phi = 0.0;
+              if (v_omode > 0.5 && v_omode < 1.5) { o_phi = o_ori; }
+              if (v_omode > 1.5) {
+                let o_svx = o_vx * v_sc * v_w;
+                let o_svy = o_vy * v_sc * v_h;
+                if (abs(o_svx) + abs(o_svy) > 0.0001) { o_phi = atan2(o_svy, o_svx) + 1.5707963; } else { o_phi = o_ori; }
+              }
+              let o_ecc = v_wob * 0.45 * (hash2(o_seed, 7.0) * 2.0 - 1.0);
+              let o_alp = (v_omode > 0.5 && v_omode < 1.5) ? o_ori * 1.3 : hash2(o_seed, 11.0) * 6.2831853;
+              let o_cp = cos(o_phi);
+              let o_sp = sin(o_phi);
+              let o_tx = o_dx * o_cp + o_dy * o_sp;
+              let o_ty = -o_dx * o_sp + o_dy * o_cp;
+              let o_ca = cos(o_alp);
+              let o_sina = sin(o_alp);
+              let o_ax = o_tx * o_ca + o_ty * o_sina;
+              let o_ay = -o_tx * o_sina + o_ty * o_ca;
+              let o_sl = o_rpx * (1.0 + o_ecc);
+              let o_sw = o_rpx * max(0.15, 1.0 - o_ecc);
+              let o_dd = hypot(o_ax / max(0.001, o_sl), o_ay / max(0.001, o_sw));
+              if (o_dd < 1.0 + 1.5 / max(o_rpx, 0.5)) {
+                let o_cover = clamp((1.0 - o_dd) * max(0.5, o_rpx * (1.0 - abs(o_ecc))) + 0.5, 0.0, 1.0);
+                let o_tu = o_tx / o_rpx;
+                let o_tv = o_ty / o_rpx;
+                let o_cr = 0.0;
+                let o_cg = 0.0;
+                let o_cb = 0.0;
+                let o_ta = 0.0;
+                let o_hl = 0.0;
+                let o_rim = 0.0;
+                let o_aux = 0.0;
+                let o_aux2 = 0.0;
+                let o_shape = 0.0;
+                if (v_tb < 0.5) {
+                  o_hl = exp(-((o_tu + 0.32) * (o_tu + 0.32) + (o_tv + 0.32) * (o_tv + 0.32)) * 9.0);
+                  o_rim = smoothstep(0.62, 1.0, o_dd);
+                  o_ta = clamp(0.16 + 0.42 * (1.0 - o_dd) + 0.35 * o_rim + 0.55 * o_hl, 0.0, 1.0);
+                  o_aux = clamp(o_hl * 1.2 + o_rim * 0.25, 0.0, 1.0);
+                  o_cr = mix(0.72, 1.0, o_aux);
+                  o_cg = mix(0.86, 1.0, o_aux);
+                  o_cb = 1.0;
+                }
+                if (v_tb >= 0.5 && v_tb < 1.5) {
+                  o_hl = exp(-((o_tu + 0.36) * (o_tu + 0.36) + (o_tv + 0.36) * (o_tv + 0.36)) * 11.0);
+                  o_aux2 = exp(-((o_tu - 0.38) * (o_tu - 0.38) + (o_tv - 0.40) * (o_tv - 0.40)) * 18.0) * 0.35;
+                  o_rim = smoothstep(0.55, 1.0, o_dd);
+                  o_ta = clamp(0.24 + 0.5 * o_rim + 0.7 * o_hl + 0.3 * o_aux2 + 0.12 * (1.0 - o_dd), 0.0, 0.95);
+                  o_aux = clamp(0.2 + o_hl * 1.2 + o_aux2 * 1.5 + o_rim * 0.15, 0.0, 1.0);
+                  o_cr = mix(0.55, 1.0, o_aux);
+                  o_cg = mix(0.78, 1.0, o_aux);
+                  o_cb = 1.0;
+                  o_aux = o_rim * 0.45 * (1.0 - o_hl);
+                  o_cr = mix(o_cr, 0.35, o_aux);
+                  o_cg = mix(o_cg, 0.62, o_aux);
+                  o_cb = mix(o_cb, 0.95, o_aux);
+                }
+                if (v_tb >= 1.5 && v_tb < 2.5) {
+                  o_aux = hash2(o_seed, 3.0);
+                  o_hl = exp(-((o_tu + 0.3) * (o_tu + 0.3) + (o_tv + 0.3) * (o_tv + 0.3)) * 14.0);
+                  o_rim = smoothstep(0.7, 1.0, o_dd);
+                  o_ta = clamp(0.10 + 0.42 * o_rim + 0.38 * o_hl + 0.10 * (1.0 - o_dd), 0.0, 0.9);
+                  o_cr = 0.5 + 0.5 * cos(6.2831853 * (o_dd * 1.6 + o_aux));
+                  o_cg = 0.5 + 0.5 * cos(6.2831853 * (o_dd * 1.6 + o_aux + 0.3333));
+                  o_cb = 0.5 + 0.5 * cos(6.2831853 * (o_dd * 1.6 + o_aux + 0.6667));
+                  o_aux2 = clamp(0.35 + 0.5 * o_hl, 0.0, 1.0);
+                  o_cr = mix(o_cr, 1.0, o_aux2);
+                  o_cg = mix(o_cg, 1.0, o_aux2);
+                  o_cb = mix(o_cb, 1.0, o_aux2);
+                  o_aux2 = 0.82 + 0.18 * o_rim;
+                  o_cr *= o_aux2;
+                  o_cg *= o_aux2;
+                  o_cb *= o_aux2;
+                }
+                if (v_tb >= 2.5 && v_tb < 3.5) {
+                  o_hl = exp(-((o_tu + 0.3) * (o_tu + 0.3) + (o_tv + 0.3) * (o_tv + 0.3)) * 12.0);
+                  o_rim = smoothstep(0.6, 1.0, o_dd);
+                  o_ta = clamp(0.05 + 0.22 * o_rim + 0.30 * o_hl + 0.04 * (1.0 - o_dd), 0.0, 0.6);
+                  o_aux = clamp(o_hl, 0.0, 1.0);
+                  o_cr = mix(0.82, 1.0, o_aux);
+                  o_cg = mix(0.95, 1.0, o_aux);
+                  o_cb = mix(0.97, 1.0, o_aux);
+                }
+                if (v_tb >= 3.5 && v_tb < 4.5) {
+                  o_aux = hash2(o_seed, 5.0);
+                  o_aux2 = hypot(o_tu / 0.2, (o_tv + 0.02) / 0.42);
+                  let o_w1 = abs(o_tv - (-0.08 + 0.5 * abs(o_tu))) / max(0.05, 0.22 * (1.0 - abs(o_tu) * 0.75));
+                  let o_w2 = (abs(o_tu) < 0.95) ? (1.0 - smoothstep(0.72, 1.0, o_w1)) : 0.0;
+                  o_shape = max(1.0 - smoothstep(0.75, 1.0, o_aux2), o_w2);
+                  o_shape = o_shape * clamp((1.0 - abs(o_tu)) * 8.0, 0.0, 1.0);
+                  o_ta = clamp(o_shape * 0.96, 0.0, 1.0);
+                  o_cr = 0.08 + 0.06 * o_aux;
+                  o_cg = 0.09 + 0.06 * o_aux;
+                  o_cb = 0.13 + 0.08 * o_aux;
+                }
+                if (v_tb >= 4.5 && v_tb < 5.5) {
+                  o_aux = hash2(o_seed, 9.0);
+                  o_aux2 = hypot(o_tu / 0.28, (o_tv + 0.45) / 0.26);
+                  let o_l2 = hypot(o_tu / 0.24, (o_tv - 0.02) / 0.28);
+                  let o_l3 = hypot(o_tu / 0.34, (o_tv - 0.42) / 0.40);
+                  o_shape = max(max(1.0 - smoothstep(0.75, 1.0, o_aux2), 1.0 - smoothstep(0.75, 1.0, o_l2)), 1.0 - smoothstep(0.75, 1.0, o_l3));
+                  o_ta = clamp(o_shape * 0.97, 0.0, 1.0);
+                  o_cr = 0.16 + 0.05 * o_aux;
+                  o_cg = 0.07 + 0.03 * o_aux;
+                  o_cb = 0.03 + 0.02 * o_aux;
+                }
+                if (v_tb >= 5.5 && v_tb < 6.5) {
+                  o_aux = hash2(o_seed, 5.0);
+                  o_cr = hue_chan(o_aux) * 0.85 + 0.1;
+                  o_cg = hue_chan(o_aux + 0.3333) * 0.85 + 0.1;
+                  o_cb = hue_chan(o_aux + 0.6667) * 0.85 + 0.1;
+                  o_hl = exp(-((o_tu + 0.25) * (o_tu + 0.25) + (o_tv + 0.25) * (o_tv + 0.25)) * 5.0) * 0.35;
+                  o_cr = clamp(o_cr + o_hl, 0.0, 1.0);
+                  o_cg = clamp(o_cg + o_hl, 0.0, 1.0);
+                  o_cb = clamp(o_cb + o_hl, 0.0, 1.0);
+                  o_ta = 1.0;
+                }
+                if (v_tb >= 6.5) {
+                  let o_tsx = (0.5 + 0.5 * o_tu) * (v_w - 1.0);
+                  let o_tsy = (0.5 + 0.5 * o_tv) * (v_h - 1.0);
+                  let o_tr = input_r("bubble_texture_layer", o_tsx, o_tsy, 1.0, 0.0);
+                  let o_tg = input_g("bubble_texture_layer", o_tsx, o_tsy, 1.0, 0.0);
+                  let o_tbl = input_b("bubble_texture_layer", o_tsx, o_tsy, 1.0, 0.0);
+                  let o_tal = input_a("bubble_texture_layer", o_tsx, o_tsy, 1.0, 0.0);
+                  o_ta = clamp(o_tal, 0.0, 1.0);
+                  let o_inv = 1.0 / max(o_ta, 0.0001);
+                  o_cr = clamp(o_tr * o_inv, 0.0, 1.0);
+                  o_cg = clamp(o_tg * o_inv, 0.0, 1.0);
+                  o_cb = clamp(o_tbl * o_inv, 0.0, 1.0);
+                }
+                if (v_refl > 0.0001) {
+                  let o_ex = v_px + o_tu * v_conv * o_rpx * 2.0;
+                  let o_ey = v_py + o_tv * v_conv * o_rpx * 2.0;
+                  let o_er = clamp(input_r("environment_map", o_ex, o_ey, 1.0, 0.0), 0.0, 1.0);
+                  let o_eg = clamp(input_g("environment_map", o_ex, o_ey, 1.0, 0.0), 0.0, 1.0);
+                  let o_eb = clamp(input_b("environment_map", o_ex, o_ey, 1.0, 0.0), 0.0, 1.0);
+                  let o_rw = clamp(v_refl * clamp(o_ta, 0.0, 1.0), 0.0, 1.0);
+                  o_cr = mix(o_cr, o_er, o_rw);
+                  o_cg = mix(o_cg, o_eg, o_rw);
+                  o_cb = mix(o_cb, o_eb, o_rw);
+                }
+                if (v_solid) {
+                  o_r = mix(o_r, o_cr, o_cover);
+                  o_g = mix(o_g, o_cg, o_cover);
+                  o_b = mix(o_b, o_cb, o_cover);
+                  o_a = max(o_a, o_cover);
+                } else {
+                  let o_ba = clamp(o_ta, 0.0, 1.0) * o_cover;
+                  o_r = o_cr * o_ba + o_r * (1.0 - o_ba);
+                  o_g = o_cg * o_ba + o_g * (1.0 - o_ba);
+                  o_b = o_cb * o_ba + o_b * (1.0 - o_ba);
+                  o_a = o_ba + o_a * (1.0 - o_ba);
+                }
+              }
+            }
+          }
+        }
+        o_node = pnext[round(o_node)];
+        o_vis += 1.0;
+      }
+      o_bi += 1.0;
+    }
+    r = clamp(o_r, 0.0, 1.0);
+    g = clamp(o_g, 0.0, 1.0);
+    b = clamp(o_b, 0.0, 1.0);
+    a = clamp(o_a, 0.0, 1.0);
+  }
+}

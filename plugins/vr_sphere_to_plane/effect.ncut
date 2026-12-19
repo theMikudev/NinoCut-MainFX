@@ -1,0 +1,175 @@
+// VR Sphere to Plane (native After Effects effect) - NinoCut MainFX (v3, custom-sized output)
+
+// Output width from Output Frame Width; height follows Output Frame Ratio, clamped to
+// 16384 and to 67,108,864 total pixels (256 MiB RGBA8). Bounds origin stays at (0, 0).
+fn vsp_out_w() = clamp(round(param("output_frame_width")), 1.0, 16384.0);
+
+fn vsp_ratio(vsp_f_sw, vsp_f_sh) =
+  param_enum_is("output_frame_ratio", "Unchanged") ? (vsp_f_sh / max(vsp_f_sw, 1.0)) :
+  (param_enum_is("output_frame_ratio", "16:9") ? 0.5625 :
+  (param_enum_is("output_frame_ratio", "4:3") ? 0.75 :
+  (param_enum_is("output_frame_ratio", "1:1") ? 1.0 :
+  (param_enum_is("output_frame_ratio", "9:16") ? 1.7777778 : 0.42857143))));
+
+fn vsp_out_h(vsp_f_sw, vsp_f_sh) =
+  clamp(round(vsp_out_w() * vsp_ratio(vsp_f_sw, vsp_f_sh)), 1.0,
+    min(16384.0, floor(67108864.0 / vsp_out_w())));
+
+output {
+  format = rgba8;
+  width = vsp_out_w();
+  height = vsp_out_h(width, height);
+  offset_x = 0.0;
+  offset_y = 0.0;
+}
+
+shader {
+  // Input Format: classify layout and set source eye viewport.
+  let vsp_in_ou = param_enum_is("input_format", "Stereoscopic Over/Under");
+  let vsp_in_sbs = param_enum_is("input_format", "Stereoscopic Side-by-Side");
+  let vsp_in_180 = param_enum_is("input_format", "VR 180");
+  let vsp_src_w = width;
+  let vsp_src_h = height;
+  let vsp_src_ox = 0.0;
+  let vsp_src_oy = 0.0;
+  if (vsp_in_ou) {
+    vsp_src_h = height * 0.5;
+  } else {
+    if (vsp_in_sbs) {
+      vsp_src_w = width * 0.5;
+    }
+  }
+
+  // Output eye viewport: stereo layouts keep the same Over/Under or Side-by-Side layout.
+  let vsp_view_w = out_width;
+  let vsp_view_h = out_height;
+  let vsp_lox = x;
+  let vsp_loy = y;
+  if (vsp_in_ou) {
+    vsp_view_h = out_height * 0.5;
+    let vsp_bottom = (y >= vsp_view_h);
+    vsp_loy = vsp_bottom ? (y - vsp_view_h) : y;
+    vsp_src_oy = vsp_bottom ? vsp_src_h : 0.0;
+  } else {
+    if (vsp_in_sbs) {
+      vsp_view_w = out_width * 0.5;
+      let vsp_right = (x >= vsp_view_w);
+      vsp_lox = vsp_right ? (x - vsp_view_w) : x;
+      vsp_src_ox = vsp_right ? vsp_src_w : 0.0;
+    }
+  }
+
+  // Fixed clean-room 90-degree horizontal rectilinear camera.
+  let vsp_u = (vsp_lox + 0.5) / max(vsp_view_w, 1.0);
+  let vsp_v = (vsp_loy + 0.5) / max(vsp_view_h, 1.0);
+  let vsp_ndx = vsp_u * 2.0 - 1.0;
+  let vsp_ndy = 1.0 - vsp_v * 2.0;
+  let vsp_aspect = max(vsp_view_w, 1.0) / max(vsp_view_h, 1.0);
+  // tan(90 deg / 2) = 1.0 for the fixed 90-degree horizontal FOV.
+  // The ray stays unnormalized: atan2 is scale-invariant and avoids sqrt/division per pixel.
+  let vsp_d0x = vsp_ndx;
+  let vsp_d0y = vsp_ndy / vsp_aspect;
+  let vsp_d0z = 1.0;
+
+  // Rotate Projection: R = Ry(tilt_y) * Rx(tilt_x) * Rz(tilt_z).
+  let vsp_ry = radians(clamp(param("projection_tilt_y"), -360.0, 360.0));
+  let vsp_rx = radians(clamp(param("projection_tilt_x"), -360.0, 360.0));
+  let vsp_rz = radians(clamp(param("projection_tilt_z"), -360.0, 360.0));
+  // Zero angles skip trig calls (cos 0 = 1, sin 0 = 0) to save fuel.
+  let vsp_cz = 1.0;
+  let vsp_sz = 0.0;
+  if (abs(vsp_rz) > 0.000001) {
+    vsp_cz = cos(vsp_rz);
+    vsp_sz = sin(vsp_rz);
+  }
+  let vsp_cx = 1.0;
+  let vsp_sx = 0.0;
+  if (abs(vsp_rx) > 0.000001) {
+    vsp_cx = cos(vsp_rx);
+    vsp_sx = sin(vsp_rx);
+  }
+  let vsp_cy = 1.0;
+  let vsp_sy = 0.0;
+  if (abs(vsp_ry) > 0.000001) {
+    vsp_cy = cos(vsp_ry);
+    vsp_sy = sin(vsp_ry);
+  }
+  let vsp_d1x = vsp_d0x * vsp_cz - vsp_d0y * vsp_sz;
+  let vsp_d1y = vsp_d0x * vsp_sz + vsp_d0y * vsp_cz;
+  let vsp_d1z = vsp_d0z;
+  let vsp_d2x = vsp_d1x;
+  let vsp_d2y = vsp_d1y * vsp_cx + vsp_d1z * vsp_sx;
+  let vsp_d2z = -vsp_d1y * vsp_sx + vsp_d1z * vsp_cx;
+  let vsp_wx = vsp_d2x * vsp_cy + vsp_d2z * vsp_sy;
+  let vsp_wy = vsp_d2y;
+  let vsp_wz = -vsp_d2x * vsp_sy + vsp_d2z * vsp_cy;
+
+  // Sphere direction to equirectangular UV: 360 wraps longitude, VR 180 masks outside.
+  // Clean-room fast atan2 (degree-9 odd minimax polynomial on z = min/max, max error ~1.6e-5 rad).
+  let vsp_lay = abs(vsp_wx);
+  let vsp_lax = abs(vsp_wz);
+  let vsp_lz = min(vsp_lay, vsp_lax) / max(max(vsp_lay, vsp_lax), 0.0000000001);
+  let vsp_ls2 = vsp_lz * vsp_lz;
+  let vsp_lat0 = vsp_lz * (0.9998660 + vsp_ls2 * (-0.3302995 + vsp_ls2 * (0.1801410 + vsp_ls2 * (-0.0851330 + vsp_ls2 * 0.0208351))));
+  let vsp_lr0 = (vsp_lay > vsp_lax) ? (1.57079632679 - vsp_lat0) : vsp_lat0;
+  let vsp_lq0 = (vsp_wz < 0.0) ? (3.14159265359 - vsp_lr0) : vsp_lr0;
+  let vsp_lon = (vsp_wx < 0.0) ? -vsp_lq0 : vsp_lq0;
+  // Latitude = atan2(wy, horizontal_length); x >= 0, so only |y| > x reflection and sign remain.
+  let vsp_wlen = sqrt(max(vsp_wx * vsp_wx + vsp_wz * vsp_wz, 0.0));
+  let vsp_tay = abs(vsp_wy);
+  let vsp_tz = min(vsp_tay, vsp_wlen) / max(max(vsp_tay, vsp_wlen), 0.0000000001);
+  let vsp_ts2 = vsp_tz * vsp_tz;
+  let vsp_tat = vsp_tz * (0.9998660 + vsp_ts2 * (-0.3302995 + vsp_ts2 * (0.1801410 + vsp_ts2 * (-0.0851330 + vsp_ts2 * 0.0208351))));
+  let vsp_tr0 = (vsp_tay > vsp_wlen) ? (1.57079632679 - vsp_tat) : vsp_tat;
+  let vsp_lat = (vsp_wy < 0.0) ? -vsp_tr0 : vsp_tr0;
+  let vsp_us = mod(vsp_lon / 6.28318530718 + 0.5, 1.0);
+  let vsp_valid = (vsp_src_w > 0.0);
+  if (vsp_in_180) {
+    let vsp_u180 = vsp_lon / 3.14159265359 + 0.5;
+    vsp_valid = (vsp_u180 >= 0.0) && (vsp_u180 <= 1.0);
+    vsp_us = clamp(vsp_u180, 0.0, 1.0);
+  }
+  let vsp_vs = clamp(0.5 - vsp_lat / 3.14159265359, 0.0, 1.0);
+  let vsp_px = vsp_src_ox + clamp(vsp_us * vsp_src_w - 0.5, 0.0, max(vsp_src_w - 1.0, 0.0));
+  let vsp_py = vsp_src_oy + clamp(vsp_vs * vsp_src_h - 0.5, 0.0, max(vsp_src_h - 1.0, 0.0));
+
+  if (vsp_valid) {
+    // Center bilinear taps (4 bilinear samples).
+    let vsp_cr = input_r("source", vsp_px, vsp_py, 1.0, 0.0);
+    let vsp_cg = input_g("source", vsp_px, vsp_py, 1.0, 0.0);
+    let vsp_cb = input_b("source", vsp_px, vsp_py, 1.0, 0.0);
+    let vsp_ca = input_a("source", vsp_px, vsp_py, 1.0, 0.0);
+
+    // Detail-preserving upscale: automatic luma unsharp mask when output eye is larger than source eye.
+    let vsp_up = vsp_view_w / max(vsp_src_w, 1.0);
+    let vsp_amt = 0.5 * clamp((vsp_up - 1.0) / 2.0, 0.0, 1.0);
+    let vsp_delta = 0.0;
+    if (vsp_amt > 0.0001) {
+      let vsp_lx0 = max(vsp_px - 1.0, vsp_src_ox);
+      let vsp_lx1 = min(vsp_px + 1.0, vsp_src_ox + max(vsp_src_w - 1.0, 0.0));
+      let vsp_ly0 = max(vsp_py - 1.0, vsp_src_oy);
+      let vsp_ly1 = min(vsp_py + 1.0, vsp_src_oy + max(vsp_src_h - 1.0, 0.0));
+      // Green channel is the dominant luma term (0.7152); 4 extra bilinear samples.
+      let vsp_gm = input_g("source", vsp_lx0, vsp_py, 1.0, 0.0);
+      let vsp_gp = input_g("source", vsp_lx1, vsp_py, 1.0, 0.0);
+      let vsp_gu = input_g("source", vsp_px, vsp_ly0, 1.0, 0.0);
+      let vsp_gd = input_g("source", vsp_px, vsp_ly1, 1.0, 0.0);
+      let vsp_hp = vsp_cg - 0.25 * (vsp_gm + vsp_gp + vsp_gu + vsp_gd);
+      vsp_delta = vsp_amt * vsp_hp;
+    }
+
+    let vsp_ar = clamp(vsp_ca, 0.0, 1.0);
+    let vsp_rr = clamp(vsp_cr + vsp_delta, 0.0, 1.0);
+    let vsp_gg = clamp(vsp_cg + vsp_delta, 0.0, 1.0);
+    let vsp_bb = clamp(vsp_cb + vsp_delta, 0.0, 1.0);
+    a = vsp_ar;
+    r = clamp(vsp_rr, 0.0, vsp_ar);
+    g = clamp(vsp_gg, 0.0, vsp_ar);
+    b = clamp(vsp_bb, 0.0, vsp_ar);
+  } else {
+    r = 0.0;
+    g = 0.0;
+    b = 0.0;
+    a = 0.0;
+  }
+}

@@ -1,0 +1,61 @@
+// Distortion - NinoCut MainFX (audio plugin, v3, ABI ninocut.audio-effect/v1)
+// Clean-room implementation from public After Effects 27.0.1 audio-effects documentation.
+// Signal chain per sample: downsample (sample & hold, per-channel state) -> bit quantize
+// -> pre-gain (1 + gain/100) -> waveshaper (Type/Drive) -> dry/wet Mix -> Volume (volume/11).
+
+state shold[8];
+state sphase[8];
+
+audio {
+  let p_type = param("distortion_type");
+  let p_drive = clamp(param("drive"), 0.0, 100.0) / 100.0;
+  let p_gain = 1.0 + clamp(param("gain"), 0.0, 300.0) / 100.0;
+  let p_mix = clamp(param("mix"), 0.0, 100.0) / 100.0;
+  let p_vol = clamp(param("volume"), 0.0, 100.0) / 11.0;
+  let p_bits = clamp(param("resolution_bits"), 2.0, 24.0);
+  let p_ds = max(1.0, round(param("downsample")));
+
+  let ch_idx = channel;
+  let ph = sphase[ch_idx];
+  let held = shold[ch_idx];
+  if (ph <= 0.0) {
+    held = sample;
+    ph = ph + p_ds;
+  }
+  ph = ph - 1.0;
+  shold[ch_idx] = held;
+  sphase[ch_idx] = ph;
+
+  let raw = clamp(held, -1.0, 1.0);
+  let levels = pow(2.0, p_bits - 1.0);
+  let xq = clamp(floor(raw * levels + 0.5) / levels, -1.0, 1.0);
+
+  let u = xq * p_gain;
+  let wet = u;
+
+  if (p_type == 0.0) {
+    // Soft Clip: cubic soft clipper (1.5u - 0.5u^3) on clamped drive-scaled input.
+    let uu = u * (1.0 + 5.0 * p_drive);
+    let uc = clamp(uu, -1.0, 1.0);
+    wet = 1.5 * uc - 0.5 * uc * uc * uc;
+  } else if (p_type == 1.0) {
+    // Hard Clip: straight clipping at +/-1 of heavily drive-scaled input.
+    wet = clamp(u * (1.0 + 8.0 * p_drive), -1.0, 1.0);
+  } else if (p_type == 2.0) {
+    // Saturation 1: tape-style tanh saturation.
+    wet = tanh(u * (1.0 + 6.0 * p_drive));
+  } else if (p_type == 3.0) {
+    // Saturation 2: arctan saturation, softer knee than tanh.
+    wet = 0.63661977 * atan(u * (1.0 + 7.0 * p_drive) * 1.5707963);
+  } else if (p_type == 4.0) {
+    // Tube: asymmetric tanh with bias for even harmonics, zero-preserving.
+    let bias = 0.2 + 0.35 * p_drive;
+    wet = (tanh(u * (1.0 + 6.0 * p_drive) + bias) - tanh(bias)) * 0.8;
+  } else {
+    // Fuzz: high-gain square-root fuzz, sign-preserving and bounded.
+    let uf = u * (1.0 + 20.0 * p_drive);
+    wet = sign(uf) * pow(min(abs(uf), 1.0), 0.6);
+  }
+
+  out = mix(sample, wet, p_mix) * p_vol;
+}

@@ -1,6 +1,6 @@
 # NinoCut-MainFX — Suite Status
 
-Status of the After Effects porting effort tracked in inventory/effects.json. Research date: 2026-12-18. SDK: NinoCut plugin SDK 1.5.1 (Build.exe 1.5.1). Test client: NinoCut CLI 1.5.1 (portable). Suite schema: ninocut.plugin-suite/v1. Manifest schema: ninocut.plugin/v3.
+Status of the After Effects porting effort tracked in inventory/effects.json. Research date: 2026-12-18. SDK: NinoCut plugin SDK 1.7.0 (Build.exe 1.7.0). Test client: NinoCut CLI 1.7.0 (portable). Suite schema: ninocut.plugin-suite/v1. Manifest schema: ninocut.plugin/v3.
 
 See SDK_GAPS_V3.md for the full skip/gap report covering skipped native effects and the audited third-party catalog. SDK_GAPS.md is the historical v1.3 report.
 
@@ -8,7 +8,7 @@ See SDK_GAPS_V3.md for the full skip/gap report covering skipped native effects 
 
 | Status | Meaning |
 | --- | --- |
-| implemented | Plugin project exists under plugins/<slug>/, passes SDK 1.5.1 check/build, and was installed and rendered with NinoCut CLI 1.5.1. |
+| implemented | Plugin project exists under plugins/<slug>/, passes SDK 1.7.0 check/build, and was installed and rendered with NinoCut CLI 1.7.0. |
 | skipped | Temporarily skipped ONLY where a real SDK/host limitation blocks faithful expression; gap codes recorded in gaps[] and SDK_GAPS_V3.md. |
 | deferred | Clean-room 1:1 remake backlog; closed-source third-party effects are not skipped as proprietary. |
 | pending | Not yet audited. |
@@ -17,15 +17,16 @@ See SDK_GAPS_V3.md for the full skip/gap report covering skipped native effects 
 
 | Status | Count | Native AE | Third-party |
 | --- | --- | --- | --- |
-| implemented | 256 | 256 | 50 |
-| skipped | 905 | 97 | 808 |
+| implemented | 279 | 279 | 50 |
+| skipped | 882 | 74 | 808 |
 | deferred | 0 | 0 | 0 |
 | pending | 0 | 0 | 0 |
 | **total catalog effects** | **1161** | **303** | **858** |
 
-Native After Effects 27.0.1 triage: **303 = 206 implemented + 97 skipped + 0 deferred**. Third-party catalog: **858 = 50 implemented + 808 skipped + 0 deferred + 0 pending**.
+Native After Effects 27.0.1 triage: **303 = 229 implemented + 74 skipped + 0 deferred**. Third-party catalog: **858 = 50 implemented + 808 skipped + 0 deferred + 0 pending**.
+Suite manifest: **256 entries** (SDK cap 256) — **23 implemented plugins beyond the cap** (backwards, bass_treble, cc_mr_mercury, cc_particle_systems_ii, cc_particle_world, compressor, de_esser, delay, detail_preserving_upscale, distortion, flange_chorus, foam, gate, grow_bounds, high_low_pass, modulator, parametric_eq, reverb, stereo_mixer, tone, vr_converter, vr_sphere_to_plane, wave_world) are built/validated locally and installable from plugins/<slug>, but blocked from the official root suite manifest by SUITE-MANIFEST-256-CAP (issue #11).
 
-## Implemented effects (256)
+## Implemented effects (279)
 
 Each plugin lives in plugins/<slug>/ with marketplace.json, effect.ncut, plugin.wasm, README.md and SKILL.md. Plugin IDs use the com.themikudev.mainfx.<slug> namespace; original IDs are preserved.
 
@@ -41,6 +42,25 @@ Each plugin lives in plugins/<slug>/ with marketplace.json, effect.ncut, plugin.
 | plugins/sapphire_threshold | Threshold | fx-sapphire-threshold | com.themikudev.mainfx.sapphire_threshold | 11 | threshold, threshold_add_color, softness, soft_rel_red, soft_rel_green, soft_rel_blue, saturation, mask_use, blur_mas... |
 | plugins/sapphire_tint | Tint | fx-sapphire-tint | com.themikudev.mainfx.sapphire_tint | 8 | tint_lights, tint_darks, source_saturation, scale_lights, offset_darks, mask_use, blur_mask, invert_mask |
 | plugins/sapphire_tritone | TriTone | fx-sapphire-tritone | com.themikudev.mainfx.sapphire_tritone | 14 | color0, color1, color2, softness, softness_01, softness_12, color0_at_bright, color1_at_bright, color2_at_bright, mix... |
+
+### Audio (14)
+
+| Directory | After Effects effect | Catalog ID | Plugin ID | Params | Parameter names |
+| --- | --- | --- | --- | --- | --- |
+| plugins/backwards | Backwards | fx-native-backwards | com.themikudev.mainfx.backwards | 1 | swap_channels |
+| plugins/bass_treble | Bass & Treble | fx-native-bass-treble | com.themikudev.mainfx.bass_treble | 5 | bass, treble, bass_frequency, treble_frequency, output_gain |
+| plugins/compressor | Compressor | fx-native-compressor | com.themikudev.mainfx.compressor | 8 | threshold_db, ratio, knee_db, attack_ms, release_ms, auto_release, makeup_gain_db, output_limit_db |
+| plugins/de_esser | De-esser | fx-native-de-esser | com.themikudev.mainfx.de_esser | 6 | threshold, frequency, bandwidth, attack, release, sibilance_only |
+| plugins/delay | Delay | fx-native-delay | com.themikudev.mainfx.delay | 5 | delay_time_ms, delay_amount, feedback, dry_out, wet_out |
+| plugins/distortion | Distortion | fx-native-distortion | com.themikudev.mainfx.distortion | 7 | distortion_type, drive, gain, mix, volume, resolution_bits, downsample |
+| plugins/flange_chorus | Flange & Chorus | fx-native-flange-chorus | com.themikudev.mainfx.flange_chorus | 9 | voice_separation_time, voices, modulation_rate, modulation_depth, voice_phase_change, invert_phase, stereo_voices, dr... |
+| plugins/gate | Gate | fx-native-gate | com.themikudev.mainfx.gate | 4 | threshold, attack, hold, release |
+| plugins/high_low_pass | High-Low Pass | fx-native-high-low-pass | com.themikudev.mainfx.high_low_pass | 4 | filter_options, cutoff_frequency, dry_out, wet_out |
+| plugins/modulator | Modulator | fx-native-modulator | com.themikudev.mainfx.modulator | 4 | modulation_type, modulation_rate, modulation_depth, amplitude_modulation |
+| plugins/parametric_eq | Parametric EQ | fx-native-parametric-eq | com.themikudev.mainfx.parametric_eq | 12 | band1_enabled, band1_frequency, band1_bandwidth, band1_boost_cut, band2_enabled, band2_frequency, band2_bandwidth, ba... |
+| plugins/reverb | Reverb | fx-native-reverb | com.themikudev.mainfx.reverb | 6 | reverb_time, diffusion, decay, brightness, dry_out, wet_out |
+| plugins/stereo_mixer | Stereo Mixer | fx-native-stereo-mixer | com.themikudev.mainfx.stereo_mixer | 6 | invert_phase, left_level, right_level, mono_mix, pan, output_gain |
+| plugins/tone | Tone | fx-native-tone | com.themikudev.mainfx.tone | 7 | waveform, frequency_1, frequency_2, frequency_3, frequency_4, frequency_5, level |
 
 ### BCC Blur (4)
 
@@ -158,7 +178,7 @@ Each plugin lives in plugins/<slug>/ with marketplace.json, effect.ncut, plugin.
 | plugins/vibrance | Vibrance | fx-native-vibrance | com.themikudev.mainfx.vibrance | 2 | vibrance, saturation |
 | plugins/video_limiter | Video Limiter | fx-native-video-limiter | com.themikudev.mainfx.video_limiter | 6 | luminance_min, luminance_max, limit_luminance, chroma_min, chroma_max, limit_chrominance |
 
-### Distort (28)
+### Distort (29)
 
 | Directory | After Effects effect | Catalog ID | Plugin ID | Params | Parameter names |
 | --- | --- | --- | --- | --- | --- |
@@ -178,6 +198,7 @@ Each plugin lives in plugins/<slug>/ with marketplace.json, effect.ncut, plugin.
 | plugins/cc_split_2 | CC Split 2 | fx-native-cc-split-2 | com.themikudev.mainfx.cc_split_2 | 6 | point_a, point_b, split1, split2, split_percent, profile |
 | plugins/cc_tiler | CC Tiler | fx-native-cc-tiler | com.themikudev.mainfx.cc_tiler | 3 | scale, center, blend_with_original |
 | plugins/corner_pin | Corner Pin | fx-native-corner-pin | com.themikudev.mainfx.corner_pin | 4 | upper_left, upper_right, lower_left, lower_right |
+| plugins/detail_preserving_upscale | Detail-preserving Upscale | fx-native-detail-preserving-upscale | com.themikudev.mainfx.detail_preserving_upscale | 6 | scale, fit_to_comp_width, fit_to_comp_height, reduce_noise, detail, alpha |
 | plugins/displacement_map | Displacement Map | fx-native-displacement-map | com.themikudev.mainfx.displacement_map | 5 | max_horizontal_displacement, max_vertical_displacement, displacement_map_behavior, expand_output, wrap_pixels_around |
 | plugins/magnify | Magnify | fx-native-magnify | com.themikudev.mainfx.magnify | 10 | shape, center, magnification, link, size, feather, opacity, scaling, blending_mode, resize_layer |
 | plugins/mirror | Mirror | fx-native-mirror | com.themikudev.mainfx.mirror | 2 | reflection_center, reflection_angle |
@@ -248,13 +269,14 @@ Each plugin lives in plugins/<slug>/ with marketplace.json, effect.ncut, plugin.
 | plugins/sapphire_grid | Grid | fx-sapphire-grid | com.themikudev.mainfx.sapphire_grid | 26 | boxes_x, boxes_y, grid_size, grid_size_x, grid_size_y, shift, line_width, h_line_rel_width, v_line_rel_width, major_l... |
 | plugins/sapphire_shape | Shape | fx-sapphire-shape | com.themikudev.mainfx.sapphire_shape | 22 | center, size, rel_width, rel_height, points, pointiness, roundness, swirl, rotate, rotate_pre_scale, blur, brightness... |
 
-### Immersive Video (10)
+### Immersive Video (12)
 
 | Directory | After Effects effect | Catalog ID | Plugin ID | Params | Parameter names |
 | --- | --- | --- | --- | --- | --- |
 | plugins/vr_blur | VR Blur | fx-native-vr-blur | com.themikudev.mainfx.vr_blur | 4 | blurriness, frame_layout, horizontal_fov, vertical_fov |
 | plugins/vr_chromatic_aberrations | VR Chromatic Aberrations | fx-native-vr-chromatic-aberrations | com.themikudev.mainfx.vr_chromatic_aberrations | 9 | frame_layout, point_of_interest, aberration_red, aberration_green, aberration_blue, falloff_distance, falloff_invert,... |
 | plugins/vr_color_gradients | VR Color Gradients | fx-native-vr-color-gradients | com.themikudev.mainfx.vr_color_gradients | 16 | frame_layout, points_number, gradient_power, gradient_blend, point_1_color, point_1_position, point_2_color, point_2_... |
+| plugins/vr_converter | VR Converter | fx-native-vr-converter | com.themikudev.mainfx.vr_converter | 5 | input_format, output_format, tilt_x, pan_y, roll_z |
 | plugins/vr_de_noise | VR De-Noise | fx-native-vr-de-noise | com.themikudev.mainfx.vr_de_noise | 5 | noise_type, noise_level, frame_layout, horizontal_fov, vertical_fov |
 | plugins/vr_digital_glitch | VR Digital Glitch | fx-native-vr-digital-glitch | com.themikudev.mainfx.vr_digital_glitch | 30 | frame_layout, point_of_interest, poi_scale, poi_aspect_ratio, master_amplitude, color_distortion, geometry_distortion... |
 | plugins/vr_fractal_noise | VR Fractal Noise | fx-native-vr-fractal-noise | com.themikudev.mainfx.vr_fractal_noise | 21 | fractal_type, contrast, brightness, invert, complexity, evolution, scale, tilt, pan, roll, sub_influence, sub_scaling... |
@@ -262,6 +284,7 @@ Each plugin lives in plugins/<slug>/ with marketplace.json, effect.ncut, plugin.
 | plugins/vr_plane_to_sphere | VR Plane to Sphere | fx-native-vr-plane-to-sphere | com.themikudev.mainfx.vr_plane_to_sphere | 12 | frame_layout, scale_degrees, stereo_disparity_degrees, feather, rotate_source_x, rotate_source_y, rotate_source_z, ro... |
 | plugins/vr_rotate_sphere | VR Rotate Sphere | fx-native-vr-rotate-sphere | com.themikudev.mainfx.vr_rotate_sphere | 7 | frame_layout, invert_rotation, tilt_x, pan_y, roll_z, horizontal_fov, vertical_fov |
 | plugins/vr_sharpen | VR Sharpen | fx-native-vr-sharpen | com.themikudev.mainfx.vr_sharpen | 4 | sharpen_amount, frame_layout, horizontal_fov, vertical_fov |
+| plugins/vr_sphere_to_plane | VR Sphere to Plane | fx-native-vr-sphere-to-plane | com.themikudev.mainfx.vr_sphere_to_plane | 6 | input_format, output_frame_width, output_frame_ratio, projection_tilt_y, projection_tilt_x, projection_tilt_z |
 
 ### Keying (10)
 
@@ -341,7 +364,7 @@ Each plugin lives in plugins/<slug>/ with marketplace.json, effect.ncut, plugin.
 | plugins/drop_shadow | Drop Shadow | fx-native-drop-shadow | com.themikudev.mainfx.drop_shadow | 6 | shadow_color, opacity, direction, distance, softness, shadow_only |
 | plugins/radial_shadow | Radial Shadow | fx-native-radial-shadow | com.themikudev.mainfx.radial_shadow | 9 | shadow_color, opacity, light_source, projection_distance, softness, render, color_influence, shadow_only, resize_layer |
 
-### Simulation (12)
+### Simulation (17)
 
 | Directory | After Effects effect | Catalog ID | Plugin ID | Params | Parameter names |
 | --- | --- | --- | --- | --- | --- |
@@ -351,12 +374,17 @@ Each plugin lives in plugins/<slug>/ with marketplace.json, effect.ncut, plugin.
 | plugins/cc_bubbles | CC Bubbles | fx-native-cc-bubbles | com.themikudev.mainfx.cc_bubbles | 7 | bubble_amount, bubble_speed, wobble_amplitude, wobble_frequency, bubble_size, reflection_type, shading_type |
 | plugins/cc_drizzle | CC Drizzle | fx-native-cc-drizzle | com.themikudev.mainfx.cc_drizzle | 18 | drip_rate, longevity, rippling, displacement, ripple_height, spreading, using, light_intensity, light_color, light_ty... |
 | plugins/cc_hair | CC Hair | fx-native-cc-hair | com.themikudev.mainfx.cc_hair | 18 | length, thickness, weight, constant_mass, density, map_strength, map_property, map_softness, add_noise, color, color_... |
+| plugins/cc_mr_mercury | CC Mr. Mercury | fx-native-cc-mr-mercury | com.themikudev.mainfx.cc_mr_mercury | 27 | radius_x, radius_y, producer, direction, velocity, birth_rate, longevity, resistance, gravity, extra, animation, blob... |
+| plugins/cc_particle_systems_ii | CC Particle Systems II | fx-native-cc-particle-systems-ii | com.themikudev.mainfx.cc_particle_systems_ii | 24 | birth_rate, longevity, position, radius_x, radius_y, animation, velocity, inherit_velocity, gravity, resistance, dire... |
+| plugins/cc_particle_world | CC Particle World | fx-native-cc-particle-world | com.themikudev.mainfx.cc_particle_world | 62 | producer_x, producer_y, producer_z, radius_x, radius_y, radius_z, animation, velocity, inherit_velocity, gravity, res... |
 | plugins/cc_pixel_polly | CC Pixel Polly | fx-native-cc-pixel-polly | com.themikudev.mainfx.cc_pixel_polly | 9 | force, gravity, spinning, force_center, direction_randomness, speed_randomness, grid_spacing, object, enable_depth_sort |
 | plugins/cc_rainfall | CC Rainfall | fx-native-cc-rainfall | com.themikudev.mainfx.cc_rainfall | 19 | drops, size, scene_depth, speed, wind, variation, spread, color, opacity, influence, spread_width, spread_height, tra... |
 | plugins/cc_scatterize | CC Scatterize | fx-native-cc-scatterize | com.themikudev.mainfx.cc_scatterize | 4 | amount, right_twist, left_twist, transfer_mode |
 | plugins/cc_snowfall | CC Snowfall | fx-native-cc-snowfall | com.themikudev.mainfx.cc_snowfall | 26 | flakes, size, size_variation, scene_depth, speed, speed_variation, wind, wind_variation, spread, wiggle_amount, wiggl... |
 | plugins/cc_star_burst | CC Star Burst | fx-native-cc-star-burst | com.themikudev.mainfx.cc_star_burst | 7 | grid_spacing, size, shading, scatter, speed, phase, blend_with_original |
+| plugins/foam | Foam | fx-native-foam | com.themikudev.mainfx.foam | 33 | view, producer_point, producer_x_size, producer_y_size, producer_orientation, zoom_producer_point, production_rate, s... |
 | plugins/shatter | Shatter | fx-native-shatter | com.themikudev.mainfx.shatter | 59 | view, render, pattern, repetitions, direction, origin, extrusion_depth, white_tiles_fixed, force1_position, force1_de... |
+| plugins/wave_world | Wave World | fx-native-wave-world | com.themikudev.mainfx.wave_world | 36 | view, horizontal_rotation, vertical_rotation, vertical_scale, brightness, contrast, gamma_adjustment, render_dry_area... |
 
 ### Stylize (26)
 
@@ -419,60 +447,60 @@ Each plugin lives in plugins/<slug>/ with marketplace.json, effect.ncut, plugin.
 | plugins/radial_wipe | Radial Wipe | fx-native-radial-wipe | com.themikudev.mainfx.radial_wipe | 5 | completion, start_angle, wipe, center, feather |
 | plugins/venetian_blinds | Venetian Blinds | fx-native-venetian-blinds | com.themikudev.mainfx.venetian_blinds | 3 | completion, direction, width |
 
-### Utility (1)
+### Utility (2)
 
 | Directory | After Effects effect | Catalog ID | Plugin ID | Params | Parameter names |
 | --- | --- | --- | --- | --- | --- |
 | plugins/cineon_converter | Cineon Converter | fx-native-cineon-converter | com.themikudev.mainfx.cineon_converter | 7 | conversion_type, ten_bit_black_point, internal_black_point, ten_bit_white_point, internal_white_point, gamma, highlig... |
+| plugins/grow_bounds | Grow Bounds | fx-native-grow-bounds | com.themikudev.mainfx.grow_bounds | 3 | pixels, anchor, edge_mode |
 
 ## Native After Effects audit by category
 
 | Adobe category | Total | Implemented | Skipped | Deferred |
 | --- | --- | --- | --- | --- |
 | 3D Channel | 8 | 0 | 8 | 0 |
-| Audio | 14 | 0 | 14 | 0 |
+| Audio | 14 | 14 | 0 | 0 |
 | Blur & Sharpen | 16 | 15 | 1 | 0 |
 | Boris FX Mocha | 1 | 0 | 1 | 0 |
 | Channel | 13 | 12 | 1 | 0 |
 | CINEMA 4D | 1 | 0 | 1 | 0 |
 | Color Correction | 40 | 26 | 14 | 0 |
-| Distort | 37 | 28 | 9 | 0 |
+| Distort | 37 | 29 | 8 | 0 |
 | Expression Controls | 8 | 0 | 8 | 0 |
 | Generate | 26 | 16 | 10 | 0 |
-| Immersive Video | 12 | 10 | 2 | 0 |
+| Immersive Video | 12 | 12 | 0 | 0 |
 | Keying | 11 | 10 | 1 | 0 |
 | Matte | 5 | 4 | 1 | 0 |
 | Noise & Grain | 13 | 13 | 0 | 0 |
 | Obsolete | 10 | 8 | 2 | 0 |
 | Perspective | 10 | 8 | 2 | 0 |
-| Simulation | 18 | 12 | 6 | 0 |
+| Simulation | 18 | 17 | 1 | 0 |
 | Stylize | 26 | 26 | 0 | 0 |
 | Text | 2 | 0 | 2 | 0 |
 | Time | 8 | 0 | 8 | 0 |
 | Transition | 17 | 17 | 0 | 0 |
-| Utility | 7 | 1 | 6 | 0 |
+| Utility | 7 | 2 | 5 | 0 |
 
 ## Native gap codes (skipped native effects)
 
 | Gap code | Effects | Missing capability |
 | --- | --- | --- |
-| AUDIO-ABI | 16 | Audio sample/DSP processing; v3 has no audio buffers or audio ABI. |
 | HOST-MASK-PATH | 12 | Needs host layer masks / animated mask paths (or mask-mode combinations) selected inside the effect; v3 path params are static, <=64 points and not host masks. |
 | 3D-CHANNEL-EXR | 8 | Reads auxiliary 3D/EXR channels (Z-depth, Object/Material ID, normals, Cryptomatte and ProEXR metadata) unavailable to v3, whose inputs are RGBA8 only. |
 | HOST-EXPRESSION | 8 | Non-image Expression Controls controller consumed by host expressions on other properties; v3 effects only transform pixels and cannot expose linked controls. |
 | MULTI-FRAME-HISTORY | 7 | Needs arbitrary neighbouring/reference frames beyond the declared nearest +/-1 previous_frame/next_frame inputs (temporal smoothing, pivot frames, multi-frame windows). |
-| SIMULATION-STATEFUL | 7 | Needs persistent simulation state across frames. |
 | GLOBAL-STATS | 6 | Needs frame-wide or cross-pixel reduction/statistics (histogram, percentile, mean, clustering) that independent per-pixel passes cannot compute. |
 | FONT-TEXT | 5 | Requires font glyph rasterization/text layout (AE fonts/styles); v3 has no fonts or text rasterizer. |
 | OCIO-ENGINE | 5 | Needs OpenColorIO config-driven transforms/looks and/or external .ccc/.cube files. |
 | TEMPORAL-FRAME-FETCH | 5 | Needs arbitrary past/future frame sampling or another layer time-offset frame beyond nearest +/-1 prev/next inputs. |
 | HOST-TRACKING | 4 | Host-level motion/planar tracking, camera solve, stabilization or external roto/tracking data. |
 | OPTICAL-FLOW | 4 | Needs dense optical-flow/motion-vector estimation across frames. |
-| OUTPUT-DIMENSIONS | 4 | Needs output/layer-bounds growth or changed output dimensions/layout; host ABI renders same-size layers and does not grow bounds. |
 | PARAM-HISTORY | 4 | Needs past animated parameter/brush keyframe history over a trailing time window (pulse waveform, painted brush path), unavailable in the per-frame ABI. |
 | EXTERNAL-DATA | 3 | Needs user-selected external files/formats (3D LUT .cube/.3dl, Photoshop .acv arbitrary map, Lumetri Looks) not representable by v3 params/inputs. |
 | HDR-INPUT | 3 | Needs >1.0 float/HDR source values; v3 implicit source and image inputs are RGBA8 premultiplied (rgba32f applies only to passes/output). |
 | HOST-MOTION-BLUR | 3 | Needs host subframe/intermediate motion-blur sampling or synthesized motion-vector subframes. |
+| AUDIO-ABI | 2 | Audio sample/DSP processing; v3 has no audio buffers or audio ABI. |
+| SIMULATION-STATEFUL | 2 | Needs persistent simulation state across frames. |
 | CONTOUR-TRACE | 1 | Needs ordered connected contour/edge-chain tracing along pixel topology. |
 | EXTERNAL-RENDER-ENGINE | 1 | Depends on an external proprietary render engine/scene format (Cinema 4D / CineRender, Live Link). |
 | FLOOD-FILL | 1 | Needs seed-based connected-region flood fill / region growing across pixels. |
@@ -483,7 +511,6 @@ Each plugin lives in plugins/<slug>/ with marketplace.json, effect.ncut, plugin.
 | ICC-PROFILE | 1 | Needs ICC profile parsing/color-management transform engine (embedded profiles, rendering intents, black-point compensation). |
 | LEGACY-HOST-DATA | 1 | Requires legacy host/plugin data whose generating pipeline no longer exists (legacy Mocha shape paste data). |
 | MESH-GRID-DATA | 1 | Needs host interactive mesh-editor data (up to 31x31 Bezier patch grid with animatable vertices/tangents) exceeding v3 param limits. |
-| ML-UPSCALE | 1 | Relies on a proprietary/ML detail-preserving upscale model. |
 | PARAM-COMPLEX | 1 |  |
 
 ## Third-party catalog audit
@@ -516,31 +543,32 @@ Each plugin lives in plugins/<slug>/ with marketplace.json, effect.ncut, plugin.
 
 ## Validation record
 
-- Build.exe 1.5.1 --check --json: **256/256 ok** (all diagnostics empty).
-- Build.exe 1.5.1 build --json: **256/256 ok** (plugin.wasm written in every plugin directory).
-- NinoCut CLI 1.5.1 local install (isolated NINOCUT_PLUGIN_ROOT): **256/256 installed, 256 enabled**.
-- Preset/default render test at 64x64 NinoCut project (solid #4080C0) with 64x64 solid #E03020 second image input for extra image inputs: **1659/1659 rendered ok**.
-- Default/first-preset smoke test: **256/256 ok**.
-- Parallel CLI validation: 1,915 renders (1,659 named presets + 256 default-parameter runs) across 12 isolated sessions at 64x64, frame 0: 1,915/1,915 ok, 0 failures in 967 s; all 1,915 output PNGs decode successfully with 64x64 dimensions.
-- Keyframed parameter test: glow with glow_intensity keyframes (frame 0 = 1.0, frame 30 = 2.0, ease) rendered at frame 15 ok.
-- Extra image input plumbing: all image/matte/map inputs supplied via --effect-input; two-input transitions, map-driven effects and required-input error paths tested.
-- Plugin skills: NinoCut CLI 1.5.1 --get-skills --dir skills-v151-final256 --json wrote 265 SKILL.md files (bundled + plugin skills).
-- Catalog classification: 1,161 = 256 implemented (206 native After Effects + 50 third-party clean-room 1:1 remakes) + 905 skipped + 0 deferred + 0 pending. Skipped: 97 native true SDK/host gaps (also reported in theMikudev/NinoCut issue #11) + 808 third-party temporarily blocked only by SUITE-MANIFEST-256-CAP (ninocut.plugin-suite/v1 maxItems 256).
-- Roadmap cross-check: NinoCut main is at v1.7.0 (latest published release remains v1.5.1); M28/M29 already implement audio effect ABI, persistent plugin state, custom-sized output, keyframes; ROADMAP M32 tracks issue #11 gaps. Issue #11 comment added (issuecomment-7856132291) noting M28/M29/M32 status and the 256-plugin suite cap not yet in M32.
-- Release monitor: C:/Users/nikla/.local/share/opencode/scripts/monitor_ninocut_sdk.mjs baseline v1.5.1; hourly automation aut_28b741b56001jRB7IlLN1GkuNb active (sends a message when a new *-plugin-sdk.zip release appears).
-- Suite manifest: 256 entries (exact schema cap), unique ids, assets <slug>.wasm, paths plugins/<slug>, nested manifests strictly equal to plugins/<slug>/marketplace.json; 256 release assets built with Build.exe --out match committed plugin.wasm SHA-256 hashes.
-- NinoCut 1.5.1 enforces a 200M WASM fuel budget per process_v2 call which scales with frame size; all 1,915 preset/default renders pass at 64x64, but maximum-cost multi-tap/iterative effects (including some third-party bokeh/blur/VR plugins) can exhaust fuel at higher resolutions (see SDK_GAPS_V3.md section 7 and issue #11).
+- Build.exe 1.7.0 --check --json: **279/279 ok** (all diagnostics empty).
+- Build.exe 1.7.0 build --json: **279/279 ok** (plugin.wasm written in every plugin directory).
+- NinoCut CLI 1.7.0 local install (isolated NINOCUT_PLUGIN_ROOT): **279/279 installed, 279 enabled**.
+- Preset/default render test at 64x64 NinoCut project (solid #4080C0) + 64x64 #E03020 image inputs for extra inputs; 0.5 s 48 kHz stereo PCM16 440/1760 Hz + 330/1320 Hz WAV for audio plugins: **1822/1822 rendered ok**.
+- Default/first-preset smoke test: **279/279 ok**.
+- Image validation (CLI 1.7.0): 265 image plugins, 2006 renders (1741 named presets + 265 default-parameter runs) across 16 isolated sessions at frame 0: 2006/2006 ok, 0 failures in 985 s; all 2006 PNGs decode successfully (64x64 standard, 37 custom dimensions from Grow Bounds / Detail-preserving Upscale / VR Converter / VR Sphere to Plane).
+- Audio validation (CLI 1.7.0): 14 audio effect plugins (effect.media="audio"), 95 renders (81 named presets + 14 default runs) via 'ninocut audio effect' on a 0.5 s 48 kHz stereo PCM16 WAV: 95/95 ok, 0 failures in 3 s; all 95 output WAV files valid.
+- Persistent-state sequence test: cc_particle_systems_ii rendered frames 0:5 to GIF ok (6506 bytes) with state_bytes 27264 (64-particle state pool); CC Mr. Mercury (5184 B), CC Particle World (5056 B), Foam (39456 B), Wave World (114752 B) also use persistent state.
+- Keyframed parameter test with CLI 1.7.0: glow with glow_intensity keyframes (frame 0 = 1.0, frame 30 = 2.0, ease) rendered at frame 15 ok.
+- Plugin skills: NinoCut CLI 1.7.0 --get-skills --dir skills-v170-final --json wrote 288 SKILL.md files (bundled + plugin skills).
+- Catalog classification: 1,161 = 279 implemented (229 native After Effects + 50 third-party clean-room 1:1 remakes) + 882 skipped + 0 deferred + 0 pending. Skipped: 74 native true SDK/host gaps (issue #11) + 808 third-party temporarily blocked only by SUITE-MANIFEST-256-CAP (ninocut.plugin-suite/v1 maxItems 256).
+- SDK 1.7.0 upgrade: all 279 plugin projects rebuilt and checked with Build.exe 1.7.0 (279/279 ok) and installed/enabled in isolated CLI 1.7.0 root (279/279). Root suite manifest kept at exactly 256 entries; 23 newly unblocked native plugins (14 audio, 5 stateful simulations, 4 custom-output) are implemented/validated locally beyond the cap (blocked from suite listing by SUITE-MANIFEST-256-CAP, issue #11).
+- Upstream/roadmap: issue #11 updated with roadmap cross-check (issuecomment-7856132291) and v1.7.0 post-release update (issuecomment-7858284422); SDK release monitor detected v1.7.0 and baseline updated; hourly automation aut_28b741b56001jRB7IlLN1GkuNb remains active for the next SDK release.
+- Suite manifest: 256 entries (exact schema cap), nested manifests strictly equal to plugins/<slug>/marketplace.json, unique ids/assets; 279 release assets built with Build.exe 1.7.0 match committed plugin.wasm SHA-256 hashes (all 256 suite assets present plus 23 beyond-cap assets).
+- NinoCut 1.7.0 enforces a 200M WASM fuel budget per process_v2 call which scales with frame size; all 2,101 validation renders pass at 64x64 (and custom output dims where applicable), but max-cost multi-tap/iterative effects can exhaust fuel at higher resolutions. Audio plugins run under host audio limits (max 16M interleaved samples default). The suite manifest hard cap remains 256 plugins in v1.7.0.
 
 ## Build and local test workflow
 
 ~~~powershell
-$sdk = "D:\path\to\NinoCut-1.5.1-plugin-sdk"   # extracted from NinoCut-1.5.1-plugin-sdk.zip
-$cli = "D:\path\to\NinoCut-Portable.exe"         # from the v1.5.1 release
+$sdk = "D:\path\to\NinoCut-1.7.0-plugin-sdk"   # extracted from NinoCut-1.7.0-plugin-sdk.zip
+$cli = "D:\path\to\NinoCut-Portable.exe"         # from the v1.7.0 release
 $env:NINOCUT_PLUGIN_ROOT = "D:\path\to\isolated-plugin-root"
 foreach ($d in Get-ChildItem plugins -Directory) {
   & "$sdk\Build.exe" --dir $d.FullName --check --json
   & "$sdk\Build.exe" --dir $d.FullName --json
-  & $cli plugin install $d.FullName --version 1.5.1 --json
+  & $cli plugin install $d.FullName --version 1.7.0 --json
 }
 & $cli render start project.json --output out.png --frame 0 `
   --effect-plugin com.themikudev.mainfx.glow --effect-preset soft_bloom `

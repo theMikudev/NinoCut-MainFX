@@ -1,6 +1,6 @@
 # NinoCut-MainFX
 
-Official NinoCut effect suite monorepo, built on **NinoCut v1.5.1 / plugin SDK 1.5.1** with the official suite layout (ninocut.plugin-suite/v1 + plugins/<slug>/ ninocut.plugin/v3 projects). Each implemented effect is an independent, sandboxed WebAssembly effect project ported from the After Effects effect ecosystem.
+Official NinoCut effect suite monorepo, built on **NinoCut v1.7.0 / plugin SDK 1.7.0** with the official suite layout (ninocut.plugin-suite/v1 + plugins/<slug>/ ninocut.plugin/v3 projects). Each implemented effect is an independent, sandboxed WebAssembly effect project ported from the After Effects effect ecosystem.
 
 > **Working rule:** clean-room 1:1 remakes from public research/docs are allowed for native AND third-party effects (no source-code copying). An effect is skipped only when the current SDK/host genuinely lacks a required capability (documented in [SDK_GAPS_V3.md](SDK_GAPS_V3.md) and reported upstream).
 
@@ -9,14 +9,16 @@ Official NinoCut effect suite monorepo, built on **NinoCut v1.5.1 / plugin SDK 1
 | Metric | Count |
 | --- | --- |
 | Catalog effects tracked in inventory/effects.json | 1161 |
-| Implemented and validated plugins | 256 (5 original + 251 new) |
-| Skipped — native AE (true SDK/host gaps) | 97 |
+| Implemented and validated plugins | 279 (5 original + 274 new) |
+|   — listed in root suite manifest (SDK cap 256) | 256 |
+|   — implemented locally beyond suite cap | 23 (backwards, bass_treble, cc_mr_mercury, cc_particle_systems_ii, cc_particle_world, compressor, de_esser, delay, detail_preserving_upscale, distortion, flange_chorus, foam, gate, grow_bounds, high_low_pass, modulator, parametric_eq, reverb, stereo_mixer, tone, vr_converter, vr_sphere_to_plane, wave_world) |
+| Skipped — native AE (true SDK/host gaps) | 74 |
 | Skipped — third-party (temporarily blocked by SDK suite cap / gaps) | 808 |
 | Deferred — clean-room remake backlog | 0 (native 0, third-party 0) |
 | Pending audit | 0 |
-| NinoCut SDK / Builder | 1.5.1 |
-| Smoke-tested with | NinoCut CLI 1.5.1 (portable) |
-| Suite release | v1.3.0 (tag v1.3.0, per-plugin <slug>.wasm assets) |
+| NinoCut SDK / Builder | 1.7.0 |
+| Smoke-tested with | NinoCut CLI 1.7.0 (portable) |
+| Suite release | v1.4.0 (tag v1.4.0, per-plugin <slug>.wasm assets) |
 
 See [SUITE_STATUS.md](SUITE_STATUS.md) for the full status tables and validation record, [SDK_GAPS_V3.md](SDK_GAPS_V3.md) for the skip/gap report (all skipped native and third-party effects, gap definitions, host constraints), and [SDK_GAPS.md](SDK_GAPS.md) for the historical v1.3 report.
 
@@ -26,7 +28,7 @@ See [SUITE_STATUS.md](SUITE_STATUS.md) for the full status tables and validation
 marketplace.json                 root suite manifest (ninocut.plugin-suite/v1), embeds each v3 plugin manifest exactly
 plugins/<slug>/                  marketplace.json (v3), effect.ncut, plugin.wasm, README.md, SKILL.md
 inventory/effects.json           machine-readable inventory of all 1,161 catalog effects
-SDK_GAPS_V3.md                   SDK 1.5.1 gap/skip report (native + third-party)
+SDK_GAPS_V3.md                   SDK 1.7.0 gap/skip report (native + third-party)
 SDK_GAPS.md                      historical SDK 1.3.0 gap report
 SUITE_STATUS.md                  status tables and validation record
 LICENSE                          MIT
@@ -36,14 +38,14 @@ The suite repository requires GitHub topics **NinoCut-marketplace** and **NinoCu
 
 ## Suite manifest and releases
 
-Root marketplace.json lists every plugin with `asset` (<slug>.wasm), `path` (plugins/<slug>) and the full nested ninocut.plugin/v3 manifest matching plugins/<slug>/marketplace.json exactly. Releases use tags vX.Y.Z and attach one WASM asset per suite entry named <slug>.wasm (not plugin.wasm).
+Root marketplace.json lists 256 plugins (the hard SDK cap: ninocut.plugin-suite/v1 plugins.maxItems = 256) with `asset` (<slug>.wasm), `path` (plugins/<slug>) and the full nested ninocut.plugin/v3 manifest matching plugins/<slug>/marketplace.json exactly. 23 further implemented plugins (backwards, bass_treble, cc_mr_mercury, cc_particle_systems_ii, cc_particle_world, compressor, de_esser, delay, detail_preserving_upscale, distortion, flange_chorus, foam, gate, grow_bounds, high_low_pass, modulator, parametric_eq, reverb, stereo_mixer, tone, vr_converter, vr_sphere_to_plane, wave_world) live under plugins/ and are built/tested locally with SDK 1.7.0 (local install) but cannot be registered in the capped root suite manifest; see issue #11. Releases use tags vX.Y.Z and attach WASM assets named <slug>.wasm.
 
-- **Release v1.3.0:** https://github.com/theMikudev/NinoCut-MainFX/releases/tag/v1.3.0
+- **Release v1.4.0:** https://github.com/theMikudev/NinoCut-MainFX/releases/tag/v1.4.0
 - One-command official suite install (once the marketplace index has refreshed):
 
 ~~~powershell
 ninocut plugin install-official --dry-run --json
-ninocut plugin install-official --version v1.3.0 --json
+ninocut plugin install-official --version v1.4.0 --json
 ninocut plugin marketplace-install NinoCut-MainFX --plugin com.themikudev.mainfx.glow --json
 ~~~
 
@@ -51,13 +53,13 @@ Local offline install of one nested project:
 
 ~~~powershell
 $env:NINOCUT_PLUGIN_ROOT = "D:\path\to\isolated-plugin-root"
-ninocut plugin install plugins\glow --version 1.5.1 --json
+ninocut plugin install plugins\glow --version 1.7.0 --json
 ninocut plugin enable com.themikudev.mainfx.glow --json
 ~~~
 
-## Implemented effects (256)
+## Implemented effects (279)
 
-All five original effects (Brightness & Contrast, Posterize, Threshold, Sharpen, Vibrance) kept their plugin IDs and were upgraded to v3 manifests; 251 new effects were added with typed params, presets, SKILL.md and (where needed) extra inputs and multipass shaders.
+All five original effects kept their plugin IDs; 274 additional effects were added with typed params, presets, SKILL.md, extra inputs, multipass/state/custom-output/audio DSL as needed. The suite includes 279 implemented plugin projects: 256 listed in the capped root suite manifest and 23 beyond the cap (local install from plugins/<slug>; see issue #11).
 
 ### Adjust (8)
 
@@ -71,6 +73,25 @@ All five original effects (Brightness & Contrast, Posterize, Threshold, Sharpen,
 | plugins/sapphire_threshold | com.themikudev.mainfx.sapphire_threshold | Threshold | fx-sapphire-threshold | 11 |
 | plugins/sapphire_tint | com.themikudev.mainfx.sapphire_tint | Tint | fx-sapphire-tint | 8 |
 | plugins/sapphire_tritone | com.themikudev.mainfx.sapphire_tritone | TriTone | fx-sapphire-tritone | 14 |
+
+### Audio (14)
+
+| Directory | Plugin ID | After Effects counterpart | Catalog ID | Params |
+| --- | --- | --- | --- | --- |
+| plugins/backwards | com.themikudev.mainfx.backwards | Backwards | fx-native-backwards | 1 |
+| plugins/bass_treble | com.themikudev.mainfx.bass_treble | Bass & Treble | fx-native-bass-treble | 5 |
+| plugins/compressor | com.themikudev.mainfx.compressor | Compressor | fx-native-compressor | 8 |
+| plugins/de_esser | com.themikudev.mainfx.de_esser | De-esser | fx-native-de-esser | 6 |
+| plugins/delay | com.themikudev.mainfx.delay | Delay | fx-native-delay | 5 |
+| plugins/distortion | com.themikudev.mainfx.distortion | Distortion | fx-native-distortion | 7 |
+| plugins/flange_chorus | com.themikudev.mainfx.flange_chorus | Flange & Chorus | fx-native-flange-chorus | 9 |
+| plugins/gate | com.themikudev.mainfx.gate | Gate | fx-native-gate | 4 |
+| plugins/high_low_pass | com.themikudev.mainfx.high_low_pass | High-Low Pass | fx-native-high-low-pass | 4 |
+| plugins/modulator | com.themikudev.mainfx.modulator | Modulator | fx-native-modulator | 4 |
+| plugins/parametric_eq | com.themikudev.mainfx.parametric_eq | Parametric EQ | fx-native-parametric-eq | 12 |
+| plugins/reverb | com.themikudev.mainfx.reverb | Reverb | fx-native-reverb | 6 |
+| plugins/stereo_mixer | com.themikudev.mainfx.stereo_mixer | Stereo Mixer | fx-native-stereo-mixer | 6 |
+| plugins/tone | com.themikudev.mainfx.tone | Tone | fx-native-tone | 7 |
 
 ### BCC Blur (4)
 
@@ -188,7 +209,7 @@ All five original effects (Brightness & Contrast, Posterize, Threshold, Sharpen,
 | plugins/vibrance | com.themikudev.mainfx.vibrance | Vibrance | fx-native-vibrance | 2 |
 | plugins/video_limiter | com.themikudev.mainfx.video_limiter | Video Limiter | fx-native-video-limiter | 6 |
 
-### Distort (28)
+### Distort (29)
 
 | Directory | Plugin ID | After Effects counterpart | Catalog ID | Params |
 | --- | --- | --- | --- | --- |
@@ -208,6 +229,7 @@ All five original effects (Brightness & Contrast, Posterize, Threshold, Sharpen,
 | plugins/cc_split_2 | com.themikudev.mainfx.cc_split_2 | CC Split 2 | fx-native-cc-split-2 | 6 |
 | plugins/cc_tiler | com.themikudev.mainfx.cc_tiler | CC Tiler | fx-native-cc-tiler | 3 |
 | plugins/corner_pin | com.themikudev.mainfx.corner_pin | Corner Pin | fx-native-corner-pin | 4 |
+| plugins/detail_preserving_upscale | com.themikudev.mainfx.detail_preserving_upscale | Detail-preserving Upscale | fx-native-detail-preserving-upscale | 6 |
 | plugins/displacement_map | com.themikudev.mainfx.displacement_map | Displacement Map | fx-native-displacement-map | 5 |
 | plugins/magnify | com.themikudev.mainfx.magnify | Magnify | fx-native-magnify | 10 |
 | plugins/mirror | com.themikudev.mainfx.mirror | Mirror | fx-native-mirror | 2 |
@@ -278,13 +300,14 @@ All five original effects (Brightness & Contrast, Posterize, Threshold, Sharpen,
 | plugins/sapphire_grid | com.themikudev.mainfx.sapphire_grid | Grid | fx-sapphire-grid | 26 |
 | plugins/sapphire_shape | com.themikudev.mainfx.sapphire_shape | Shape | fx-sapphire-shape | 22 |
 
-### Immersive Video (10)
+### Immersive Video (12)
 
 | Directory | Plugin ID | After Effects counterpart | Catalog ID | Params |
 | --- | --- | --- | --- | --- |
 | plugins/vr_blur | com.themikudev.mainfx.vr_blur | VR Blur | fx-native-vr-blur | 4 |
 | plugins/vr_chromatic_aberrations | com.themikudev.mainfx.vr_chromatic_aberrations | VR Chromatic Aberrations | fx-native-vr-chromatic-aberrations | 9 |
 | plugins/vr_color_gradients | com.themikudev.mainfx.vr_color_gradients | VR Color Gradients | fx-native-vr-color-gradients | 16 |
+| plugins/vr_converter | com.themikudev.mainfx.vr_converter | VR Converter | fx-native-vr-converter | 5 |
 | plugins/vr_de_noise | com.themikudev.mainfx.vr_de_noise | VR De-Noise | fx-native-vr-de-noise | 5 |
 | plugins/vr_digital_glitch | com.themikudev.mainfx.vr_digital_glitch | VR Digital Glitch | fx-native-vr-digital-glitch | 30 |
 | plugins/vr_fractal_noise | com.themikudev.mainfx.vr_fractal_noise | VR Fractal Noise | fx-native-vr-fractal-noise | 21 |
@@ -292,6 +315,7 @@ All five original effects (Brightness & Contrast, Posterize, Threshold, Sharpen,
 | plugins/vr_plane_to_sphere | com.themikudev.mainfx.vr_plane_to_sphere | VR Plane to Sphere | fx-native-vr-plane-to-sphere | 12 |
 | plugins/vr_rotate_sphere | com.themikudev.mainfx.vr_rotate_sphere | VR Rotate Sphere | fx-native-vr-rotate-sphere | 7 |
 | plugins/vr_sharpen | com.themikudev.mainfx.vr_sharpen | VR Sharpen | fx-native-vr-sharpen | 4 |
+| plugins/vr_sphere_to_plane | com.themikudev.mainfx.vr_sphere_to_plane | VR Sphere to Plane | fx-native-vr-sphere-to-plane | 6 |
 
 ### Keying (10)
 
@@ -371,7 +395,7 @@ All five original effects (Brightness & Contrast, Posterize, Threshold, Sharpen,
 | plugins/drop_shadow | com.themikudev.mainfx.drop_shadow | Drop Shadow | fx-native-drop-shadow | 6 |
 | plugins/radial_shadow | com.themikudev.mainfx.radial_shadow | Radial Shadow | fx-native-radial-shadow | 9 |
 
-### Simulation (12)
+### Simulation (17)
 
 | Directory | Plugin ID | After Effects counterpart | Catalog ID | Params |
 | --- | --- | --- | --- | --- |
@@ -381,12 +405,17 @@ All five original effects (Brightness & Contrast, Posterize, Threshold, Sharpen,
 | plugins/cc_bubbles | com.themikudev.mainfx.cc_bubbles | CC Bubbles | fx-native-cc-bubbles | 7 |
 | plugins/cc_drizzle | com.themikudev.mainfx.cc_drizzle | CC Drizzle | fx-native-cc-drizzle | 18 |
 | plugins/cc_hair | com.themikudev.mainfx.cc_hair | CC Hair | fx-native-cc-hair | 18 |
+| plugins/cc_mr_mercury | com.themikudev.mainfx.cc_mr_mercury | CC Mr. Mercury | fx-native-cc-mr-mercury | 27 |
+| plugins/cc_particle_systems_ii | com.themikudev.mainfx.cc_particle_systems_ii | CC Particle Systems II | fx-native-cc-particle-systems-ii | 24 |
+| plugins/cc_particle_world | com.themikudev.mainfx.cc_particle_world | CC Particle World | fx-native-cc-particle-world | 62 |
 | plugins/cc_pixel_polly | com.themikudev.mainfx.cc_pixel_polly | CC Pixel Polly | fx-native-cc-pixel-polly | 9 |
 | plugins/cc_rainfall | com.themikudev.mainfx.cc_rainfall | CC Rainfall | fx-native-cc-rainfall | 19 |
 | plugins/cc_scatterize | com.themikudev.mainfx.cc_scatterize | CC Scatterize | fx-native-cc-scatterize | 4 |
 | plugins/cc_snowfall | com.themikudev.mainfx.cc_snowfall | CC Snowfall | fx-native-cc-snowfall | 26 |
 | plugins/cc_star_burst | com.themikudev.mainfx.cc_star_burst | CC Star Burst | fx-native-cc-star-burst | 7 |
+| plugins/foam | com.themikudev.mainfx.foam | Foam | fx-native-foam | 33 |
 | plugins/shatter | com.themikudev.mainfx.shatter | Shatter | fx-native-shatter | 59 |
+| plugins/wave_world | com.themikudev.mainfx.wave_world | Wave World | fx-native-wave-world | 36 |
 
 ### Stylize (26)
 
@@ -449,20 +478,21 @@ All five original effects (Brightness & Contrast, Posterize, Threshold, Sharpen,
 | plugins/radial_wipe | com.themikudev.mainfx.radial_wipe | Radial Wipe | fx-native-radial-wipe | 5 |
 | plugins/venetian_blinds | com.themikudev.mainfx.venetian_blinds | Venetian Blinds | fx-native-venetian-blinds | 3 |
 
-### Utility (1)
+### Utility (2)
 
 | Directory | Plugin ID | After Effects counterpart | Catalog ID | Params |
 | --- | --- | --- | --- | --- |
 | plugins/cineon_converter | com.themikudev.mainfx.cineon_converter | Cineon Converter | fx-native-cineon-converter | 7 |
+| plugins/grow_bounds | com.themikudev.mainfx.grow_bounds | Grow Bounds | fx-native-grow-bounds | 3 |
 
 Every plugin has a README.md with exact semantics, formulas, alpha handling and documented limits, and a SKILL.md skill. Extra image inputs are supplied with `--effect-input NAME=PATH` (for example transitions use `to=shot2.png`); required inputs are declared in each manifest.
 
 ## Build
 
-Requirements: SDK 1.5.1 (Build.exe from NinoCut-1.5.1-plugin-sdk.zip); optional NinoCut CLI 1.5.1 for local testing. The SDK builder is self-contained (no Rust toolchain or network needed).
+Requirements: SDK 1.7.0 (Build.exe from NinoCut-1.7.0-plugin-sdk.zip); optional NinoCut CLI 1.7.0 for local testing. The SDK builder is self-contained (no Rust toolchain or network needed).
 
 ~~~powershell
-$sdk = "D:\path\to\NinoCut-1.5.1-plugin-sdk"
+$sdk = "D:\path\to\NinoCut-1.7.0-plugin-sdk"
 foreach ($d in Get-ChildItem plugins -Directory) {
   & "$sdk\Build.exe" --dir $d.FullName --check --json
   & "$sdk\Build.exe" --dir $d.FullName --json
@@ -474,14 +504,14 @@ foreach ($d in Get-ChildItem plugins -Directory) {
 }
 ~~~
 
-The committed plugin.wasm files were produced by Build.exe 1.5.1 from the effect.ncut sources in this repository.
+The committed plugin.wasm files were produced by Build.exe 1.7.0 from the effect.ncut sources in this repository.
 
 ## Local render test
 
 ~~~powershell
 $env:NINOCUT_PLUGIN_ROOT = "D:\path\to\isolated-plugin-root"
 $cli = "D:\path\to\NinoCut-Portable.exe"
-& $cli plugin install plugins\glow --version 1.5.1 --json
+& $cli plugin install plugins\glow --version 1.7.0 --json
 & $cli plugin enable com.themikudev.mainfx.glow --json
 & $cli render start project.json --output out.png --frame 0 `
   --effect-plugin com.themikudev.mainfx.glow --effect-preset soft_bloom `
@@ -490,23 +520,24 @@ $cli = "D:\path\to\NinoCut-Portable.exe"
 
 ## Verification record (this build)
 
-- SDK Build.exe 1.5.1 --check --json: **256/256 ok**, diagnostics empty.
-- SDK Build.exe 1.5.1 build --json: **256/256 ok**.
-- NinoCut CLI 1.5.1 local install: **256/256 installed, 256 enabled** (isolated NINOCUT_PLUGIN_ROOT).
-- Preset/default renders at 64x64: **1659/1659 ok**; smoke renders: **256/256 ok**.
-- Parallel CLI validation: 1,915 renders (1,659 named presets + 256 default-parameter runs) across 12 isolated sessions at 64x64, frame 0: 1,915/1,915 ok, 0 failures in 967 s; all 1,915 output PNGs decode successfully with 64x64 dimensions.
-- Keyframed parameter test: glow with glow_intensity keyframes (frame 0 = 1.0, frame 30 = 2.0, ease) rendered at frame 15 ok.
-- Extra image input plumbing: all image/matte/map inputs supplied via --effect-input; two-input transitions, map-driven effects and required-input error paths tested.
-- Plugin skills: NinoCut CLI 1.5.1 --get-skills --dir skills-v151-final256 --json wrote 265 SKILL.md files (bundled + plugin skills).
-- Catalog classification: 1,161 = 256 implemented (206 native After Effects + 50 third-party clean-room 1:1 remakes) + 905 skipped + 0 deferred + 0 pending. Skipped: 97 native true SDK/host gaps (also reported in theMikudev/NinoCut issue #11) + 808 third-party temporarily blocked only by SUITE-MANIFEST-256-CAP (ninocut.plugin-suite/v1 maxItems 256).
-- Roadmap cross-check: NinoCut main is at v1.7.0 (latest published release remains v1.5.1); M28/M29 already implement audio effect ABI, persistent plugin state, custom-sized output, keyframes; ROADMAP M32 tracks issue #11 gaps. Issue #11 comment added (issuecomment-7856132291) noting M28/M29/M32 status and the 256-plugin suite cap not yet in M32.
-- Release monitor: C:/Users/nikla/.local/share/opencode/scripts/monitor_ninocut_sdk.mjs baseline v1.5.1; hourly automation aut_28b741b56001jRB7IlLN1GkuNb active (sends a message when a new *-plugin-sdk.zip release appears).
-- Suite manifest: 256 entries (exact schema cap), unique ids, assets <slug>.wasm, paths plugins/<slug>, nested manifests strictly equal to plugins/<slug>/marketplace.json; 256 release assets built with Build.exe --out match committed plugin.wasm SHA-256 hashes.
-- NinoCut 1.5.1 enforces a 200M WASM fuel budget per process_v2 call which scales with frame size; all 1,915 preset/default renders pass at 64x64, but maximum-cost multi-tap/iterative effects (including some third-party bokeh/blur/VR plugins) can exhaust fuel at higher resolutions (see SDK_GAPS_V3.md section 7 and issue #11).
+- SDK Build.exe 1.7.0 --check --json: **279/279 ok**, diagnostics empty.
+- SDK Build.exe 1.7.0 build --json: **279/279 ok**.
+- NinoCut CLI 1.7.0 local install: **279/279 installed, 279 enabled** (isolated NINOCUT_PLUGIN_ROOT).
+- Preset/default renders at 64x64: **1822/1822 ok**; smoke renders: **279/279 ok**.
+- Image validation (CLI 1.7.0): 265 image plugins, 2006 renders (1741 named presets + 265 default-parameter runs) across 16 isolated sessions at frame 0: 2006/2006 ok, 0 failures in 985 s; all 2006 PNGs decode successfully (64x64 standard, 37 custom dimensions from Grow Bounds / Detail-preserving Upscale / VR Converter / VR Sphere to Plane).
+- Audio validation (CLI 1.7.0): 14 audio effect plugins (effect.media="audio"), 95 renders (81 named presets + 14 default runs) via 'ninocut audio effect' on a 0.5 s 48 kHz stereo PCM16 WAV: 95/95 ok, 0 failures in 3 s; all 95 output WAV files valid.
+- Persistent-state sequence test: cc_particle_systems_ii rendered frames 0:5 to GIF ok (6506 bytes) with state_bytes 27264 (64-particle state pool); CC Mr. Mercury (5184 B), CC Particle World (5056 B), Foam (39456 B), Wave World (114752 B) also use persistent state.
+- Keyframed parameter test with CLI 1.7.0: glow with glow_intensity keyframes (frame 0 = 1.0, frame 30 = 2.0, ease) rendered at frame 15 ok.
+- Plugin skills: NinoCut CLI 1.7.0 --get-skills --dir skills-v170-final --json wrote 288 SKILL.md files (bundled + plugin skills).
+- Catalog classification: 1,161 = 279 implemented (229 native After Effects + 50 third-party clean-room 1:1 remakes) + 882 skipped + 0 deferred + 0 pending. Skipped: 74 native true SDK/host gaps (issue #11) + 808 third-party temporarily blocked only by SUITE-MANIFEST-256-CAP (ninocut.plugin-suite/v1 maxItems 256).
+- SDK 1.7.0 upgrade: all 279 plugin projects rebuilt and checked with Build.exe 1.7.0 (279/279 ok) and installed/enabled in isolated CLI 1.7.0 root (279/279). Root suite manifest kept at exactly 256 entries; 23 newly unblocked native plugins (14 audio, 5 stateful simulations, 4 custom-output) are implemented/validated locally beyond the cap (blocked from suite listing by SUITE-MANIFEST-256-CAP, issue #11).
+- Upstream/roadmap: issue #11 updated with roadmap cross-check (issuecomment-7856132291) and v1.7.0 post-release update (issuecomment-7858284422); SDK release monitor detected v1.7.0 and baseline updated; hourly automation aut_28b741b56001jRB7IlLN1GkuNb remains active for the next SDK release.
+- Suite manifest: 256 entries (exact schema cap), nested manifests strictly equal to plugins/<slug>/marketplace.json, unique ids/assets; 279 release assets built with Build.exe 1.7.0 match committed plugin.wasm SHA-256 hashes (all 256 suite assets present plus 23 beyond-cap assets).
+- NinoCut 1.7.0 enforces a 200M WASM fuel budget per process_v2 call which scales with frame size; all 2,101 validation renders pass at 64x64 (and custom output dims where applicable), but max-cost multi-tap/iterative effects can exhaust fuel at higher resolutions. Audio plugins run under host audio limits (max 16M interleaved samples default). The suite manifest hard cap remains 256 plugins in v1.7.0.
 
 ## Host fuel budget note
 
-NinoCut 1.5.1 enforces a 200M WASM fuel budget per process_v2 call; consumption scales with frame size. Heavy shaders use fuel-bounded kernels and all preset/default renders pass at 64x64, but maximum-cost multi-tap/iterative effects can still exhaust fuel at 128x128 and above. This is a host/SDK constraint tracked in [SDK_GAPS_V3.md](SDK_GAPS_V3.md) section 7 (HOST-FUEL-BUDGET).
+NinoCut 1.7.0 enforces a 200M WASM fuel budget per process_v2 call; consumption scales with frame size. Heavy shaders use fuel-bounded kernels and all preset/default renders pass at 64x64, but maximum-cost multi-tap/iterative effects can still exhaust fuel at 128x128 and above. This is a host/SDK constraint tracked in [SDK_GAPS_V3.md](SDK_GAPS_V3.md) section 7 (HOST-FUEL-BUDGET).
 
 ## License
 

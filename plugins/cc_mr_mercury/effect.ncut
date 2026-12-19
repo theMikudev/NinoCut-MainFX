@@ -1,0 +1,450 @@
+// CC Mr. Mercury - NinoCut MainFX (v3)
+// Clean-room stateful liquid-blob particle simulation.
+// Research: CycoreFX HD 1.8.9 manual / Adobe Simulation effects (public docs only).
+output rgba8;
+
+state hdr[16];
+state s_px[128];
+state s_py[128];
+state s_vx[128];
+state s_vy[128];
+state s_age[128];
+state s_life[128];
+state s_sz[128];
+state s_ph[128];
+state s_w[128];
+state s_rad[128];
+
+// Per-blob draw radius (layer-height units) from age, life, size jitter and Influence Map.
+fn rad_env(p_t, p_map) = (p_map == 0.0) ? (1.0 - smoothstep(0.55, 1.0, p_t)) : ((p_map == 1.0) ? smoothstep(0.0, 0.4, p_t) : ((p_map == 2.0) ? (smoothstep(0.0, 0.3, p_t) * (1.0 - smoothstep(0.7, 1.0, p_t))) : ((p_map == 3.0) ? (1.0 - smoothstep(0.94, 1.0, p_t)) : 1.0)));
+fn blob_rad(p_age, p_life, p_sz, p_map, p_bs, p_ds) = mix(p_bs, p_ds, clamp(p_age / max(p_life, 0.001), 0.0, 1.0)) * p_sz * rad_env(clamp(p_age / max(p_life, 0.001), 0.0, 1.0), p_map);
+
+shader {
+  // ---------------- parameters ----------------
+  let pr_aspect = max(width, 1.0) / max(height, 1.0);
+  let pr_invh = 1.0 / max(height, 1.0);
+  let pr_prodx = param_x("producer");
+  let pr_prody = param_y("producer");
+  let pr_rx = clamp(param("radius_x"), 0.0, 1.0);
+  let pr_ry = clamp(param("radius_y"), 0.0, 1.0);
+  let pr_dir = clamp(param("direction"), -360.0, 360.0);
+  let pr_vel = clamp(param("velocity"), -300.0, 300.0) / 100.0;
+  let pr_birth = clamp(param("birth_rate"), 0.0, 60.0);
+  let pr_long = clamp(param("longevity"), 0.2, 10.0);
+  let pr_res = clamp(param("resistance"), 0.0, 8.0);
+  let pr_grav = clamp(param("gravity"), -200.0, 200.0) / 100.0;
+  let pr_extra = clamp(param("extra"), 0.0, 100.0);
+  let pr_anim = param("animation");
+  let pr_infl = clamp(param("blob_influence"), 0.0, 100.0) / 100.0 * 1.25;
+  let pr_map = param("influence_map");
+  let pr_bs = clamp(param("blob_birth_size"), 0.0, 40.0) / 100.0;
+  let pr_ds = clamp(param("blob_death_size"), 0.0, 40.0) / 100.0;
+
+  // ---------------- persistent simulation update (once per frame at pixel 0,0) ----------------
+  if (x < 0.5 && y < 0.5) {
+    let up_need = 0.0;
+    let up_dt = time - hdr[2];
+    if (hdr[0] < 0.5) { up_need = 1.0; }
+    if (up_dt < -0.0005) { up_need = 1.0; }
+    if (up_dt > 1.5) { up_need = 1.0; }
+    let up_n = 0.0;
+    let up_sdt = 0.0;
+    let up_pvx = 0.0;
+    let up_pvy = 0.0;
+    if (up_need > 0.5) {
+      // fresh or jumped: deterministic pre-roll from current parameters
+      hdr[0] = 1.0;
+      hdr[1] = 0.0;
+      hdr[3] = 0.0;
+      hdr[4] = 0.0;
+      let up_pre = min(pr_long, 6.0);
+      up_n = clamp(round(up_pre * 14.0), 8.0, 84.0);
+      up_sdt = up_pre / up_n;
+    } else {
+      if (up_dt > 0.00001) {
+        up_n = clamp(ceil(up_dt / 0.0333334), 1.0, 45.0);
+        up_sdt = up_dt / up_n;
+        let up_tot = up_n * up_sdt;
+        up_pvx = clamp((pr_prodx - hdr[5]) * pr_aspect / up_tot, -4.0, 4.0);
+        up_pvy = clamp((pr_prody - hdr[6]) / up_tot, -4.0, 4.0);
+      }
+    }
+    hdr[2] = time;
+    hdr[5] = pr_prodx;
+    hdr[6] = pr_prody;
+    hdr[7] = pr_aspect;
+
+    for (let up_s = 0.0; up_s < up_n; up_s += 1.0) {
+      // ---- advance active particles, compact dead slots ----
+      let up_i = 0.0;
+      while (up_i < hdr[1]) {
+        let up_px = s_px[up_i];
+        let up_py = s_py[up_i];
+        let up_vx = s_vx[up_i];
+        let up_vy = s_vy[up_i];
+        let up_age = s_age[up_i] + up_sdt;
+        let up_life = s_life[up_i];
+        let up_sz = s_sz[up_i];
+        let up_ph = s_ph[up_i];
+        let up_w = s_w[up_i];
+        let up_dead = 0.0;
+        if (up_age >= up_life) { up_dead = 1.0; }
+        let up_ax = 0.0;
+        let up_ay = pr_grav;
+        let up_vspd = abs(pr_vel);
+
+        if (pr_anim == 4.0) {
+          // Vortex: orbital velocity relaxation around producer, funnel pulled upward by positive Gravity
+          let up_vdx = up_px - pr_prodx * pr_aspect;
+          let up_vdy = up_py - pr_prody;
+          let up_vom = (pr_dir / 180.0) * 1.7 * exp(-pr_extra * 0.006 * up_age);
+          let up_vtx = -up_vdy * up_vom * 1.5;
+          let up_vty = up_vdx * up_vom * 1.5;
+          let up_vpull = 0.35 + pr_grav * 0.9;
+          up_ax = (up_vtx - up_vx) * 2.2 - up_vdx * up_vpull;
+          up_ay = (up_vty - up_vy) * 2.2 - up_vdy * up_vpull - (pr_grav * 1.25 + 0.08);
+        }
+        if ((pr_anim == 2.0) || (pr_anim == 3.0)) {
+          // Twirl / Twirly: decaying swirl around producer
+          let up_tdx = up_px - pr_prodx * pr_aspect;
+          let up_tdy = up_py - pr_prody;
+          let up_tr = sqrt(up_tdx * up_tdx + up_tdy * up_tdy + 0.0016);
+          let up_tdec = exp(-(0.15 + pr_extra * 0.035) * up_age);
+          let up_tcurl = up_w * up_tdec * (0.35 + up_vspd) * 2.6;
+          up_ax += (-up_tdy / up_tr) * up_tcurl;
+          up_ay += (up_tdx / up_tr) * up_tcurl;
+        }
+        if (pr_anim == 5.0) {
+          // Fire: positive Gravity rises, Extra drives horizontal oscillation
+          up_ay = -pr_grav * 1.15;
+          up_ax += (pr_extra / 100.0) * 1.9 * up_w * cos(up_ph + up_w * up_age);
+        }
+
+        // Blob Influence: smaller blobs accelerate toward larger blobs
+        if (pr_infl > 0.0001) {
+          let up_iax = 0.0;
+          let up_iay = 0.0;
+          for (let up_j = 0.0; up_j < hdr[1]; up_j += 1.0) {
+            if (up_j != up_i) {
+              let up_sj = s_sz[up_j];
+              if (up_sj > up_sz + 0.015) {
+                let up_idx = s_px[up_j] - up_px;
+                let up_idy = s_py[up_j] - up_py;
+                let up_id2 = up_idx * up_idx + up_idy * up_idy + 0.0036;
+                let up_wj = pr_infl * (up_sj - up_sz) / up_id2;
+                if (up_wj > 55.0) { up_wj = 55.0; }
+                up_iax += up_idx * up_wj;
+                up_iay += up_idy * up_wj;
+              }
+            }
+          }
+          up_ax += up_iax;
+          up_ay += up_iay;
+        }
+
+        // Resistance (viscous drag), Euler integration, speed limit
+        let up_drag = exp(-pr_res * up_sdt);
+        up_vx = (up_vx + up_ax * up_sdt) * up_drag;
+        up_vy = (up_vy + up_ay * up_sdt) * up_drag;
+        let up_sp2 = up_vx * up_vx + up_vy * up_vy;
+        if (up_sp2 > 16.0) {
+          let up_ssc = 4.0 / sqrt(up_sp2);
+          up_vx *= up_ssc;
+          up_vy *= up_ssc;
+        }
+        up_px += up_vx * up_sdt;
+        up_py += up_vy * up_sdt;
+        if ((up_px < -1.5) || (up_px > pr_aspect + 1.5) || (up_py < -1.5) || (up_py > 2.5)) {
+          up_dead = 1.0;
+        }
+
+        if (up_dead > 0.5) {
+          let up_last = hdr[1] - 1.0;
+          if (up_i < up_last) {
+            s_px[up_i] = s_px[up_last];
+            s_py[up_i] = s_py[up_last];
+            s_vx[up_i] = s_vx[up_last];
+            s_vy[up_i] = s_vy[up_last];
+            s_age[up_i] = s_age[up_last];
+            s_life[up_i] = s_life[up_last];
+            s_sz[up_i] = s_sz[up_last];
+            s_ph[up_i] = s_ph[up_last];
+            s_w[up_i] = s_w[up_last];
+            s_rad[up_i] = s_rad[up_last];
+          }
+          hdr[1] = up_last;
+        } else {
+          s_px[up_i] = up_px;
+          s_py[up_i] = up_py;
+          s_vx[up_i] = up_vx;
+          s_vy[up_i] = up_vy;
+          s_age[up_i] = up_age;
+          s_life[up_i] = up_life;
+          s_sz[up_i] = up_sz;
+          s_ph[up_i] = up_ph;
+          s_w[up_i] = up_w;
+          s_rad[up_i] = blob_rad(up_age, up_life, up_sz, pr_map, pr_bs, pr_ds);
+          up_i += 1.0;
+        }
+      }
+
+      // ---- emit new blobs from producer ellipse ----
+      hdr[3] = hdr[3] + pr_birth * up_sdt;
+      while ((hdr[3] >= 1.0) && (hdr[1] < 128.0)) {
+        let em_s = hdr[4];
+        let em_u1 = hash2(em_s * 0.7131 + 1.37, 4.17);
+        let em_u2 = hash2(em_s * 1.2371 + 2.71, 6.53);
+        let em_u3 = hash2(em_s * 1.9133 + 3.19, 8.91);
+        let em_u4 = hash2(em_s * 0.8317 + 5.63, 2.29);
+        let em_u5 = hash2(em_s * 1.5791 + 7.07, 9.43);
+        let em_u6 = hash2(em_s * 2.1137 + 11.3, 3.61);
+        let em_u7 = hash2(em_s * 1.3719 + 13.7, 7.23);
+        let em_u8 = hash2(em_s * 0.9371 + 17.1, 5.89);
+        let em_ang = em_u2 * 6.28318530718;
+        let em_rr = sqrt(em_u1);
+        let em_bx = pr_prodx * pr_aspect + pr_rx * pr_aspect * em_rr * cos(em_ang);
+        let em_by = pr_prody + pr_ry * em_rr * sin(em_ang);
+        let em_life = max(0.05, pr_long * (0.92 + 0.16 * em_u3));
+        let em_sz = 0.78 + 0.44 * em_u4;
+        let em_ph = em_u5 * 6.28318530718;
+        let em_w = 1.0;
+        let em_vx = cos(em_ang) * abs(pr_vel) * (0.45 + 0.9 * em_u6);
+        let em_vy = sin(em_ang) * abs(pr_vel) * (0.45 + 0.9 * em_u6);
+        let em_dirr = radians(pr_dir);
+        let em_sgn = (pr_vel < 0.0) ? -1.0 : 1.0;
+        let em_spd = abs(pr_vel);
+        let em_nozzle = radians(pr_extra);
+
+        if (pr_anim == 1.0) {
+          // Fractal Explosive
+          let em_f = fbm2(em_u6 * 3.17 + 1.3, em_s * 0.371 + 0.7, 4.2, 3.0);
+          let em_fa = em_dirr + (em_f - 0.5) * 4.6 + (em_u7 - 0.5) * 0.5;
+          let em_fs = em_spd * (0.35 + 0.95 * fract(em_f * 3.3 + em_u7));
+          em_vx = cos(em_fa) * em_fs;
+          em_vy = sin(em_fa) * em_fs;
+        }
+        if (pr_anim == 2.0) {
+          // Twirl
+          let em_ta = em_dirr + em_u6 * 6.28318530718 + 1.5707963;
+          em_vx = cos(em_ta) * em_spd * em_sgn;
+          em_vy = sin(em_ta) * em_spd * em_sgn;
+          em_w = 1.0;
+        }
+        if (pr_anim == 3.0) {
+          // Twirly
+          let em_ta2 = em_dirr + em_u6 * 6.28318530718 + 1.5707963;
+          let em_sense = (em_u7 < 0.5) ? -1.0 : 1.0;
+          em_vx = cos(em_ta2) * em_spd * em_sense;
+          em_vy = sin(em_ta2) * em_spd * em_sense;
+          em_w = em_sense;
+        }
+        if (pr_anim == 4.0) {
+          // Vortex
+          let em_va = em_ang + 1.5707963;
+          let em_vs = em_spd * em_sgn * (0.3 + 0.45 * em_u6);
+          em_vx = cos(em_va) * em_vs;
+          em_vy = sin(em_va) * em_vs;
+          em_w = 1.0;
+        }
+        if (pr_anim == 5.0) {
+          // Fire
+          em_vx = cos(em_dirr) * em_spd * 0.45 * em_sgn + (em_u6 - 0.5) * em_spd * 0.35;
+          em_vy = sin(em_dirr) * em_spd * 0.2 * em_sgn - (0.55 + 0.55 * em_u7) * em_spd;
+          em_w = 4.5 + 5.5 * em_u8;
+        }
+        if ((pr_anim == 6.0) || (pr_anim == 7.0)) {
+          // Direction / Direction Normalized
+          let em_da = ((em_sgn < 0.0) ? (em_dirr + 3.14159265) : em_dirr) + (em_u6 * 2.0 - 1.0) * em_nozzle;
+          let em_ds = (pr_anim == 7.0) ? em_spd : em_spd * (0.35 + 0.95 * em_u7);
+          em_vx = cos(em_da) * em_ds;
+          em_vy = sin(em_da) * em_ds;
+        }
+        if ((pr_anim == 8.0) || (pr_anim == 9.0)) {
+          // Bi-Directional / Bi-Directional Normalized
+          let em_ba = ((em_sgn < 0.0) ? (em_dirr + 3.14159265) : em_dirr) + ((em_u6 < 0.5) ? 0.0 : 3.14159265) + (em_u7 * 2.0 - 1.0) * em_nozzle;
+          let em_bs = (pr_anim == 9.0) ? em_spd : em_spd * (0.35 + 0.95 * em_u8);
+          em_vx = cos(em_ba) * em_bs;
+          em_vy = sin(em_ba) * em_bs;
+        }
+        if (pr_anim == 10.0) {
+          // Jet: inherits producer velocity
+          let em_jet = (0.3 + pr_extra * 0.03) * em_spd;
+          em_vx = up_pvx + cos(em_dirr) * em_spd * 0.45 * em_sgn + (em_u6 * 2.0 - 1.0) * em_jet;
+          em_vy = up_pvy + sin(em_dirr) * em_spd * 0.45 * em_sgn + (em_u7 * 2.0 - 1.0) * em_jet;
+        }
+        if (pr_anim == 11.0) {
+          // Jet Sideways: producer velocity rotated 90 degrees
+          let em_side = 1.0 + pr_extra * 0.02;
+          em_vx = -up_pvy * em_side + cos(em_dirr) * em_spd * 0.25 * em_sgn + (em_u6 * 2.0 - 1.0) * em_spd * 0.35;
+          em_vy = up_pvx * em_side + sin(em_dirr) * em_spd * 0.25 * em_sgn + (em_u7 * 2.0 - 1.0) * em_spd * 0.35;
+        }
+
+        let em_slot = hdr[1];
+        s_px[em_slot] = em_bx;
+        s_py[em_slot] = em_by;
+        s_vx[em_slot] = em_vx;
+        s_vy[em_slot] = em_vy;
+        s_age[em_slot] = 0.0;
+        s_life[em_slot] = em_life;
+        s_sz[em_slot] = em_sz;
+        s_ph[em_slot] = em_ph;
+        s_w[em_slot] = em_w;
+        s_rad[em_slot] = blob_rad(0.0, em_life, em_sz, pr_map, pr_bs, pr_ds);
+        hdr[1] = em_slot + 1.0;
+        hdr[4] = em_s + 1.0;
+        hdr[3] = hdr[3] - 1.0;
+      }
+      if (hdr[3] > 1.0) { hdr[3] = 1.0; }
+    }
+  }
+
+  // ---------------- render: smooth-union liquid blobs + reflection-map shading ----------------
+  let rd_have = 0.0;
+  let rd_field = -10.0;
+  let rd_best = -10.0;
+  let rd_ddx = 0.0;
+  let rd_ddy = 0.0;
+  let rd_dr = 0.0;
+  let rd_dcx = 0.0;
+  let rd_dcy = 0.0;
+  let rd_blendk = 0.045;
+  let rd_wnx = 0.0;
+  let rd_wny = 0.0;
+  let rd_wnz = 0.0;
+  let rd_px = (x + 0.5) * pr_invh;
+  let rd_py = (y + 0.5) * pr_invh;
+  let rd_active = hdr[1];
+  for (let rd_i = 0.0; rd_i < rd_active; rd_i += 1.0) {
+    let rd_rad = s_rad[rd_i];
+    let rd_lim = rd_rad + rd_blendk * 1.5 + 0.03;
+    let rd_dx = rd_px - s_px[rd_i];
+    let rd_dy = rd_py - s_py[rd_i];
+    let rd_d2 = rd_dx * rd_dx + rd_dy * rd_dy;
+    if ((rd_rad > 0.0005) && (rd_d2 < rd_lim * rd_lim)) {
+      let rd_f = rd_rad - sqrt(rd_d2);
+      if (rd_have < 0.5) {
+        rd_field = rd_f;
+        rd_have = 1.0;
+      } else {
+        let rd_h = clamp(0.5 - 0.5 * (rd_f - rd_field) / rd_blendk, 0.0, 1.0);
+        rd_field = mix(rd_f, rd_field, rd_h) + rd_blendk * rd_h * (1.0 - rd_h);
+      }
+      if (rd_f > -rd_blendk) {
+        let rd_cr = max(rd_rad, 0.0001);
+        let rd_cnx = rd_dx / rd_cr;
+        let rd_cny = rd_dy / rd_cr;
+        let rd_cr2 = rd_cnx * rd_cnx + rd_cny * rd_cny;
+        if (rd_cr2 > 0.94) {
+          let rd_cs = sqrt(0.94 / rd_cr2);
+          rd_cnx *= rd_cs;
+          rd_cny *= rd_cs;
+          rd_cr2 = 0.94;
+        }
+        let rd_cnz = sqrt(max(0.0, 1.0 - rd_cr2));
+        let rd_wt = clamp(1.0 + rd_f / rd_blendk, 0.0, 1.0);
+        rd_wt = rd_wt * rd_wt;
+        rd_wnx += rd_cnx * rd_wt;
+        rd_wny += rd_cny * rd_wt;
+        rd_wnz += rd_cnz * rd_wt;
+      }
+      if (rd_f > rd_best) {
+        rd_best = rd_f;
+        rd_ddx = rd_dx;
+        rd_ddy = rd_dy;
+        rd_dr = rd_rad;
+        rd_dcx = s_px[rd_i];
+        rd_dcy = s_py[rd_i];
+      }
+    }
+  }
+  r = 0.0;
+  g = 0.0;
+  b = 0.0;
+  a = 0.0;
+  if (rd_have > 0.5) {
+    let rd_aa = max(0.75 * pr_invh, 0.006);
+    let rd_alpha = smoothstep(-rd_aa, rd_aa, rd_field);
+    if (rd_alpha > 0.001) {
+      let rd_rr = max(rd_dr, 0.0001);
+      let rd_nl = sqrt(rd_wnx * rd_wnx + rd_wny * rd_wny + rd_wnz * rd_wnz);
+      let rd_nx = (rd_nl > 0.0001) ? rd_wnx / rd_nl : 0.0;
+      let rd_ny = (rd_nl > 0.0001) ? rd_wny / rd_nl : 0.0;
+      let rd_nz = (rd_nl > 0.0001) ? max(0.05, rd_wnz / rd_nl) : 1.0;
+      let rd_rsx = rd_dcx * height + rd_nx * rd_rr * height * 2.6;
+      let rd_rsy = rd_dcy * height + rd_ny * rd_rr * height * 2.6;
+      let rd_ea = input_a("source", rd_rsx, rd_rsy, 1.0, 0.0);
+      let rd_er = input_r("source", rd_rsx, rd_rsy, 1.0, 0.0);
+      let rd_eg = input_g("source", rd_rsx, rd_rsy, 1.0, 0.0);
+      let rd_eb = input_b("source", rd_rsx, rd_rsy, 1.0, 0.0);
+      if (rd_ea > 0.004) {
+        let rd_ei = 1.0 / rd_ea;
+        rd_er = clamp(rd_er * rd_ei, 0.0, 1.0);
+        rd_eg = clamp(rd_eg * rd_ei, 0.0, 1.0);
+        rd_eb = clamp(rd_eb * rd_ei, 0.0, 1.0);
+      } else {
+        rd_er = 0.55;
+        rd_eg = 0.58;
+        rd_eb = 0.62;
+      }
+      rd_er = mix(rd_er, 0.80, 0.22);
+      rd_eg = mix(rd_eg, 0.84, 0.22);
+      rd_eb = mix(rd_eb, 0.90, 0.22);
+      let rd_li = clamp(param("light_intensity"), 0.0, 400.0) / 100.0;
+      let rd_lr = param_r("light_color");
+      let rd_lg = param_g("light_color");
+      let rd_lb = param_b("light_color");
+      let rd_lx = 0.0;
+      let rd_ly = 0.0;
+      let rd_lz = 1.0;
+      if (param_enum_is("using", "AE Lights")) {
+        rd_li = 1.0;
+        rd_lr = 1.0;
+        rd_lg = 1.0;
+        rd_lb = 1.0;
+        rd_lx = -0.4472;
+        rd_ly = -0.5477;
+        rd_lz = 0.7071;
+      } else {
+        let rd_lh = clamp(param("light_height"), -150.0, 300.0) / 100.0;
+        if (param_enum_is("light_type", "Point Light")) {
+          let rd_plx = param_x("light_position") * pr_aspect - rd_px;
+          let rd_ply = param_y("light_position") - rd_py;
+          let rd_plz = rd_lh;
+          let rd_pd = sqrt(rd_plx * rd_plx + rd_ply * rd_ply + rd_plz * rd_plz) + 0.00001;
+          rd_lx = rd_plx / rd_pd;
+          rd_ly = rd_ply / rd_pd;
+          rd_lz = rd_plz / rd_pd;
+        } else {
+          let rd_lda = radians(clamp(param("light_direction"), -360.0, 360.0));
+          let rd_lc = cos(rd_lda);
+          let rd_ls = sin(rd_lda);
+          let rd_ldn = sqrt(rd_lc * rd_lc + rd_ls * rd_ls + rd_lh * rd_lh) + 0.00001;
+          rd_lx = rd_lc / rd_ldn;
+          rd_ly = rd_ls / rd_ldn;
+          rd_lz = rd_lh / rd_ldn;
+        }
+      }
+      let rd_ndl = max(0.0, rd_nx * rd_lx + rd_ny * rd_ly + rd_nz * rd_lz);
+      let rd_hx = rd_lx;
+      let rd_hy = rd_ly;
+      let rd_hz = rd_lz + 1.0;
+      let rd_hl = sqrt(rd_hx * rd_hx + rd_hy * rd_hy + rd_hz * rd_hz) + 0.00001;
+      let rd_ndh = max(0.0, (rd_nx * rd_hx + rd_ny * rd_hy + rd_nz * rd_hz) / rd_hl);
+      let rd_amb = clamp(param("ambient"), 0.0, 200.0) / 100.0;
+      let rd_dif = clamp(param("diffuse"), 0.0, 200.0) / 100.0;
+      let rd_spc = clamp(param("specular"), 0.0, 200.0) / 100.0;
+      let rd_rgh = clamp(param("roughness"), 0.0, 100.0) / 100.0;
+      let rd_met = clamp(param("metal"), 0.0, 100.0) / 100.0;
+      let rd_shin = 2.0 + 180.0 * (1.0 - rd_rgh) * (1.0 - rd_rgh);
+      let rd_spec = rd_spc * rd_li * pow(rd_ndh, rd_shin) * smoothstep(0.0, 0.12, rd_ndl);
+      let rd_kd = rd_dif * rd_ndl * rd_li;
+      let rd_cr = rd_er * (rd_amb + rd_kd * rd_lr) + rd_spec * mix(rd_lr, rd_er, rd_met);
+      let rd_cg = rd_eg * (rd_amb + rd_kd * rd_lg) + rd_spec * mix(rd_lg, rd_eg, rd_met);
+      let rd_cb = rd_eb * (rd_amb + rd_kd * rd_lb) + rd_spec * mix(rd_lb, rd_eb, rd_met);
+      r = clamp(rd_cr, 0.0, 1.0) * rd_alpha;
+      g = clamp(rd_cg, 0.0, 1.0) * rd_alpha;
+      b = clamp(rd_cb, 0.0, 1.0) * rd_alpha;
+      a = clamp(rd_alpha, 0.0, 1.0);
+    }
+  }
+}

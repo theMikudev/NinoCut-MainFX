@@ -1,0 +1,52 @@
+// Flange & Chorus - NinoCut MainFX (v3 audio, ABI ninocut.audio-effect/v1)
+// Clean-room feed-forward modulated multi-voice delay line.
+// Each voice is read from the original input at a time-varying delay:
+//   delay_v(t) = separation * (v + 1 + depth * sin(2*PI*(rate*t + v*phase/360)))
+// No feedback, no persistent state; delayed frames are read with input_at().
+
+audio {
+  let sep_ms = param("voice_separation_time");
+  let voice_count = clamp(param("voices"), 1.0, 8.0);
+  let rate_hz = param("modulation_rate");
+  let depth_norm = param("modulation_depth") * 0.01;
+  let phase_norm = param("voice_phase_change") * 0.002777777777777778;
+  let inv_on = param_bool("invert_phase");
+  let stereo_on = param_bool("stereo_voices");
+  let dry_gain = param("dry_out") * 0.01;
+  let wet_gain = param("wet_out") * 0.01;
+  let sep_frames = sep_ms * 0.001 * sample_rate;
+  let wet_sign = inv_on ? -1.0 : 1.0;
+
+  if (channel < 2.0) {
+    let stereo_split = stereo_on && channels >= 2.0;
+    let ch_par = channel - 2.0 * floor(channel * 0.5);
+    let voice_k = stereo_split ? ch_par : 0.0;
+    let voice_step = stereo_split ? 2.0 : 1.0;
+    let base_cyc = rate_hz * time;
+    let voice_sum = 0.0;
+    let active_count = 0.0;
+    while (voice_k < voice_count) {
+      // LFO cycle for this voice in [0, 1), then refined-parabola sine (error < 0.001).
+      let cyc = base_cyc + voice_k * phase_norm;
+      cyc = cyc - floor(cyc);
+      let sine_x = 1.0 - 2.0 * cyc;
+      let sine_y = 4.0 * sine_x * (1.0 - abs(sine_x));
+      let lfo_val = 0.225 * (sine_y * abs(sine_y) - sine_y) + sine_y;
+      let delay_frames = sep_frames * (voice_k + 1.0 + depth_norm * lfo_val);
+      if (delay_frames < 0.0) { delay_frames = 0.0; }
+      let read_pos = index - delay_frames;
+      let pos_lo = floor(read_pos);
+      let pos_frac = read_pos - pos_lo;
+      let hit_lo = input_at(channel, pos_lo);
+      let hit_hi = input_at(channel, pos_lo + 1.0);
+      voice_sum += hit_lo + (hit_hi - hit_lo) * pos_frac;
+      active_count += 1.0;
+      voice_k += voice_step;
+    }
+    let wet_sig = 0.0;
+    if (active_count > 0.5) { wet_sig = voice_sum / active_count; }
+    out = dry_gain * sample + wet_gain * wet_sign * wet_sig;
+  } else {
+    out = dry_gain * sample;
+  }
+}

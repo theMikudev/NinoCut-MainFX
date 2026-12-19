@@ -1,0 +1,506 @@
+// Wave World - NinoCut MainFX (v3, stateful liquid simulation)
+// Clean-room implementation of the documented After Effects Wave World controls.
+output rgba8;
+
+state cur[4096];
+state prv[4096];
+state show[4096];
+state grd[4096];
+state wfr[4096];
+state wfg[4096];
+state wfb[4096];
+state meta[16];
+
+shader {
+  let pNxRaw = param("grid_res_x");
+  let pNyRaw = param("grid_res_y");
+  let pDs = param("grid_res_downsamples");
+  let pMinDim = min(width, height);
+  let pDiv = 1.0;
+  if (pDs > 1.5 && pMinDim < 64.0) {
+    pDiv = clamp(floor(64.0 / max(pMinDim, 1.0)), 1.0, pDs);
+  }
+  let pNx = clamp(round(pNxRaw / pDiv), 4.0, 60.0);
+  let pNy = clamp(round(pNyRaw / pDiv), 4.0, 60.0);
+  let pStride = pNx + 2.0;
+  let pSteep = param("steepness");
+  let pLevel = max(param("height"), 0.01);
+  let pSpeed = max(param("wave_speed"), 0.0);
+  let pDamp = clamp(1.0 - 0.003 * param("damping"), 0.4, 1.0);
+  let pRefl = param_bool("reflect_edges");
+  let pPre = clamp(param("pre_roll"), 0.0, 10.0);
+  let pStrength = param("wave_strength");
+  let pFps = max(fps, 1.0);
+  let pAspect = max(width, 1.0) / max(height, 1.0);
+
+  // ---- simulation update: runs once per frame at the first raster pixel (0,0) ----
+  if (x == 0.0 && y == 0.0) {
+    let sInit = 0.0;
+    if (meta[0] < 0.5) { sInit = 1.0; }
+    if (abs(meta[2] - pStride) > 0.01) { sInit = 1.0; }
+    if (abs(meta[3] - pNy) > 0.01) { sInit = 1.0; }
+    let sTotal = 0.0;
+    let sBaseT = 0.0;
+    let sDeltaS = 0.0;
+    let sDeltaH = 0.0;
+    if (sInit > 0.5) {
+      for (let zIy = 0.0; zIy < pNy + 2.0; zIy += 1.0) {
+        for (let zIx = 0.0; zIx < pStride; zIx += 1.0) {
+          let zIdx = zIy * pStride + zIx;
+          cur[zIdx] = 0.0;
+          prv[zIdx] = 0.0;
+          show[zIdx] = 0.0;
+          grd[zIdx] = 0.0;
+        }
+      }
+      let zUseIn = param_enum_is("ground_layer", "Ground Input");
+      for (let gIy = 1.0; gIy <= pNy; gIy += 1.0) {
+        for (let gIx = 1.0; gIx <= pNx; gIx += 1.0) {
+          let gPx = (gIx - 0.5) / pNx * width - 0.5;
+          let gPy = (gIy - 0.5) / pNy * height - 0.5;
+          let gIdx = gIy * pStride + gIx;
+          let gLuma = 0.0;
+          if (zUseIn) {
+            gLuma = 0.2126 * input_r("ground", gPx, gPy, 1.0, 0.0) + 0.7152 * input_g("ground", gPx, gPy, 1.0, 0.0) + 0.0722 * input_b("ground", gPx, gPy, 1.0, 0.0);
+          } else {
+            gLuma = 0.2126 * input_r("source", gPx, gPy, 1.0, 0.0) + 0.7152 * input_g("source", gPx, gPy, 1.0, 0.0) + 0.0722 * input_b("source", gPx, gPy, 1.0, 0.0);
+          }
+          grd[gIdx] = clamp(gLuma, 0.0, 1.0);
+        }
+      }
+      meta[0] = 1.0;
+      meta[2] = pStride;
+      meta[3] = pNy;
+      meta[4] = pSteep;
+      meta[5] = pLevel;
+      meta[6] = 0.0;
+      sTotal = clamp(round(pPre * pFps), 0.0, 240.0);
+      sBaseT = 0.0;
+    } else {
+      let sFrameDelta = frame - meta[1];
+      sTotal = clamp(sFrameDelta, 0.0, 240.0);
+      sBaseT = pPre + meta[1] / pFps;
+      sDeltaS = pSteep - meta[4];
+      sDeltaH = pLevel - meta[5];
+      if (abs(sDeltaS) + abs(sDeltaH) > 0.00001 && sTotal > 0.5) {
+        let sPar0 = meta[6];
+        let sImp = pStrength * 0.15;
+        for (let aIy = 1.0; aIy <= pNy; aIy += 1.0) {
+          for (let aIx = 1.0; aIx <= pNx; aIx += 1.0) {
+            let aIdx = aIy * pStride + aIx;
+            let aLum = grd[aIdx];
+            let aGz = aLum * pSteep;
+            if (aGz < pLevel) {
+              let aD = (aLum * sDeltaS - sDeltaH) * sImp;
+              if (sPar0 < 0.5) { cur[aIdx] = clamp(cur[aIdx] + aD, -8.0, 8.0); }
+              else { prv[aIdx] = clamp(prv[aIdx] + aD, -8.0, 8.0); }
+            } else {
+              if (sPar0 < 0.5) { cur[aIdx] = 0.0; } else { prv[aIdx] = 0.0; }
+            }
+          }
+        }
+      }
+      meta[4] = pSteep;
+      meta[5] = pLevel;
+    }
+    let sP1Ring = param_enum_is("prod1_type", "Ring");
+    let sP1Cx = param_x("prod1_position") * pAspect;
+    let sP1Cy = param_y("prod1_position");
+    let sP1Hl = param("prod1_height_length");
+    let sP1W = param("prod1_width");
+    let sP1Amp = param("prod1_amplitude");
+    let sP1Freq = param("prod1_frequency");
+    let sP1Phase = radians(param("prod1_phase"));
+    let sP1Ang = radians(param("prod1_angle"));
+    let sP1Cos = cos(sP1Ang);
+    let sP1Sin = sin(sP1Ang);
+    let sP1Rx = max(0.5 * sP1W * pAspect, 0.008);
+    let sP1Ry = max(0.5 * sP1Hl, 0.008);
+    let sP1HalfL = max(0.5 * sP1Hl * max(pAspect, 1.0), 0.02);
+    let sP1HalfW = max(0.5 * sP1W, 0.008);
+    let sP2Ring = param_enum_is("prod2_type", "Ring");
+    let sP2Cx = param_x("prod2_position") * pAspect;
+    let sP2Cy = param_y("prod2_position");
+    let sP2Hl = param("prod2_height_length");
+    let sP2W = param("prod2_width");
+    let sP2Amp = param("prod2_amplitude");
+    let sP2Freq = param("prod2_frequency");
+    let sP2Phase = radians(param("prod2_phase"));
+    let sP2Ang = radians(param("prod2_angle"));
+    let sP2Cos = cos(sP2Ang);
+    let sP2Sin = sin(sP2Ang);
+    let sP2Rx = max(0.5 * sP2W * pAspect, 0.008);
+    let sP2Ry = max(0.5 * sP2Hl, 0.008);
+    let sP2HalfL = max(0.5 * sP2Hl * max(pAspect, 1.0), 0.02);
+    let sP2HalfW = max(0.5 * sP2W, 0.008);
+    let sDx = pAspect / pNx;
+    let sDy = 1.0 / pNy;
+    let sWx = 1.0 / (sDx * sDx);
+    let sWy = 1.0 / (sDy * sDy);
+    let sWn = 2.0 * (sWx + sWy);
+    for (let stJ = 1.0; stJ <= sTotal; stJ += 1.0) {
+      let stT = sBaseT + stJ / pFps;
+      let stD1 = sin(6.2831853 * sP1Freq * stT + sP1Phase) * sP1Amp * 0.0025;
+      let stD2 = sin(6.2831853 * sP2Freq * stT + sP2Phase) * sP2Amp * 0.0025;
+      if (meta[6] < 0.5) {
+        for (let tAIy = 1.0; tAIy <= pNy; tAIy += 1.0) {
+          let tAYp = (tAIy - 0.5) / pNy;
+          for (let tAIx = 1.0; tAIx <= pNx; tAIx += 1.0) {
+            let tAIdx = tAIy * pStride + tAIx;
+            let tALum = grd[tAIdx];
+            let tAGz = tALum * pSteep;
+            let tAWc = cur[tAIdx];
+            let tAWo = prv[tAIdx];
+            let tANew = 0.0;
+            if (tAGz < pLevel) {
+              let tAC2 = clamp(pSpeed * pSpeed * 0.9 * clamp((pLevel - tAGz) / max(pLevel, 0.05), 0.0, 1.0), 0.0, 0.95);
+              let tALap = ((cur[tAIdx - 1.0] + cur[tAIdx + 1.0] - 2.0 * tAWc) * sWx + (cur[tAIdx - pStride] + cur[tAIdx + pStride] - 2.0 * tAWc) * sWy) / sWn;
+              tANew = tAWc + (tAWc - tAWo) * pDamp + tAC2 * tALap;
+              let tAXp = (tAIx - 0.5) / pNx * pAspect;
+              let tAFrc = 0.0;
+              if (sP1Amp > 0.0001) {
+                if (sP1Ring) {
+                  let tAQx = (tAXp - sP1Cx) / sP1Rx;
+                  let tAQy = (tAYp - sP1Cy) / sP1Ry;
+                  if (tAQx * tAQx + tAQy * tAQy <= 1.0) { tAFrc += stD1; }
+                } else {
+                  let tALx = tAXp - sP1Cx;
+                  let tALy = tAYp - sP1Cy;
+                  let tAAl = tALx * sP1Cos + tALy * sP1Sin;
+                  let tAPe = -tALx * sP1Sin + tALy * sP1Cos;
+                  if (abs(tAAl) <= sP1HalfL && abs(tAPe) <= sP1HalfW) { tAFrc += stD1; }
+                }
+              }
+              if (sP2Amp > 0.0001) {
+                if (sP2Ring) {
+                  let tAZx = (tAXp - sP2Cx) / sP2Rx;
+                  let tAZy = (tAYp - sP2Cy) / sP2Ry;
+                  if (tAZx * tAZx + tAZy * tAZy <= 1.0) { tAFrc += stD2; }
+                } else {
+                  let tAMx = tAXp - sP2Cx;
+                  let tAMy = tAYp - sP2Cy;
+                  let tABl = tAMx * sP2Cos + tAMy * sP2Sin;
+                  let tABe = -tAMx * sP2Sin + tAMy * sP2Cos;
+                  if (abs(tABl) <= sP2HalfL && abs(tABe) <= sP2HalfW) { tAFrc += stD2; }
+                }
+              }
+              tANew = clamp(tANew + tAFrc, -8.0, 8.0);
+            }
+            prv[tAIdx] = tANew;
+          }
+        }
+        for (let tABx = 0.0; tABx <= pNx + 1.0; tABx += 1.0) {
+          if (pRefl) {
+            prv[tABx] = prv[pStride + tABx];
+            prv[(pNy + 1.0) * pStride + tABx] = prv[pNy * pStride + tABx];
+          } else {
+            prv[tABx] = 0.0;
+            prv[(pNy + 1.0) * pStride + tABx] = 0.0;
+          }
+        }
+        for (let tABy = 0.0; tABy <= pNy + 1.0; tABy += 1.0) {
+          if (pRefl) {
+            prv[tABy * pStride] = prv[tABy * pStride + 1.0];
+            prv[tABy * pStride + pNx + 1.0] = prv[tABy * pStride + pNx];
+          } else {
+            prv[tABy * pStride] = 0.0;
+            prv[tABy * pStride + pNx + 1.0] = 0.0;
+          }
+        }
+        meta[6] = 1.0;
+      } else {
+        for (let tBIy = 1.0; tBIy <= pNy; tBIy += 1.0) {
+          let tBYp = (tBIy - 0.5) / pNy;
+          for (let tBIx = 1.0; tBIx <= pNx; tBIx += 1.0) {
+            let tBIdx = tBIy * pStride + tBIx;
+            let tBLum = grd[tBIdx];
+            let tBGz = tBLum * pSteep;
+            let tBWc = prv[tBIdx];
+            let tBWo = cur[tBIdx];
+            let tBNew = 0.0;
+            if (tBGz < pLevel) {
+              let tBC2 = clamp(pSpeed * pSpeed * 0.9 * clamp((pLevel - tBGz) / max(pLevel, 0.05), 0.0, 1.0), 0.0, 0.95);
+              let tBLap = ((prv[tBIdx - 1.0] + prv[tBIdx + 1.0] - 2.0 * tBWc) * sWx + (prv[tBIdx - pStride] + prv[tBIdx + pStride] - 2.0 * tBWc) * sWy) / sWn;
+              tBNew = tBWc + (tBWc - tBWo) * pDamp + tBC2 * tBLap;
+              let tBXp = (tBIx - 0.5) / pNx * pAspect;
+              let tBFrc = 0.0;
+              if (sP1Amp > 0.0001) {
+                if (sP1Ring) {
+                  let tBQx = (tBXp - sP1Cx) / sP1Rx;
+                  let tBQy = (tBYp - sP1Cy) / sP1Ry;
+                  if (tBQx * tBQx + tBQy * tBQy <= 1.0) { tBFrc += stD1; }
+                } else {
+                  let tBLx = tBXp - sP1Cx;
+                  let tBLy = tBYp - sP1Cy;
+                  let tBAl = tBLx * sP1Cos + tBLy * sP1Sin;
+                  let tBPe = -tBLx * sP1Sin + tBLy * sP1Cos;
+                  if (abs(tBAl) <= sP1HalfL && abs(tBPe) <= sP1HalfW) { tBFrc += stD1; }
+                }
+              }
+              if (sP2Amp > 0.0001) {
+                if (sP2Ring) {
+                  let tBZx = (tBXp - sP2Cx) / sP2Rx;
+                  let tBZy = (tBYp - sP2Cy) / sP2Ry;
+                  if (tBZx * tBZx + tBZy * tBZy <= 1.0) { tBFrc += stD2; }
+                } else {
+                  let tBMx = tBXp - sP2Cx;
+                  let tBMy = tBYp - sP2Cy;
+                  let tBBl = tBMx * sP2Cos + tBMy * sP2Sin;
+                  let tBBe = -tBMx * sP2Sin + tBMy * sP2Cos;
+                  if (abs(tBBl) <= sP2HalfL && abs(tBBe) <= sP2HalfW) { tBFrc += stD2; }
+                }
+              }
+              tBNew = clamp(tBNew + tBFrc, -8.0, 8.0);
+            }
+            cur[tBIdx] = tBNew;
+          }
+        }
+        for (let tBBx = 0.0; tBBx <= pNx + 1.0; tBBx += 1.0) {
+          if (pRefl) {
+            cur[tBBx] = cur[pStride + tBBx];
+            cur[(pNy + 1.0) * pStride + tBBx] = cur[pNy * pStride + tBBx];
+          } else {
+            cur[tBBx] = 0.0;
+            cur[(pNy + 1.0) * pStride + tBBx] = 0.0;
+          }
+        }
+        for (let tBBy = 0.0; tBBy <= pNy + 1.0; tBBy += 1.0) {
+          if (pRefl) {
+            cur[tBBy * pStride] = cur[tBBy * pStride + 1.0];
+            cur[tBBy * pStride + pNx + 1.0] = cur[tBBy * pStride + pNx];
+          } else {
+            cur[tBBy * pStride] = 0.0;
+            cur[tBBy * pStride + pNx + 1.0] = 0.0;
+          }
+        }
+        meta[6] = 0.0;
+      }
+    }
+    meta[1] = frame;
+    meta[4] = pSteep;
+    meta[5] = pLevel;
+    meta[7] = pNx;
+    meta[8] = pNy;
+    meta[9] = pStride;
+    let cPar = meta[6];
+    for (let cIy = 1.0; cIy <= pNy; cIy += 1.0) {
+      for (let cIx = 1.0; cIx <= pNx; cIx += 1.0) {
+        let cIdx = cIy * pStride + cIx;
+        if (cPar < 0.5) { show[cIdx] = cur[cIdx]; } else { show[cIdx] = prv[cIdx]; }
+      }
+    }
+
+    // ---- wireframe preview rasterizer (64x64 internal preview) ----
+    if (param_enum_is("view", "Wireframe Preview")) {
+      let wfYaw = radians(param("vertical_rotation"));
+      let wfPit = radians(param("horizontal_rotation"));
+      let wfVsc = clamp(param("vertical_scale"), 0.05, 5.0);
+      let wfCosY = cos(wfYaw);
+      let wfSinY = sin(wfYaw);
+      let wfCosP = cos(wfPit);
+      let wfSinP = sin(wfPit);
+      let wfEz = 0.3 * wfVsc;
+      let wfXe = 0.5 * pAspect * abs(wfCosY) + 0.5 * abs(wfSinY);
+      let wfYe = (0.5 * pAspect * abs(wfSinY) + 0.5 * abs(wfCosY)) * abs(wfCosP) + wfEz * abs(wfSinP);
+      let wfScl = 30.0 / max(max(wfXe, wfYe), 0.1);
+      let wfMx = 0.5 * pAspect;
+      let wfAx = 0.0;
+      let wfAy = 0.0;
+      let wfAz = 0.0;
+      let wfBx = 0.0;
+      let wfBy = 0.0;
+      let wfBz = 0.0;
+      let wfP1 = 0.0;
+      let wfP2 = 0.0;
+      let wfP3 = 0.0;
+      let wfSx0 = 0.0;
+      let wfSy0 = 0.0;
+      let wfSx1 = 0.0;
+      let wfSy1 = 0.0;
+      let wfDdx = 0.0;
+      let wfDdy = 0.0;
+      let wfNst = 0.0;
+      let wfColR = 0.0;
+      let wfColG = 0.0;
+      let wfColB = 0.0;
+      let wfTpx = 0.0;
+      let wfTpy = 0.0;
+      let wfTidx = 0.0;
+      for (let wfClr = 0.0; wfClr < 4096.0; wfClr += 1.0) { wfr[wfClr] = 0.0; wfg[wfClr] = 0.0; wfb[wfClr] = 0.0; }
+      // violet (Z=0) and cyan (Z=1) reference rectangles
+      for (let wfRi = 0.0; wfRi < 2.0; wfRi += 1.0) {
+        let wfRz = (wfRi < 0.5) ? 0.0 : 1.0;
+        if (wfRi < 0.5) { wfColR = 0.45; wfColG = 0.0; wfColB = 0.9; } else { wfColR = 0.0; wfColG = 0.85; wfColB = 1.0; }
+        for (let wfEi = 0.0; wfEi < 4.0; wfEi += 1.0) {
+          let wfC0 = wfEi;
+          let wfC1 = mod(wfEi + 1.0, 4.0);
+          if (wfC0 == 0.0) { wfAx = -wfMx; wfAy = -0.5; } else if (wfC0 == 1.0) { wfAx = wfMx; wfAy = -0.5; } else if (wfC0 == 2.0) { wfAx = wfMx; wfAy = 0.5; } else { wfAx = -wfMx; wfAy = 0.5; }
+          if (wfC1 == 0.0) { wfBx = -wfMx; wfBy = -0.5; } else if (wfC1 == 1.0) { wfBx = wfMx; wfBy = -0.5; } else if (wfC1 == 2.0) { wfBx = wfMx; wfBy = 0.5; } else { wfBx = -wfMx; wfBy = 0.5; }
+          wfAz = (wfRz - 0.5) * wfVsc * 0.6;
+          wfBz = wfAz;
+          wfP1 = wfAx * wfCosY + wfAy * wfSinY;
+          wfP2 = -wfAx * wfSinY + wfAy * wfCosY;
+          wfP3 = wfP2 * wfCosP - wfAz * wfSinP;
+          wfSx0 = wfP1 * wfScl + 31.5;
+          wfSy0 = -wfP3 * wfScl + 31.5;
+          wfP1 = wfBx * wfCosY + wfBy * wfSinY;
+          wfP2 = -wfBx * wfSinY + wfBy * wfCosY;
+          wfP3 = wfP2 * wfCosP - wfBz * wfSinP;
+          wfSx1 = wfP1 * wfScl + 31.5;
+          wfSy1 = -wfP3 * wfScl + 31.5;
+          wfDdx = wfSx1 - wfSx0;
+          wfDdy = wfSy1 - wfSy0;
+          wfNst = max(1.0, ceil(max(abs(wfDdx), abs(wfDdy))));
+          for (let wfDb = 0.0; wfDb <= wfNst; wfDb += 1.0) {
+            wfTpx = round(wfSx0 + wfDdx * wfDb / wfNst);
+            wfTpy = round(wfSy0 + wfDdy * wfDb / wfNst);
+            if (wfTpx >= 0.0 && wfTpx <= 63.0 && wfTpy >= 0.0 && wfTpy <= 63.0) {
+              wfTidx = wfTpy * 64.0 + wfTpx;
+              wfr[wfTidx] = wfColR; wfg[wfTidx] = wfColG; wfb[wfTidx] = wfColB;
+            }
+          }
+        }
+      }
+      let wfVs = min(pNx, 16.0);
+      let wfVt = min(pNy, 16.0);
+      let wfStX = (pNx - 1.0) / max(wfVs - 1.0, 1.0);
+      let wfStY = (pNy - 1.0) / max(wfVt - 1.0, 1.0);
+      for (let wfSf = 0.0; wfSf < 2.0; wfSf += 1.0) {
+        if (wfSf < 0.5) { wfColR = 0.1; wfColG = 0.9; wfColB = 0.25; } else { wfColR = 1.0; wfColG = 1.0; wfColB = 1.0; }
+        for (let wfRw = 0.0; wfRw < wfVt; wfRw += 1.0) {
+          let wfRcy = clamp(round(1.0 + wfRw * wfStY), 1.0, pNy);
+          let wfRv = (wfRcy - 0.5) / pNy;
+          for (let wfRg = 0.0; wfRg < wfVs - 1.0; wfRg += 1.0) {
+            let wfRa = clamp(round(1.0 + wfRg * wfStX), 1.0, pNx);
+            let wfRb = clamp(round(1.0 + (wfRg + 1.0) * wfStX), 1.0, pNx);
+            let wfIja = wfRcy * pStride + wfRa;
+            let wfIjb = wfRcy * pStride + wfRb;
+            let wfZa = (wfSf < 0.5) ? clamp(grd[wfIja] * pSteep, 0.0, 1.0) : clamp(pLevel + show[wfIja], 0.0, 1.0);
+            let wfZb = (wfSf < 0.5) ? clamp(grd[wfIjb] * pSteep, 0.0, 1.0) : clamp(pLevel + show[wfIjb], 0.0, 1.0);
+            wfAx = ((wfRa - 0.5) / pNx - 0.5) * pAspect;
+            wfAy = wfRv - 0.5;
+            wfAz = (wfZa - 0.5) * wfVsc * 0.6;
+            wfBx = ((wfRb - 0.5) / pNx - 0.5) * pAspect;
+            wfBy = wfRv - 0.5;
+            wfBz = (wfZb - 0.5) * wfVsc * 0.6;
+            wfP1 = wfAx * wfCosY + wfAy * wfSinY;
+            wfP2 = -wfAx * wfSinY + wfAy * wfCosY;
+            wfP3 = wfP2 * wfCosP - wfAz * wfSinP;
+            wfSx0 = wfP1 * wfScl + 31.5;
+            wfSy0 = -wfP3 * wfScl + 31.5;
+            wfP1 = wfBx * wfCosY + wfBy * wfSinY;
+            wfP2 = -wfBx * wfSinY + wfBy * wfCosY;
+            wfP3 = wfP2 * wfCosP - wfBz * wfSinP;
+            wfSx1 = wfP1 * wfScl + 31.5;
+            wfSy1 = -wfP3 * wfScl + 31.5;
+            wfDdx = wfSx1 - wfSx0;
+            wfDdy = wfSy1 - wfSy0;
+            wfNst = max(1.0, ceil(max(abs(wfDdx), abs(wfDdy))));
+            for (let wfDr = 0.0; wfDr <= wfNst; wfDr += 1.0) {
+              wfTpx = round(wfSx0 + wfDdx * wfDr / wfNst);
+              wfTpy = round(wfSy0 + wfDdy * wfDr / wfNst);
+              if (wfTpx >= 0.0 && wfTpx <= 63.0 && wfTpy >= 0.0 && wfTpy <= 63.0) {
+                wfTidx = wfTpy * 64.0 + wfTpx;
+                wfr[wfTidx] = wfColR; wfg[wfTidx] = wfColG; wfb[wfTidx] = wfColB;
+              }
+            }
+          }
+        }
+        for (let wfCl = 0.0; wfCl < wfVs; wfCl += 1.0) {
+          let wfCcx = clamp(round(1.0 + wfCl * wfStX), 1.0, pNx);
+          let wfCu = (wfCcx - 0.5) / pNx;
+          for (let wfCg = 0.0; wfCg < wfVt - 1.0; wfCg += 1.0) {
+            let wfCa = clamp(round(1.0 + wfCg * wfStY), 1.0, pNy);
+            let wfCb = clamp(round(1.0 + (wfCg + 1.0) * wfStY), 1.0, pNy);
+            let wfIka = wfCa * pStride + wfCcx;
+            let wfIkb = wfCb * pStride + wfCcx;
+            let wfZca = (wfSf < 0.5) ? clamp(grd[wfIka] * pSteep, 0.0, 1.0) : clamp(pLevel + show[wfIka], 0.0, 1.0);
+            let wfZcb = (wfSf < 0.5) ? clamp(grd[wfIkb] * pSteep, 0.0, 1.0) : clamp(pLevel + show[wfIkb], 0.0, 1.0);
+            wfAx = (wfCu - 0.5) * pAspect;
+            wfAy = (wfCa - 0.5) / pNy - 0.5;
+            wfAz = (wfZca - 0.5) * wfVsc * 0.6;
+            wfBx = (wfCu - 0.5) * pAspect;
+            wfBy = (wfCb - 0.5) / pNy - 0.5;
+            wfBz = (wfZcb - 0.5) * wfVsc * 0.6;
+            wfP1 = wfAx * wfCosY + wfAy * wfSinY;
+            wfP2 = -wfAx * wfSinY + wfAy * wfCosY;
+            wfP3 = wfP2 * wfCosP - wfAz * wfSinP;
+            wfSx0 = wfP1 * wfScl + 31.5;
+            wfSy0 = -wfP3 * wfScl + 31.5;
+            wfP1 = wfBx * wfCosY + wfBy * wfSinY;
+            wfP2 = -wfBx * wfSinY + wfBy * wfCosY;
+            wfP3 = wfP2 * wfCosP - wfBz * wfSinP;
+            wfSx1 = wfP1 * wfScl + 31.5;
+            wfSy1 = -wfP3 * wfScl + 31.5;
+            wfDdx = wfSx1 - wfSx0;
+            wfDdy = wfSy1 - wfSy0;
+            wfNst = max(1.0, ceil(max(abs(wfDdx), abs(wfDdy))));
+            for (let wfDc = 0.0; wfDc <= wfNst; wfDc += 1.0) {
+              wfTpx = round(wfSx0 + wfDdx * wfDc / wfNst);
+              wfTpy = round(wfSy0 + wfDdy * wfDc / wfNst);
+              if (wfTpx >= 0.0 && wfTpx <= 63.0 && wfTpy >= 0.0 && wfTpy <= 63.0) {
+                wfTidx = wfTpy * 64.0 + wfTpx;
+                wfr[wfTidx] = wfColR; wfg[wfTidx] = wfColG; wfb[wfTidx] = wfColB;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // ---- output pixel ----
+  if (param_enum_is("view", "Wireframe Preview")) {
+    let wvPx = clamp(floor((x + 0.5) / max(out_width, 1.0) * 64.0), 0.0, 63.0);
+    let wvPy = clamp(floor((y + 0.5) / max(out_height, 1.0) * 64.0), 0.0, 63.0);
+    let wvIdx = wvPy * 64.0 + wvPx;
+    r = wfr[wvIdx];
+    g = wfg[wvIdx];
+    b = wfb[wvIdx];
+    a = 1.0;
+  } else {
+    let hmNx = max(meta[7], 4.0);
+    let hmNy = max(meta[8], 4.0);
+    let hmStride = max(meta[9], hmNx + 2.0);
+    let hmU = (x + 0.5) / max(width, 1.0);
+    let hmV = (y + 0.5) / max(height, 1.0);
+    let hmFx = clamp(hmU * hmNx + 0.5, 1.0, hmNx);
+    let hmFy = clamp(hmV * hmNy + 0.5, 1.0, hmNy);
+    let hmX0 = floor(hmFx);
+    let hmY0 = floor(hmFy);
+    let hmX1 = min(hmX0 + 1.0, hmNx);
+    let hmY1 = min(hmY0 + 1.0, hmNy);
+    let hmTx = hmFx - hmX0;
+    let hmTy = hmFy - hmY0;
+    let hmI00 = hmY0 * hmStride + hmX0;
+    let hmI10 = hmY0 * hmStride + hmX1;
+    let hmI01 = hmY1 * hmStride + hmX0;
+    let hmI11 = hmY1 * hmStride + hmX1;
+    let hmW0 = mix(show[hmI00], show[hmI10], hmTx);
+    let hmW1 = mix(show[hmI01], show[hmI11], hmTx);
+    let hmWave = mix(hmW0, hmW1, hmTy);
+    let hmG0 = mix(grd[hmI00], grd[hmI10], hmTx);
+    let hmG1 = mix(grd[hmI01], grd[hmI11], hmTx);
+    let hmG = mix(hmG0, hmG1, hmTy);
+    let hmSteep = param("steepness");
+    let hmLevel = max(param("height"), 0.01);
+    let hmGz = hmG * hmSteep;
+    let hmZ = clamp(hmLevel + hmWave, 0.0, 1.0);
+    let hmGray = clamp((hmZ - 0.5) * param("contrast") + 0.5 + param("brightness"), 0.0, 1.0);
+    hmGray = pow(hmGray, 1.0 / max(param("gamma_adjustment"), 0.05));
+    let hmDepth = max(hmLevel - hmGz, 0.0);
+    let hmShallow = clamp(1.0 - hmDepth / max(hmLevel, 0.05), 0.0, 1.0);
+    let hmTrans = clamp(param("transparency"), 0.0, 100.0) * 0.01;
+    let hmAlpha = clamp(1.0 - hmTrans * hmShallow, 0.0, 1.0);
+    if (hmGz >= hmLevel) {
+      if (param_enum_is("render_dry_areas_as", "Transparent")) { hmGray = 0.0; hmAlpha = 0.0; }
+      else if (param_enum_is("render_dry_areas_as", "Black")) { hmGray = 0.0; hmAlpha = 1.0; }
+      else if (param_enum_is("render_dry_areas_as", "White")) { hmGray = 1.0; hmAlpha = 1.0; }
+      else { hmAlpha = clamp(1.0 - hmTrans, 0.0, 1.0); }
+    }
+    r = hmGray * hmAlpha;
+    g = hmGray * hmAlpha;
+    b = hmGray * hmAlpha;
+    a = hmAlpha;
+  }
+}
