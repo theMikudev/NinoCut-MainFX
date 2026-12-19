@@ -41,11 +41,17 @@ Adobe does not publish defaults or ranges for Bulge. NinoCut defaults are Horizo
 | pinned_wide | Wide elliptical bulge with all layer edges pinned. |
 
 ## Notes and limitations
-- Bulge Height 0 is exact identity. Taper Radius larger than the mean radius behaves like `tau = 1` (falloff across the entire ellipse).
-- High antialiasing evaluates five sub-taps per pixel; at 200M host fuel per frame it remains well within budget for typical HD frames, but use Low for very large frames or slower machines.
+- Bulge Height 0 is a zero-sample early-out passthrough (no sampling/math). Verified 800x450 passes; 960x540+ still fails because the host pixel loop itself exceeds 200M fuel (even invert fails there). Taper Radius larger than the mean radius behaves like `tau = 1`.
+- High antialiasing evaluates five sub-taps per pixel. Verified max square layer at height 25, radii 100: Low AA **288x288 ok, 320x320 fails**; High AA **144x144 ok, 160x160 fails** at 200M host fuel. Full-frame HD (1080p/1080x1080) cannot fit; use Low AA with a smaller padded region or built-in effects.
 - There is no center parameter in After Effects Bulge and none here; animate `horizontal_radius`, `vertical_radius`, `bulge_height`, `taper_radius` and `pin_all_edges` with keyframes for breathing/lens-style motion.
 - Single pass, at most 5 bilinear taps x 4 channels per pixel, no loops other than the 1-or-5 tap loop.
 
 ## Build
 `Build.exe --dir plugins\bulge --check --json` then `Build.exe --dir plugins\bulge --json`.
 License MIT. Original NinoCut DSL v3 implementation.
+
+## Fuel budget and verified region limits (NinoCut SDK 1.7.0)
+
+- Host limit: **200,000,000 WASM fuel per image effect call**, fixed per call and independent of resolution. Zero-sample passthrough fails above ~500k pixels (invert passes 800x450, fails 960x540); full-frame 1920x1080/1080x1080 is impossible for any plugin under the current SDK (NinoCut issue #11, fuel scaling).
+- bulge_height = 0: zero-sample early-out passthrough (verified 800x450 ok; fails 960x540+ due host pixel-loop fuel).
+- Non-zero verified maxima (height 25, radii 100): Low AA 288x288 ok / 320x320 fails; High AA 144x144 ok / 160x160 fails.
