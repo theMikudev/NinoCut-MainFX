@@ -1,0 +1,227 @@
+// EmbossDistort - NinoCut MainFX (v3)
+// Clean-room remake from public Boris FX Sapphire 2027 documentation (EmbossDistort, Embossing).
+// Pass 1 raw bump height (optional bumps input or source luminance, Bumps Threshold),
+// Pass 2 5-tap cross smoothing (Bumps Smooth), final shader: 4-tap slopes -> normal + diffuse
+// and Blinn-Phong specular lighting, bump-driven lens warp of Source with Filter + Wrap X/Y,
+// Opacity modes, optional matte, Crop. Output is premultiplied RGBA8.
+output rgba8;
+
+fn eod_luma(cr, cg, cb) = cr * 0.2126 + cg * 0.7152 + cb * 0.0722;
+
+fn eod_mluma(px, py, ft) =
+  input_r("matte", px, py, ft, 0.0) * 0.2126 +
+  input_g("matte", px, py, ft, 0.0) * 0.7152 +
+  input_b("matte", px, py, ft, 0.0) * 0.0722;
+
+// Axis wrap mapping for mode 0 No, 1 Tile, 2 Reflect (pixel-centre mirroring).
+fn eod_map(q, size, mode) =
+  (mode < 0.5) ? q :
+  ((mode < 1.5) ? mod(q, max(size, 1.0)) :
+    ((size <= 1.0) ? 0.0 :
+      ((mod(q, 2.0 * (size - 1.0)) <= (size - 1.0)) ? mod(q, 2.0 * (size - 1.0)) : 2.0 * (size - 1.0) - mod(q, 2.0 * (size - 1.0)))));
+
+// Pass 1: bump height = max(straight luminance - Bumps Threshold, 0).
+pass eod_bump : rgba32f {
+  let eod_thr = max(param("bumps_threshold"), 0.0);
+  let eod_h = 0.0;
+  if (param_bool("use_bumps_input")) {
+    let eod_ba = clamp(input_a("bumps", x, y, 0.0, 0.0), 0.0, 1.0);
+    let eod_bi = (eod_ba > 0.00001) ? (1.0 / eod_ba) : 0.0;
+    let eod_br = clamp(input_r("bumps", x, y, 0.0, 0.0) * eod_bi, 0.0, 1.0);
+    let eod_bg = clamp(input_g("bumps", x, y, 0.0, 0.0) * eod_bi, 0.0, 1.0);
+    let eod_bb = clamp(input_b("bumps", x, y, 0.0, 0.0) * eod_bi, 0.0, 1.0);
+    eod_h = max(eod_luma(eod_br, eod_bg, eod_bb) - eod_thr, 0.0);
+  } else {
+    let eod_sa = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+    let eod_si = (eod_sa > 0.00001) ? (1.0 / eod_sa) : 0.0;
+    let eod_sr = clamp(sample_r(0.0, 0.0) * eod_si, 0.0, 1.0);
+    let eod_sg = clamp(sample_g(0.0, 0.0) * eod_si, 0.0, 1.0);
+    let eod_sb = clamp(sample_b(0.0, 0.0) * eod_si, 0.0, 1.0);
+    eod_h = max(eod_luma(eod_sr, eod_sg, eod_sb) - eod_thr, 0.0);
+  }
+  r = eod_h;
+  g = 0.0;
+  b = 0.0;
+  a = 0.0;
+}
+
+// Pass 2: 5-tap cross smoothing of the bump height (center + four neighbours at +/-Bumps Smooth px).
+pass eod_smooth : rgba32f {
+  let eod_sig = max(param("bumps_smooth"), 0.0);
+  let eod_sh = 0.0;
+  if (eod_sig <= 0.0001) {
+    eod_sh = pass_r("eod_bump", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    let eod_w1 = exp(-0.5);
+    let eod_ws = 1.0 + 4.0 * eod_w1;
+    if (param_bool("subpixel_smooth")) {
+      eod_sh = (pass_r("eod_bump", 0.0, 0.0, 1.0, 0.0) + eod_w1 * (pass_r("eod_bump", -eod_sig, 0.0, 1.0, 0.0) + pass_r("eod_bump", eod_sig, 0.0, 1.0, 0.0) + pass_r("eod_bump", 0.0, -eod_sig, 1.0, 0.0) + pass_r("eod_bump", 0.0, eod_sig, 1.0, 0.0))) / eod_ws;
+    } else {
+      let eod_rs = round(eod_sig);
+      eod_sh = (pass_r("eod_bump", 0.0, 0.0, 0.0, 0.0) + eod_w1 * (pass_r("eod_bump", -eod_rs, 0.0, 0.0, 0.0) + pass_r("eod_bump", eod_rs, 0.0, 0.0, 0.0) + pass_r("eod_bump", 0.0, -eod_rs, 0.0, 0.0) + pass_r("eod_bump", 0.0, eod_rs, 0.0, 0.0))) / eod_ws;
+    }
+  }
+  r = eod_sh;
+  g = 0.0;
+  b = 0.0;
+  a = 0.0;
+}
+
+shader {
+  let eod_cl = clamp(param("crop_left"), 0.0, max(width - 1.0, 0.0));
+  let eod_cr = max(width - 1.0 - clamp(param("crop_right"), 0.0, max(width - 1.0, 0.0)), eod_cl);
+  let eod_ct = clamp(param("crop_top"), 0.0, max(height - 1.0, 0.0));
+  let eod_cb = max(height - 1.0 - clamp(param("crop_bottom"), 0.0, max(height - 1.0, 0.0)), eod_ct);
+  if ((x < eod_cl) || (x > eod_cr) || (y < eod_ct) || (y > eod_cb)) {
+    r = 0.0;
+    g = 0.0;
+    b = 0.0;
+    a = 0.0;
+  } else {
+    // Slopes from four neighbouring smoothed-height taps.
+    let eod_hx = 0.5 * (pass_r("eod_smooth", 1.0, 0.0, 0.0, 0.0) - pass_r("eod_smooth", -1.0, 0.0, 0.0, 0.0));
+    let eod_hy = 0.5 * (pass_r("eod_smooth", 0.0, 1.0, 0.0, 0.0) - pass_r("eod_smooth", 0.0, -1.0, 0.0, 0.0));
+    let eod_gain = clamp(param("bumps_scale"), -10.0, 10.0) * 4.0;
+    let eod_nx = -eod_hx * eod_gain;
+    let eod_ny = -eod_hy * eod_gain;
+    let eod_nl = sqrt(eod_nx * eod_nx + eod_ny * eod_ny + 1.0);
+    let eod_nnx = eod_nx / eod_nl;
+    let eod_nny = eod_ny / eod_nl;
+    let eod_nnz = 1.0 / eod_nl;
+
+    // Diffuse light: normalize (Light Dir X, Light Dir Y, 0.35 elevation); flat surface shade = 1.
+    let eod_lx = param_x("light_dir");
+    let eod_ly = param_y("light_dir");
+    let eod_lz = 0.35;
+    let eod_ll = sqrt(eod_lx * eod_lx + eod_ly * eod_ly + eod_lz * eod_lz);
+    let eod_lnx = eod_lx / eod_ll;
+    let eod_lny = eod_ly / eod_ll;
+    let eod_lnz = eod_lz / eod_ll;
+    let eod_dot = eod_nnx * eod_lnx + eod_nny * eod_lny + eod_nnz * eod_lnz;
+    let eod_shade = clamp(eod_dot / max(eod_lnz, 0.001), 0.0, 2.0);
+
+    // Blinn-Phong specular highlight; exponent = 8 / Hilight Size.
+    let eod_hvx = eod_lnx;
+    let eod_hvy = eod_lny;
+    let eod_hvz = eod_lnz + 1.0;
+    let eod_hvl = sqrt(eod_hvx * eod_hvx + eod_hvy * eod_hvy + eod_hvz * eod_hvz);
+    let eod_hdot = max((eod_nnx * eod_hvx + eod_nny * eod_hvy + eod_nnz * eod_hvz) / eod_hvl, 0.0);
+    let eod_hb = clamp(param("hilight_brightness"), 0.0, 1.0);
+    let eod_hs = max(param("hilight_size"), 0.1);
+    let eod_spec = eod_hb * pow(eod_hdot, 8.0 / eod_hs);
+    let eod_illum = eod_shade + eod_spec;
+
+    // Lens warp: 24 px displacement per unit height slope at Bumps Scale 1, Distort Amount 1.
+    let eod_amt = clamp(param("distort_amount"), -10.0, 10.0);
+    let eod_dx = eod_nx * eod_amt * 6.0;
+    let eod_dy = eod_ny * eod_amt * 6.0;
+    let eod_px = x + eod_dx;
+    let eod_py = y + eod_dy;
+    let eod_wx = param_enum("wrap_x");
+    let eod_wy = param_enum("wrap_y");
+    let eod_ok = ((eod_wx >= 0.5) || ((eod_px >= 0.0) && (eod_px <= width - 1.0))) && ((eod_wy >= 0.5) || ((eod_py >= 0.0) && (eod_py <= height - 1.0)));
+    let eod_mx = eod_map(eod_px, width, eod_wx);
+    let eod_my = eod_map(eod_py, height, eod_wy);
+    let eod_filt = param_bool("filter") ? 1.0 : 0.0;
+    let eod_spr = 0.0;
+    let eod_spg = 0.0;
+    let eod_spb = 0.0;
+    let eod_spa = 0.0;
+    if (eod_ok) {
+      eod_spr = input_r("source", eod_mx, eod_my, eod_filt, 0.0);
+      eod_spg = input_g("source", eod_mx, eod_my, eod_filt, 0.0);
+      eod_spb = input_b("source", eod_mx, eod_my, eod_filt, 0.0);
+      eod_spa = input_a("source", eod_mx, eod_my, eod_filt, 0.0);
+    }
+
+    // Opacity handling on the warped source sample.
+    let eod_sa = clamp(eod_spa, 0.0, 1.0);
+    let eod_sr0 = clamp(eod_spr, 0.0, 1.0);
+    let eod_sg0 = clamp(eod_spg, 0.0, 1.0);
+    let eod_sb0 = clamp(eod_spb, 0.0, 1.0);
+    let eod_all = param_enum_is("opacity", "All Opaque");
+    let eod_as = param_enum_is("opacity", "As Premult");
+    let eod_norm = !eod_all && !eod_as;
+    let eod_out_a = eod_all ? 1.0 : eod_sa;
+    let eod_wsr = eod_sr0;
+    let eod_wsg = eod_sg0;
+    let eod_wsb = eod_sb0;
+    if (eod_norm) {
+      let eod_inv = (eod_sa > 0.00001) ? (1.0 / eod_sa) : 0.0;
+      eod_wsr = clamp(eod_sr0 * eod_inv, 0.0, 1.0);
+      eod_wsg = clamp(eod_sg0 * eod_inv, 0.0, 1.0);
+      eod_wsb = clamp(eod_sb0 * eod_inv, 0.0, 1.0);
+    }
+
+    // Emboss colour = warped source * (diffuse + specular) * Brightness * Light Color.
+    let eod_brt = clamp(param("brightness"), 0.0, 10.0);
+    let eod_lcr = param_r("light_color");
+    let eod_lcg = param_g("light_color");
+    let eod_lcb = param_b("light_color");
+    let eod_lr = eod_wsr * eod_illum * eod_brt * eod_lcr;
+    let eod_lg = eod_wsg * eod_illum * eod_brt * eod_lcg;
+    let eod_lb = eod_wsb * eod_illum * eod_brt * eod_lcb;
+    let eod_resr = clamp(eod_lr, 0.0, 1.0);
+    let eod_resg = clamp(eod_lg, 0.0, 1.0);
+    let eod_resb = clamp(eod_lb, 0.0, 1.0);
+    if (eod_as) {
+      eod_resr = min(clamp(eod_lr, 0.0, 1.0), eod_sa);
+      eod_resg = min(clamp(eod_lg, 0.0, 1.0), eod_sa);
+      eod_resb = min(clamp(eod_lb, 0.0, 1.0), eod_sa);
+    } else if (eod_norm) {
+      eod_resr = clamp(eod_lr * eod_sa, 0.0, 1.0);
+      eod_resg = clamp(eod_lg * eod_sa, 0.0, 1.0);
+      eod_resb = clamp(eod_lb * eod_sa, 0.0, 1.0);
+    }
+
+    // Optional matte: Luma or Alpha, 5-tap cross blur at Blur Matte px, optional invert.
+    let eod_cov = 1.0;
+    if (param_bool("use_matte")) {
+      let eod_blur = max(param("blur_matte"), 0.0);
+      let eod_mv = 0.0;
+      if (eod_blur <= 0.0001) {
+        if (param_enum_is("matte_use", "Alpha")) {
+          eod_mv = clamp(input_a("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        } else {
+          eod_mv = clamp(eod_mluma(x, y, 0.0), 0.0, 1.0);
+        }
+      } else {
+        let eod_mw1 = exp(-0.5);
+        let eod_mws = 1.0 + 4.0 * eod_mw1;
+        let eod_m0 = 0.0;
+        let eod_ml = 0.0;
+        let eod_mr = 0.0;
+        let eod_mu = 0.0;
+        let eod_md = 0.0;
+        if (param_enum_is("matte_use", "Alpha")) {
+          eod_m0 = clamp(input_a("matte", x, y, 1.0, 0.0), 0.0, 1.0);
+          eod_ml = clamp(input_a("matte", x - eod_blur, y, 1.0, 0.0), 0.0, 1.0);
+          eod_mr = clamp(input_a("matte", x + eod_blur, y, 1.0, 0.0), 0.0, 1.0);
+          eod_mu = clamp(input_a("matte", x, y - eod_blur, 1.0, 0.0), 0.0, 1.0);
+          eod_md = clamp(input_a("matte", x, y + eod_blur, 1.0, 0.0), 0.0, 1.0);
+        } else {
+          eod_m0 = clamp(eod_mluma(x, y, 1.0), 0.0, 1.0);
+          eod_ml = clamp(eod_mluma(x - eod_blur, y, 1.0), 0.0, 1.0);
+          eod_mr = clamp(eod_mluma(x + eod_blur, y, 1.0), 0.0, 1.0);
+          eod_mu = clamp(eod_mluma(x, y - eod_blur, 1.0), 0.0, 1.0);
+          eod_md = clamp(eod_mluma(x, y + eod_blur, 1.0), 0.0, 1.0);
+        }
+        eod_mv = (eod_m0 + eod_mw1 * (eod_ml + eod_mr + eod_mu + eod_md)) / eod_mws;
+      }
+      eod_mv = clamp(eod_mv, 0.0, 1.0);
+      if (param_bool("invert_matte")) {
+        eod_mv = 1.0 - eod_mv;
+      }
+      eod_cov = clamp(eod_mv, 0.0, 1.0);
+    }
+
+    let eod_org_r = clamp(sample_r(0.0, 0.0), 0.0, 1.0);
+    let eod_org_g = clamp(sample_g(0.0, 0.0), 0.0, 1.0);
+    let eod_org_b = clamp(sample_b(0.0, 0.0), 0.0, 1.0);
+    let eod_org_a = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+    r = clamp(mix(eod_org_r, eod_resr, eod_cov), 0.0, 1.0);
+    g = clamp(mix(eod_org_g, eod_resg, eod_cov), 0.0, 1.0);
+    b = clamp(mix(eod_org_b, eod_resb, eod_cov), 0.0, 1.0);
+    a = clamp(mix(eod_org_a, eod_out_a, eod_cov), 0.0, 1.0);
+  }
+}

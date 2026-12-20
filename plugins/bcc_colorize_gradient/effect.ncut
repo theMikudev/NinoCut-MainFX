@@ -1,0 +1,219 @@
+// BCC+ Colorize Gradient - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 documentation.
+// Multi-colour brightness-indexed colorization limited by a directional gradient.
+output rgba8;
+
+shader {
+  let cg_sa = clamp(a, 0.0, 1.0);
+  let cg_inva = (cg_sa > 0.000001) ? 1.0 / cg_sa : 0.0;
+  let cg_sr = clamp(r * cg_inva, 0.0, 1.0);
+  let cg_sg = clamp(g * cg_inva, 0.0, 1.0);
+  let cg_sb = clamp(b * cg_inva, 0.0, 1.0);
+
+  let cg_opac = clamp(param("opacity"), 0.0, 100.0) / 100.0;
+  let cg_nd = exp2(-clamp(param("nd_brightness"), 0.0, 4.0));
+  let cg_mix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  let cg_sizf = clamp(param("size"), 0.0, 100.0) / 100.0;
+  let cg_any = param_bool("shadows_enabled") || param_bool("midtones_enabled") || param_bool("highlights_enabled");
+
+  // Neutral early-out for Output: no enabled colours, zero opacity/size or full Mix with Original.
+  let cg_neutral = (!cg_any) || (cg_opac <= 0.000001) || (cg_sizf <= 0.000001) || (cg_mix >= 0.999999);
+  if (param_enum_is("view", "Output") && cg_neutral) {
+    r = clamp(r, 0.0, 1.0);
+    g = clamp(g, 0.0, 1.0);
+    b = clamp(b, 0.0, 1.0);
+    a = cg_sa;
+  } else {
+    // Source brightness drives the colour ramp: Rec.709 luma of straight RGB, clamped 0..1.
+    let cg_y = clamp(0.2126 * cg_sr + 0.7152 * cg_sg + 0.0722 * cg_sb, 0.0, 1.0);
+
+    // Active colour anchors sorted by Position into slots a, b, c (b_en/c_en mark occupied slots).
+    let cg_aen = 0.0;
+    let cg_apos = 0.0;
+    let cg_ar = 0.0;
+    let cg_ag = 0.0;
+    let cg_ab = 0.0;
+    let cg_ben = 0.0;
+    let cg_bpos = 0.0;
+    let cg_br = 0.0;
+    let cg_bg = 0.0;
+    let cg_bb = 0.0;
+    let cg_cen = 0.0;
+    let cg_cpos = 0.0;
+    let cg_cr = 0.0;
+    let cg_cg = 0.0;
+    let cg_cb = 0.0;
+
+    // Insert Shadows stop.
+    if (param_bool("shadows_enabled")) {
+      cg_aen = 1.0;
+      cg_apos = clamp(param("shadows_position"), 0.0, 100.0) / 100.0;
+      cg_ar = clamp(param_r("shadows_color"), 0.0, 1.0);
+      cg_ag = clamp(param_g("shadows_color"), 0.0, 1.0);
+      cg_ab = clamp(param_b("shadows_color"), 0.0, 1.0);
+    }
+
+    // Insert Midtones stop in sorted Position order.
+    if (param_bool("midtones_enabled")) {
+      let cg_mp = clamp(param("midtones_position"), 0.0, 100.0) / 100.0;
+      let cg_mr = clamp(param_r("midtones_color"), 0.0, 1.0);
+      let cg_mg = clamp(param_g("midtones_color"), 0.0, 1.0);
+      let cg_mb = clamp(param_b("midtones_color"), 0.0, 1.0);
+      if (cg_aen < 0.5) {
+        cg_aen = 1.0; cg_apos = cg_mp; cg_ar = cg_mr; cg_ag = cg_mg; cg_ab = cg_mb;
+      } else if (cg_mp < cg_apos) {
+        cg_ben = 1.0; cg_bpos = cg_apos; cg_br = cg_ar; cg_bg = cg_ag; cg_bb = cg_ab;
+        cg_apos = cg_mp; cg_ar = cg_mr; cg_ag = cg_mg; cg_ab = cg_mb;
+      } else {
+        cg_ben = 1.0; cg_bpos = cg_mp; cg_br = cg_mr; cg_bg = cg_mg; cg_bb = cg_mb;
+      }
+    }
+
+    // Insert Highlights stop in sorted Position order.
+    if (param_bool("highlights_enabled")) {
+      let cg_hp = clamp(param("highlights_position"), 0.0, 100.0) / 100.0;
+      let cg_hr = clamp(param_r("highlights_color"), 0.0, 1.0);
+      let cg_hg = clamp(param_g("highlights_color"), 0.0, 1.0);
+      let cg_hb = clamp(param_b("highlights_color"), 0.0, 1.0);
+      if (cg_aen < 0.5) {
+        cg_aen = 1.0; cg_apos = cg_hp; cg_ar = cg_hr; cg_ag = cg_hg; cg_ab = cg_hb;
+      } else if (cg_hp < cg_apos) {
+        cg_cen = cg_ben; cg_cpos = cg_bpos; cg_cr = cg_br; cg_cg = cg_bg; cg_cb = cg_bb;
+        cg_ben = cg_aen; cg_bpos = cg_apos; cg_br = cg_ar; cg_bg = cg_ag; cg_bb = cg_ab;
+        cg_apos = cg_hp; cg_ar = cg_hr; cg_ag = cg_hg; cg_ab = cg_hb;
+      } else if (cg_ben < 0.5) {
+        cg_ben = 1.0; cg_bpos = cg_hp; cg_br = cg_hr; cg_bg = cg_hg; cg_bb = cg_hb;
+      } else if (cg_hp < cg_bpos) {
+        cg_cen = cg_ben; cg_cpos = cg_bpos; cg_cr = cg_br; cg_cg = cg_bg; cg_cb = cg_bb;
+        cg_bpos = cg_hp; cg_br = cg_hr; cg_bg = cg_hg; cg_bb = cg_hb;
+      } else {
+        cg_cen = 1.0; cg_cpos = cg_hp; cg_cr = cg_hr; cg_cg = cg_hg; cg_cb = cg_hb;
+      }
+    }
+
+    // Piecewise-linear colour ramp sampled at source brightness cg_y.
+    let cg_count = cg_aen + cg_ben + cg_cen;
+    let cg_rr = 0.0;
+    let cg_rg = 0.0;
+    let cg_rb = 0.0;
+    if (cg_count > 2.5) {
+      if (cg_y <= cg_apos) {
+        cg_rr = cg_ar; cg_rg = cg_ag; cg_rb = cg_ab;
+      } else if (cg_y <= cg_bpos) {
+        let cg_t = clamp((cg_y - cg_apos) / max(cg_bpos - cg_apos, 0.000001), 0.0, 1.0);
+        cg_rr = mix(cg_ar, cg_br, cg_t);
+        cg_rg = mix(cg_ag, cg_bg, cg_t);
+        cg_rb = mix(cg_ab, cg_bb, cg_t);
+      } else if (cg_y < cg_cpos) {
+        let cg_t2 = clamp((cg_y - cg_bpos) / max(cg_cpos - cg_bpos, 0.000001), 0.0, 1.0);
+        cg_rr = mix(cg_br, cg_cr, cg_t2);
+        cg_rg = mix(cg_bg, cg_cg, cg_t2);
+        cg_rb = mix(cg_bb, cg_cb, cg_t2);
+      } else {
+        cg_rr = cg_cr; cg_rg = cg_cg; cg_rb = cg_cb;
+      }
+    } else if (cg_count > 1.5) {
+      if (cg_y <= cg_apos) {
+        cg_rr = cg_ar; cg_rg = cg_ag; cg_rb = cg_ab;
+      } else if (cg_y >= cg_bpos) {
+        cg_rr = cg_br; cg_rg = cg_bg; cg_rb = cg_bb;
+      } else {
+        let cg_t3 = clamp((cg_y - cg_apos) / max(cg_bpos - cg_apos, 0.000001), 0.0, 1.0);
+        cg_rr = mix(cg_ar, cg_br, cg_t3);
+        cg_rg = mix(cg_ag, cg_bg, cg_t3);
+        cg_rb = mix(cg_ab, cg_bb, cg_t3);
+      }
+    } else if (cg_count > 0.5) {
+      cg_rr = cg_ar; cg_rg = cg_ag; cg_rb = cg_ab;
+    }
+
+    // ND Brightness darkens the colorized grad result.
+    cg_rr = clamp(cg_rr * cg_nd, 0.0, 1.0);
+    cg_rg = clamp(cg_rg * cg_nd, 0.0, 1.0);
+    cg_rb = clamp(cg_rb * cg_nd, 0.0, 1.0);
+
+    // Normalised pixel centre in layer coordinates (0..1, y down).
+    let cg_pu = (x + 0.5) / max(width, 1.0);
+    let cg_pv = (y + 0.5) / max(height, 1.0);
+
+    // Corner pin: inverse bilinear map layer -> gradient quad space; identity skips the solve.
+    let cg_ulu = param_x("upper_left");
+    let cg_ulv = param_y("upper_left");
+    let cg_uru = param_x("upper_right");
+    let cg_urv = param_y("upper_right");
+    let cg_lru = param_x("lower_right");
+    let cg_lrv = param_y("lower_right");
+    let cg_llu = param_x("lower_left");
+    let cg_llv = param_y("lower_left");
+    let cg_pind = abs(cg_ulu) + abs(cg_ulv) + abs(cg_uru - 1.0) + abs(cg_urv) + abs(cg_lru - 1.0) + abs(cg_lrv - 1.0) + abs(cg_llu) + abs(cg_llv - 1.0);
+    let cg_lu = cg_pu;
+    let cg_lv = cg_pv;
+    if (cg_pind > 0.00001) {
+      let cg_ax = cg_uru - cg_ulu;
+      let cg_ay = cg_urv - cg_ulv;
+      let cg_bx = cg_llu - cg_ulu;
+      let cg_by = cg_llv - cg_ulv;
+      let cg_cx = cg_lru - cg_uru - cg_llu + cg_ulu;
+      let cg_cy = cg_lrv - cg_urv - cg_llv + cg_ulv;
+      let cg_gs = cg_pu;
+      let cg_gt = cg_pv;
+      for (let cg_it = 0.0; cg_it < 3.0; cg_it += 1.0) {
+        let cg_fx = cg_ulu + cg_gs * cg_ax + cg_gt * cg_bx + cg_gs * cg_gt * cg_cx - cg_pu;
+        let cg_fy = cg_ulv + cg_gs * cg_ay + cg_gt * cg_by + cg_gs * cg_gt * cg_cy - cg_pv;
+        let cg_j00 = cg_ax + cg_gt * cg_cx;
+        let cg_j01 = cg_bx + cg_gs * cg_cx;
+        let cg_j10 = cg_ay + cg_gt * cg_cy;
+        let cg_j11 = cg_by + cg_gs * cg_cy;
+        let cg_det = cg_j00 * cg_j11 - cg_j01 * cg_j10;
+        if (abs(cg_det) > 0.000001) {
+          cg_gs -= (cg_fx * cg_j11 - cg_fy * cg_j01) / cg_det;
+          cg_gt -= (cg_fy * cg_j00 - cg_fx * cg_j10) / cg_det;
+        }
+      }
+      cg_lu = cg_gs;
+      cg_lv = cg_gt;
+    }
+
+    // Base direction vector and optional symmetric strip flag.
+    let cg_basex = 0.0;
+    let cg_basey = 1.0;
+    let cg_strip = 0.0;
+    if (param_enum_is("type", "Bottom-to-top")) { cg_basex = 0.0; cg_basey = -1.0; }
+    if (param_enum_is("type", "Left-to-right")) { cg_basex = 1.0; cg_basey = 0.0; }
+    if (param_enum_is("type", "Right-to-left")) { cg_basex = -1.0; cg_basey = 0.0; }
+    if (param_enum_is("type", "Horizontal Strip")) { cg_basex = 0.0; cg_basey = 1.0; cg_strip = 1.0; }
+    if (param_enum_is("type", "Vertical Strip")) { cg_basex = 1.0; cg_basey = 0.0; cg_strip = 1.0; }
+    let cg_ang = radians(clamp(param("angle"), -180.0, 180.0));
+    let cg_ca = cos(cg_ang);
+    let cg_sn = sin(cg_ang);
+    let cg_dirx = cg_basex * cg_ca - cg_basey * cg_sn;
+    let cg_diry = cg_basex * cg_sn + cg_basey * cg_ca;
+    let cg_ext = 0.5 * (abs(cg_dirx) + abs(cg_diry));
+    let cg_proj = (cg_lu - 0.5) * cg_dirx + (cg_lv - 0.5) * cg_diry;
+    let cg_coord = clamp(0.5 + cg_proj / max(2.0 * cg_ext, 0.0001), 0.0, 1.0);
+    if (cg_strip > 0.5) {
+      cg_coord = clamp(abs(cg_proj) / max(cg_ext, 0.0001), 0.0, 1.0);
+    }
+
+    // Smooth graduated mask: 1 at the colorized edge/centre line, fading to 0 at Size.
+    let cg_gm = 0.0;
+    if (cg_sizf > 0.000001) {
+      cg_gm = 1.0 - smoothstep(0.0, cg_sizf, cg_coord);
+    }
+
+    if (param_enum_is("view", "Grad")) {
+      // Diagnostic colorized-gradient layer over black, premultiplied by source alpha.
+      let cg_vw = cg_gm * cg_opac;
+      r = cg_rr * cg_vw * cg_sa;
+      g = cg_rg * cg_vw * cg_sa;
+      b = cg_rb * cg_vw * cg_sa;
+      a = cg_sa;
+    } else {
+      let cg_w = cg_gm * cg_opac * (1.0 - cg_mix);
+      r = clamp(mix(cg_sr, cg_rr, cg_w), 0.0, 1.0) * cg_sa;
+      g = clamp(mix(cg_sg, cg_rg, cg_w), 0.0, 1.0) * cg_sa;
+      b = clamp(mix(cg_sb, cg_rb, cg_w), 0.0, 1.0) * cg_sa;
+      a = cg_sa;
+    }
+  }
+}

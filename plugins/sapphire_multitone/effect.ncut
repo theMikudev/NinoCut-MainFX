@@ -1,0 +1,342 @@
+// MultiTone - NinoCut MainFX (v3)
+// Clean-room implementation of Boris FX Sapphire 2027 MultiTone documented controls.
+// Single direct shader (no passes): 8 brightness stops (Color0..Color7, Color1..Color6 toggleable), sorted per pixel,
+// piecewise smoothstep easing scaled by Softness, optional 3x3 Gaussian mask.
+output rgba8;
+
+fn mt_ease(u, s) =
+  0.5 + 0.5 * sign(2.0 * smoothstep(0.0, 1.0, clamp(u, 0.0, 1.0)) - 1.0) * pow(abs(2.0 * smoothstep(0.0, 1.0, clamp(u, 0.0, 1.0)) - 1.0), clamp(1.0 / max(s, 0.001), 0.01, 1024.0));
+
+fn mt_cr(id) = (id < 0.5) ? param_r("color0") : (id < 1.5) ? param_r("color1") : (id < 2.5) ? param_r("color2") : (id < 3.5) ? param_r("color3") : (id < 4.5) ? param_r("color4") : (id < 5.5) ? param_r("color5") : (id < 6.5) ? param_r("color6") : param_r("color7");
+fn mt_cg(id) = (id < 0.5) ? param_g("color0") : (id < 1.5) ? param_g("color1") : (id < 2.5) ? param_g("color2") : (id < 3.5) ? param_g("color3") : (id < 4.5) ? param_g("color4") : (id < 5.5) ? param_g("color5") : (id < 6.5) ? param_g("color6") : param_g("color7");
+fn mt_cb(id) = (id < 0.5) ? param_b("color0") : (id < 1.5) ? param_b("color1") : (id < 2.5) ? param_b("color2") : (id < 3.5) ? param_b("color3") : (id < 4.5) ? param_b("color4") : (id < 5.5) ? param_b("color5") : (id < 6.5) ? param_b("color6") : param_b("color7");
+
+shader {
+  // Premultiplied RGBA8 source -> straight RGB; alpha is copied unchanged.
+  let mt_a = clamp(a, 0.0, 1.0);
+  let mt_inva = (mt_a > 0.00001) ? 1.0 / mt_a : 0.0;
+  let mt_sr = clamp(r * mt_inva, 0.0, 1.0);
+  let mt_sg = clamp(g * mt_inva, 0.0, 1.0);
+  let mt_sb = clamp(b * mt_inva, 0.0, 1.0);
+
+  // Source brightness: Rec.709 luma clamped 0..1.
+  let mt_bright = clamp(0.2126 * mt_sr + 0.7152 * mt_sg + 0.0722 * mt_sb, 0.0, 1.0);
+
+  // Stops: Color0 and Color7 always active; disabled Color1..Color6 get key 1000 so they sort past every active stop.
+  let mt_k0 = param("color0_at_bright");
+  let mt_i0 = 0.0;
+  let mt_k1 = (param_bool("color1_enable") ? param("color1_at_bright") : 1000.0);
+  let mt_i1 = 1.0;
+  let mt_k2 = (param_bool("color2_enable") ? param("color2_at_bright") : 1000.0);
+  let mt_i2 = 2.0;
+  let mt_k3 = (param_bool("color3_enable") ? param("color3_at_bright") : 1000.0);
+  let mt_i3 = 3.0;
+  let mt_k4 = (param_bool("color4_enable") ? param("color4_at_bright") : 1000.0);
+  let mt_i4 = 4.0;
+  let mt_k5 = (param_bool("color5_enable") ? param("color5_at_bright") : 1000.0);
+  let mt_i5 = 5.0;
+  let mt_k6 = (param_bool("color6_enable") ? param("color6_at_bright") : 1000.0);
+  let mt_i6 = 6.0;
+  let mt_k7 = param("color7_at_bright");
+  let mt_i7 = 7.0;
+
+  // Stable bubble sort of (key, color id) pairs ascending by At Bright.
+  let mt_sw0_0 = (mt_k1 < mt_k0);
+  let mt_tk0_0 = mt_k0;
+  let mt_ti0_0 = mt_i0;
+  mt_k0 = mt_sw0_0 ? mt_k1 : mt_k0;
+  mt_i0 = mt_sw0_0 ? mt_i1 : mt_i0;
+  mt_k1 = mt_sw0_0 ? mt_tk0_0 : mt_k1;
+  mt_i1 = mt_sw0_0 ? mt_ti0_0 : mt_i1;
+  let mt_sw0_1 = (mt_k2 < mt_k1);
+  let mt_tk0_1 = mt_k1;
+  let mt_ti0_1 = mt_i1;
+  mt_k1 = mt_sw0_1 ? mt_k2 : mt_k1;
+  mt_i1 = mt_sw0_1 ? mt_i2 : mt_i1;
+  mt_k2 = mt_sw0_1 ? mt_tk0_1 : mt_k2;
+  mt_i2 = mt_sw0_1 ? mt_ti0_1 : mt_i2;
+  let mt_sw0_2 = (mt_k3 < mt_k2);
+  let mt_tk0_2 = mt_k2;
+  let mt_ti0_2 = mt_i2;
+  mt_k2 = mt_sw0_2 ? mt_k3 : mt_k2;
+  mt_i2 = mt_sw0_2 ? mt_i3 : mt_i2;
+  mt_k3 = mt_sw0_2 ? mt_tk0_2 : mt_k3;
+  mt_i3 = mt_sw0_2 ? mt_ti0_2 : mt_i3;
+  let mt_sw0_3 = (mt_k4 < mt_k3);
+  let mt_tk0_3 = mt_k3;
+  let mt_ti0_3 = mt_i3;
+  mt_k3 = mt_sw0_3 ? mt_k4 : mt_k3;
+  mt_i3 = mt_sw0_3 ? mt_i4 : mt_i3;
+  mt_k4 = mt_sw0_3 ? mt_tk0_3 : mt_k4;
+  mt_i4 = mt_sw0_3 ? mt_ti0_3 : mt_i4;
+  let mt_sw0_4 = (mt_k5 < mt_k4);
+  let mt_tk0_4 = mt_k4;
+  let mt_ti0_4 = mt_i4;
+  mt_k4 = mt_sw0_4 ? mt_k5 : mt_k4;
+  mt_i4 = mt_sw0_4 ? mt_i5 : mt_i4;
+  mt_k5 = mt_sw0_4 ? mt_tk0_4 : mt_k5;
+  mt_i5 = mt_sw0_4 ? mt_ti0_4 : mt_i5;
+  let mt_sw0_5 = (mt_k6 < mt_k5);
+  let mt_tk0_5 = mt_k5;
+  let mt_ti0_5 = mt_i5;
+  mt_k5 = mt_sw0_5 ? mt_k6 : mt_k5;
+  mt_i5 = mt_sw0_5 ? mt_i6 : mt_i5;
+  mt_k6 = mt_sw0_5 ? mt_tk0_5 : mt_k6;
+  mt_i6 = mt_sw0_5 ? mt_ti0_5 : mt_i6;
+  let mt_sw0_6 = (mt_k7 < mt_k6);
+  let mt_tk0_6 = mt_k6;
+  let mt_ti0_6 = mt_i6;
+  mt_k6 = mt_sw0_6 ? mt_k7 : mt_k6;
+  mt_i6 = mt_sw0_6 ? mt_i7 : mt_i6;
+  mt_k7 = mt_sw0_6 ? mt_tk0_6 : mt_k7;
+  mt_i7 = mt_sw0_6 ? mt_ti0_6 : mt_i7;
+  let mt_sw1_0 = (mt_k1 < mt_k0);
+  let mt_tk1_0 = mt_k0;
+  let mt_ti1_0 = mt_i0;
+  mt_k0 = mt_sw1_0 ? mt_k1 : mt_k0;
+  mt_i0 = mt_sw1_0 ? mt_i1 : mt_i0;
+  mt_k1 = mt_sw1_0 ? mt_tk1_0 : mt_k1;
+  mt_i1 = mt_sw1_0 ? mt_ti1_0 : mt_i1;
+  let mt_sw1_1 = (mt_k2 < mt_k1);
+  let mt_tk1_1 = mt_k1;
+  let mt_ti1_1 = mt_i1;
+  mt_k1 = mt_sw1_1 ? mt_k2 : mt_k1;
+  mt_i1 = mt_sw1_1 ? mt_i2 : mt_i1;
+  mt_k2 = mt_sw1_1 ? mt_tk1_1 : mt_k2;
+  mt_i2 = mt_sw1_1 ? mt_ti1_1 : mt_i2;
+  let mt_sw1_2 = (mt_k3 < mt_k2);
+  let mt_tk1_2 = mt_k2;
+  let mt_ti1_2 = mt_i2;
+  mt_k2 = mt_sw1_2 ? mt_k3 : mt_k2;
+  mt_i2 = mt_sw1_2 ? mt_i3 : mt_i2;
+  mt_k3 = mt_sw1_2 ? mt_tk1_2 : mt_k3;
+  mt_i3 = mt_sw1_2 ? mt_ti1_2 : mt_i3;
+  let mt_sw1_3 = (mt_k4 < mt_k3);
+  let mt_tk1_3 = mt_k3;
+  let mt_ti1_3 = mt_i3;
+  mt_k3 = mt_sw1_3 ? mt_k4 : mt_k3;
+  mt_i3 = mt_sw1_3 ? mt_i4 : mt_i3;
+  mt_k4 = mt_sw1_3 ? mt_tk1_3 : mt_k4;
+  mt_i4 = mt_sw1_3 ? mt_ti1_3 : mt_i4;
+  let mt_sw1_4 = (mt_k5 < mt_k4);
+  let mt_tk1_4 = mt_k4;
+  let mt_ti1_4 = mt_i4;
+  mt_k4 = mt_sw1_4 ? mt_k5 : mt_k4;
+  mt_i4 = mt_sw1_4 ? mt_i5 : mt_i4;
+  mt_k5 = mt_sw1_4 ? mt_tk1_4 : mt_k5;
+  mt_i5 = mt_sw1_4 ? mt_ti1_4 : mt_i5;
+  let mt_sw1_5 = (mt_k6 < mt_k5);
+  let mt_tk1_5 = mt_k5;
+  let mt_ti1_5 = mt_i5;
+  mt_k5 = mt_sw1_5 ? mt_k6 : mt_k5;
+  mt_i5 = mt_sw1_5 ? mt_i6 : mt_i5;
+  mt_k6 = mt_sw1_5 ? mt_tk1_5 : mt_k6;
+  mt_i6 = mt_sw1_5 ? mt_ti1_5 : mt_i6;
+  let mt_sw2_0 = (mt_k1 < mt_k0);
+  let mt_tk2_0 = mt_k0;
+  let mt_ti2_0 = mt_i0;
+  mt_k0 = mt_sw2_0 ? mt_k1 : mt_k0;
+  mt_i0 = mt_sw2_0 ? mt_i1 : mt_i0;
+  mt_k1 = mt_sw2_0 ? mt_tk2_0 : mt_k1;
+  mt_i1 = mt_sw2_0 ? mt_ti2_0 : mt_i1;
+  let mt_sw2_1 = (mt_k2 < mt_k1);
+  let mt_tk2_1 = mt_k1;
+  let mt_ti2_1 = mt_i1;
+  mt_k1 = mt_sw2_1 ? mt_k2 : mt_k1;
+  mt_i1 = mt_sw2_1 ? mt_i2 : mt_i1;
+  mt_k2 = mt_sw2_1 ? mt_tk2_1 : mt_k2;
+  mt_i2 = mt_sw2_1 ? mt_ti2_1 : mt_i2;
+  let mt_sw2_2 = (mt_k3 < mt_k2);
+  let mt_tk2_2 = mt_k2;
+  let mt_ti2_2 = mt_i2;
+  mt_k2 = mt_sw2_2 ? mt_k3 : mt_k2;
+  mt_i2 = mt_sw2_2 ? mt_i3 : mt_i2;
+  mt_k3 = mt_sw2_2 ? mt_tk2_2 : mt_k3;
+  mt_i3 = mt_sw2_2 ? mt_ti2_2 : mt_i3;
+  let mt_sw2_3 = (mt_k4 < mt_k3);
+  let mt_tk2_3 = mt_k3;
+  let mt_ti2_3 = mt_i3;
+  mt_k3 = mt_sw2_3 ? mt_k4 : mt_k3;
+  mt_i3 = mt_sw2_3 ? mt_i4 : mt_i3;
+  mt_k4 = mt_sw2_3 ? mt_tk2_3 : mt_k4;
+  mt_i4 = mt_sw2_3 ? mt_ti2_3 : mt_i4;
+  let mt_sw2_4 = (mt_k5 < mt_k4);
+  let mt_tk2_4 = mt_k4;
+  let mt_ti2_4 = mt_i4;
+  mt_k4 = mt_sw2_4 ? mt_k5 : mt_k4;
+  mt_i4 = mt_sw2_4 ? mt_i5 : mt_i4;
+  mt_k5 = mt_sw2_4 ? mt_tk2_4 : mt_k5;
+  mt_i5 = mt_sw2_4 ? mt_ti2_4 : mt_i5;
+  let mt_sw3_0 = (mt_k1 < mt_k0);
+  let mt_tk3_0 = mt_k0;
+  let mt_ti3_0 = mt_i0;
+  mt_k0 = mt_sw3_0 ? mt_k1 : mt_k0;
+  mt_i0 = mt_sw3_0 ? mt_i1 : mt_i0;
+  mt_k1 = mt_sw3_0 ? mt_tk3_0 : mt_k1;
+  mt_i1 = mt_sw3_0 ? mt_ti3_0 : mt_i1;
+  let mt_sw3_1 = (mt_k2 < mt_k1);
+  let mt_tk3_1 = mt_k1;
+  let mt_ti3_1 = mt_i1;
+  mt_k1 = mt_sw3_1 ? mt_k2 : mt_k1;
+  mt_i1 = mt_sw3_1 ? mt_i2 : mt_i1;
+  mt_k2 = mt_sw3_1 ? mt_tk3_1 : mt_k2;
+  mt_i2 = mt_sw3_1 ? mt_ti3_1 : mt_i2;
+  let mt_sw3_2 = (mt_k3 < mt_k2);
+  let mt_tk3_2 = mt_k2;
+  let mt_ti3_2 = mt_i2;
+  mt_k2 = mt_sw3_2 ? mt_k3 : mt_k2;
+  mt_i2 = mt_sw3_2 ? mt_i3 : mt_i2;
+  mt_k3 = mt_sw3_2 ? mt_tk3_2 : mt_k3;
+  mt_i3 = mt_sw3_2 ? mt_ti3_2 : mt_i3;
+  let mt_sw3_3 = (mt_k4 < mt_k3);
+  let mt_tk3_3 = mt_k3;
+  let mt_ti3_3 = mt_i3;
+  mt_k3 = mt_sw3_3 ? mt_k4 : mt_k3;
+  mt_i3 = mt_sw3_3 ? mt_i4 : mt_i3;
+  mt_k4 = mt_sw3_3 ? mt_tk3_3 : mt_k4;
+  mt_i4 = mt_sw3_3 ? mt_ti3_3 : mt_i4;
+  let mt_sw4_0 = (mt_k1 < mt_k0);
+  let mt_tk4_0 = mt_k0;
+  let mt_ti4_0 = mt_i0;
+  mt_k0 = mt_sw4_0 ? mt_k1 : mt_k0;
+  mt_i0 = mt_sw4_0 ? mt_i1 : mt_i0;
+  mt_k1 = mt_sw4_0 ? mt_tk4_0 : mt_k1;
+  mt_i1 = mt_sw4_0 ? mt_ti4_0 : mt_i1;
+  let mt_sw4_1 = (mt_k2 < mt_k1);
+  let mt_tk4_1 = mt_k1;
+  let mt_ti4_1 = mt_i1;
+  mt_k1 = mt_sw4_1 ? mt_k2 : mt_k1;
+  mt_i1 = mt_sw4_1 ? mt_i2 : mt_i1;
+  mt_k2 = mt_sw4_1 ? mt_tk4_1 : mt_k2;
+  mt_i2 = mt_sw4_1 ? mt_ti4_1 : mt_i2;
+  let mt_sw4_2 = (mt_k3 < mt_k2);
+  let mt_tk4_2 = mt_k2;
+  let mt_ti4_2 = mt_i2;
+  mt_k2 = mt_sw4_2 ? mt_k3 : mt_k2;
+  mt_i2 = mt_sw4_2 ? mt_i3 : mt_i2;
+  mt_k3 = mt_sw4_2 ? mt_tk4_2 : mt_k3;
+  mt_i3 = mt_sw4_2 ? mt_ti4_2 : mt_i3;
+  let mt_sw5_0 = (mt_k1 < mt_k0);
+  let mt_tk5_0 = mt_k0;
+  let mt_ti5_0 = mt_i0;
+  mt_k0 = mt_sw5_0 ? mt_k1 : mt_k0;
+  mt_i0 = mt_sw5_0 ? mt_i1 : mt_i0;
+  mt_k1 = mt_sw5_0 ? mt_tk5_0 : mt_k1;
+  mt_i1 = mt_sw5_0 ? mt_ti5_0 : mt_i1;
+  let mt_sw5_1 = (mt_k2 < mt_k1);
+  let mt_tk5_1 = mt_k1;
+  let mt_ti5_1 = mt_i1;
+  mt_k1 = mt_sw5_1 ? mt_k2 : mt_k1;
+  mt_i1 = mt_sw5_1 ? mt_i2 : mt_i1;
+  mt_k2 = mt_sw5_1 ? mt_tk5_1 : mt_k2;
+  mt_i2 = mt_sw5_1 ? mt_ti5_1 : mt_i2;
+  let mt_sw6_0 = (mt_k1 < mt_k0);
+  let mt_tk6_0 = mt_k0;
+  let mt_ti6_0 = mt_i0;
+  mt_k0 = mt_sw6_0 ? mt_k1 : mt_k0;
+  mt_i0 = mt_sw6_0 ? mt_i1 : mt_i0;
+  mt_k1 = mt_sw6_0 ? mt_tk6_0 : mt_k1;
+  mt_i1 = mt_sw6_0 ? mt_ti6_0 : mt_i1;
+
+  let mt_or = mt_cr(mt_i0);
+  let mt_og = mt_cg(mt_i0);
+  let mt_ob = mt_cb(mt_i0);
+  let mt_soft = max(param("softness"), 0.001);
+  if (mt_bright > mt_k0) {
+  if (mt_bright <= mt_k1) {
+    let mt_u = (mt_bright - mt_k0) / max(mt_k1 - mt_k0, 0.000001);
+    let mt_w = mt_ease(mt_u, mt_soft);
+    mt_or = mix(mt_cr(mt_i0), mt_cr(mt_i1), mt_w);
+    mt_og = mix(mt_cg(mt_i0), mt_cg(mt_i1), mt_w);
+    mt_ob = mix(mt_cb(mt_i0), mt_cb(mt_i1), mt_w);
+  } else if (mt_bright <= mt_k2) {
+    let mt_u = (mt_bright - mt_k1) / max(mt_k2 - mt_k1, 0.000001);
+    let mt_w = mt_ease(mt_u, mt_soft);
+    mt_or = mix(mt_cr(mt_i1), mt_cr(mt_i2), mt_w);
+    mt_og = mix(mt_cg(mt_i1), mt_cg(mt_i2), mt_w);
+    mt_ob = mix(mt_cb(mt_i1), mt_cb(mt_i2), mt_w);
+  } else if (mt_bright <= mt_k3) {
+    let mt_u = (mt_bright - mt_k2) / max(mt_k3 - mt_k2, 0.000001);
+    let mt_w = mt_ease(mt_u, mt_soft);
+    mt_or = mix(mt_cr(mt_i2), mt_cr(mt_i3), mt_w);
+    mt_og = mix(mt_cg(mt_i2), mt_cg(mt_i3), mt_w);
+    mt_ob = mix(mt_cb(mt_i2), mt_cb(mt_i3), mt_w);
+  } else if (mt_bright <= mt_k4) {
+    let mt_u = (mt_bright - mt_k3) / max(mt_k4 - mt_k3, 0.000001);
+    let mt_w = mt_ease(mt_u, mt_soft);
+    mt_or = mix(mt_cr(mt_i3), mt_cr(mt_i4), mt_w);
+    mt_og = mix(mt_cg(mt_i3), mt_cg(mt_i4), mt_w);
+    mt_ob = mix(mt_cb(mt_i3), mt_cb(mt_i4), mt_w);
+  } else if (mt_bright <= mt_k5) {
+    let mt_u = (mt_bright - mt_k4) / max(mt_k5 - mt_k4, 0.000001);
+    let mt_w = mt_ease(mt_u, mt_soft);
+    mt_or = mix(mt_cr(mt_i4), mt_cr(mt_i5), mt_w);
+    mt_og = mix(mt_cg(mt_i4), mt_cg(mt_i5), mt_w);
+    mt_ob = mix(mt_cb(mt_i4), mt_cb(mt_i5), mt_w);
+  } else if (mt_bright <= mt_k6) {
+    let mt_u = (mt_bright - mt_k5) / max(mt_k6 - mt_k5, 0.000001);
+    let mt_w = mt_ease(mt_u, mt_soft);
+    mt_or = mix(mt_cr(mt_i5), mt_cr(mt_i6), mt_w);
+    mt_og = mix(mt_cg(mt_i5), mt_cg(mt_i6), mt_w);
+    mt_ob = mix(mt_cb(mt_i5), mt_cb(mt_i6), mt_w);
+  } else {
+    let mt_u = (mt_bright - mt_k6) / max(mt_k7 - mt_k6, 0.000001);
+    let mt_w = mt_ease(mt_u, mt_soft);
+    mt_or = mix(mt_cr(mt_i6), mt_cr(mt_i7), mt_w);
+    mt_og = mix(mt_cg(mt_i6), mt_cg(mt_i7), mt_w);
+    mt_ob = mix(mt_cb(mt_i6), mt_cb(mt_i7), mt_w);
+  }
+  }
+
+
+  // Optional mask input (Luma/Alpha, 3x3 Gaussian grid, sigma px = Blur Mask * 8; default Blur Mask 0.05).
+  let mt_mw = 1.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    let mt_malpha = param_enum_is("mask_use", "Alpha");
+    let mt_msig = clamp(param("blur_mask"), 0.0, 4.0) * 8.0;
+    if (mt_msig < 0.05) {
+      if (mt_malpha) {
+        mt_mw = input_a("mask", x, y, 1.0, 0.0);
+      } else {
+        mt_mw = 0.2126 * input_r("mask", x, y, 1.0, 0.0) + 0.7152 * input_g("mask", x, y, 1.0, 0.0) + 0.0722 * input_b("mask", x, y, 1.0, 0.0);
+      }
+    } else {
+      let mt_mstep = clamp(mt_msig * 0.7, 1.0, 12.0);
+      let mt_mk = 1.0 / max(2.0 * mt_msig * mt_msig, 0.000001);
+      let mt_macc = 0.0;
+      let mt_mwsum = 0.0;
+      for (let mt_iy = -1.0; mt_iy <= 1.0; mt_iy += 1.0) {
+        for (let mt_ix = -1.0; mt_ix <= 1.0; mt_ix += 1.0) {
+          let mt_mox = mt_ix * mt_mstep;
+          let mt_moy = mt_iy * mt_mstep;
+          let mt_me = -(mt_mox * mt_mox + mt_moy * mt_moy) * mt_mk;
+          let mt_mwt = (mt_me > -60.0) ? exp(mt_me) : 0.0;
+          let mt_mv = 0.0;
+          if (mt_malpha) {
+            mt_mv = input_a("mask", x + mt_mox, y + mt_moy, 1.0, 0.0);
+          } else {
+            mt_mv = 0.2126 * input_r("mask", x + mt_mox, y + mt_moy, 1.0, 0.0) + 0.7152 * input_g("mask", x + mt_mox, y + mt_moy, 1.0, 0.0) + 0.0722 * input_b("mask", x + mt_mox, y + mt_moy, 1.0, 0.0);
+          }
+          mt_macc += mt_mv * mt_mwt;
+          mt_mwsum += mt_mwt;
+        }
+      }
+      mt_mw = mt_macc / max(mt_mwsum, 0.000001);
+    }
+    mt_mw = clamp(mt_mw, 0.0, 1.0);
+    if (param_bool("invert_mask")) {
+      mt_mw = 1.0 - mt_mw;
+    }
+  }
+
+  // Mix With Source (0 = tone-mapped result, 1 = original) and mask weighting; re-premultiply by source alpha.
+  let mt_mix = clamp(param("mix_with_source"), 0.0, 1.0);
+  let mt_weight = clamp((1.0 - mt_mix) * mt_mw, 0.0, 1.0);
+  let mt_fr = clamp(mix(mt_sr, clamp(mt_or, 0.0, 1.0), mt_weight), 0.0, 1.0);
+  let mt_fg = clamp(mix(mt_sg, clamp(mt_og, 0.0, 1.0), mt_weight), 0.0, 1.0);
+  let mt_fb = clamp(mix(mt_sb, clamp(mt_ob, 0.0, 1.0), mt_weight), 0.0, 1.0);
+  r = clamp(mt_fr * mt_a, 0.0, 1.0);
+  g = clamp(mt_fg * mt_a, 0.0, 1.0);
+  b = clamp(mt_fb * mt_a, 0.0, 1.0);
+  a = mt_a;
+}

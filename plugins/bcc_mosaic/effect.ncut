@@ -1,0 +1,107 @@
+// BCC+ Mosaic - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 documentation of the controls.
+// Single compact shader using nearest source taps (fuel-friendly: 4 or 12 source fetches per pixel).
+output rgba8;
+
+// Blend one channel: s = backdrop (source), t = top (mosaic), mode = Blend Mode option index.
+fn blend_chan(s, t, mode) =
+  mode < 0.5 ? t :
+  (mode < 1.5 ? clamp(s + t, 0.0, 1.0) :
+  (mode < 2.5 ? s * t :
+  (mode < 3.5 ? 1.0 - (1.0 - s) * (1.0 - t) :
+  (mode < 4.5 ? (s < 0.5 ? 2.0 * s * t : 1.0 - 2.0 * (1.0 - s) * (1.0 - t)) :
+  (mode < 5.5 ? (t < 0.5 ? s - (1.0 - 2.0 * t) * s * (1.0 - s) : s + (2.0 * t - 1.0) * (sqrt(s) - s)) :
+  (mode < 6.5 ? (t < 0.5 ? 2.0 * s * t : 1.0 - 2.0 * (1.0 - s) * (1.0 - t)) :
+  (mode < 7.5 ? min(s, t) :
+  (mode < 8.5 ? max(s, t) : abs(s - t)))))))));
+
+shader {
+  // Effective cell size: Size master x Size X / Size Y axis multipliers.
+  let base_w = clamp(param("size"), 1.0, 512.0) * clamp(param("size_x"), 0.25, 4.0);
+  let base_h = clamp(param("size"), 1.0, 512.0) * clamp(param("size_y"), 0.25, 4.0);
+  let cw = base_w;
+  let ch = base_h;
+
+  // Scale to Fit: snap a whole number of cells along the chosen axis.
+  if (param_enum_is("scale_to_fit", "Horizontal")) {
+    let nh = max(1.0, round(width / base_w));
+    let sfh = width / (nh * base_w);
+    cw = width / nh;
+    ch = base_h * sfh;
+    let ovh = clamp(param("vertical"), 0.0, 512.0);
+    if (ovh > 0.5) { ch = ovh; }
+  } else if (param_enum_is("scale_to_fit", "Vertical")) {
+    let nv = max(1.0, round(height / base_h));
+    let sfv = height / (nv * base_h);
+    ch = height / nv;
+    cw = base_w * sfv;
+    let ovv = clamp(param("horizontal"), 0.0, 512.0);
+    if (ovv > 0.5) { cw = ovv; }
+  }
+  cw = max(cw, 1.0);
+  ch = max(ch, 1.0);
+
+  // Cell index and cell center in source pixel coordinates (grid anchored at Shift X / Shift Y).
+  let shx = clamp(param("shift_x"), -512.0, 512.0);
+  let shy = clamp(param("shift_y"), -512.0, 512.0);
+  let ci = floor((x - shx) / cw);
+  let cj = floor((y - shy) / ch);
+  let cx = (ci + 0.5) * cw + shx;
+  let cy = (cj + 0.5) * ch + shy;
+
+  // Scramble: deterministic per-cell jitter of the sampling position.
+  let scr = clamp(param("scramble"), 0.0, 100.0) / 100.0;
+  if (scr > 0.001) {
+    let seed = param("scramble_seed");
+    let jx = (hash2(ci + 0.5 + seed * 17.0, cj + 0.5 + 1.0) - 0.5) * scr * cw;
+    let jy = (hash2(ci + 0.5 + seed * 31.0 + 7.0, cj + 0.5 + 37.0) - 0.5) * scr * ch;
+    cx += jx;
+    cy += jy;
+  }
+
+  // Cell color (premultiplied RGBA): one nearest tap, or a 3-tap diagonal average when Color Smoothness > 0.5.
+  let ox = cx - x;
+  let oy = cy - y;
+  let sm = clamp(param("color_smoothness"), 0.0, 64.0);
+  let mr = 0.0;
+  let mg = 0.0;
+  let mb = 0.0;
+  let ma = 0.0;
+  if (sm <= 0.5) {
+    mr = sample_r(ox, oy);
+    mg = sample_g(ox, oy);
+    mb = sample_b(ox, oy);
+    ma = sample_a(ox, oy);
+  } else {
+    let rad = sm * 0.5;
+    mr = 0.5 * sample_r(ox, oy) + 0.25 * sample_r(ox + rad, oy + rad) + 0.25 * sample_r(ox - rad, oy - rad);
+    mg = 0.5 * sample_g(ox, oy) + 0.25 * sample_g(ox + rad, oy + rad) + 0.25 * sample_g(ox - rad, oy - rad);
+    mb = 0.5 * sample_b(ox, oy) + 0.25 * sample_b(ox + rad, oy + rad) + 0.25 * sample_b(ox - rad, oy - rad);
+    ma = 0.5 * sample_a(ox, oy) + 0.25 * sample_a(ox + rad, oy + rad) + 0.25 * sample_a(ox - rad, oy - rad);
+  }
+
+  // Straight mosaic and source colors.
+  let oma = clamp(ma, 0.0, 1.0);
+  let invma = (oma > 0.0001) ? 1.0 / oma : 0.0;
+  let msr = clamp(mr * invma, 0.0, 1.0);
+  let msg = clamp(mg * invma, 0.0, 1.0);
+  let msb = clamp(mb * invma, 0.0, 1.0);
+  let sa = clamp(a, 0.0, 1.0);
+  let invsa = (sa > 0.0001) ? 1.0 / sa : 0.0;
+  let ssr = clamp(r * invsa, 0.0, 1.0);
+  let ssg = clamp(g * invsa, 0.0, 1.0);
+  let ssb = clamp(b * invsa, 0.0, 1.0);
+
+  // Blend Mode: source backdrop, mosaic top layer; Normal returns the mosaic.
+  let bm = param("blend_mode");
+  let fr = blend_chan(ssr, msr, bm) * oma;
+  let fg = blend_chan(ssg, msg, bm) * oma;
+  let fb = blend_chan(ssb, msb, bm) * oma;
+
+  // Mix with Original: 0 = full mosaic effect, 100 = original source.
+  let mx = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  r = clamp(mix(fr, clamp(r, 0.0, 1.0), mx), 0.0, 1.0);
+  g = clamp(mix(fg, clamp(g, 0.0, 1.0), mx), 0.0, 1.0);
+  b = clamp(mix(fb, clamp(b, 0.0, 1.0), mx), 0.0, 1.0);
+  a = clamp(mix(oma, sa, mx), 0.0, 1.0);
+}

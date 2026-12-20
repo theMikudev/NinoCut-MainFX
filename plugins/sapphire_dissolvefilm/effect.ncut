@@ -1,0 +1,99 @@
+// DissolveFilm - NinoCut MainFX (v3)
+// Clean-room remake of the documented Boris FX Sapphire 2027 DissolveFilm (S_DissolveFilm) transition.
+// Gamma-weighted two-clip dissolve. Exact effective progress 0/1 early-outs return source/to unchanged.
+output rgba8;
+
+shader {
+  let df_raw = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let df_tot = duration * fps;
+    df_raw = (df_tot > 1.000001) ? clamp(frame / (df_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let df_p = df_raw;
+  if (param_enum_is("transition_dir", "Dissolve On from Bg")) {
+    df_p = 1.0 - df_p;
+  }
+
+  if (df_p <= 0.0) {
+    r = r;
+    g = g;
+    b = b;
+    a = a;
+  } else if (df_p >= 1.0) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    let df_gam = clamp(param("gamma"), 0.1, 8.0);
+    let df_invg = 1.0 / df_gam;
+    let df_all = param_enum_is("opacity", "All Opaque");
+    let df_pre = param_enum_is("opacity", "As Premult");
+
+    // Inputs are premultiplied RGBA. Prepare straight RGB for Normal / All Opaque;
+    // keep stored premultiplied RGB for As Premult.
+    let df_sa_raw = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+    let df_ta_raw = clamp(input_a("to", x, y, 0.0, 0.0), 0.0, 1.0);
+    let df_sr = sample_r(0.0, 0.0);
+    let df_sg = sample_g(0.0, 0.0);
+    let df_sb = sample_b(0.0, 0.0);
+    let df_tr = input_r("to", x, y, 0.0, 0.0);
+    let df_tg = input_g("to", x, y, 0.0, 0.0);
+    let df_tb = input_b("to", x, y, 0.0, 0.0);
+    let df_sa = df_sa_raw;
+    let df_ta = df_ta_raw;
+    if (df_all) {
+      let df_su = (df_sa_raw > 0.00001) ? (1.0 / df_sa_raw) : 0.0;
+      let df_tu = (df_ta_raw > 0.00001) ? (1.0 / df_ta_raw) : 0.0;
+      df_sr = clamp(df_sr * df_su, 0.0, 1.0);
+      df_sg = clamp(df_sg * df_su, 0.0, 1.0);
+      df_sb = clamp(df_sb * df_su, 0.0, 1.0);
+      df_tr = clamp(df_tr * df_tu, 0.0, 1.0);
+      df_tg = clamp(df_tg * df_tu, 0.0, 1.0);
+      df_tb = clamp(df_tb * df_tu, 0.0, 1.0);
+      df_sa = 1.0;
+      df_ta = 1.0;
+    } else if (!df_pre) {
+      let df_su = (df_sa_raw > 0.00001) ? (1.0 / df_sa_raw) : 0.0;
+      let df_tu = (df_ta_raw > 0.00001) ? (1.0 / df_ta_raw) : 0.0;
+      df_sr = clamp(df_sr * df_su, 0.0, 1.0);
+      df_sg = clamp(df_sg * df_su, 0.0, 1.0);
+      df_sb = clamp(df_sb * df_su, 0.0, 1.0);
+      df_tr = clamp(df_tr * df_tu, 0.0, 1.0);
+      df_tg = clamp(df_tg * df_tu, 0.0, 1.0);
+      df_tb = clamp(df_tb * df_tu, 0.0, 1.0);
+    }
+
+    // Gamma-weighted channel dissolve: higher gamma holds highlights longer.
+    let df_cr = 0.0;
+    let df_cg = 0.0;
+    let df_cb = 0.0;
+    if (df_gam > 0.9999 && df_gam < 1.0001) {
+      df_cr = mix(df_sr, df_tr, df_p);
+      df_cg = mix(df_sg, df_tg, df_p);
+      df_cb = mix(df_sb, df_tb, df_p);
+    } else {
+      df_cr = pow(clamp(mix(pow(max(df_sr, 0.0), df_gam), pow(max(df_tr, 0.0), df_gam), df_p), 0.0, 1.0), df_invg);
+      df_cg = pow(clamp(mix(pow(max(df_sg, 0.0), df_gam), pow(max(df_tg, 0.0), df_gam), df_p), 0.0, 1.0), df_invg);
+      df_cb = pow(clamp(mix(pow(max(df_sb, 0.0), df_gam), pow(max(df_tb, 0.0), df_gam), df_p), 0.0, 1.0), df_invg);
+    }
+    let df_ao = clamp(mix(df_sa, df_ta, df_p), 0.0, 1.0);
+
+    if (df_all) {
+      r = clamp(df_cr, 0.0, 1.0);
+      g = clamp(df_cg, 0.0, 1.0);
+      b = clamp(df_cb, 0.0, 1.0);
+      a = 1.0;
+    } else if (df_pre) {
+      r = clamp(df_cr, 0.0, df_ao);
+      g = clamp(df_cg, 0.0, df_ao);
+      b = clamp(df_cb, 0.0, df_ao);
+      a = df_ao;
+    } else {
+      r = clamp(df_cr * df_ao, 0.0, df_ao);
+      g = clamp(df_cg * df_ao, 0.0, df_ao);
+      b = clamp(df_cb * df_ao, 0.0, df_ao);
+      a = df_ao;
+    }
+  }
+}

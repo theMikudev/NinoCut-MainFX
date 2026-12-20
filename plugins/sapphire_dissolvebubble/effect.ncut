@@ -1,0 +1,87 @@
+// DissolveBubble - NinoCut MainFX (v3)
+// Clean-room remake of the documented Boris FX Sapphire 2027 DissolveBubble (S_DissolveBubble) transition.
+// Nearest single-sample lookups; fractal noise capped at 4 octaves for fuel safety.
+output rgba8;
+
+fn dbub_wrapc(c, size, mode) =
+  (size <= 1.0) ? 0.0 :
+  ((mode < 0.5) ? clamp(c, 0.0, size - 1.0) :
+  ((mode < 1.5) ? mod(c, size) :
+  ((mod(c, 2.0 * (size - 1.0)) <= (size - 1.0)) ? mod(c, 2.0 * (size - 1.0)) : (2.0 * (size - 1.0)) - mod(c, 2.0 * (size - 1.0)))));
+
+shader {
+  let db_prog = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let db_tot = duration * fps;
+    db_prog = (db_tot > 1.000001) ? clamp(frame / (db_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let db_m0 = 1.0 - clamp(param("slow_in"), 0.0, 1.0);
+  let db_m1 = 1.0 - clamp(param("slow_out"), 0.0, 1.0);
+  let db_p2 = db_prog * db_prog;
+  let db_p3 = db_p2 * db_prog;
+  let db_p = clamp((db_p3 - 2.0 * db_p2 + db_prog) * db_m0 + (-2.0 * db_p3 + 3.0 * db_p2) + (db_p3 - db_p2) * db_m1, 0.0, 1.0);
+  if (param_enum_is("transition_dir", "Dissolve On from Bg")) {
+    db_p = 1.0 - db_p;
+  }
+
+  if (db_p <= 0.000001) {
+    r = r;
+    g = g;
+    b = b;
+    a = a;
+  } else if (db_p >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    let db_env = sin(3.14159265359 * db_p);
+    let db_amp = clamp(param("amplitude"), -4.0, 4.0);
+    let db_ra2 = clamp(param("rel_amp2"), -4.0, 4.0);
+    let db_rad = 0.05 * min(width, height);
+    let db_ws = db_amp * db_env * db_rad;
+    let db_wt = db_amp * db_ra2 * db_env * db_rad;
+
+    let db_freq = clamp(param("frequency"), 0.01, 64.0);
+    let db_freqy = db_freq * clamp(param("frequency_rel_y"), 0.01, 16.0);
+    let db_oct = clamp(param("octaves"), 1.0, 4.0);
+    let db_sd = max(param("seed"), 0.0);
+    let db_u = (x / max(width, 1.0)) * db_freq;
+    let db_v = (y / max(height, 1.0)) * db_freqy;
+    let db_n1 = fbm2(db_u, db_v, db_sd, db_oct) * 2.0 - 1.0;
+    let db_n2 = fbm2(db_u + 13.7, db_v + 7.3, db_sd + 4.1, db_oct) * 2.0 - 1.0;
+
+    let db_sx = x + db_n1 * db_ws;
+    let db_sy = y + db_n2 * db_ws;
+    let db_tx = x + db_n1 * db_wt;
+    let db_ty = y + db_n2 * db_wt;
+
+    let db_mx = param_enum("wrap_x");
+    let db_my = param_enum("wrap_y");
+    let db_w = max(width, 1.0);
+    let db_h = max(height, 1.0);
+    let db_twi = max(input_width("to"), 1.0);
+    let db_thi = max(input_height("to"), 1.0);
+    let db_qsx = dbub_wrapc(db_sx, db_w, db_mx);
+    let db_qsy = dbub_wrapc(db_sy, db_h, db_my);
+    let db_qtx = dbub_wrapc(db_tx, db_twi, db_mx);
+    let db_qty = dbub_wrapc(db_ty, db_thi, db_my);
+    let db_ins = ((db_mx > 0.5) || ((db_sx >= 0.0) && (db_sx <= db_w - 1.0))) && ((db_my > 0.5) || ((db_sy >= 0.0) && (db_sy <= db_h - 1.0)));
+    let db_int = ((db_mx > 0.5) || ((db_tx >= 0.0) && (db_tx <= db_twi - 1.0))) && ((db_my > 0.5) || ((db_ty >= 0.0) && (db_ty <= db_thi - 1.0)));
+    let db_ms = db_ins ? 1.0 : 0.0;
+    let db_mt = db_int ? 1.0 : 0.0;
+
+    let db_sr = input_r("source", db_qsx, db_qsy, 0.0, 0.0) * db_ms;
+    let db_sg = input_g("source", db_qsx, db_qsy, 0.0, 0.0) * db_ms;
+    let db_sb = input_b("source", db_qsx, db_qsy, 0.0, 0.0) * db_ms;
+    let db_sa = input_a("source", db_qsx, db_qsy, 0.0, 0.0) * db_ms;
+    let db_tr = input_r("to", db_qtx, db_qty, 0.0, 0.0) * db_mt;
+    let db_tg = input_g("to", db_qtx, db_qty, 0.0, 0.0) * db_mt;
+    let db_tb = input_b("to", db_qtx, db_qty, 0.0, 0.0) * db_mt;
+    let db_ta = input_a("to", db_qtx, db_qty, 0.0, 0.0) * db_mt;
+    r = clamp(mix(db_sr, db_tr, db_p), 0.0, 1.0);
+    g = clamp(mix(db_sg, db_tg, db_p), 0.0, 1.0);
+    b = clamp(mix(db_sb, db_tb, db_p), 0.0, 1.0);
+    a = clamp(mix(db_sa, db_ta, db_p), 0.0, 1.0);
+  }
+}

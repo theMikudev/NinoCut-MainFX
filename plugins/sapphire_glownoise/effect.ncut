@@ -1,0 +1,376 @@
+// GlowNoise - NinoCut MainFX (v3)
+// Clean-room implementation of the Boris FX Sapphire 2027 GlowNoise documented controls; no vendor code or internals used.
+// Noisy/grainy glow: thresholded bright emission is spread by a compact anisotropic per-channel 5-tap Gaussian, then attenuated by a procedural octave-noise texture (jittered per frame or two drifting textures).
+output rgba8;
+
+fn gn_comb(bv, gv, md) =
+  (md == 0.0) ? (bv * gv) :
+  (md == 1.0) ? (bv + gv) :
+  (md == 2.0) ? (bv + gv - bv * gv) :
+  (md == 3.0) ? abs(bv - gv) :
+  ((bv < 0.5) ? (2.0 * bv * gv) : (1.0 - 2.0 * (1.0 - bv) * (1.0 - gv)));
+
+// Pass gn_prep: thresholded glow-emission map. rgb = glow color * weight e; a = local threshold weight e (used for edge direction).
+// Opacity mode defines working colors; optional Matte (inverted by Invert Matte) scales glow colors before generation.
+// Threshold Add Color raises the local threshold for pixels containing that color; Glow From Alpha blends RGB thresholding/colors toward alpha.
+pass gn_prep : rgba32f {
+  let gn_all = param_enum_is("opacity", "All Opaque");
+  let gn_pre = param_enum_is("opacity", "As Premult");
+  let gn_sa0 = clamp(a, 0.0, 1.0);
+  let gn_sa = gn_all ? 1.0 : gn_sa0;
+  let gn_sinv = (gn_sa0 > 0.00001) ? (1.0 / gn_sa0) : 0.0;
+  let gn_sr = clamp(r, 0.0, 1.0);
+  let gn_sg = clamp(g, 0.0, 1.0);
+  let gn_sb = clamp(b, 0.0, 1.0);
+  if (!gn_all && !gn_pre) {
+    gn_sr = clamp(r * gn_sinv, 0.0, 1.0);
+    gn_sg = clamp(g * gn_sinv, 0.0, 1.0);
+    gn_sb = clamp(b * gn_sinv, 0.0, 1.0);
+  }
+
+  let gn_mr = 1.0;
+  let gn_mg = 1.0;
+  let gn_mb = 1.0;
+  if (input_available("matte")) {
+    let gn_m0r = clamp(input_r("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+    let gn_m0g = clamp(input_g("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+    let gn_m0b = clamp(input_b("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+    if (param_bool("invert_matte")) {
+      gn_mr = 1.0 - gn_m0r;
+      gn_mg = 1.0 - gn_m0g;
+      gn_mb = 1.0 - gn_m0b;
+    } else {
+      gn_mr = gn_m0r;
+      gn_mg = gn_m0g;
+      gn_mb = gn_m0b;
+    }
+  }
+  let gn_ml = 0.2126 * gn_mr + 0.7152 * gn_mg + 0.0722 * gn_mb;
+
+  let gn_thr = clamp(param("threshold"), 0.0, 4.0);
+  let gn_adr = max(param_r("threshold_add_color"), 0.0);
+  let gn_adg = max(param_g("threshold_add_color"), 0.0);
+  let gn_adb = max(param_b("threshold_add_color"), 0.0);
+  let gn_extra = max(0.0, gn_sr * gn_adr + gn_sg * gn_adg + gn_sb * gn_adb);
+  let gn_te = gn_thr + gn_extra;
+  let gn_den = max(1.0 - min(gn_te, 1.0), 0.001);
+  let gn_v = max(gn_sr, max(gn_sg, gn_sb));
+  let gn_er = clamp((gn_v - gn_te) / gn_den, 0.0, 1.0);
+  let gn_ea = clamp((gn_sa - gn_te) / gn_den, 0.0, 1.0);
+  let gn_gfa = clamp(param("glow_from_alpha"), 0.0, 1.0);
+  let gn_e = mix(gn_er, gn_ea, gn_gfa);
+  let gn_ae = gn_ea * gn_ml;
+
+  r = clamp(mix(gn_sr * gn_mr * gn_er, gn_ae, gn_gfa), 0.0, 1.0);
+  g = clamp(mix(gn_sg * gn_mg * gn_er, gn_ae, gn_gfa), 0.0, 1.0);
+  b = clamp(mix(gn_sb * gn_mb * gn_er, gn_ae, gn_gfa), 0.0, 1.0);
+  a = clamp(gn_e, 0.0, 1.0);
+}
+
+// Pass gn_h: horizontal 5-tap anisotropic Gaussian glow spread with per-channel widths, Subpixel rounding and Edge Mode (Transparent / Reflect).
+pass gn_h : rgba32f {
+  let gn_base = clamp(param("glow_width"), 0.0, 4.0) * 0.25 * max(width, height) * clamp(param("width_x"), 0.0, 8.0);
+  let gn_sr = gn_base * clamp(param("width_red"), 0.0, 8.0);
+  let gn_sg = gn_base * clamp(param("width_green"), 0.0, 8.0);
+  let gn_sb = gn_base * clamp(param("width_blue"), 0.0, 8.0);
+  let gn_sub = param_bool("subpixel");
+  let gn_trans = param_enum_is("edge_mode", "Transparent");
+  let gn_wrap = gn_trans ? 0.0 : 2.0;
+  let gn_ar = 0.0;
+  if (gn_sr > 0.01) {
+    for (let gn_kr = -2.0; gn_kr <= 2.0; gn_kr += 1.0) {
+      let gn_or = gn_kr * gn_sr;
+      if (!gn_sub) {
+        gn_or = round(gn_or);
+      }
+      if ((!gn_trans) || ((x + gn_or >= 0.0) && (x + gn_or <= width - 1.0))) {
+        gn_ar = gn_ar + (exp(-0.5 * gn_kr * gn_kr) / 2.4837319) * pass_r("gn_prep", gn_or, 0.0, 1.0, gn_wrap);
+      }
+    }
+  } else {
+    gn_ar = pass_r("gn_prep", 0.0, 0.0, 1.0, 0.0);
+  }
+  let gn_ag = 0.0;
+  if (gn_sg > 0.01) {
+    for (let gn_kg = -2.0; gn_kg <= 2.0; gn_kg += 1.0) {
+      let gn_og = gn_kg * gn_sg;
+      if (!gn_sub) {
+        gn_og = round(gn_og);
+      }
+      if ((!gn_trans) || ((x + gn_og >= 0.0) && (x + gn_og <= width - 1.0))) {
+        gn_ag = gn_ag + (exp(-0.5 * gn_kg * gn_kg) / 2.4837319) * pass_g("gn_prep", gn_og, 0.0, 1.0, gn_wrap);
+      }
+    }
+  } else {
+    gn_ag = pass_g("gn_prep", 0.0, 0.0, 1.0, 0.0);
+  }
+  let gn_ab = 0.0;
+  if (gn_sb > 0.01) {
+    for (let gn_kb = -2.0; gn_kb <= 2.0; gn_kb += 1.0) {
+      let gn_ob = gn_kb * gn_sb;
+      if (!gn_sub) {
+        gn_ob = round(gn_ob);
+      }
+      if ((!gn_trans) || ((x + gn_ob >= 0.0) && (x + gn_ob <= width - 1.0))) {
+        gn_ab = gn_ab + (exp(-0.5 * gn_kb * gn_kb) / 2.4837319) * pass_b("gn_prep", gn_ob, 0.0, 1.0, gn_wrap);
+      }
+    }
+  } else {
+    gn_ab = pass_b("gn_prep", 0.0, 0.0, 1.0, 0.0);
+  }
+  r = gn_ar;
+  g = gn_ag;
+  b = gn_ab;
+  a = 0.0;
+}
+
+// Pass gn_v: vertical 5-tap anisotropic Gaussian glow spread with per-channel widths, Subpixel rounding and Edge Mode (Transparent / Reflect).
+pass gn_v : rgba32f {
+  let gn_base = clamp(param("glow_width"), 0.0, 4.0) * 0.25 * max(width, height) * clamp(param("width_y"), 0.0, 8.0);
+  let gn_sr = gn_base * clamp(param("width_red"), 0.0, 8.0);
+  let gn_sg = gn_base * clamp(param("width_green"), 0.0, 8.0);
+  let gn_sb = gn_base * clamp(param("width_blue"), 0.0, 8.0);
+  let gn_sub = param_bool("subpixel");
+  let gn_trans = param_enum_is("edge_mode", "Transparent");
+  let gn_wrap = gn_trans ? 0.0 : 2.0;
+  let gn_ar = 0.0;
+  if (gn_sr > 0.01) {
+    for (let gn_kr = -2.0; gn_kr <= 2.0; gn_kr += 1.0) {
+      let gn_or = gn_kr * gn_sr;
+      if (!gn_sub) {
+        gn_or = round(gn_or);
+      }
+      if ((!gn_trans) || ((y + gn_or >= 0.0) && (y + gn_or <= height - 1.0))) {
+        gn_ar = gn_ar + (exp(-0.5 * gn_kr * gn_kr) / 2.4837319) * pass_r("gn_h", 0.0, gn_or, 1.0, gn_wrap);
+      }
+    }
+  } else {
+    gn_ar = pass_r("gn_h", 0.0, 0.0, 1.0, 0.0);
+  }
+  let gn_ag = 0.0;
+  if (gn_sg > 0.01) {
+    for (let gn_kg = -2.0; gn_kg <= 2.0; gn_kg += 1.0) {
+      let gn_og = gn_kg * gn_sg;
+      if (!gn_sub) {
+        gn_og = round(gn_og);
+      }
+      if ((!gn_trans) || ((y + gn_og >= 0.0) && (y + gn_og <= height - 1.0))) {
+        gn_ag = gn_ag + (exp(-0.5 * gn_kg * gn_kg) / 2.4837319) * pass_g("gn_h", 0.0, gn_og, 1.0, gn_wrap);
+      }
+    }
+  } else {
+    gn_ag = pass_g("gn_h", 0.0, 0.0, 1.0, 0.0);
+  }
+  let gn_ab = 0.0;
+  if (gn_sb > 0.01) {
+    for (let gn_kb = -2.0; gn_kb <= 2.0; gn_kb += 1.0) {
+      let gn_ob = gn_kb * gn_sb;
+      if (!gn_sub) {
+        gn_ob = round(gn_ob);
+      }
+      if ((!gn_trans) || ((y + gn_ob >= 0.0) && (y + gn_ob <= height - 1.0))) {
+        gn_ab = gn_ab + (exp(-0.5 * gn_kb * gn_kb) / 2.4837319) * pass_b("gn_h", 0.0, gn_ob, 1.0, gn_wrap);
+      }
+    }
+  } else {
+    gn_ab = pass_b("gn_h", 0.0, 0.0, 1.0, 0.0);
+  }
+  r = gn_ar;
+  g = gn_ag;
+  b = gn_ab;
+  a = 0.0;
+}
+
+shader {
+  if (param_enum_is("show", "Threshold")) {
+    r = clamp(pass_r("gn_prep", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    g = clamp(pass_g("gn_prep", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    b = clamp(pass_b("gn_prep", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    a = 1.0;
+  } else {
+    // Solid procedural noise texture attenuating the glow (grain). Jitter Frames > 0 reseeds every jitter_frames frames; 0 combines two octave-noise textures sliding in opposite directions (Noise Shift + Spread Speed * time).
+    let gn_amp = clamp(param("noise_amplitude"), 0.0, 8.0);
+    let gn_nf = 1.0;
+    if (gn_amp > 0.0001) {
+      let gn_fr = clamp(param("noise_frequency"), 0.1, 200.0);
+      let gn_ry = clamp(param("noise_freq_rel_y"), 0.02, 8.0);
+      let gn_oct = clamp(param("noise_octaves"), 1.0, 8.0);
+      let gn_jf = clamp(param("jitter_frames"), 0.0, 120.0);
+      let gn_seed = clamp(param("noise_seed"), 0.0, 10000.0) * 3.17 + 0.5;
+      let gn_u = x / max(width, 1.0) * gn_fr;
+      let gn_v = y / max(height, 1.0) * gn_fr * gn_ry;
+      let gn_n = 0.0;
+      if (gn_jf > 0.5) {
+        let gn_s2 = gn_seed + floor(frame / gn_jf) * 19.19;
+        let gn_ws = 0.0;
+        let gn_wa = 1.0;
+        let gn_fq = 1.0;
+        for (let gn_o = 0.0; gn_o < 8.0; gn_o += 1.0) {
+          if (gn_o < gn_oct) {
+            gn_n = gn_n + gn_wa * noise2(gn_u * gn_fq, gn_v * gn_fq, gn_s2 + gn_o * 13.7);
+            gn_ws = gn_ws + gn_wa;
+          }
+          gn_wa = gn_wa * 0.5;
+          gn_fq = gn_fq * 2.0;
+        }
+        gn_n = gn_n / max(gn_ws, 0.0001);
+      } else {
+        let gn_shx = param_x("noise_shift");
+        let gn_shy = param_y("noise_shift");
+        let gn_spx = param_x("spread_speed");
+        let gn_spy = param_y("spread_speed");
+        let gn_u1 = gn_u + gn_shx + gn_spx * time;
+        let gn_v1 = gn_v + gn_shy + gn_spy * time;
+        let gn_u2 = gn_u + gn_shx - gn_spx * time + 17.3;
+        let gn_v2 = gn_v + gn_shy - gn_spy * time + 9.1;
+        let gn_na = 0.0;
+        let gn_nb = 0.0;
+        let gn_wsa = 0.0;
+        let gn_wsb = 0.0;
+        let gn_waa = 1.0;
+        let gn_wab = 1.0;
+        let gn_fqa = 1.0;
+        let gn_fqb = 1.0;
+        for (let gn_o2 = 0.0; gn_o2 < 8.0; gn_o2 += 1.0) {
+          if (gn_o2 < gn_oct) {
+            gn_na = gn_na + gn_waa * noise2(gn_u1 * gn_fqa, gn_v1 * gn_fqa, gn_seed + gn_o2 * 13.7);
+            gn_nb = gn_nb + gn_wab * noise2(gn_u2 * gn_fqb, gn_v2 * gn_fqb, gn_seed + 53.1 + gn_o2 * 13.7);
+            gn_wsa = gn_wsa + gn_waa;
+            gn_wsb = gn_wsb + gn_wab;
+          }
+          gn_waa = gn_waa * 0.5;
+          gn_wab = gn_wab * 0.5;
+          gn_fqa = gn_fqa * 2.0;
+          gn_fqb = gn_fqb * 2.0;
+        }
+        gn_n = 0.5 * (gn_na / max(gn_wsa, 0.0001)) + 0.5 * (gn_nb / max(gn_wsb, 0.0001));
+      }
+      gn_nf = clamp(1.0 - gn_amp * 0.5 * (1.0 - gn_n), 0.0, 1.0);
+    }
+    let gn_bri = clamp(param("brightness"), 0.0, 8.0) * gn_nf;
+    let gn_kr = gn_bri * max(param_r("color"), 0.0);
+    let gn_kg = gn_bri * max(param_g("color"), 0.0);
+    let gn_kb = gn_bri * max(param_b("color"), 0.0);
+    let gn_pr = max(pass_r("gn_v", 0.0, 0.0, 0.0, 0.0), 0.0) * gn_kr;
+    let gn_pg = max(pass_g("gn_v", 0.0, 0.0, 0.0, 0.0), 0.0) * gn_kg;
+    let gn_pb = max(pass_b("gn_v", 0.0, 0.0, 0.0, 0.0), 0.0) * gn_kb;
+    let gn_gcr = clamp(gn_pr, 0.0, 1.0);
+    let gn_gcg = clamp(gn_pg, 0.0, 1.0);
+    let gn_gcb = clamp(gn_pb, 0.0, 1.0);
+    let gn_gmax = max(gn_pr, max(gn_pg, gn_pb));
+    let gn_aff = clamp(param("affect_alpha"), 0.0, 8.0);
+    let gn_ga = clamp(gn_gmax * gn_aff, 0.0, 1.0);
+
+    // Source layer: Opacity mode + Source Opacity.
+    let gn_all = param_enum_is("opacity", "All Opaque");
+    let gn_pre = param_enum_is("opacity", "As Premult");
+    let gn_sa0 = clamp(a, 0.0, 1.0);
+    let gn_sinv = (gn_sa0 > 0.00001) ? (1.0 / gn_sa0) : 0.0;
+    let gn_sr = clamp(r, 0.0, 1.0);
+    let gn_sg = clamp(g, 0.0, 1.0);
+    let gn_sb = clamp(b, 0.0, 1.0);
+    if (!gn_all && !gn_pre) {
+      gn_sr = clamp(r * gn_sinv, 0.0, 1.0);
+      gn_sg = clamp(g * gn_sinv, 0.0, 1.0);
+      gn_sb = clamp(b * gn_sinv, 0.0, 1.0);
+    }
+    let gn_sop = clamp(param("source_opacity"), 0.0, 1.0);
+    let gn_ta = clamp((gn_all ? 1.0 : gn_sa0) * gn_sop, 0.0, 1.0);
+    let gn_tr = gn_pre ? clamp(gn_sr * gn_sop, 0.0, 1.0) : clamp(gn_sr * gn_ta, 0.0, 1.0);
+    let gn_tg = gn_pre ? clamp(gn_sg * gn_sop, 0.0, 1.0) : clamp(gn_sg * gn_ta, 0.0, 1.0);
+    let gn_tb = gn_pre ? clamp(gn_sb * gn_sop, 0.0, 1.0) : clamp(gn_sb * gn_ta, 0.0, 1.0);
+
+    // Optional Background layer (absent = transparent black), scaled by Bg Brightness.
+    let gn_hasbg = input_available("background");
+    let gn_b0r = 0.0;
+    let gn_b0g = 0.0;
+    let gn_b0b = 0.0;
+    let gn_b0a = 0.0;
+    if (gn_hasbg) {
+      gn_b0r = clamp(input_r("background", x, y, 1.0, 0.0), 0.0, 1.0);
+      gn_b0g = clamp(input_g("background", x, y, 1.0, 0.0), 0.0, 1.0);
+      gn_b0b = clamp(input_b("background", x, y, 1.0, 0.0), 0.0, 1.0);
+      gn_b0a = clamp(input_a("background", x, y, 1.0, 0.0), 0.0, 1.0);
+    }
+    let gn_bain = clamp(gn_b0a, 0.0, 1.0);
+    let gn_binv = (gn_bain > 0.00001) ? (1.0 / gn_bain) : 0.0;
+    let gn_bsr = clamp(gn_b0r * gn_binv, 0.0, 1.0);
+    let gn_bsg = clamp(gn_b0g * gn_binv, 0.0, 1.0);
+    let gn_bsb = clamp(gn_b0b * gn_binv, 0.0, 1.0);
+    if (gn_all) {
+      gn_bsr = gn_b0r;
+      gn_bsg = gn_b0g;
+      gn_bsb = gn_b0b;
+    }
+    let gn_ba = gn_all ? 1.0 : gn_bain;
+    let gn_bgb = clamp(param("bg_brightness"), 0.0, 8.0);
+    let gn_bcr = clamp(gn_bsr * gn_bgb, 0.0, 1.0);
+    let gn_bcg = clamp(gn_bsg * gn_bgb, 0.0, 1.0);
+    let gn_bcb = clamp(gn_bsb * gn_bgb, 0.0, 1.0);
+    let gn_br = gn_pre ? clamp(gn_b0r * gn_bgb, 0.0, 1.0) : gn_bcr * gn_ba;
+    let gn_bg = gn_pre ? clamp(gn_b0g * gn_bgb, 0.0, 1.0) : gn_bcg * gn_ba;
+    let gn_bb = gn_pre ? clamp(gn_b0b * gn_bgb, 0.0, 1.0) : gn_bcb * gn_ba;
+
+    // Base = Source over Background (premultiplied).
+    let gn_bp_r = gn_tr + gn_br * (1.0 - gn_ta);
+    let gn_bp_g = gn_tg + gn_bg * (1.0 - gn_ta);
+    let gn_bp_b = gn_tb + gn_bb * (1.0 - gn_ta);
+    let gn_basea = clamp(gn_ta + gn_ba * (1.0 - gn_ta), 0.0, 1.0);
+    let gn_basei = (gn_basea > 0.00001) ? (1.0 / gn_basea) : 0.0;
+    let gn_base_r = clamp(gn_bp_r * gn_basei, 0.0, 1.0);
+    let gn_base_g = clamp(gn_bp_g * gn_basei, 0.0, 1.0);
+    let gn_base_b = clamp(gn_bp_b * gn_basei, 0.0, 1.0);
+
+    // Path 0: glow combined on top of the base (Combine, Light Background).
+    let gn_md = param_enum("combine");
+    let gn_lbg = clamp(param("light_background"), 0.0, 1.0);
+    let gn_cmr = gn_comb(gn_base_r, gn_gcr, gn_md);
+    let gn_cmg = gn_comb(gn_base_g, gn_gcg, gn_md);
+    let gn_cmb = gn_comb(gn_base_b, gn_gcb, gn_md);
+    let gn_ltr = clamp(gn_base_r + gn_lbg * gn_gcr * (0.25 + 0.75 * gn_base_r), 0.0, 1.0);
+    let gn_ltg = clamp(gn_base_g + gn_lbg * gn_gcg * (0.25 + 0.75 * gn_base_g), 0.0, 1.0);
+    let gn_ltb = clamp(gn_base_b + gn_lbg * gn_gcb * (0.25 + 0.75 * gn_base_b), 0.0, 1.0);
+    let gn_finr = clamp(mix(gn_cmr, gn_ltr, gn_lbg), 0.0, 1.0);
+    let gn_fing = clamp(mix(gn_cmg, gn_ltg, gn_lbg), 0.0, 1.0);
+    let gn_finb = clamp(mix(gn_cmb, gn_ltb, gn_lbg), 0.0, 1.0);
+    let gn_p0a = clamp(gn_basea + gn_ga * (1.0 - gn_basea), 0.0, 1.0);
+    let gn_p0r = gn_finr * gn_p0a;
+    let gn_p0g = gn_fing * gn_p0a;
+    let gn_p0b = gn_finb * gn_p0a;
+
+    // Path 1: Source over (glow combined with Background, or the glow layer alone without Background).
+    let gn_bota = gn_ga;
+    let gn_botr = gn_gcr * gn_ga;
+    let gn_botg = gn_gcg * gn_ga;
+    let gn_botb = gn_gcb * gn_ga;
+    if (gn_hasbg) {
+      let gn_ucr = gn_comb(gn_bcr, gn_gcr, gn_md);
+      let gn_ucg = gn_comb(gn_bcg, gn_gcg, gn_md);
+      let gn_ucb = gn_comb(gn_bcb, gn_gcb, gn_md);
+      let gn_ulr = clamp(gn_bcr + gn_lbg * gn_gcr * (0.25 + 0.75 * gn_bcr), 0.0, 1.0);
+      let gn_ulg = clamp(gn_bcg + gn_lbg * gn_gcg * (0.25 + 0.75 * gn_bcg), 0.0, 1.0);
+      let gn_ulb = clamp(gn_bcb + gn_lbg * gn_gcb * (0.25 + 0.75 * gn_bcb), 0.0, 1.0);
+      let gn_ubr2 = clamp(mix(gn_ucr, gn_ulr, gn_lbg), 0.0, 1.0);
+      let gn_ubg2 = clamp(mix(gn_ucg, gn_ulg, gn_lbg), 0.0, 1.0);
+      let gn_ubb2 = clamp(mix(gn_ucb, gn_ulb, gn_lbg), 0.0, 1.0);
+      let gn_ua = clamp(gn_ba + gn_ga * (1.0 - gn_ba), 0.0, 1.0);
+      gn_bota = gn_ua;
+      gn_botr = gn_ubr2 * gn_ua;
+      gn_botg = gn_ubg2 * gn_ua;
+      gn_botb = gn_ubb2 * gn_ua;
+    }
+    let gn_p1a = clamp(gn_ta + gn_bota * (1.0 - gn_ta), 0.0, 1.0);
+    let gn_p1r = gn_tr + gn_botr * (1.0 - gn_ta);
+    let gn_p1g = gn_tg + gn_botg * (1.0 - gn_ta);
+    let gn_p1b = gn_tb + gn_botb * (1.0 - gn_ta);
+    let gn_gu = clamp(param("glow_under_source"), 0.0, 1.0);
+    let gn_or = mix(gn_p0r, gn_p1r, gn_gu);
+    let gn_og = mix(gn_p0g, gn_p1g, gn_gu);
+    let gn_ob = mix(gn_p0b, gn_p1b, gn_gu);
+    let gn_oa = gn_all ? 1.0 : clamp(mix(gn_p0a, gn_p1a, gn_gu), 0.0, 1.0);
+    r = clamp(gn_or, 0.0, gn_oa);
+    g = clamp(gn_og, 0.0, gn_oa);
+    b = clamp(gn_ob, 0.0, gn_oa);
+    a = gn_oa;
+  }
+}

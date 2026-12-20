@@ -1,0 +1,187 @@
+// Diffuse - NinoCut MainFX (v3)
+// Clean-room implementation of the Boris FX Sapphire 2027 Diffuse (S_Diffuse) documented controls.
+// Bounded 5-tap pixel diffusion: a hash value-noise jitter field displaces a 5-tap (centre + 4 diagonal) average.
+output rgba8;
+
+fn df_fold(p, lo, hi, mode) =
+  (mode > 1.5)
+    ? (lo + ((mod(p - lo, 2.0 * (hi - lo)) <= (hi - lo)) ? mod(p - lo, 2.0 * (hi - lo)) : 2.0 * (hi - lo) - mod(p - lo, 2.0 * (hi - lo))))
+    : ((mode > 0.5) ? (lo + mod(p - lo, (hi - lo))) : p);
+
+fn df_inb(p, lo, hi, mode) = (mode < 0.5) ? (step(lo - 0.0001, p) * step(p, hi + 0.0001)) : 1.0;
+
+// Pass 1: optional mask input -> monochrome matte (Luma of straight RGB, or Alpha). Outputs 1 when inactive.
+pass df_mask_prep : rgba32f {
+  let dmp_m = 1.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    let dmp_ma = clamp(input_a("mask", x, y, 0.0, 0.0), 0.0, 1.0);
+    if (param_enum_is("mask_use", "Alpha")) {
+      dmp_m = dmp_ma;
+    } else {
+      let dmp_inv = (dmp_ma > 0.00001) ? 1.0 / dmp_ma : 0.0;
+      let dmp_r = clamp(input_r("mask", x, y, 0.0, 0.0) * dmp_inv, 0.0, 1.0);
+      let dmp_g = clamp(input_g("mask", x, y, 0.0, 0.0) * dmp_inv, 0.0, 1.0);
+      let dmp_b = clamp(input_b("mask", x, y, 0.0, 0.0) * dmp_inv, 0.0, 1.0);
+      dmp_m = clamp(0.2126 * dmp_r + 0.7152 * dmp_g + 0.0722 * dmp_b, 0.0, 1.0);
+    }
+    if (param_bool("invert_mask")) {
+      dmp_m = 1.0 - dmp_m;
+    }
+  }
+  r = dmp_m;
+  g = dmp_m;
+  b = dmp_m;
+  a = 1.0;
+}
+
+// Pass 2: horizontal 5-tap Gaussian mask blur (sigma = Blur Matte pixels).
+pass df_mask_blur_h : rgba32f {
+  let dmh_acc = 1.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    let dmh_sig = clamp(param("blur_mask"), 0.0, 100.0);
+    if (dmh_sig < 0.0001) {
+      dmh_acc = pass_r("df_mask_prep", 0.0, 0.0, 1.0, 0.0);
+    } else {
+      let dmh_sum = 0.0;
+      let dmh_ws = 0.0;
+      for (let dmh_i = -2.0; dmh_i <= 2.0; dmh_i = dmh_i + 1.0) {
+        let dmh_w = exp(-0.5 * dmh_i * dmh_i);
+        dmh_ws = dmh_ws + dmh_w;
+        dmh_sum = dmh_sum + dmh_w * pass_r("df_mask_prep", dmh_i * dmh_sig, 0.0, 1.0, 0.0);
+      }
+      dmh_acc = dmh_sum / dmh_ws;
+    }
+  }
+  r = dmh_acc;
+  g = dmh_acc;
+  b = dmh_acc;
+  a = 1.0;
+}
+
+// Pass 3: vertical 5-tap Gaussian mask blur.
+pass df_mask_blur_v : rgba32f {
+  let dmv_acc = 1.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    let dmv_sig = clamp(param("blur_mask"), 0.0, 100.0);
+    if (dmv_sig < 0.0001) {
+      dmv_acc = pass_r("df_mask_blur_h", 0.0, 0.0, 1.0, 0.0);
+    } else {
+      let dmv_sum = 0.0;
+      let dmv_ws = 0.0;
+      for (let dmv_i = -2.0; dmv_i <= 2.0; dmv_i = dmv_i + 1.0) {
+        let dmv_w = exp(-0.5 * dmv_i * dmv_i);
+        dmv_ws = dmv_ws + dmv_w;
+        dmv_sum = dmv_sum + dmv_w * pass_r("df_mask_blur_h", 0.0, dmv_i * dmv_sig, 1.0, 0.0);
+      }
+      dmv_acc = dmv_sum / dmv_ws;
+    }
+  }
+  r = dmv_acc;
+  g = dmv_acc;
+  b = dmv_acc;
+  a = 1.0;
+}
+
+shader {
+  let df_w = max(width, 1.0);
+  let df_h = max(height, 1.0);
+  let df_min = min(df_w, df_h);
+  let df_wx = param_enum("wrap_x");
+  let df_wy = param_enum("wrap_y");
+
+  // Crop rectangle (inclusive source pixel bounds).
+  let df_cl = clamp(param("crop_left"), 0.0, df_w - 1.0);
+  let df_cr = clamp(param("crop_right"), 0.0, df_w - 1.0 - df_cl);
+  let df_ct = clamp(param("crop_top"), 0.0, df_h - 1.0);
+  let df_cb = clamp(param("crop_bottom"), 0.0, df_h - 1.0 - df_ct);
+  let df_x0 = df_cl;
+  let df_y0 = df_ct;
+  let df_cw = max(df_w - 1.0 - df_cr - df_x0, 1.0);
+  let df_ch = max(df_h - 1.0 - df_cb - df_y0, 1.0);
+
+  let df_ux = x - df_x0;
+  let df_uy = y - df_y0;
+  let df_inx = df_inb(df_ux, 0.0, df_cw, df_wx);
+  let df_iny = df_inb(df_uy, 0.0, df_ch, df_wy);
+  let df_inside = df_inx * df_iny;
+  let df_fx = df_fold(df_ux, 0.0, df_cw, df_wx);
+  let df_fy = df_fold(df_uy, 0.0, df_ch, df_wy);
+
+  let df_m = 1.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    df_m = clamp(pass_r("df_mask_blur_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+  }
+  let df_amt = clamp(param("diffuse_amount"), 0.0, 10.0) * df_m;
+
+  if (df_amt <= 0.00001) {
+    // Neutral early-out: identity inside the frame; outside a No-wrap crop stays transparent.
+    if (df_inside < 0.5) {
+      r = 0.0;
+      g = 0.0;
+      b = 0.0;
+      a = 0.0;
+    }
+  } else if (df_inside < 0.5) {
+    // Outside the cropped region with Wrap = No gives transparent pixels.
+    r = 0.0;
+    g = 0.0;
+    b = 0.0;
+    a = 0.0;
+  } else {
+    // Clean-room radius: Diffuse Amount * 0.25 * min(width, height) pixels, capped at 256 px.
+    let df_rad = min(df_amt * 0.25 * df_min, 256.0);
+    let df_dxamp = df_rad * clamp(param_x("rel_amount"), 0.0, 100.0);
+    let df_dyamp = df_rad * clamp(param_y("rel_amount"), 0.0, 100.0);
+
+    // Smooth hash value-noise jitter field (cell size 0.35 * radius, 2..128 px).
+    let df_cell = clamp(df_rad * 0.35, 2.0, 128.0);
+    let df_gx = df_fx / df_cell;
+    let df_gy = df_fy / df_cell;
+    let df_ix = floor(df_gx);
+    let df_iy = floor(df_gy);
+    let df_tx0 = fract(df_gx);
+    let df_ty0 = fract(df_gy);
+    let df_tx = df_tx0 * df_tx0 * (3.0 - 2.0 * df_tx0);
+    let df_ty = df_ty0 * df_ty0 * (3.0 - 2.0 * df_ty0);
+    let df_ax0 = mix(hash2(df_ix + 11.3, df_iy + 5.7), hash2(df_ix + 12.3, df_iy + 5.7), df_tx);
+    let df_ax1 = mix(hash2(df_ix + 11.3, df_iy + 6.7), hash2(df_ix + 12.3, df_iy + 6.7), df_tx);
+    let df_nx = mix(df_ax0, df_ax1, df_ty);
+    let df_ay0 = mix(hash2(df_ix + 41.1, df_iy + 73.9), hash2(df_ix + 42.1, df_iy + 73.9), df_tx);
+    let df_ay1 = mix(hash2(df_ix + 41.1, df_iy + 74.9), hash2(df_ix + 42.1, df_iy + 74.9), df_tx);
+    let df_ny = mix(df_ay0, df_ay1, df_ty);
+
+    let df_jx = (df_nx * 2.0 - 1.0) * df_dxamp;
+    let df_jy = (df_ny * 2.0 - 1.0) * df_dyamp;
+    let df_sp = df_rad * 0.35;
+
+    // Bounded 5-tap average: centre weight 0.36 + four diagonal taps weight 0.16 each.
+    let df_ar = 0.0;
+    let df_ag = 0.0;
+    let df_ab = 0.0;
+    let df_aa = 0.0;
+    for (let df_k = 0.0; df_k < 5.0; df_k += 1.0) {
+      let df_ox = 0.0;
+      let df_oy = 0.0;
+      let df_wk = 0.36;
+      if (df_k > 0.5) {
+        df_ox = (mod(df_k - 1.0, 2.0) * 2.0 - 1.0) * df_sp;
+        df_oy = (floor((df_k - 1.0) * 0.5) * 2.0 - 1.0) * df_sp;
+        df_wk = 0.16;
+      }
+      let df_px = df_fx + df_jx + df_ox;
+      let df_py = df_fy + df_jy + df_oy;
+      if (df_inb(df_px, 0.0, df_cw, df_wx) * df_inb(df_py, 0.0, df_ch, df_wy) > 0.5) {
+        let df_sx = df_x0 + df_fold(df_px, 0.0, df_cw, df_wx);
+        let df_sy = df_y0 + df_fold(df_py, 0.0, df_ch, df_wy);
+        df_ar += df_wk * input_r("source", df_sx, df_sy, 1.0, 0.0);
+        df_ag += df_wk * input_g("source", df_sx, df_sy, 1.0, 0.0);
+        df_ab += df_wk * input_b("source", df_sx, df_sy, 1.0, 0.0);
+        df_aa += df_wk * input_a("source", df_sx, df_sy, 1.0, 0.0);
+      }
+    }
+    r = clamp(df_ar, 0.0, 1.0);
+    g = clamp(df_ag, 0.0, 1.0);
+    b = clamp(df_ab, 0.0, 1.0);
+    a = clamp(df_aa, 0.0, 1.0);
+  }
+}

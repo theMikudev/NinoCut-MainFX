@@ -1,0 +1,79 @@
+// ShowBadColors - NinoCut MainFX (v3)
+// Clean-room implementation of Boris FX Sapphire 2027 ShowBadColors documented controls.
+// Single direct per-pixel shader with a neutral early-out when every range is the full 0..1 domain.
+output rgba8;
+
+shader {
+  // Straight source RGB from premultiplied RGBA8; alpha is copied unchanged for color output.
+  let sb_a = clamp(a, 0.0, 1.0);
+  let sb_inva = (sb_a > 0.00001) ? 1.0 / sb_a : 0.0;
+  let sb_sr = clamp(r * sb_inva, 0.0, 1.0);
+  let sb_sg = clamp(g * sb_inva, 0.0, 1.0);
+  let sb_sb = clamp(b * sb_inva, 0.0, 1.0);
+
+  let sb_min = clamp(param("min"), 0.0, 1.0);
+  let sb_max = clamp(param("max"), 0.0, 1.0);
+  let sb_minl = clamp(param("min_luma"), 0.0, 1.0);
+  let sb_maxl = clamp(param("max_luma"), 0.0, 1.0);
+  let sb_minc = clamp(param("min_chroma"), 0.0, 1.0);
+  let sb_maxc = clamp(param("max_chroma"), 0.0, 1.0);
+  let sb_mnr = clamp(param_r("min_rgb"), 0.0, 1.0);
+  let sb_mng = clamp(param_g("min_rgb"), 0.0, 1.0);
+  let sb_mnb = clamp(param_b("min_rgb"), 0.0, 1.0);
+  let sb_mxr = clamp(param_r("max_rgb"), 0.0, 1.0);
+  let sb_mxg = clamp(param_g("max_rgb"), 0.0, 1.0);
+  let sb_mxb = clamp(param_b("max_rgb"), 0.0, 1.0);
+
+  // Neutral early-out: full 0..1 ranges, RGB channels within Min/Max, no matte output -> exact source passthrough.
+  let sb_neutral = (sb_min <= 0.0) && (sb_max >= 1.0)
+    && (sb_minl <= 0.0) && (sb_maxl >= 1.0)
+    && (sb_minc <= 0.0) && (sb_maxc >= 1.0)
+    && (sb_mnr <= 0.0) && (sb_mng <= 0.0) && (sb_mnb <= 0.0)
+    && (sb_mxr >= 1.0) && (sb_mxg >= 1.0) && (sb_mxb >= 1.0)
+    && !param_bool("output_matte");
+  if (sb_neutral) {
+    r = r;
+    g = g;
+    b = b;
+    a = a;
+  } else {
+    // Clean-room measurements: Rec.709 luma; chroma = max(R,G,B) - min(R,G,B) in 0..1.
+    let sb_yl = 0.2126 * sb_sr + 0.7152 * sb_sg + 0.0722 * sb_sb;
+    let sb_hi = max(sb_sr, max(sb_sg, sb_sb));
+    let sb_lo = min(sb_sr, min(sb_sg, sb_sb));
+    let sb_ch = clamp(sb_hi - sb_lo, 0.0, 1.0);
+
+    let sb_low = (sb_sr < sb_min) || (sb_sg < sb_min) || (sb_sb < sb_min) || (sb_yl < sb_minl) || (sb_ch < sb_minc) || (sb_sr < sb_mnr) || (sb_sg < sb_mng) || (sb_sb < sb_mnb);
+    let sb_high = (sb_sr > sb_max) || (sb_sg > sb_max) || (sb_sb > sb_max) || (sb_yl > sb_maxl) || (sb_ch > sb_maxc) || (sb_sr > sb_mxr) || (sb_sg > sb_mxg) || (sb_sb > sb_mxb);
+    let sb_bad = sb_low || sb_high;
+
+    if (param_bool("output_matte")) {
+      let sb_m = sb_bad ? 1.0 : 0.0;
+      if (param_bool("invert_matte")) {
+        sb_m = 1.0 - sb_m;
+      }
+      r = sb_m;
+      g = sb_m;
+      b = sb_m;
+      a = 1.0;
+    } else {
+      let sb_or = sb_sr;
+      let sb_og = sb_sg;
+      let sb_ob = sb_sb;
+      // High violations take precedence when a pixel triggers both Low and High conditions.
+      if (sb_high) {
+        sb_or = clamp(param_r("high_color"), 0.0, 1.0);
+        sb_og = clamp(param_g("high_color"), 0.0, 1.0);
+        sb_ob = clamp(param_b("high_color"), 0.0, 1.0);
+      } else if (sb_low) {
+        sb_or = clamp(param_r("low_color"), 0.0, 1.0);
+        sb_og = clamp(param_g("low_color"), 0.0, 1.0);
+        sb_ob = clamp(param_b("low_color"), 0.0, 1.0);
+      }
+      r = clamp(sb_or * sb_a, 0.0, 1.0);
+      g = clamp(sb_og * sb_a, 0.0, 1.0);
+      b = clamp(sb_ob * sb_a, 0.0, 1.0);
+      a = sb_a;
+    }
+  }
+}

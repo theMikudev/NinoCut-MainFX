@@ -1,0 +1,148 @@
+// EdgeColorize - NinoCut MainFX (v3)
+// Clean-room remake from public Boris FX Sapphire 2027 documentation (EdgeColorize, Edge Effects).
+// Four-tap diagonal luminance stencil at reach d = max(1, 1 + Edge Smooth * min(W,H)),
+// gradient direction -> rotated Top/Right/Bottom/Left palette, additive Background,
+// opacity modes and optional 5-tap cross-blurred mask. Output is premultiplied RGBA8.
+output rgba8;
+
+fn ec_luma(cr, cg, cb) = cr * 0.2126 + cg * 0.7152 + cb * 0.0722;
+
+fn ec_sl(px, py, ft) =
+  input_r("source", px, py, ft, 0.0) * 0.2126 +
+  input_g("source", px, py, ft, 0.0) * 0.7152 +
+  input_b("source", px, py, ft, 0.0) * 0.0722;
+
+fn ec_mluma(px, py, ft) =
+  input_r("mask", px, py, ft, 0.0) * 0.2126 +
+  input_g("mask", px, py, ft, 0.0) * 0.7152 +
+  input_b("mask", px, py, ft, 0.0) * 0.0722;
+
+shader {
+  // Stencil reach: Edge Smooth is a fraction of the short side; crisp minimum 1 px.
+  let ec_d = max(1.0, 1.0 + max(param("edge_smooth"), 0.0) * min(width, height));
+  if (!param_bool("subpixel_smooth")) {
+    ec_d = max(1.0, round(ec_d));
+  }
+  let ec_filt = param_bool("subpixel_smooth") ? 1.0 : 0.0;
+
+  let ec_all = param_enum_is("opacity", "All Opaque");
+  let ec_as = param_enum_is("opacity", "As Premult");
+  let ec_stored = ec_all || ec_as;
+
+  // Four diagonal luminance taps (NE, SE, NW, SW). Normal mode divides premultiplied luma by alpha.
+  let ec_lne = ec_sl(x + ec_d, y - ec_d, ec_filt);
+  let ec_lse = ec_sl(x + ec_d, y + ec_d, ec_filt);
+  let ec_lnw = ec_sl(x - ec_d, y - ec_d, ec_filt);
+  let ec_lsw = ec_sl(x - ec_d, y + ec_d, ec_filt);
+  if (!ec_stored) {
+    let ec_ane = clamp(input_a("source", x + ec_d, y - ec_d, ec_filt, 0.0), 0.0, 1.0);
+    let ec_ase = clamp(input_a("source", x + ec_d, y + ec_d, ec_filt, 0.0), 0.0, 1.0);
+    let ec_anw = clamp(input_a("source", x - ec_d, y - ec_d, ec_filt, 0.0), 0.0, 1.0);
+    let ec_asw = clamp(input_a("source", x - ec_d, y + ec_d, ec_filt, 0.0), 0.0, 1.0);
+    ec_lne = (ec_ane > 0.00001) ? (ec_lne / ec_ane) : 0.0;
+    ec_lse = (ec_ase > 0.00001) ? (ec_lse / ec_ase) : 0.0;
+    ec_lnw = (ec_anw > 0.00001) ? (ec_lnw / ec_anw) : 0.0;
+    ec_lsw = (ec_asw > 0.00001) ? (ec_lsw / ec_asw) : 0.0;
+  }
+
+  // Gradient and edge strength (normalized so a unit step gives strength 1).
+  let ec_gx = 0.25 * ((ec_lne + ec_lse) - (ec_lnw + ec_lsw));
+  let ec_gy = 0.25 * ((ec_lsw + ec_lse) - (ec_lnw + ec_lne));
+  let ec_len = hypot(ec_gx, ec_gy);
+  let ec_str = clamp(ec_len * 2.0, 0.0, 1.0);
+
+  // Directional palette blend; early-out on flat pixels (no trig, no edge colour).
+  let ec_cr = 0.0;
+  let ec_cg = 0.0;
+  let ec_cb = 0.0;
+  if (ec_len > 0.000001) {
+    let ec_nx = ec_gx / ec_len;
+    let ec_ny = ec_gy / ec_len;
+    let ec_ang = radians(param("rotate_colors"));
+    let ec_ca = cos(ec_ang);
+    let ec_sa = sin(ec_ang);
+    // Positive Rotate Colors moves the palette clockwise: Top colour moves to right-facing edges.
+    let ec_qx = ec_nx * ec_ca + ec_ny * ec_sa;
+    let ec_qy = -ec_nx * ec_sa + ec_ny * ec_ca;
+    let ec_wt = max(-ec_qy, 0.0);
+    let ec_wr = max(ec_qx, 0.0);
+    let ec_wb = max(ec_qy, 0.0);
+    let ec_wl = max(-ec_qx, 0.0);
+    let ec_wsum = ec_wt + ec_wr + ec_wb + ec_wl;
+    let ec_winv = (ec_wsum > 0.000001) ? (1.0 / ec_wsum) : 0.0;
+    ec_cr = (ec_wt * param_r("top") + ec_wr * param_r("right") + ec_wb * param_r("bottom") + ec_wl * param_r("left")) * ec_winv;
+    ec_cg = (ec_wt * param_g("top") + ec_wr * param_g("right") + ec_wb * param_g("bottom") + ec_wl * param_g("left")) * ec_winv;
+    ec_cb = (ec_wt * param_b("top") + ec_wr * param_b("right") + ec_wb * param_b("bottom") + ec_wl * param_b("left")) * ec_winv;
+  }
+
+  // Additive background plus brightness-scaled edge colour (straight result).
+  let ec_brt = max(param("brightness"), 0.0);
+  let ec_fr = clamp(param_r("background") + ec_cr * ec_str * ec_brt, 0.0, 1.0);
+  let ec_fg = clamp(param_g("background") + ec_cg * ec_str * ec_brt, 0.0, 1.0);
+  let ec_fb = clamp(param_b("background") + ec_cb * ec_str * ec_brt, 0.0, 1.0);
+
+  // Opacity handling.
+  let ec_src_a = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+  let ec_out_a = ec_all ? 1.0 : ec_src_a;
+  let ec_rr = ec_fr;
+  let ec_rg = ec_fg;
+  let ec_rb = ec_fb;
+  if (ec_as) {
+    ec_rr = min(ec_fr, ec_out_a);
+    ec_rg = min(ec_fg, ec_out_a);
+    ec_rb = min(ec_fb, ec_out_a);
+  } else if (!ec_all) {
+    ec_rr = ec_fr * ec_out_a;
+    ec_rg = ec_fg * ec_out_a;
+    ec_rb = ec_fb * ec_out_a;
+  }
+
+  // Optional mask: 5-tap cross blur at Blur Mask * min(W,H), Luma or Alpha, optional invert.
+  let ec_m = 1.0;
+  if (param_bool("use_mask")) {
+    let ec_msig = max(param("blur_mask"), 0.0) * min(width, height);
+    let ec_mv = 0.0;
+    if (ec_msig <= 0.0001) {
+      if (param_enum_is("mask_use", "Alpha")) {
+        ec_mv = input_a("mask", x, y, 0.0, 0.0);
+      } else {
+        ec_mv = ec_mluma(x, y, 0.0);
+      }
+    } else {
+      let ec_w1 = exp(-0.5);
+      let ec_ws = 1.0 + 4.0 * ec_w1;
+      let ec_mc = 0.0;
+      let ec_ml = 0.0;
+      let ec_mr = 0.0;
+      let ec_mu = 0.0;
+      let ec_md = 0.0;
+      if (param_enum_is("mask_use", "Alpha")) {
+        ec_mc = input_a("mask", x, y, 1.0, 0.0);
+        ec_ml = input_a("mask", x - ec_msig, y, 1.0, 0.0);
+        ec_mr = input_a("mask", x + ec_msig, y, 1.0, 0.0);
+        ec_mu = input_a("mask", x, y - ec_msig, 1.0, 0.0);
+        ec_md = input_a("mask", x, y + ec_msig, 1.0, 0.0);
+      } else {
+        ec_mc = ec_mluma(x, y, 1.0);
+        ec_ml = ec_mluma(x - ec_msig, y, 1.0);
+        ec_mr = ec_mluma(x + ec_msig, y, 1.0);
+        ec_mu = ec_mluma(x, y - ec_msig, 1.0);
+        ec_md = ec_mluma(x, y + ec_msig, 1.0);
+      }
+      ec_mv = (ec_mc + ec_w1 * (ec_ml + ec_mr + ec_mu + ec_md)) / ec_ws;
+    }
+    ec_mv = clamp(ec_mv, 0.0, 1.0);
+    if (param_bool("invert_mask")) {
+      ec_mv = 1.0 - ec_mv;
+    }
+    ec_m = clamp(ec_mv, 0.0, 1.0);
+  }
+
+  let ec_orig_r = clamp(sample_r(0.0, 0.0), 0.0, 1.0);
+  let ec_orig_g = clamp(sample_g(0.0, 0.0), 0.0, 1.0);
+  let ec_orig_b = clamp(sample_b(0.0, 0.0), 0.0, 1.0);
+  r = clamp(mix(ec_orig_r, ec_rr, ec_m), 0.0, 1.0);
+  g = clamp(mix(ec_orig_g, ec_rg, ec_m), 0.0, 1.0);
+  b = clamp(mix(ec_orig_b, ec_rb, ec_m), 0.0, 1.0);
+  a = clamp(ec_out_a, 0.0, 1.0);
+}

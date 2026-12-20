@@ -1,0 +1,173 @@
+// DissolveFlashbulbs - NinoCut MainFX (v3)
+// Clean-room remake of the documented Boris FX Sapphire 2027 DissolveFlashbulbs (S_DissolveFlashbulbs) transition.
+// Single pass. Flash field uses a bounded jittered grid: cols x rows <= Max Flashes, 3x3 neighbouring cells per pixel, hold trail 0..2 ages.
+output rgba8;
+
+fn fb_speed_p(p, speed) = clamp((p - 0.5) * speed + 0.5, 0.0, 1.0);
+fn fb_core(dx, dy) = clamp(1.0 - hypot(dx, dy), 0.0, 1.0);
+fn fb_halo(dx, dy) = fb_core(dx, dy) * fb_core(dx, dy);
+fn fb_h(dx, dy) = clamp(1.0 - abs(dx) * 0.28, 0.0, 1.0) * clamp(1.0 - abs(dy) * 5.5, 0.0, 1.0);
+fn fb_v(dx, dy) = clamp(1.0 - abs(dy) * 0.28, 0.0, 1.0) * clamp(1.0 - abs(dx) * 5.5, 0.0, 1.0);
+fn fb_d1(dx, dy) =
+  clamp(1.0 - abs((dx + dy) * 0.70710678) * 0.32, 0.0, 1.0) * clamp(1.0 - abs((dx - dy) * 0.70710678) * 5.5, 0.0, 1.0);
+fn fb_d2(dx, dy) =
+  clamp(1.0 - abs((dx - dy) * 0.70710678) * 0.32, 0.0, 1.0) * clamp(1.0 - abs((dx + dy) * 0.70710678) * 5.5, 0.0, 1.0);
+
+fn fb_shape(dx, dy, style) =
+  (style < 0.5) ? (fb_halo(dx, dy) + 0.85 * (fb_h(dx, dy) + fb_v(dx, dy)) + 0.35 * (fb_d1(dx, dy) + fb_d2(dx, dy))) :
+  (style < 1.5) ? (fb_halo(dx, dy) + 1.15 * (fb_h(dx, dy) + fb_v(dx, dy))) :
+  (style < 2.5) ? (fb_halo(dx, dy) + 1.0 * (fb_h(dx, dy) + fb_v(dx, dy) + fb_d1(dx, dy))) :
+  (style < 3.5) ? (fb_halo(dx, dy) + 1.0 * (fb_h(dx, dy) + fb_v(dx, dy) + fb_d1(dx, dy) + fb_d2(dx, dy))) :
+  (style < 4.5) ? (pow(clamp(1.0 - abs(hypot(dx, dy) - 0.72) * 5.0, 0.0, 1.0), 2.0) + 0.25 * fb_halo(dx, dy)) :
+  (style < 5.5) ? fb_halo(dx, dy) :
+  (style < 6.5) ? (0.12 * fb_halo(dx, dy) + 1.25 * (fb_h(dx, dy) + fb_v(dx, dy))) :
+  (style < 7.5) ? (fb_halo(dx, dy) + 0.7 * (fb_d1(dx, dy) + fb_d2(dx, dy)) + 0.5 * (fb_h(dx, dy) + fb_v(dx, dy))) :
+  (style < 8.5) ? (pow(clamp(1.0 - abs(dx) - abs(dy), 0.0, 1.0), 2.0) + 0.3 * fb_halo(dx, dy)) :
+  (style < 9.5) ? (pow(clamp(1.0 - hypot(abs(dx) - 0.55, dy * 1.25), 0.0, 1.0), 2.0) * 1.4 + 0.25 * fb_halo(dx, dy)) :
+  (style < 10.5) ? (fb_halo(dx, dy) + 0.8 * clamp(1.0 - abs(hypot(dx, dy) - 0.72) * 6.0, 0.0, 1.0) * (0.5 + 0.5 * cos(atan2(dy, dx) * 8.0))) :
+  (fb_halo(dx, dy) + 0.8 * clamp(1.0 - hypot(dx + 0.45, dy * 2.2), 0.0, 1.0) * clamp(1.0 - abs(dx) * 0.3, 0.0, 1.0));
+
+shader {
+  let fb_raw = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let fb_tot = duration * fps;
+    fb_raw = (fb_tot > 1.000001) ? clamp(frame / (fb_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let fb_p = fb_raw;
+  if (param_enum_is("transition_dir", "Dissolve On from Bg")) { fb_p = 1.0 - fb_p; }
+
+  if (fb_p <= 0.0) {
+    r = r;
+    g = g;
+    b = b;
+    a = a;
+  } else if (fb_p >= 1.0) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    let fb_pd = fb_speed_p(fb_p, clamp(param("dissolve_speed"), 1.0, 10.0));
+    let fb_all = param_enum_is("opacity", "All Opaque");
+    let fb_pre = param_enum_is("opacity", "As Premult");
+    let fb_env = clamp(sin(3.14159265359 * fb_p), 0.0, 1.0);
+    let fb_nf = clamp(param_int("max_flashes"), 0.0, 32.0);
+    let fb_bright = clamp(param("brightness"), 0.0, 20.0);
+    let fb_gam = clamp(param("flash_gamma"), 0.1, 4.0);
+    let fb_ff = 0.0;
+
+    // ----- Bounded jittered-grid flash field -----
+    if (fb_nf >= 1.0 && fb_bright > 0.00001 && fb_env > 0.0001 && clamp(param("flash_size"), 0.0, 3.0) > 0.0001) {
+      let fb_aspect = max(width, 1.0) / max(height, 1.0);
+      let fb_cols = clamp(floor(sqrt(fb_nf * fb_aspect)), 1.0, 8.0);
+      let fb_rows = clamp(floor(fb_nf / fb_cols), 1.0, 8.0);
+      let fb_cw = max(width, 1.0) / fb_cols;
+      let fb_ch = max(height, 1.0) / fb_rows;
+      let fb_minwh = max(min(width, height), 1.0);
+      let fb_rx = min(clamp(param("flash_size"), 0.0, 3.0) * 0.11 * fb_minwh, fb_cw * 0.95);
+      let fb_ry = min(max(clamp(param("flash_size"), 0.0, 3.0) * 0.11 * fb_minwh * clamp(param("flash_rel_height"), 0.05, 8.0), 0.25), fb_ch * 0.95);
+      let fb_pcx = floor(x / fb_cw);
+      let fb_pcy = floor(y / fb_ch);
+      let fb_style = param_enum("flash_style");
+      let fb_rand = clamp(param("flash_randomness"), 0.0, 1.0);
+      let fb_vary = clamp(param("vary_brightness"), 0.0, 1.0);
+      let fb_seed = clamp(param("seed"), 0.0, 1000.0);
+      let fb_hold = clamp(floor(param_int("hold_frames")), 0.0, 2.0);
+      let fb_decay = clamp(param("flash_decay_rate"), 0.0, 1.0);
+      let fb_fid0 = floor(frame + 0.5);
+      let fb_flip = param_bool("flip_vertically") ? -1.0 : 1.0;
+      let fb_sum = 0.0;
+
+      for (let fb_age = 0.0; fb_age <= fb_hold; fb_age += 1.0) {
+        let fb_fid = fb_fid0 - fb_age;
+        let fb_sd = fb_seed * 17.31 + fb_fid * 0.731 + 1.0;
+        let fb_agew = (fb_age < 0.5) ? 1.0 : pow(fb_decay, fb_age);
+        // Global per-frame firing activity: rises to 1 at the midpoint and is modulated by Flash Randomness.
+        let fb_fr = hash1(fb_fid * 1.37 + fb_seed * 13.7 + 2.3);
+        let fb_act = clamp(fb_env * (1.0 + fb_rand * (2.0 * fb_fr - 1.0)), 0.0, 1.0);
+        if (fb_act > 0.0001 && fb_agew > 0.0001) {
+          for (let fb_ix = -1.0; fb_ix <= 1.0; fb_ix += 1.0) {
+            for (let fb_iy = -1.0; fb_iy <= 1.0; fb_iy += 1.0) {
+              let fb_gx = fb_pcx + fb_ix;
+              let fb_gy = fb_pcy + fb_iy;
+              if (fb_gx >= 0.0 && fb_gx < fb_cols && fb_gy >= 0.0 && fb_gy < fb_rows) {
+                let fb_ha = hash2(fb_gx * 1.31 + 17.7 + fb_age * 7.3, fb_gy * 1.73 + fb_sd * 0.37 + fb_age * 3.1);
+                let fb_hb = hash2(fb_gx * 2.17 + 5.3 + fb_age * 5.7, fb_gy * 1.19 + fb_sd * 0.51 + fb_age * 9.2);
+                let fb_gate = fract(fb_ha * 17.13 + fb_hb * 5.37 + 0.31);
+                if (fb_gate <= fb_act) {
+                  let fb_fx = (fb_gx + 0.18 + 0.64 * fb_ha) * fb_cw;
+                  let fb_fy0 = (fb_gy + 0.18 + 0.64 * fb_hb) * fb_ch;
+                  let fb_fy = (fb_flip > 0.0) ? fb_fy0 : (height - 1.0 - fb_fy0);
+                  let fb_dx = (x - fb_fx) / fb_rx;
+                  let fb_dy = (y - fb_fy) / fb_ry;
+                  if (fb_dx * fb_dx + fb_dy * fb_dy < 1.75) {
+                    let fb_hv = fract(fb_hb * 19.19 + fb_ha * 3.71 + 0.17);
+                    let fb_bv = 1.0 - fb_vary + fb_vary * 2.0 * fb_hv;
+                    fb_sum += fb_shape(fb_dx, fb_dy, fb_style) * fb_bv * fb_agew;
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+      // Brightness, then gamma on accumulated intensity (higher gamma softens/brightens midtones).
+      let fb_tmp = max(fb_sum * fb_bright, 0.0);
+      fb_ff = (fb_gam > 0.9999 && fb_gam < 1.0001) ? fb_tmp : pow(fb_tmp, 1.0 / fb_gam);
+    }
+
+    // ----- Base dissolve in the selected opacity workspace -----
+    let fb_sa0 = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+    let fb_ta0 = clamp(input_a("to", x, y, 0.0, 0.0), 0.0, 1.0);
+    let fb_ca = clamp(mix(fb_sa0, fb_ta0, fb_pd), 0.0, 1.0);
+    let fb_cr = mix(sample_r(0.0, 0.0), input_r("to", x, y, 0.0, 0.0), fb_pd);
+    let fb_cg = mix(sample_g(0.0, 0.0), input_g("to", x, y, 0.0, 0.0), fb_pd);
+    let fb_cb = mix(sample_b(0.0, 0.0), input_b("to", x, y, 0.0, 0.0), fb_pd);
+    if (!fb_pre) {
+      let fb_su = (fb_sa0 > 0.00001) ? (1.0 / fb_sa0) : 0.0;
+      let fb_tu = (fb_ta0 > 0.00001) ? (1.0 / fb_ta0) : 0.0;
+      let fb_bsr = clamp(sample_r(0.0, 0.0) * fb_su, 0.0, 1.0);
+      let fb_bsg = clamp(sample_g(0.0, 0.0) * fb_su, 0.0, 1.0);
+      let fb_bsb = clamp(sample_b(0.0, 0.0) * fb_su, 0.0, 1.0);
+      let fb_btr = clamp(input_r("to", x, y, 0.0, 0.0) * fb_tu, 0.0, 1.0);
+      let fb_btg = clamp(input_g("to", x, y, 0.0, 0.0) * fb_tu, 0.0, 1.0);
+      let fb_btb = clamp(input_b("to", x, y, 0.0, 0.0) * fb_tu, 0.0, 1.0);
+      fb_cr = mix(fb_bsr, fb_btr, fb_pd);
+      fb_cg = mix(fb_bsg, fb_btg, fb_pd);
+      fb_cb = mix(fb_bsb, fb_btb, fb_pd);
+      if (fb_all) { fb_ca = 1.0; }
+    }
+
+    // Combine flashes (white) with the base: Add or Screen.
+    let fb_fa = fb_ff;
+    let fb_ro = 0.0; let fb_go = 0.0; let fb_bo = 0.0;
+    if (param_enum_is("combine", "Screen")) {
+      fb_ro = fb_cr + fb_fa * (1.0 - clamp(fb_cr, 0.0, 1.0));
+      fb_go = fb_cg + fb_fa * (1.0 - clamp(fb_cg, 0.0, 1.0));
+      fb_bo = fb_cb + fb_fa * (1.0 - clamp(fb_cb, 0.0, 1.0));
+    } else {
+      fb_ro = fb_cr + fb_fa;
+      fb_go = fb_cg + fb_fa;
+      fb_bo = fb_cb + fb_fa;
+    }
+
+    if (fb_all) {
+      r = clamp(fb_ro, 0.0, 1.0);
+      g = clamp(fb_go, 0.0, 1.0);
+      b = clamp(fb_bo, 0.0, 1.0);
+      a = 1.0;
+    } else if (fb_pre) {
+      let fb_ao = clamp(fb_ca + clamp(param("affect_alpha"), 0.0, 4.0) * clamp(fb_fa, 0.0, 1.0), 0.0, 1.0);
+      r = clamp(fb_ro, 0.0, fb_ao);
+      g = clamp(fb_go, 0.0, fb_ao);
+      b = clamp(fb_bo, 0.0, fb_ao);
+      a = fb_ao;
+    } else {
+      let fb_ao = clamp(fb_ca + clamp(param("affect_alpha"), 0.0, 4.0) * clamp(fb_fa, 0.0, 1.0), 0.0, 1.0);
+      r = clamp(fb_ro * fb_ao, 0.0, fb_ao);
+      g = clamp(fb_go * fb_ao, 0.0, fb_ao);
+      b = clamp(fb_bo * fb_ao, 0.0, fb_ao);
+      a = fb_ao;
+    }
+  }
+}

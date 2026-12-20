@@ -1,0 +1,176 @@
+// Grain - NinoCut MainFX (v3)
+// Clean-room implementation of the Boris FX Sapphire 2027 Grain (S_Grain) documented controls.
+// Coherent hash-based value-noise grain: colour grain per RGB channel + black-and-white grain, octave stack, frame jitter.
+output rgba8;
+
+fn gr_fd(t) = t * t * (3.0 - 2.0 * t);
+
+fn gr_vn(ux, uy, ox, oy) =
+  mix(
+    mix(hash2(floor(ux) + ox, floor(uy) + oy), hash2(floor(ux) + 1.0 + ox, floor(uy) + oy), gr_fd(fract(ux))),
+    mix(hash2(floor(ux) + ox, floor(uy) + 1.0 + oy), hash2(floor(ux) + 1.0 + ox, floor(uy) + 1.0 + oy), gr_fd(fract(ux))),
+    gr_fd(fract(uy)));
+
+// Pass 1: optional mask input -> monochrome matte (Luma of straight RGB, or Alpha). Outputs 1 when inactive.
+pass gr_mask_prep : rgba32f {
+  let grmp_m = 1.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    let grmp_ma = clamp(input_a("mask", x, y, 0.0, 0.0), 0.0, 1.0);
+    if (param_enum_is("mask_use", "Alpha")) {
+      grmp_m = grmp_ma;
+    } else {
+      let grmp_inv = (grmp_ma > 0.00001) ? 1.0 / grmp_ma : 0.0;
+      let grmp_r = clamp(input_r("mask", x, y, 0.0, 0.0) * grmp_inv, 0.0, 1.0);
+      let grmp_g = clamp(input_g("mask", x, y, 0.0, 0.0) * grmp_inv, 0.0, 1.0);
+      let grmp_b = clamp(input_b("mask", x, y, 0.0, 0.0) * grmp_inv, 0.0, 1.0);
+      grmp_m = clamp(0.2126 * grmp_r + 0.7152 * grmp_g + 0.0722 * grmp_b, 0.0, 1.0);
+    }
+    if (param_bool("invert_mask")) {
+      grmp_m = 1.0 - grmp_m;
+    }
+  }
+  r = grmp_m;
+  g = grmp_m;
+  b = grmp_m;
+  a = 1.0;
+}
+
+// Pass 2: horizontal 5-tap Gaussian mask blur (sigma = Blur Mask pixels).
+pass gr_mask_blur_h : rgba32f {
+  let grmh_acc = 1.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    let grmh_sig = clamp(param("blur_mask"), 0.0, 100.0);
+    if (grmh_sig < 0.0001) {
+      grmh_acc = pass_r("gr_mask_prep", 0.0, 0.0, 1.0, 0.0);
+    } else {
+      let grmh_sum = 0.0;
+      let grmh_ws = 0.0;
+      for (let grmh_i = -2.0; grmh_i <= 2.0; grmh_i = grmh_i + 1.0) {
+        let grmh_w = exp(-0.5 * grmh_i * grmh_i);
+        grmh_ws = grmh_ws + grmh_w;
+        grmh_sum = grmh_sum + grmh_w * pass_r("gr_mask_prep", grmh_i * grmh_sig, 0.0, 1.0, 0.0);
+      }
+      grmh_acc = grmh_sum / grmh_ws;
+    }
+  }
+  r = grmh_acc;
+  g = grmh_acc;
+  b = grmh_acc;
+  a = 1.0;
+}
+
+// Pass 3: vertical 5-tap Gaussian mask blur.
+pass gr_mask_blur_v : rgba32f {
+  let grmv_acc = 1.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    let grmv_sig = clamp(param("blur_mask"), 0.0, 100.0);
+    if (grmv_sig < 0.0001) {
+      grmv_acc = pass_r("gr_mask_blur_h", 0.0, 0.0, 1.0, 0.0);
+    } else {
+      let grmv_sum = 0.0;
+      let grmv_ws = 0.0;
+      for (let grmv_i = -2.0; grmv_i <= 2.0; grmv_i = grmv_i + 1.0) {
+        let grmv_w = exp(-0.5 * grmv_i * grmv_i);
+        grmv_ws = grmv_ws + grmv_w;
+        grmv_sum = grmv_sum + grmv_w * pass_r("gr_mask_blur_h", 0.0, grmv_i * grmv_sig, 1.0, 0.0);
+      }
+      grmv_acc = grmv_sum / grmv_ws;
+    }
+  }
+  r = grmv_acc;
+  g = grmv_acc;
+  b = grmv_acc;
+  a = 1.0;
+}
+
+shader {
+  let gr_min = min(max(width, 1.0), max(height, 1.0));
+  let gr_ca = clamp(param("color_amplitude"), 0.0, 4.0);
+  let gr_ba = clamp(param("bw_amplitude"), 0.0, 4.0);
+  if (gr_ca <= 0.00001 && gr_ba <= 0.00001) {
+    // Neutral early-out: identity.
+  } else {
+    let gr_sa = clamp(a, 0.0, 1.0);
+    let gr_sinv = (gr_sa > 0.00001) ? 1.0 / gr_sa : 0.0;
+    let gr_sr = clamp(r * gr_sinv, 0.0, 1.0);
+    let gr_sg = clamp(g * gr_sinv, 0.0, 1.0);
+    let gr_sb = clamp(b * gr_sinv, 0.0, 1.0);
+
+    // Jitter Frames: 0 = frozen pattern, N = new pattern every N frames.
+    let gr_jit = clamp(floor(param("jitter_frames") + 0.5), 0.0, 1000.0);
+    let gr_slice = (gr_jit > 0.5) ? floor((frame + 0.0001) / gr_jit) : 0.0;
+    let gr_sd = clamp(param("seed"), 0.0, 10000.0) * 53.0 + 3.0;
+    let gr_fk = gr_slice * 37.17;
+
+    // Colour grain: per-channel frequency = Color Frequency * relative frequency.
+    let gr_cf = clamp(param("color_frequency"), 0.1, 1000.0);
+    let gr_cfx = gr_cf * clamp(param("red_freq"), 0.01, 16.0);
+    let gr_cfy = gr_cf * clamp(param("green_freq"), 0.01, 16.0);
+    let gr_cfz = gr_cf * clamp(param("blue_freq"), 0.01, 16.0);
+    // Documented 1..10 octaves; clean-room caps at 6 for the fuel budget.
+    let gr_oct = clamp(floor(param("color_octaves") + 0.5), 1.0, 6.0);
+
+    let gr_ar = 0.0;
+    let gr_ag = 0.0;
+    let gr_ab = 0.0;
+    if (gr_ca > 0.00001) {
+      let gr_ws = 0.0;
+      let gr_amp = 1.0;
+      let gr_mul = 1.0;
+      for (let gr_i = 0.0; gr_i < gr_oct; gr_i += 1.0) {
+        let gr_cellr = max(0.125, gr_min / (gr_cfx * gr_mul));
+        let gr_cellg = max(0.125, gr_min / (gr_cfy * gr_mul));
+        let gr_cellb = max(0.125, gr_min / (gr_cfz * gr_mul));
+        let gr_ox = gr_sd + gr_fk + gr_i * 19.3;
+        let gr_oy = gr_sd * 0.37 + gr_fk * 0.61 + gr_i * 7.1;
+        gr_ar = gr_ar + gr_amp * gr_vn(x / gr_cellr + 11.1, y / gr_cellr + 5.3, gr_ox, gr_oy);
+        gr_ag = gr_ag + gr_amp * gr_vn(x / gr_cellg + 31.7, y / gr_cellg + 13.9, gr_ox + 31.7, gr_oy + 13.9);
+        gr_ab = gr_ab + gr_amp * gr_vn(x / gr_cellb + 67.3, y / gr_cellb + 41.3, gr_ox + 67.3, gr_oy + 41.3);
+        gr_ws = gr_ws + gr_amp;
+        gr_amp = gr_amp * 0.5;
+        gr_mul = gr_mul * 2.0;
+      }
+      gr_ar = gr_ar / gr_ws;
+      gr_ag = gr_ag / gr_ws;
+      gr_ab = gr_ab / gr_ws;
+    }
+    let gr_csr = clamp(param_r("color_scale"), -4.0, 4.0);
+    let gr_csg = clamp(param_g("color_scale"), -4.0, 4.0);
+    let gr_csb = clamp(param_b("color_scale"), -4.0, 4.0);
+    let gr_dr = (2.0 * gr_ar - 1.0) * gr_ca * gr_csr;
+    let gr_dg = (2.0 * gr_ag - 1.0) * gr_ca * gr_csg;
+    let gr_db = (2.0 * gr_ab - 1.0) * gr_ca * gr_csb;
+
+    // Black-and-white grain: single scalar pattern added equally to RGB.
+    let gr_bwf = clamp(param("bw_frequency"), 0.1, 1000.0);
+    let gr_boct = clamp(floor(param("bw_octaves") + 0.5), 1.0, 6.0);
+    let gr_bw = 0.0;
+    if (gr_ba > 0.00001) {
+      let gr_bws = 0.0;
+      let gr_bamp = 1.0;
+      let gr_bmul = 1.0;
+      for (let gr_j = 0.0; gr_j < gr_boct; gr_j += 1.0) {
+        let gr_bcell = max(0.125, gr_min / (gr_bwf * gr_bmul));
+        gr_bw = gr_bw + gr_bamp * gr_vn(x / gr_bcell + 23.7, y / gr_bcell + 47.9, gr_sd + 91.1 + gr_fk + gr_j * 13.7, gr_sd * 0.29 + gr_fk * 0.43 + gr_j * 5.9);
+        gr_bws = gr_bws + gr_bamp;
+        gr_bamp = gr_bamp * 0.5;
+        gr_bmul = gr_bmul * 2.0;
+      }
+      gr_bw = (gr_bw / gr_bws) * 2.0 - 1.0;
+    }
+    let gr_dbw = gr_bw * gr_ba;
+
+    let gr_or = clamp(gr_sr + gr_dr + gr_dbw, 0.0, 1.0);
+    let gr_og = clamp(gr_sg + gr_dg + gr_dbw, 0.0, 1.0);
+    let gr_ob = clamp(gr_sb + gr_db + gr_dbw, 0.0, 1.0);
+
+    let gr_m = 1.0;
+    if (param_bool("use_mask") && input_available("mask")) {
+      gr_m = clamp(pass_r("gr_mask_blur_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    }
+    r = clamp(mix(gr_sr, gr_or, gr_m) * gr_sa, 0.0, 1.0);
+    g = clamp(mix(gr_sg, gr_og, gr_m) * gr_sa, 0.0, 1.0);
+    b = clamp(mix(gr_sb, gr_ob, gr_m) * gr_sa, 0.0, 1.0);
+    a = gr_sa;
+  }
+}

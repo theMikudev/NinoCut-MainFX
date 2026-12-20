@@ -1,0 +1,160 @@
+// BCC Damaged TV Dissolve - NinoCut MainFX (v3, clean-room)
+// CRT signal breakup over a dissolve: roll, shaped edge tearing, static, interference, chromatic aberration, scanlines and midpoint grade.
+output rgba8;
+
+shader {
+  let dt_t = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  if (dt_t <= 0.000001) {
+    r = r; g = g; b = b; a = a;
+  } else if (dt_t >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    // Timing: centered dissolve/roll window, eased damage envelope peaking mid-transition.
+    let dt_dur = max(clamp(param("dissolve_roll_duration"), 0.0, 100.0) / 100.0, 0.0001);
+    let dt_d = clamp(0.5 + (dt_t - 0.5) / dt_dur, 0.0, 1.0);
+    let dt_ei = clamp(param("damage_ease_in"), 0.0, 100.0) / 100.0;
+    let dt_em = clamp(param("damage_ease_mid"), 0.0, 100.0) / 100.0;
+    let dt_eo = clamp(param("damage_ease_out"), 0.0, 100.0) / 100.0;
+    let dt_u = mix(dt_t, dt_t * dt_t, dt_ei);
+    dt_u = mix(dt_u, 1.0 - (1.0 - dt_u) * (1.0 - dt_u), dt_eo);
+    dt_u = mix(dt_u, dt_u * dt_u * (3.0 - 2.0 * dt_u), dt_em);
+    let dt_dmg = clamp(4.0 * dt_u * (1.0 - dt_u), 0.0, 1.0);
+
+    // CRT vertical roll and shaped horizontal edge distortion.
+    let dt_roll = clamp(param("roll_offset"), -500.0, 500.0) * dt_dmg;
+    let dt_sy = mod(y + dt_roll, max(height, 1.0));
+    let dt_ru = y / max(height, 1.0);
+    let dt_jag = clamp(param("edge_jaggedness"), 0.0, 100.0) / 100.0;
+    let dt_drift = time * (0.65 + 1.1 * dt_jag) + dt_dmg * 0.37;
+    let dt_prof = 0.0;
+    if (param_enum_is("edge_shape", "Triangle")) {
+      dt_prof = 4.0 * abs(fract(dt_ru * (2.0 + 12.0 * dt_jag) + dt_drift) - 0.5) - 1.0;
+    } else if (param_enum_is("edge_shape", "Sawtooth")) {
+      dt_prof = fract(dt_ru * (2.0 + 12.0 * dt_jag) + dt_drift) * 2.0 - 1.0;
+    } else {
+      let dt_nz = noise1(dt_ru * (3.0 + 22.0 * dt_jag) + dt_drift * 0.6, 7.0 + dt_drift) * 2.0 - 1.0;
+      let dt_jit = (hash2(floor(y / max(1.0, 7.0 - 5.0 * dt_jag)), floor(time * 24.0) + 3.0) - 0.5) * 2.0 * dt_jag;
+      dt_prof = clamp(dt_nz + dt_jit, -1.0, 1.0);
+    }
+    let dt_edge = clamp(param("edge_distortion_amount"), -500.0, 500.0) * dt_dmg * dt_prof;
+    let dt_sx = mod(x + dt_edge, max(width, 1.0));
+
+    // Center dissolve sample at the rolled/distorted coordinate.
+    let dt_sr = input_r("source", dt_sx, dt_sy, 0.0, 0.0);
+    let dt_sg = input_g("source", dt_sx, dt_sy, 0.0, 0.0);
+    let dt_sb = input_b("source", dt_sx, dt_sy, 0.0, 0.0);
+    let dt_sa = input_a("source", dt_sx, dt_sy, 0.0, 0.0);
+    let dt_tr = input_r("to", dt_sx, dt_sy, 0.0, 0.0);
+    let dt_tg = input_g("to", dt_sx, dt_sy, 0.0, 0.0);
+    let dt_tb = input_b("to", dt_sx, dt_sy, 0.0, 0.0);
+    let dt_ta = input_a("to", dt_sx, dt_sy, 0.0, 0.0);
+    let dt_pr = mix(dt_sr, dt_tr, dt_d);
+    let dt_pg = mix(dt_sg, dt_tg, dt_d);
+    let dt_pb = mix(dt_sb, dt_tb, dt_d);
+    let dt_pa = mix(dt_sa, dt_ta, dt_d);
+    let dt_a = clamp(dt_pa, 0.0, 1.0);
+    let dt_inv = (dt_a > 0.00001) ? 1.0 / dt_a : 0.0;
+    let dt_cr = clamp(dt_pr * dt_inv, 0.0, 1.0);
+    let dt_cg = clamp(dt_pg * dt_inv, 0.0, 1.0);
+    let dt_cb = clamp(dt_pb * dt_inv, 0.0, 1.0);
+
+    // Chromatic aberration: red shifted right, blue shifted left, optional 3-tap smoothing spread.
+    let dt_ca_i = clamp(param("ca_intensity"), 0.0, 100.0) / 100.0;
+    let dt_ca_px = clamp(param("ca_shift_amount"), 0.0, 100.0) * dt_dmg;
+    let dt_ca_s = clamp(param("ca_smoothness"), 0.0, 100.0) / 100.0;
+    if (dt_ca_i > 0.0001 && dt_ca_px > 0.05 && dt_a > 0.00001) {
+      let dt_ca_r = 0.0;
+      let dt_ca_b = 0.0;
+      let dt_ca_n = (dt_ca_s > 0.001) ? 3.0 : 1.0;
+      for (let dt_ci = 0.0; dt_ci < dt_ca_n; dt_ci += 1.0) {
+        let dt_cw = (dt_ca_n < 1.5) ? 1.0 : ((abs(dt_ci - 1.0) < 0.5) ? 0.5 : 0.25);
+        let dt_ctr = (dt_ca_n > 1.5) ? (dt_ci - 1.0) : 0.0;
+        let dt_coff = dt_ca_px * (1.0 + 0.5 * dt_ca_s * dt_ctr);
+        let dt_rx = mod(dt_sx + dt_coff, max(width, 1.0));
+        let dt_bx = mod(dt_sx - dt_coff, max(width, 1.0));
+        let dt_rsr = input_r("source", dt_rx, dt_sy, 0.0, 0.0);
+        let dt_rtr = input_r("to", dt_rx, dt_sy, 0.0, 0.0);
+        let dt_bsb = input_b("source", dt_bx, dt_sy, 0.0, 0.0);
+        let dt_btb = input_b("to", dt_bx, dt_sy, 0.0, 0.0);
+        dt_ca_r += dt_cw * dt_inv * mix(dt_rsr, dt_rtr, dt_d);
+        dt_ca_b += dt_cw * dt_inv * mix(dt_bsb, dt_btb, dt_d);
+      }
+      dt_cr = mix(dt_cr, clamp(dt_ca_r, 0.0, 1.0), dt_ca_i);
+      dt_cb = mix(dt_cb, clamp(dt_ca_b, 0.0, 1.0), dt_ca_i);
+    }
+
+    // Degraded color: desaturation during breakup.
+    let dt_deg = clamp(param("degraded_color"), 0.0, 100.0) / 100.0 * dt_dmg;
+    if (dt_deg > 0.0001) {
+      let dt_lum = 0.2126 * dt_cr + 0.7152 * dt_cg + 0.0722 * dt_cb;
+      dt_cr = mix(dt_cr, dt_lum, dt_deg);
+      dt_cg = mix(dt_cg, dt_lum, dt_deg);
+      dt_cb = mix(dt_cb, dt_lum, dt_deg);
+    }
+
+    // Blocky TV static particles animated at 24 steps per second.
+    let dt_st = clamp(param("static_amount"), 0.0, 100.0) / 100.0 * dt_dmg;
+    if (dt_st > 0.0001) {
+      let dt_bsz = clamp(floor(param("static_size") + 0.5), 1.0, 20.0);
+      let dt_tick = floor(time * 24.0);
+      let dt_sbx = floor(x / dt_bsz);
+      let dt_sby = floor(y / dt_bsz);
+      let dt_sn = hash2(dt_sbx * 1.37 + dt_tick * 11.3 + 5.1, dt_sby * 0.91 - dt_tick * 7.7 + 2.3);
+      let dt_streak = hash2(floor(y / max(1.0, dt_bsz * 0.5)) + dt_tick * 3.1, dt_tick * 1.7 + 9.0);
+      let dt_sval = clamp(mix(dt_sn, dt_streak, 0.35), 0.0, 1.0);
+      dt_cr = mix(dt_cr, dt_sval, dt_st);
+      dt_cg = mix(dt_cg, dt_sval, dt_st);
+      dt_cb = mix(dt_cb, dt_sval, dt_st);
+    }
+
+    // Horizontal interference bands.
+    let dt_int = clamp(param("interference"), 0.0, 100.0) / 100.0 * dt_dmg;
+    if (dt_int > 0.0001) {
+      let dt_tick2 = floor(time * 24.0);
+      let dt_iw = noise1(time * 2.3 + 4.1, 17.0);
+      let dt_ip = fract((y / max(height, 1.0)) * (7.0 + 5.0 * dt_iw) + time * 1.1 + 0.19 * dt_iw);
+      let dt_iband = smoothstep(0.70, 0.92, dt_ip) * (1.0 - smoothstep(0.95, 1.0, dt_ip));
+      let dt_ihash = hash2(floor(y / 3.0) + dt_tick2 * 13.0, dt_tick2 * 5.0 + 1.0);
+      let dt_ibri = 0.65 + 0.35 * dt_ihash;
+      let dt_im = clamp(dt_int * dt_iband, 0.0, 1.0);
+      dt_cr = mix(dt_cr, dt_ibri, dt_im);
+      dt_cg = mix(dt_cg, dt_ibri, dt_im);
+      dt_cb = mix(dt_cb, dt_ibri, dt_im);
+    }
+
+    // Midpoint brightness/contrast peaks (adjust + peak controls both auto-animated by damage envelope).
+    let dt_badd = (clamp(param("brightness_adjust"), -100.0, 100.0) + clamp(param("brightness_peak"), -100.0, 100.0)) / 100.0 * dt_dmg;
+    let dt_cadd = ((clamp(param("contrast_adjust"), 0.0, 200.0) - 100.0) + clamp(param("contrast_peak"), 0.0, 100.0)) / 100.0 * dt_dmg;
+    let dt_cmul = max(1.0 + dt_cadd, 0.05);
+    dt_cr = clamp((dt_cr - 0.5) * dt_cmul + 0.5 + dt_badd, 0.0, 1.0);
+    dt_cg = clamp((dt_cg - 0.5) * dt_cmul + 0.5 + dt_badd, 0.0, 1.0);
+    dt_cb = clamp((dt_cb - 0.5) * dt_cmul + 0.5 + dt_badd, 0.0, 1.0);
+
+    // CRT scanlines locked to output rows.
+    let dt_salpha = clamp(param("scanline_alpha"), 0.0, 100.0) / 100.0 * dt_dmg;
+    let dt_sper = max(clamp(param("scanline_spacing"), 1.0, 100.0), 0.5);
+    let dt_sthk = clamp(param("scanline_thickness"), 0.0, 20.0);
+    if (dt_salpha > 0.0001 && dt_sthk > 0.001) {
+      let dt_sph = mod(y + 0.5, dt_sper);
+      let dt_ssoft = clamp(param("scanline_smoothness"), 0.0, 100.0) / 100.0 * dt_sper * 0.4;
+      let dt_smask = 0.0;
+      if (dt_ssoft <= 0.0001) {
+        dt_smask = (dt_sph < dt_sthk) ? 1.0 : 0.0;
+      } else {
+        dt_smask = 1.0 - smoothstep(dt_sthk - dt_ssoft, dt_sthk + dt_ssoft, dt_sph);
+      }
+      let dt_sdark = 1.0 - 0.82 * clamp(dt_salpha * dt_smask, 0.0, 1.0);
+      dt_cr = dt_cr * dt_sdark;
+      dt_cg = dt_cg * dt_sdark;
+      dt_cb = dt_cb * dt_sdark;
+    }
+
+    r = clamp(dt_cr, 0.0, 1.0) * dt_a;
+    g = clamp(dt_cg, 0.0, 1.0) * dt_a;
+    b = clamp(dt_cb, 0.0, 1.0) * dt_a;
+    a = dt_a;
+  }
+}

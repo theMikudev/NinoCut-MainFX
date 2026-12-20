@@ -1,0 +1,145 @@
+// DissolveAutoPaint - NinoCut MainFX (v3)
+// Clean-room remake of the documented Boris FX Sapphire 2027 DissolveAutoPaint (S_DissolveAutoPaint) transition.
+// Bounded nearest-neighbour lookups only; no passes or wide blur loops.
+output rgba8;
+
+shader {
+  let dap_prog = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let dap_tot = duration * fps;
+    dap_prog = (dap_tot > 1.000001) ? clamp(frame / (dap_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let dap_p = clamp(dap_prog * clamp(param("dissolve_speed"), 1.0, 10.0), 0.0, 1.0);
+  if (param_enum_is("transition_dir", "Dissolve On from Bg")) {
+    dap_p = 1.0 - dap_p;
+  }
+
+  if (dap_p <= 0.000001) {
+    r = r;
+    g = g;
+    b = b;
+    a = a;
+  } else if (dap_p >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    let dap_pf = clamp(param("paint_fade"), 0.0, 1.0);
+    let dap_paint = 1.0;
+    if (dap_pf > 0.0001) {
+      dap_paint = smoothstep(0.0, dap_pf, min(dap_p, 1.0 - dap_p));
+    }
+
+    // Brush size shrinks toward the middle of the transition (more complexity there).
+    let dap_bell = 4.0 * dap_p * (1.0 - dap_p);
+    let dap_bs = mix(clamp(param("max_brush_size"), 0.0025, 1.0), clamp(param("min_brush_size"), 0.0025, 1.0), dap_bell);
+    let dap_bpx = max(dap_bs * min(width, height), 1.0);
+    let dap_jf = max(param("jitter_frames"), 0.0);
+    let dap_jit = (dap_jf >= 1.0) ? floor(frame / dap_jf) : 0.0;
+    let dap_sd = max(param("seed"), 0.0);
+    let dap_cx = floor(x / dap_bpx);
+    let dap_cy = floor(y / dap_bpx);
+    let dap_r1 = hash3(dap_cx + 3.1, dap_cy + 7.7, dap_sd + dap_jit * 0.731 + 1.37);
+    let dap_r2 = hash3(dap_cx + 11.9, dap_cy + 2.3, dap_sd + dap_jit * 1.913 + 5.11);
+
+    // Centre samples of the incoming clip (source centre is already in r,g,b,a).
+    let dap_t0r = input_r("to", x, y, 0.0, 0.0);
+    let dap_t0g = input_g("to", x, y, 0.0, 0.0);
+    let dap_t0b = input_b("to", x, y, 0.0, 0.0);
+    let dap_t0a = input_a("to", x, y, 0.0, 0.0);
+
+    // Stroke direction: random cell direction, or luminance-gradient based for Van Gogh / Hairy Paint.
+    let dap_ra = (dap_r2 - 0.5) * 1.4;
+    let dap_rcx = cos(dap_ra);
+    let dap_rcy = sin(dap_ra);
+    let dap_dirx = dap_rcx;
+    let dap_diry = dap_rcy;
+    if (!param_enum_is("style", "Pointalize")) {
+      let dap_dg = max(dap_bpx * 0.5, 1.0);
+      let dap_agx = input_g("source", x + dap_dg, y, 0.0, 0.0) - input_g("source", x - dap_dg, y, 0.0, 0.0);
+      let dap_agy = input_g("source", x, y + dap_dg, 0.0, 0.0) - input_g("source", x, y - dap_dg, 0.0, 0.0);
+      let dap_agl = max(hypot(dap_agx, dap_agy), 0.0001);
+      let dap_ux = dap_agx / dap_agl;
+      let dap_uy = dap_agy / dap_agl;
+      // Van Gogh: tangent to edges (-uy, ux). Hairy Paint: perpendicular to edges, i.e. gradient (ux, uy).
+      let dap_lx0 = param_enum_is("style", "Hairy Paint") ? dap_ux : (-dap_uy);
+      let dap_ly0 = param_enum_is("style", "Hairy Paint") ? dap_uy : dap_ux;
+      let dap_al = clamp(param("stroke_align"), 0.0, 1.0) * 0.85;
+      let dap_mx = mix(dap_lx0, dap_rcx, dap_al);
+      let dap_my = mix(dap_ly0, dap_rcy, dap_al);
+      let dap_ml = max(hypot(dap_mx, dap_my), 0.0001);
+      dap_dirx = dap_mx / dap_ml;
+      dap_diry = dap_my / dap_ml;
+    }
+
+    // Stroke sample offset inside the brush cell.
+    let dap_sl = clamp(param("stroke_length"), -8.0, 8.0);
+    let dap_alen = abs(dap_sl) * 0.5 * dap_bpx;
+    let dap_sgn = (dap_sl < 0.0) ? -1.0 : 1.0;
+    let dap_fl = (dap_r1 * 2.0 - 1.0) * dap_alen;
+    let dap_fp = (dap_r2 * 2.0 - 1.0) * dap_bpx * 0.35;
+    let dap_ox = dap_sgn * (dap_dirx * dap_fl - dap_diry * dap_fp);
+    let dap_oy = dap_sgn * (dap_diry * dap_fl + dap_dirx * dap_fp);
+    if (param_enum_is("style", "Pointalize")) {
+      dap_ox = (dap_r1 * 2.0 - 1.0) * dap_bpx * 0.5;
+      dap_oy = (dap_r2 * 2.0 - 1.0) * dap_bpx * 0.5;
+    }
+    let dap_qx = x + dap_ox;
+    let dap_qy = y + dap_oy;
+
+    // Displaced paint-brush taps (nearest, clamp).
+    let dap_s1r = input_r("source", dap_qx, dap_qy, 0.0, 0.0);
+    let dap_s1g = input_g("source", dap_qx, dap_qy, 0.0, 0.0);
+    let dap_s1b = input_b("source", dap_qx, dap_qy, 0.0, 0.0);
+    let dap_s1a = input_a("source", dap_qx, dap_qy, 0.0, 0.0);
+    let dap_t1r = input_r("to", dap_qx, dap_qy, 0.0, 0.0);
+    let dap_t1g = input_g("to", dap_qx, dap_qy, 0.0, 0.0);
+    let dap_t1b = input_b("to", dap_qx, dap_qy, 0.0, 0.0);
+    let dap_t1a = input_a("to", dap_qx, dap_qy, 0.0, 0.0);
+
+    // Smooth Colors: pull stroke taps toward the centre colour (colour consistency, no extra taps).
+    let dap_sm = clamp(param("smooth_colors"), 0.0, 4.0) * 0.25;
+    let dap_sw = dap_sm / (1.0 + dap_sm);
+    let dap_s2r = mix(dap_s1r, r, dap_sw);
+    let dap_s2g = mix(dap_s1g, g, dap_sw);
+    let dap_s2b = mix(dap_s1b, b, dap_sw);
+    let dap_s2a = mix(dap_s1a, a, dap_sw);
+    let dap_t2r = mix(dap_t1r, dap_t0r, dap_sw);
+    let dap_t2g = mix(dap_t1g, dap_t0g, dap_sw);
+    let dap_t2b = mix(dap_t1b, dap_t0b, dap_sw);
+    let dap_t2a = mix(dap_t1a, dap_t0a, dap_sw);
+
+    // Painted blend between the outgoing source and incoming to.
+    let dap_mr = mix(dap_s2r, dap_t2r, dap_p);
+    let dap_mg = mix(dap_s2g, dap_t2g, dap_p);
+    let dap_mb = mix(dap_s2b, dap_t2b, dap_p);
+    let dap_ca = clamp(mix(a, dap_t0a, dap_p), 0.0, 1.0);
+    let dap_cr = mix(r, dap_t0r, dap_p);
+    let dap_cg = mix(g, dap_t0g, dap_p);
+    let dap_cb = mix(b, dap_t0b, dap_p);
+
+    // Palette reduction toward a few colours at the middle of the transition.
+    let dap_mid = 1.0 - abs(2.0 * dap_p - 1.0);
+    let dap_lev = mix(6.0, 2.0, dap_mid);
+    let dap_qa = 0.75 * dap_mid;
+    let dap_pr = mix(dap_mr, floor(dap_mr * dap_lev + 0.5) / dap_lev, dap_qa);
+    let dap_pg = mix(dap_mg, floor(dap_mg * dap_lev + 0.5) / dap_lev, dap_qa);
+    let dap_pb = mix(dap_mb, floor(dap_mb * dap_lev + 0.5) / dap_lev, dap_qa);
+
+    // Sharpen: unsharp contrast against the raw centre mix, damped by Sharpen Width.
+    let dap_shw = clamp(clamp(param("sharpen"), 0.0, 4.0) / (1.0 + 2.0 * clamp(param("sharpen_width"), 0.0, 2.0)) * 0.35, 0.0, 1.0);
+    let dap_sr2 = dap_pr + dap_shw * (dap_pr - dap_cr);
+    let dap_sg2 = dap_pg + dap_shw * (dap_pg - dap_cg);
+    let dap_sb2 = dap_pb + dap_shw * (dap_pb - dap_cb);
+
+    // Paint Fade: fade the painted look in over the starting clip and out over the incoming clip.
+    let dap_fr = mix(dap_cr, dap_sr2, dap_paint);
+    let dap_fg = mix(dap_cg, dap_sg2, dap_paint);
+    let dap_fb = mix(dap_cb, dap_sb2, dap_paint);
+    r = clamp(dap_fr, 0.0, dap_ca);
+    g = clamp(dap_fg, 0.0, dap_ca);
+    b = clamp(dap_fb, 0.0, dap_ca);
+    a = dap_ca;
+  }
+}

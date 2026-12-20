@@ -1,0 +1,174 @@
+// WipeBlobs - NinoCut MainFX (v3)
+// Clean-room remake of the documented Boris FX Sapphire 2027 WipeBlobs (S_WipeBlobs) transition.
+// Direct single-pass shader: procedural fractal value-noise blob field thresholded by progress.
+output rgba8;
+
+shader {
+  let bl_prog = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let bl_tot = duration * fps;
+    bl_prog = (bl_tot > 1.000001) ? clamp(frame / (bl_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let bl_pe = bl_prog;
+  if (param_enum_is("transition_dir", "Wipe On from Bg")) {
+    bl_pe = 1.0 - bl_prog;
+  }
+
+  if (bl_pe <= 0.000001) {
+    r = r;
+    g = g;
+    b = b;
+    a = a;
+  } else if (bl_pe >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    let bl_w = max(width, 1.0);
+    let bl_freq = clamp(param("frequency"), 0.1, 50.0);
+    let bl_rw = clamp(param("rel_width"), 0.01, 100.0);
+    let bl_oct = clamp(param("octaves"), 1.0, 10.0);
+    let bl_seed = max(param("seed"), 0.0) * 97.31 + 3.7;
+    let bl_shx = param_x("shift");
+    let bl_shy = param_y("shift");
+
+    // Fractal value-noise blob field in [0, 1].
+    let bl_sum = 0.0;
+    let bl_norm = 0.0;
+    let bl_amp = 1.0;
+    let bl_frq = 1.0;
+    for (let bl_oc = 0.0; bl_oc < bl_oct; bl_oc += 1.0) {
+      let bl_nx = ((x / bl_w) * bl_freq / bl_rw + bl_shx) * bl_frq;
+      let bl_ny = ((y / bl_w) * bl_freq + bl_shy) * bl_frq;
+      bl_sum += bl_amp * noise2(bl_nx, bl_ny, bl_seed + bl_oc * 13.7);
+      bl_norm += bl_amp;
+      bl_amp *= 0.5;
+      bl_frq *= 2.0;
+    }
+    let bl_v = bl_sum / max(bl_norm, 0.000001);
+
+    // Optional signed timing gradient across the frame along grad_angle.
+    let bl_ga = clamp(param("grad_add"), -10.0, 10.0);
+    let bl_g = 0.0;
+    if (abs(bl_ga) > 0.000001) {
+      let bl_gang = radians(param("grad_angle"));
+      let bl_gdx = cos(bl_gang);
+      let bl_gdy = sin(bl_gang);
+      let bl_gxmax = width - 1.0;
+      let bl_gymax = height - 1.0;
+      let bl_gmin = min(0.0, bl_gxmax * bl_gdx) + min(0.0, bl_gymax * bl_gdy);
+      let bl_gmax = max(0.0, bl_gxmax * bl_gdx) + max(0.0, bl_gymax * bl_gdy);
+      let bl_gspan = max(bl_gmax - bl_gmin, 0.0001);
+      let bl_gt = clamp((x * bl_gdx + y * bl_gdy - bl_gmin) / bl_gspan, 0.0, 1.0);
+      bl_g = bl_ga * (bl_gt - 0.5);
+    }
+
+    let bl_gabs = abs(bl_ga) * 0.5;
+    let bl_q = bl_v + bl_g;
+    let bl_th = mix(0.0 - bl_gabs, 1.0 + bl_gabs, bl_pe);
+    // Signed edge distance in frame-width units: negative = wiped (shows to), positive = source side.
+    let wb_s = (bl_q - bl_th) / max(bl_freq * 1.5, 0.05);
+
+    // Shared Sapphire-style border, glow, noise and opacity compositing (clean-room).
+    let wb_half = 0.5 * clamp(param("edge_softness"), 0.0, 1.0);
+    let wb_m = 0.0;
+    if (wb_half <= 0.000001) {
+      wb_m = (wb_s <= 0.0) ? 1.0 : 0.0;
+    } else {
+      wb_m = 1.0 - smoothstep(-wb_half, wb_half, wb_s);
+    }
+
+    let wb_bw = clamp(param("border_width"), 0.0, 1.0);
+    let wb_bshift = clamp(param("border_shift"), -1.0, 1.0);
+    let wb_q = abs(wb_s - wb_bshift);
+    let wb_bhalf = 0.5 * wb_bw;
+    let wb_bmask = 0.0;
+    if (wb_bw > 0.000001) {
+      let wb_bs = clamp(param("border_softness"), 0.0, 1.0);
+      if (wb_bs <= 0.000001) {
+        wb_bmask = (wb_q <= wb_bhalf) ? 1.0 : 0.0;
+      } else {
+        let wb_bhalfsoft = 0.5 * wb_bs;
+        wb_bmask = 1.0 - smoothstep(wb_bhalf - wb_bhalfsoft, wb_bhalf + wb_bhalfsoft, wb_q);
+      }
+    }
+    let wb_ba = clamp(wb_bmask * clamp(param("border_opacity"), 0.0, 1.0), 0.0, 1.0);
+
+    let wb_glow = clamp(param("border_glow"), 0.0, 4.0);
+    let wb_ar = 0.0;
+    let wb_ag = 0.0;
+    let wb_ab = 0.0;
+    if (wb_glow > 0.000001) {
+      let wb_gdist = max(wb_q - wb_bhalf, 0.0);
+      let wb_gw = clamp(param("glow_width"), 0.0, 1.0);
+      let wb_wr = wb_gw * clamp(param("width_red"), 0.0, 4.0);
+      let wb_wg = wb_gw * clamp(param("width_green"), 0.0, 4.0);
+      let wb_wbl = wb_gw * clamp(param("width_blue"), 0.0, 4.0);
+      let wb_fr = (wb_wr > 0.000001) ? exp(-3.0 * (wb_gdist / wb_wr) * (wb_gdist / wb_wr)) : ((wb_gdist <= 0.000001) ? 1.0 : 0.0);
+      let wb_fg = (wb_wg > 0.000001) ? exp(-3.0 * (wb_gdist / wb_wg) * (wb_gdist / wb_wg)) : ((wb_gdist <= 0.000001) ? 1.0 : 0.0);
+      let wb_fb = (wb_wbl > 0.000001) ? exp(-3.0 * (wb_gdist / wb_wbl) * (wb_gdist / wb_wbl)) : ((wb_gdist <= 0.000001) ? 1.0 : 0.0);
+      let wb_nmod = 1.0;
+      let wb_namp = clamp(param("noise_amp"), 0.0, 4.0);
+      if (wb_namp > 0.000001) {
+        let wb_nf = clamp(param("noise_freq"), 0.1, 20.0);
+        let wb_nspeed = clamp(param("noise_speed"), -20.0, 20.0);
+        let wb_nz = noise3((x / bl_w) * wb_nf, (y / bl_w) * wb_nf, time * wb_nspeed + 17.3, 4.2);
+        wb_nmod = clamp(1.0 + wb_namp * (wb_nz - 0.5), 0.0, 2.0);
+      }
+      wb_ar = wb_glow * wb_fr * wb_nmod * param_r("glow_color");
+      wb_ag = wb_glow * wb_fg * wb_nmod * param_g("glow_color");
+      wb_ab = wb_glow * wb_fb * wb_nmod * param_b("glow_color");
+    }
+
+    let wb_bcolr = param_r("border_color");
+    let wb_bcolg = param_g("border_color");
+    let wb_bcolb = param_b("border_color");
+    let wb_all = param_enum_is("opacity", "All Opaque");
+    let wb_sa = clamp(a, 0.0, 1.0);
+    let wb_ta = clamp(input_a("to", x, y, 0.0, 0.0), 0.0, 1.0);
+    let wb_tpr = input_r("to", x, y, 0.0, 0.0);
+    let wb_tpg = input_g("to", x, y, 0.0, 0.0);
+    let wb_tpb = input_b("to", x, y, 0.0, 0.0);
+
+    if (wb_all) {
+      // All Opaque: unpremultiply both clips, ignore alpha, output alpha 1.
+      let wb_is = (wb_sa > 0.00001) ? (1.0 / wb_sa) : 0.0;
+      let wb_it = (wb_ta > 0.00001) ? (1.0 / wb_ta) : 0.0;
+      let wb_ssr = clamp(r * wb_is, 0.0, 1.0);
+      let wb_ssg = clamp(g * wb_is, 0.0, 1.0);
+      let wb_ssb = clamp(b * wb_is, 0.0, 1.0);
+      let wb_tsr = clamp(wb_tpr * wb_it, 0.0, 1.0);
+      let wb_tsg = clamp(wb_tpg * wb_it, 0.0, 1.0);
+      let wb_tsb = clamp(wb_tpb * wb_it, 0.0, 1.0);
+      let wb_mr = mix(wb_ssr, wb_tsr, wb_m);
+      let wb_mg = mix(wb_ssg, wb_tsg, wb_m);
+      let wb_mb = mix(wb_ssb, wb_tsb, wb_m);
+      let wb_or = mix(wb_mr, wb_bcolr, wb_ba) + wb_ar;
+      let wb_og = mix(wb_mg, wb_bcolg, wb_ba) + wb_ag;
+      let wb_ob = mix(wb_mb, wb_bcolb, wb_ba) + wb_ab;
+      r = clamp(wb_or, 0.0, 1.0);
+      g = clamp(wb_og, 0.0, 1.0);
+      b = clamp(wb_ob, 0.0, 1.0);
+      a = 1.0;
+    } else {
+      // Normal / As Premult: premultiplied wipe, border overlay, additive glow, alpha raised to cover emission.
+      let wb_mr2 = mix(r, wb_tpr, wb_m);
+      let wb_mg2 = mix(g, wb_tpg, wb_m);
+      let wb_mb2 = mix(b, wb_tpb, wb_m);
+      let wb_ma = mix(wb_sa, wb_ta, wb_m);
+      let wb_or2 = wb_mr2 * (1.0 - wb_ba) + wb_bcolr * wb_ba + wb_ar;
+      let wb_og2 = wb_mg2 * (1.0 - wb_ba) + wb_bcolg * wb_ba + wb_ag;
+      let wb_ob2 = wb_mb2 * (1.0 - wb_ba) + wb_bcolb * wb_ba + wb_ab;
+      let wb_oa = wb_ma * (1.0 - wb_ba) + wb_ba;
+      let wb_fr2 = clamp(wb_or2, 0.0, 1.0);
+      let wb_fg2 = clamp(wb_og2, 0.0, 1.0);
+      let wb_fb2 = clamp(wb_ob2, 0.0, 1.0);
+      let wb_fa = clamp(max(wb_oa, max(wb_fr2, max(wb_fg2, wb_fb2))), 0.0, 1.0);
+      r = clamp(wb_fr2, 0.0, wb_fa);
+      g = clamp(wb_fg2, 0.0, wb_fa);
+      b = clamp(wb_fb2, 0.0, wb_fa);
+      a = wb_fa;
+    }
+  }
+}

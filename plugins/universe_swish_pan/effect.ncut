@@ -1,0 +1,137 @@
+// Swish Pan - NinoCut MainFX (v3)
+// Clean-room remake of Universe | Transitions | Swish Pan (catalog fx-rg-universe-swish-pan).
+// Directional pan with 9-tap motion blur along the pan axis, exposure boost, background fallback.
+output rgba8;
+
+shader {
+  let c = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  if (c <= 0.0) {
+    r = sample_r(0.0, 0.0);
+    g = sample_g(0.0, 0.0);
+    b = sample_b(0.0, 0.0);
+    a = sample_a(0.0, 0.0);
+  } else if (c >= 1.0) {
+    r = input_r("to", x, y, 1.0, 0.0);
+    g = input_g("to", x, y, 1.0, 0.0);
+    b = input_b("to", x, y, 1.0, 0.0);
+    a = input_a("to", x, y, 1.0, 0.0);
+  } else {
+    let te = c;
+    if (param_enum_is("animation", "Ease In Out Cubic")) {
+      te = (c < 0.5) ? 4.0 * c * c * c : 1.0 - pow(-2.0 * c + 2.0, 3.0) * 0.5;
+    } else if (param_enum_is("animation", "Ease In Out Quintic")) {
+      te = (c < 0.5) ? 16.0 * pow(c, 5.0) : 1.0 - pow(-2.0 * c + 2.0, 5.0) * 0.5;
+    } else if (param_enum_is("animation", "Ease Out Cubic")) {
+      te = 1.0 - pow(1.0 - c, 3.0);
+    }
+    let dx = 1.0;
+    let dy = 0.0;
+    let ext = width;
+    if (param_enum_is("direction", "Left")) {
+      dx = -1.0;
+      dy = 0.0;
+      ext = width;
+    } else if (param_enum_is("direction", "Down")) {
+      dx = 0.0;
+      dy = 1.0;
+      ext = height;
+    } else if (param_enum_is("direction", "Up")) {
+      dx = 0.0;
+      dy = -1.0;
+      ext = height;
+    }
+    let e = sin(3.14159265358979 * c);
+    let sig = clamp(param("maximum_blur"), 0.0, 100.0) * 0.25 * e;
+    let gain = max(1.0 + (clamp(param("exposure_boost"), 0.0, 5.0) - 1.0) * e, 0.0);
+    let ax = dx * te * ext;
+    let ay = dy * te * ext;
+    let bx = -dx * (1.0 - te) * ext;
+    let by = -dy * (1.0 - te) * ext;
+    let ar = 0.0;
+    let ag = 0.0;
+    let ab = 0.0;
+    let aa = 0.0;
+    let br = 0.0;
+    let bg = 0.0;
+    let bb = 0.0;
+    let ba = 0.0;
+    if (sig < 0.005) {
+      let sax = x + ax;
+      let say = y + ay;
+      if (sax > -0.5 && sax < width - 0.5 && say > -0.5 && say < height - 0.5) {
+        ar = input_r("source", sax, say, 1.0, 0.0);
+        ag = input_g("source", sax, say, 1.0, 0.0);
+        ab = input_b("source", sax, say, 1.0, 0.0);
+        aa = input_a("source", sax, say, 1.0, 0.0);
+      }
+      let sbx = x + bx;
+      let sby = y + by;
+      if (sbx > -0.5 && sbx < width - 0.5 && sby > -0.5 && sby < height - 0.5) {
+        br = input_r("to", sbx, sby, 1.0, 0.0);
+        bg = input_g("to", sbx, sby, 1.0, 0.0);
+        bb = input_b("to", sbx, sby, 1.0, 0.0);
+        ba = input_a("to", sbx, sby, 1.0, 0.0);
+      }
+    } else {
+      for (let i = -4.0; i <= 4.0; i += 1.0) {
+        let t = 0.0;
+        let w = 0.0;
+        if (i == 0.0) {
+          w = 0.406349206;
+        } else {
+          let ai = abs(i);
+          if (ai == 1.0) {
+            w = 0.244097503;
+            t = 1.023255664;
+          } else if (ai == 2.0) {
+            w = 0.049916407;
+            t = 2.076847979;
+          } else if (ai == 3.0) {
+            w = 0.002789141;
+            t = 3.205429003;
+          } else {
+            w = 0.000022346;
+            t = 4.512745863;
+          }
+          t = t * sign(i);
+        }
+        let ox = dx * sig * t;
+        let oy = dy * sig * t;
+        let pax = x + ax + ox;
+        let pay = y + ay + oy;
+        if (pax > -0.5 && pax < width - 0.5 && pay > -0.5 && pay < height - 0.5) {
+          ar += w * input_r("source", pax, pay, 1.0, 0.0);
+          ag += w * input_g("source", pax, pay, 1.0, 0.0);
+          ab += w * input_b("source", pax, pay, 1.0, 0.0);
+          aa += w * input_a("source", pax, pay, 1.0, 0.0);
+        }
+        let pbx = x + bx + ox;
+        let pby = y + by + oy;
+        if (pbx > -0.5 && pbx < width - 0.5 && pby > -0.5 && pby < height - 0.5) {
+          br += w * input_r("to", pbx, pby, 1.0, 0.0);
+          bg += w * input_g("to", pbx, pby, 1.0, 0.0);
+          bb += w * input_b("to", pbx, pby, 1.0, 0.0);
+          ba += w * input_a("to", pbx, pby, 1.0, 0.0);
+        }
+      }
+    }
+    ar *= gain;
+    ag *= gain;
+    ab *= gain;
+    br *= gain;
+    bg *= gain;
+    bb *= gain;
+    let bgo = clamp(param("background_opacity"), 0.0, 100.0) / 100.0;
+    let bgr = param_r("background") * bgo;
+    let bgg = param_g("background") * bgo;
+    let bgb = param_b("background") * bgo;
+    let o1r = ar + bgr * (1.0 - aa);
+    let o1g = ag + bgg * (1.0 - aa);
+    let o1b = ab + bgb * (1.0 - aa);
+    let o1a = aa + bgo * (1.0 - aa);
+    r = clamp(br + o1r * (1.0 - ba), 0.0, 1.0);
+    g = clamp(bg + o1g * (1.0 - ba), 0.0, 1.0);
+    b = clamp(bb + o1b * (1.0 - ba), 0.0, 1.0);
+    a = clamp(ba + o1a * (1.0 - ba), 0.0, 1.0);
+  }
+}

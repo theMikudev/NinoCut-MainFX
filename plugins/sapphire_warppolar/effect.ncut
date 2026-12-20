@@ -1,0 +1,171 @@
+// WarpPolar - NinoCut MainFX (v3) - clean-room Sapphire 2027 S_WarpPolar
+// Single-shader rounded-disk polar warp with one nearest source sample per pixel (two only at a softened seam).
+output rgba8;
+
+fn wp_wrap(v, size, mode) =
+  (mode < 0.5) ? clamp(v, 0.0, size - 1.0) :
+  ((mode < 1.5) ? clamp(mod(v + 0.5, size) - 0.5, 0.0, size - 1.0) :
+  clamp((((mod(v + 0.5, 2.0 * size) < size) ? mod(v + 0.5, 2.0 * size) : 2.0 * size - mod(v + 0.5, 2.0 * size)) - 0.5), 0.0, size - 1.0));
+
+shader {
+  let wp_use_m = param_bool("use_mask");
+  let wp_mask = 1.0;
+  if (wp_use_m) {
+    let wp_am = param_enum_is("mask_use", "Alpha");
+    let wp_sig = clamp(param("blur_mask"), 0.0, 8.0) * 0.5 * min(width, height);
+    if (wp_sig < 0.001) {
+      if (wp_am) {
+        wp_mask = clamp(input_a("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+      } else {
+        let wp_lr = clamp(input_r("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        let wp_lg = clamp(input_g("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        let wp_lb = clamp(input_b("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        wp_mask = 0.2126 * wp_lr + 0.7152 * wp_lg + 0.0722 * wp_lb;
+      }
+    } else {
+      let wp_mw1 = exp(-0.5);
+      let wp_msum = 0.0;
+      let wp_mwsum = 0.0;
+      for (let wp_mi = 0.0; wp_mi < 5.0; wp_mi += 1.0) {
+        let wp_mox = 0.0;
+        let wp_moy = 0.0;
+        if (wp_mi == 1.0) { wp_mox = wp_sig; }
+        else if (wp_mi == 2.0) { wp_mox = -wp_sig; }
+        else if (wp_mi == 3.0) { wp_moy = wp_sig; }
+        else if (wp_mi == 4.0) { wp_moy = -wp_sig; }
+        let wp_mw = (wp_mi == 0.0) ? 1.0 : wp_mw1;
+        let wp_mv = 0.0;
+        if (wp_am) {
+          wp_mv = clamp(input_a("matte", x + wp_mox, y + wp_moy, 0.0, 0.0), 0.0, 1.0);
+        } else {
+          let wp_mr = clamp(input_r("matte", x + wp_mox, y + wp_moy, 0.0, 0.0), 0.0, 1.0);
+          let wp_mg = clamp(input_g("matte", x + wp_mox, y + wp_moy, 0.0, 0.0), 0.0, 1.0);
+          let wp_mb = clamp(input_b("matte", x + wp_mox, y + wp_moy, 0.0, 0.0), 0.0, 1.0);
+          wp_mv = 0.2126 * wp_mr + 0.7152 * wp_mg + 0.0722 * wp_mb;
+        }
+        wp_msum += wp_mv * wp_mw;
+        wp_mwsum += wp_mw;
+      }
+      wp_mask = wp_msum / wp_mwsum;
+    }
+    if (param_bool("invert_mask")) { wp_mask = 1.0 - wp_mask; }
+    wp_mask = clamp(wp_mask, 0.0, 1.0);
+  }
+  let wp_w = wp_mask;
+  let wp_pre = wp_use_m && param_enum_is("apply_mask", "Pre-effect");
+  let wp_orr = sample_r(0.0, 0.0);
+  let wp_org = sample_g(0.0, 0.0);
+  let wp_orb = sample_b(0.0, 0.0);
+  let wp_ora = sample_a(0.0, 0.0);
+  let wp_rr = wp_orr;
+  let wp_rg = wp_org;
+  let wp_rb = wp_orb;
+  let wp_ra = wp_ora;
+  if (wp_w > 0.00001) {
+    let wp_cx = (width - 1.0) * 0.5 + param_x("center") * width;
+    let wp_cy = (height - 1.0) * 0.5 + param_y("center") * width;
+    let wp_stx = clamp(param_x("stretch"), 0.01, 64.0);
+    let wp_sty = clamp(param_y("stretch"), 0.01, 64.0);
+    let wp_base = max(0.5 * min(width, height), 0.001);
+    let wp_nx = (x - wp_cx) / (wp_stx * wp_base);
+    let wp_ny = (y - wp_cy) / (wp_sty * wp_base);
+    let wp_rho = hypot(wp_nx, wp_ny);
+    let wp_th = atan2(wp_ny, wp_nx);
+    let wp_ts = wp_th - radians(clamp(param("angle"), -3600.0, 3600.0));
+    let wp_in = clamp(param("inner_radius"), -8.0, 8.0);
+    let wp_out = clamp(param("outer_radius"), -8.0, 8.0);
+    let wp_span = wp_out - wp_in;
+    if (abs(wp_span) < 0.0001) { wp_span = (wp_span >= 0.0) ? 0.0001 : -0.0001; }
+    let wp_t = (wp_rho - wp_in) / wp_span;
+    let wp_asp = abs(wp_span);
+    let wp_so = clamp(param("soften_outer_edge"), 0.0, 4.0);
+    let wp_si = clamp(param("soften_inner_edge"), 0.0, 4.0);
+    let wp_blur = param_enum_is("soften_edge_mode", "blur");
+    let wp_cov = 1.0;
+    if (wp_t < 0.0) { wp_cov = 0.0; }
+    if (wp_t > 1.0) { wp_cov = 0.0; }
+    if ((wp_so > 0.00001) && (wp_t > 0.0) && (wp_t < 1.0)) {
+      let wp_fo = wp_so / wp_asp;
+      let wp_x = clamp((1.0 - wp_t) / wp_fo, 0.0, 1.0);
+      wp_cov = wp_cov * (wp_blur ? (wp_x * wp_x * (3.0 - 2.0 * wp_x)) : wp_x);
+    }
+    if ((wp_si > 0.00001) && (wp_t > 0.0) && (wp_t < 1.0)) {
+      let wp_fi = wp_si / wp_asp;
+      let wp_y = clamp(wp_t / wp_fi, 0.0, 1.0);
+      wp_cov = wp_cov * (wp_blur ? (wp_y * wp_y * (3.0 - 2.0 * wp_y)) : wp_y);
+    }
+    let wp_sy = (1.0 - wp_t) * (height - 1.0);
+    let wp_n = clamp(param("angle_repeats"), 0.01, 64.0);
+    let wp_c = (wp_ts * 0.15915494309189535 + 0.5) * wp_n;
+    let wp_sx = wp_c * width - 0.5;
+    let wp_wx = param("wrap_x");
+    let wp_wy = param("wrap_y");
+    let wp_oob = (0.0 > 1.0);
+    if (wp_wx < 0.5) {
+      if ((wp_sx < -0.5) || (wp_sx > width - 0.5)) { wp_oob = (1.0 > 0.0); }
+    }
+    if (wp_wy < 0.5) {
+      if ((wp_sy < -0.5) || (wp_sy > height - 0.5)) { wp_oob = (1.0 > 0.0); }
+    }
+    let wp_wr = 0.0;
+    let wp_wg = 0.0;
+    let wp_wb = 0.0;
+    let wp_wa = 0.0;
+    if (!wp_oob) {
+      let wp_ax = wp_wrap(wp_sx, width, wp_wx);
+      let wp_ay = wp_wrap(wp_sy, height, wp_wy);
+      wp_wr = input_r("source", wp_ax, wp_ay, 0.0, 0.0);
+      wp_wg = input_g("source", wp_ax, wp_ay, 0.0, 0.0);
+      wp_wb = input_b("source", wp_ax, wp_ay, 0.0, 0.0);
+      wp_wa = input_a("source", wp_ax, wp_ay, 0.0, 0.0);
+      let wp_sw = clamp(param("soften_seam"), 0.0, 2.0) * 0.25;
+      if (wp_sw > 0.0001) {
+        let wp_cf = wp_c - floor(wp_c);
+        let wp_ds = min(wp_cf, 1.0 - wp_cf);
+        if (wp_ds < wp_sw) {
+          let wp_cb = (wp_cf < 0.5) ? (-wp_cf) : (2.0 - wp_cf);
+          let wp_sxb = wp_cb * width - 0.5;
+          let wp_oob2 = (0.0 > 1.0);
+          if (wp_wx < 0.5) {
+            if ((wp_sxb < -0.5) || (wp_sxb > width - 0.5)) { wp_oob2 = (1.0 > 0.0); }
+          }
+          if (!wp_oob2) {
+            let wp_bx = wp_wrap(wp_sxb, width, wp_wx);
+            let wp_bw = 0.5 * (1.0 - smoothstep(0.0, wp_sw, wp_ds));
+            wp_wr = wp_wr + (input_r("source", wp_bx, wp_ay, 0.0, 0.0) - wp_wr) * wp_bw;
+            wp_wg = wp_wg + (input_g("source", wp_bx, wp_ay, 0.0, 0.0) - wp_wg) * wp_bw;
+            wp_wb = wp_wb + (input_b("source", wp_bx, wp_ay, 0.0, 0.0) - wp_wb) * wp_bw;
+            wp_wa = wp_wa + (input_a("source", wp_bx, wp_ay, 0.0, 0.0) - wp_wa) * wp_bw;
+          }
+        }
+      }
+      wp_wr = wp_wr * wp_cov;
+      wp_wg = wp_wg * wp_cov;
+      wp_wb = wp_wb * wp_cov;
+      wp_wa = wp_wa * wp_cov;
+    }
+    if (wp_pre) {
+      wp_rr = wp_wr * wp_w;
+      wp_rg = wp_wg * wp_w;
+      wp_rb = wp_wb * wp_w;
+      wp_ra = wp_wa * wp_w;
+    } else {
+      wp_rr = wp_orr + (wp_wr - wp_orr) * wp_w;
+      wp_rg = wp_org + (wp_wg - wp_org) * wp_w;
+      wp_rb = wp_orb + (wp_wb - wp_orb) * wp_w;
+      wp_ra = wp_ora + (wp_wa - wp_ora) * wp_w;
+    }
+  } else {
+    if (wp_pre) {
+      wp_rr = 0.0;
+      wp_rg = 0.0;
+      wp_rb = 0.0;
+      wp_ra = 0.0;
+    }
+  }
+  r = clamp(wp_rr, 0.0, 1.0);
+  g = clamp(wp_rg, 0.0, 1.0);
+  b = clamp(wp_rb, 0.0, 1.0);
+  a = clamp(wp_ra, 0.0, 1.0);
+  if (param_enum_is("opacity", "All Opaque")) { a = 1.0; }
+}

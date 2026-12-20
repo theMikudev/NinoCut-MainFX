@@ -1,0 +1,227 @@
+// DogVision - NinoCut MainFX (v3)
+// Clean-room implementation of Boris FX Sapphire 2027 DogVision documented controls.
+// Single direct shader (no passes): Weight Source, YIQ hue rotation (Rotate Channels), projection onto the
+// selected complementary two-channel axis (Yellow-Blue / Cyan-Red / Magenta-Green), optional 5-tap Gaussian cross
+// blurs of each projected channel, reconstruction, Brightness / Saturation / Offset Darks / Mix Original, optional mask.
+output rgba8;
+
+shader {
+  // Opacity mode: Normal unpremultiplies, All Opaque ignores alpha, As Premult works on stored RGB.
+  let dv_pre = param_enum_is("opacity", "As Premult");
+  let dv_all = param_enum_is("opacity", "All Opaque");
+  let dv_sa = dv_all ? 1.0 : clamp(a, 0.0, 1.0);
+
+  let dv_sr = clamp(r, 0.0, 1.0);
+  let dv_sg = clamp(g, 0.0, 1.0);
+  let dv_sb = clamp(b, 0.0, 1.0);
+  if (!dv_pre && !dv_all) {
+    let dv_inva = (dv_sa > 0.00001) ? 1.0 / dv_sa : 0.0;
+    dv_sr = clamp(r * dv_inva, 0.0, 1.0);
+    dv_sg = clamp(g * dv_inva, 0.0, 1.0);
+    dv_sb = clamp(b * dv_inva, 0.0, 1.0);
+  }
+
+  // Weight Source R/G/B pre-scale the working input channels.
+  let dv_wsr = clamp(param("weight_source_r"), -4.0, 4.0);
+  let dv_wsg = clamp(param("weight_source_g"), -4.0, 4.0);
+  let dv_wsb = clamp(param("weight_source_b"), -4.0, 4.0);
+
+  // Rotate Channels: hue rotation in radians applied to the YIQ chroma plane (I,Q).
+  let dv_rot = radians(mod(param("rotate_channels"), 360.0));
+  let dv_cosr = cos(dv_rot);
+  let dv_sinr = sin(dv_rot);
+
+  // Two-channel axis u in the (I,Q) chroma plane (unit vectors toward the first named channel; the second is opposite).
+  // Yellow-Blue: yellow (1,1,0); Cyan-Red: cyan (0,1,1); Magenta-Green: magenta (1,0,1).
+  let dv_ux = 0.718;
+  let dv_uy = -0.696;
+  if (param_enum_is("channels", "Cyan-Red")) {
+    dv_ux = -0.943;
+    dv_uy = -0.334;
+  }
+  if (param_enum_is("channels", "Magenta-Green")) {
+    dv_ux = 0.464;
+    dv_uy = 0.886;
+  }
+
+  // Center pixel: weighted RGB -> NTSC YIQ -> rotated chroma -> projection p onto the two-channel axis.
+  // Channel1 = positive projection ("yellow"/"cyan"/"magenta" channel), Channel2 = negative projection ("blue"/"red"/"green" channel).
+  let dv_rw = dv_sr * dv_wsr;
+  let dv_gw = dv_sg * dv_wsg;
+  let dv_bw = dv_sb * dv_wsb;
+  let dv_y = 0.299 * dv_rw + 0.587 * dv_gw + 0.114 * dv_bw;
+  let dv_i = 0.596 * dv_rw - 0.274 * dv_gw - 0.322 * dv_bw;
+  let dv_q = 0.211 * dv_rw - 0.523 * dv_gw + 0.312 * dv_bw;
+  let dv_ir = dv_i * dv_cosr - dv_q * dv_sinr;
+  let dv_qr = dv_i * dv_sinr + dv_q * dv_cosr;
+  let dv_p = dv_ir * dv_ux + dv_qr * dv_uy;
+  let dv_c1 = max(dv_p, 0.0);
+  let dv_c2 = max(-dv_p, 0.0);
+
+  // Blur Channel1 / Blur Channel2: 5-tap Gaussian cross (center + 4 cardinal taps) on the projected channel value.
+  // Sigma px = Blur Channel * 8 (Blur Channel capped at 4 -> 32 px); taps recompute the projection at neighboring pixels.
+  let dv_ch1 = clamp(param("blur_channel1"), 0.0, 4.0);
+  if (dv_ch1 > 0.001) {
+    let dv_ch1_sig = dv_ch1 * 8.0;
+    let dv_ch1_step = clamp(dv_ch1_sig * 0.7, 1.0, 12.0);
+    let dv_ch1_w1 = exp(-0.5 * (dv_ch1_step * dv_ch1_step) / max(dv_ch1_sig * dv_ch1_sig, 0.000001));
+    let dv_ch1_acc = 0.0;
+    let dv_ch1_wsum = 0.0;
+    for (let dv_ch1_k = 0.0; dv_ch1_k <= 4.0; dv_ch1_k += 1.0) {
+      let dv_ch1_ox = (dv_ch1_k == 1.0) ? dv_ch1_step : ((dv_ch1_k == 2.0) ? -dv_ch1_step : 0.0);
+      let dv_ch1_oy = (dv_ch1_k == 3.0) ? dv_ch1_step : ((dv_ch1_k == 4.0) ? -dv_ch1_step : 0.0);
+      let dv_ch1_wt = (dv_ch1_k == 0.0) ? 1.0 : dv_ch1_w1;
+      let dv_ch1_sx = clamp(x + dv_ch1_ox, 0.0, width - 1.0);
+      let dv_ch1_sy = clamp(y + dv_ch1_oy, 0.0, height - 1.0);
+      let dv_ch1_tr = clamp(input_r("source", dv_ch1_sx, dv_ch1_sy, 1.0, 0.0), 0.0, 1.0);
+      let dv_ch1_tg = clamp(input_g("source", dv_ch1_sx, dv_ch1_sy, 1.0, 0.0), 0.0, 1.0);
+      let dv_ch1_tb = clamp(input_b("source", dv_ch1_sx, dv_ch1_sy, 1.0, 0.0), 0.0, 1.0);
+      if (!dv_pre && !dv_all) {
+        let dv_ch1_ta = clamp(input_a("source", dv_ch1_sx, dv_ch1_sy, 1.0, 0.0), 0.0, 1.0);
+        let dv_ch1_tinv = (dv_ch1_ta > 0.00001) ? 1.0 / dv_ch1_ta : 0.0;
+        dv_ch1_tr = clamp(dv_ch1_tr * dv_ch1_tinv, 0.0, 1.0);
+        dv_ch1_tg = clamp(dv_ch1_tg * dv_ch1_tinv, 0.0, 1.0);
+        dv_ch1_tb = clamp(dv_ch1_tb * dv_ch1_tinv, 0.0, 1.0);
+      }
+      let dv_ch1_wr = dv_ch1_tr * dv_wsr;
+      let dv_ch1_wg = dv_ch1_tg * dv_wsg;
+      let dv_ch1_wb = dv_ch1_tb * dv_wsb;
+      let dv_ch1_yi = 0.596 * dv_ch1_wr - 0.274 * dv_ch1_wg - 0.322 * dv_ch1_wb;
+      let dv_ch1_qi = 0.211 * dv_ch1_wr - 0.523 * dv_ch1_wg + 0.312 * dv_ch1_wb;
+      let dv_ch1_irr = dv_ch1_yi * dv_cosr - dv_ch1_qi * dv_sinr;
+      let dv_ch1_qrr = dv_ch1_yi * dv_sinr + dv_ch1_qi * dv_cosr;
+      let dv_ch1_tp = dv_ch1_irr * dv_ux + dv_ch1_qrr * dv_uy;
+      dv_ch1_acc += dv_ch1_wt * max(dv_ch1_tp, 0.0);
+      dv_ch1_wsum += dv_ch1_wt;
+    }
+    dv_c1 = dv_ch1_acc / dv_ch1_wsum;
+  }
+  let dv_ch2 = clamp(param("blur_channel2"), 0.0, 4.0);
+  if (dv_ch2 > 0.001) {
+    let dv_ch2_sig = dv_ch2 * 8.0;
+    let dv_ch2_step = clamp(dv_ch2_sig * 0.7, 1.0, 12.0);
+    let dv_ch2_w1 = exp(-0.5 * (dv_ch2_step * dv_ch2_step) / max(dv_ch2_sig * dv_ch2_sig, 0.000001));
+    let dv_ch2_acc = 0.0;
+    let dv_ch2_wsum = 0.0;
+    for (let dv_ch2_k = 0.0; dv_ch2_k <= 4.0; dv_ch2_k += 1.0) {
+      let dv_ch2_ox = (dv_ch2_k == 1.0) ? dv_ch2_step : ((dv_ch2_k == 2.0) ? -dv_ch2_step : 0.0);
+      let dv_ch2_oy = (dv_ch2_k == 3.0) ? dv_ch2_step : ((dv_ch2_k == 4.0) ? -dv_ch2_step : 0.0);
+      let dv_ch2_wt = (dv_ch2_k == 0.0) ? 1.0 : dv_ch2_w1;
+      let dv_ch2_sx = clamp(x + dv_ch2_ox, 0.0, width - 1.0);
+      let dv_ch2_sy = clamp(y + dv_ch2_oy, 0.0, height - 1.0);
+      let dv_ch2_tr = clamp(input_r("source", dv_ch2_sx, dv_ch2_sy, 1.0, 0.0), 0.0, 1.0);
+      let dv_ch2_tg = clamp(input_g("source", dv_ch2_sx, dv_ch2_sy, 1.0, 0.0), 0.0, 1.0);
+      let dv_ch2_tb = clamp(input_b("source", dv_ch2_sx, dv_ch2_sy, 1.0, 0.0), 0.0, 1.0);
+      if (!dv_pre && !dv_all) {
+        let dv_ch2_ta = clamp(input_a("source", dv_ch2_sx, dv_ch2_sy, 1.0, 0.0), 0.0, 1.0);
+        let dv_ch2_tinv = (dv_ch2_ta > 0.00001) ? 1.0 / dv_ch2_ta : 0.0;
+        dv_ch2_tr = clamp(dv_ch2_tr * dv_ch2_tinv, 0.0, 1.0);
+        dv_ch2_tg = clamp(dv_ch2_tg * dv_ch2_tinv, 0.0, 1.0);
+        dv_ch2_tb = clamp(dv_ch2_tb * dv_ch2_tinv, 0.0, 1.0);
+      }
+      let dv_ch2_wr = dv_ch2_tr * dv_wsr;
+      let dv_ch2_wg = dv_ch2_tg * dv_wsg;
+      let dv_ch2_wb = dv_ch2_tb * dv_wsb;
+      let dv_ch2_yi = 0.596 * dv_ch2_wr - 0.274 * dv_ch2_wg - 0.322 * dv_ch2_wb;
+      let dv_ch2_qi = 0.211 * dv_ch2_wr - 0.523 * dv_ch2_wg + 0.312 * dv_ch2_wb;
+      let dv_ch2_irr = dv_ch2_yi * dv_cosr - dv_ch2_qi * dv_sinr;
+      let dv_ch2_qrr = dv_ch2_yi * dv_sinr + dv_ch2_qi * dv_cosr;
+      let dv_ch2_tp = dv_ch2_irr * dv_ux + dv_ch2_qrr * dv_uy;
+      dv_ch2_acc += dv_ch2_wt * max(-dv_ch2_tp, 0.0);
+      dv_ch2_wsum += dv_ch2_wt;
+    }
+    dv_c2 = dv_ch2_acc / dv_ch2_wsum;
+  }
+
+  // Reconstruct the two-channel image: only chroma along the selected axis survives (perpendicular chroma is discarded).
+  let dv_sd = dv_c1 - dv_c2;
+  let dv_ir2 = dv_sd * dv_ux;
+  let dv_qr2 = dv_sd * dv_uy;
+  let dv_rr = dv_y + 0.956 * dv_ir2 + 0.621 * dv_qr2;
+  let dv_rg = dv_y - 0.272 * dv_ir2 - 0.647 * dv_qr2;
+  let dv_rb = dv_y - 1.106 * dv_ir2 + 1.703 * dv_qr2;
+
+  // Brightness: scales the reconstructed result.
+  let dv_bri = clamp(param("brightness"), 0.0, 10.0);
+  dv_rr = dv_rr * dv_bri;
+  dv_rg = dv_rg * dv_bri;
+  dv_rb = dv_rb * dv_bri;
+
+  // Saturation: scales chroma around Rec.709 luma of the result (0 = monochrome).
+  let dv_sat = clamp(param("saturation"), -2.0, 8.0);
+  let dv_ly = 0.2126 * dv_rr + 0.7152 * dv_rg + 0.0722 * dv_rb;
+  dv_rr = dv_ly + dv_sat * (dv_rr - dv_ly);
+  dv_rg = dv_ly + dv_sat * (dv_rg - dv_ly);
+  dv_rb = dv_ly + dv_sat * (dv_rb - dv_ly);
+
+  // Offset Darks: added gray weighted toward darker regions (weight 1 - luma; negative increases contrast).
+  let dv_od = clamp(param("offset_darks"), -8.0, 2.0);
+  let dv_ly2 = 0.2126 * dv_rr + 0.7152 * dv_rg + 0.0722 * dv_rb;
+  let dv_dw = clamp(1.0 - dv_ly2, 0.0, 1.0);
+  dv_rr = dv_rr + dv_od * dv_dw;
+  dv_rg = dv_rg + dv_od * dv_dw;
+  dv_rb = dv_rb + dv_od * dv_dw;
+
+  // Mix Original: 0 = two-color result, 1 = original source, negative exaggerates the effect (linear extrapolation).
+  let dv_mix = clamp(param("mix_original"), -4.0, 4.0);
+  let dv_er = clamp(dv_rr * (1.0 - dv_mix) + dv_sr * dv_mix, 0.0, 1.0);
+  let dv_eg = clamp(dv_rg * (1.0 - dv_mix) + dv_sg * dv_mix, 0.0, 1.0);
+  let dv_eb = clamp(dv_rb * (1.0 - dv_mix) + dv_sb * dv_mix, 0.0, 1.0);
+
+  // Optional mask input (Luma/Alpha, 3x3 Gaussian grid, sigma px = Blur Mask * 8; default Blur Mask 0.05).
+  let dv_mw = 1.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    let dv_malpha = param_enum_is("mask_use", "Alpha");
+    let dv_msig = clamp(param("blur_mask"), 0.0, 4.0) * 8.0;
+    if (dv_msig < 0.05) {
+      if (dv_malpha) {
+        dv_mw = input_a("mask", x, y, 1.0, 0.0);
+      } else {
+        dv_mw = 0.2126 * input_r("mask", x, y, 1.0, 0.0) + 0.7152 * input_g("mask", x, y, 1.0, 0.0) + 0.0722 * input_b("mask", x, y, 1.0, 0.0);
+      }
+    } else {
+      let dv_mstep = clamp(dv_msig * 0.7, 1.0, 12.0);
+      let dv_mk = 1.0 / max(2.0 * dv_msig * dv_msig, 0.000001);
+      let dv_macc = 0.0;
+      let dv_mwsum = 0.0;
+      for (let dv_iy = -1.0; dv_iy <= 1.0; dv_iy += 1.0) {
+        for (let dv_ix = -1.0; dv_ix <= 1.0; dv_ix += 1.0) {
+          let dv_mox = dv_ix * dv_mstep;
+          let dv_moy = dv_iy * dv_mstep;
+          let dv_me = -(dv_mox * dv_mox + dv_moy * dv_moy) * dv_mk;
+          let dv_mwt = (dv_me > -60.0) ? exp(dv_me) : 0.0;
+          let dv_mv = 0.0;
+          if (dv_malpha) {
+            dv_mv = input_a("mask", x + dv_mox, y + dv_moy, 1.0, 0.0);
+          } else {
+            dv_mv = 0.2126 * input_r("mask", x + dv_mox, y + dv_moy, 1.0, 0.0) + 0.7152 * input_g("mask", x + dv_mox, y + dv_moy, 1.0, 0.0) + 0.0722 * input_b("mask", x + dv_mox, y + dv_moy, 1.0, 0.0);
+          }
+          dv_macc += dv_mv * dv_mwt;
+          dv_mwsum += dv_mwt;
+        }
+      }
+      dv_mw = dv_macc / max(dv_mwsum, 0.000001);
+    }
+    dv_mw = clamp(dv_mw, 0.0, 1.0);
+    if (param_bool("invert_mask")) {
+      dv_mw = 1.0 - dv_mw;
+    }
+  }
+
+  // Mask blend (white = DogVision result, black = source), then Opacity output conversion.
+  let dv_fr = clamp(mix(dv_sr, dv_er, dv_mw), 0.0, 1.0);
+  let dv_fg = clamp(mix(dv_sg, dv_eg, dv_mw), 0.0, 1.0);
+  let dv_fb = clamp(mix(dv_sb, dv_eb, dv_mw), 0.0, 1.0);
+  if (dv_pre) {
+    r = clamp(dv_fr, 0.0, dv_sa);
+    g = clamp(dv_fg, 0.0, dv_sa);
+    b = clamp(dv_fb, 0.0, dv_sa);
+    a = dv_sa;
+  } else {
+    let dv_oa = dv_all ? 1.0 : dv_sa;
+    r = clamp(dv_fr * dv_oa, 0.0, 1.0);
+    g = clamp(dv_fg * dv_oa, 0.0, 1.0);
+    b = clamp(dv_fb * dv_oa, 0.0, 1.0);
+    a = dv_oa;
+  }
+}

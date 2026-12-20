@@ -1,0 +1,166 @@
+// BCC RGB Blend - NinoCut MainFX (v3, clean-room)
+// Per-channel composite of source with required mix_layer input, clean-room 2D geometry,
+// Order + Apply Mode/Apply Mix, Alpha Mix, per-channel brightness/contrast, Mix Back, re-premultiply.
+output rgba8;
+
+fn rb_softlight(cb, cs) =
+  (cs <= 0.5) ? (cb - (1.0 - 2.0 * cs) * cb * (1.0 - cb)) :
+  ((cb <= 0.25) ? (cb + (2.0 * cs - 1.0) * ((((16.0 * cb - 12.0) * cb + 4.0) * cb) - cb)) :
+  (cb + (2.0 * cs - 1.0) * (sqrt(cb) - cb)));
+
+fn rb_mode(mode, cb, cs) =
+  ((mode < 0.5) ? cs : ((mode < 1.5) ? clamp(cb + cs, 0.0, 1.0) : ((mode < 2.5) ? clamp(cb - cs, 0.0, 1.0) : ((mode < 3.5) ? cb * cs : ((mode < 4.5) ? cb + cs - cb * cs : ((mode < 5.5) ? min(cb, cs) : ((mode < 6.5) ? max(cb, cs) : ((mode < 7.5) ? abs(cb - cs) : ((mode < 8.5) ? cb + cs - 2.0 * cb * cs : ((mode < 9.5) ? ((cb <= 0.5) ? (2.0 * cb * cs) : (1.0 - 2.0 * (1.0 - cb) * (1.0 - cs))) : ((mode < 10.5) ? rb_softlight(cb, cs) : ((cs <= 0.5) ? (2.0 * cb * cs) : (1.0 - 2.0 * (1.0 - cb) * (1.0 - cs))))))))))))));
+
+fn rb_grade(v, bright, contrast) =
+  clamp((v + bright / 200.0 - 0.5) * (1.0 + contrast / 100.0) + 0.5, 0.0, 1.0);
+
+fn rb_blend(cb, cs, topa, back, mode, apmix, s, wmix) =
+  clamp(mix(s, topa * mix(cs, rb_mode(mode, cb, cs), apmix) + (1.0 - topa) * back, wmix), 0.0, 1.0);
+
+shader {
+  let rb_sw = max(width, 1.0);
+  let rb_sh = max(height, 1.0);
+  let rb_geom = param_bool("apply_geometrics_to_mix_layer");
+
+  // Source straight color + alpha.
+  let rb_sa = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+  let rb_invs = (rb_sa > 0.0) ? (1.0 / rb_sa) : 0.0;
+  let rb_sr = clamp(sample_r(0.0, 0.0) * rb_invs, 0.0, 1.0);
+  let rb_sg = clamp(sample_g(0.0, 0.0) * rb_invs, 0.0, 1.0);
+  let rb_sb = clamp(sample_b(0.0, 0.0) * rb_invs, 0.0, 1.0);
+
+  // Mix Layer sampling: 1:1 when geometry is off, 2D inverse transform + crop/feather when on.
+  let rb_ma_raw = 0.0;
+  let rb_mr = 0.0;
+  let rb_mg = 0.0;
+  let rb_mb = 0.0;
+  let rb_msk = 1.0;
+  let rb_qx = x;
+  let rb_qy = y;
+  if (rb_geom) {
+    let rb_px = param_x("position_xy");
+    let rb_py = param_y("position_xy");
+    let rb_cx = rb_px * rb_sw;
+    let rb_cy = rb_py * rb_sh;
+    let rb_ddx = (x + 0.5) - rb_cx;
+    let rb_ddy = (y + 0.5) - rb_cy;
+    let rb_ang = radians(clamp(param("rotate"), -180.0, 180.0));
+    let rb_co = cos(rb_ang);
+    let rb_si = sin(rb_ang);
+    let rb_rx = rb_co * rb_ddx + rb_si * rb_ddy;
+    let rb_ry = -rb_si * rb_ddx + rb_co * rb_ddy;
+    let rb_sx = clamp(param("scale_x"), 0.05, 4.0);
+    let rb_sy = param_bool("lock_scale_to_x") ? rb_sx : clamp(param("scale_y"), 0.05, 4.0);
+    let rb_mu = 0.5 + rb_rx / (rb_sx * rb_sw);
+    let rb_mv = 0.5 + rb_ry / (rb_sy * rb_sh);
+    let rb_cx_a = clamp(param_x("crop_top_left"), 0.0, 1.0);
+    let rb_cy_a = clamp(param_y("crop_top_left"), 0.0, 1.0);
+    let rb_cx_b = clamp(param_x("crop_bot_right"), 0.0, 1.0);
+    let rb_cy_b = clamp(param_y("crop_bot_right"), 0.0, 1.0);
+    let rb_cx0 = min(rb_cx_a, rb_cx_b);
+    let rb_cx1 = max(rb_cx_a, rb_cx_b);
+    let rb_cy0 = min(rb_cy_a, rb_cy_b);
+    let rb_cy1 = max(rb_cy_a, rb_cy_b);
+    let rb_ed = min(min(rb_mu - rb_cx0, rb_cx1 - rb_mu), min(rb_mv - rb_cy0, rb_cy1 - rb_mv));
+    if (rb_ed < 0.0) {
+      rb_msk = 0.0;
+    } else {
+      let rb_fw = clamp(param("mix_layer_blend"), 0.0, 100.0) / 100.0 * 0.5 * min(rb_cx1 - rb_cx0, rb_cy1 - rb_cy0);
+      if (rb_fw <= 0.000001) {
+        rb_msk = 1.0;
+      } else {
+        rb_msk = smoothstep(0.0, rb_fw, rb_ed);
+      }
+    }
+    rb_qx = rb_mu * rb_sw - 0.5;
+    rb_qy = rb_mv * rb_sh - 0.5;
+  }
+  if (rb_msk > 0.000001) {
+    rb_ma_raw = clamp(input_a("mix_layer", rb_qx, rb_qy, 1.0, 0.0), 0.0, 1.0);
+    let rb_invm = (rb_ma_raw > 0.0) ? (1.0 / rb_ma_raw) : 0.0;
+    rb_mr = clamp(input_r("mix_layer", rb_qx, rb_qy, 1.0, 0.0) * rb_invm, 0.0, 1.0);
+    rb_mg = clamp(input_g("mix_layer", rb_qx, rb_qy, 1.0, 0.0) * rb_invm, 0.0, 1.0);
+    rb_mb = clamp(input_b("mix_layer", rb_qx, rb_qy, 1.0, 0.0) * rb_invm, 0.0, 1.0);
+  }
+  // Premultiplied Mix Layer RGB is rb_m* * rb_ma.
+  let rb_ma = rb_ma_raw * rb_msk;
+
+  // Mix Back mode: Original Alpha treats source as fully opaque during compositing.
+  let rb_mb_en = param_bool("enable_mix_back");
+  let rb_orig_mode = rb_mb_en && (param_enum("mix_back_mode") > 0.5);
+  let rb_as = rb_orig_mode ? 1.0 : rb_sa;
+
+  let rb_wr = clamp(param("red_mix"), 0.0, 100.0) / 100.0;
+  let rb_lock_mix = param_bool("lock_mix");
+  let rb_wg = (rb_lock_mix ? rb_wr : clamp(param("green_mix"), 0.0, 100.0) / 100.0);
+  let rb_wb = (rb_lock_mix ? rb_wr : clamp(param("blue_mix"), 0.0, 100.0) / 100.0);
+  let rb_amix = clamp(param("alpha_mix"), 0.0, 100.0) / 100.0;
+  let rb_acomp = clamp(mix(rb_as, rb_ma, rb_amix), 0.0, 1.0);
+  let rb_mode = param_enum("apply_mode");
+  let rb_apmix = clamp(param("apply_mix"), 0.0, 100.0) / 100.0;
+
+  // Per-channel composite according to Order, Apply Mode/Apply Mix, then channel Mix.
+  let rb_cr = 0.0;
+  let rb_cg = 0.0;
+  let rb_cb = 0.0;
+  if (param_enum_is("order", "Mix On Top")) {
+    rb_cr = rb_blend(rb_sr, rb_mr, rb_ma, rb_sr, rb_mode, rb_apmix, rb_sr, rb_wr);
+    rb_cg = rb_blend(rb_sg, rb_mg, rb_ma, rb_sg, rb_mode, rb_apmix, rb_sg, rb_wg);
+    rb_cb = rb_blend(rb_sb, rb_mb, rb_ma, rb_sb, rb_mode, rb_apmix, rb_sb, rb_wb);
+  } else {
+    rb_cr = rb_blend(rb_mr, rb_sr, rb_as, rb_mr, rb_mode, rb_apmix, rb_sr, rb_wr);
+    rb_cg = rb_blend(rb_mg, rb_sg, rb_as, rb_mg, rb_mode, rb_apmix, rb_sg, rb_wg);
+    rb_cb = rb_blend(rb_mb, rb_sb, rb_as, rb_mb, rb_mode, rb_apmix, rb_sb, rb_wb);
+  }
+
+  // Per-channel brightness and contrast around 0.5.
+  let rb_lock_b = param_bool("lock_brightness");
+  let rb_br_r = clamp(param("red_brightness"), -100.0, 100.0);
+  let rb_br_g = rb_lock_b ? rb_br_r : clamp(param("green_brightness"), -100.0, 100.0);
+  let rb_br_b = rb_lock_b ? rb_br_r : clamp(param("blue_brightness"), -100.0, 100.0);
+  let rb_lock_c = param_bool("lock_contrast");
+  let rb_ct_r = clamp(param("red_contrast"), -100.0, 100.0);
+  let rb_ct_g = rb_lock_c ? rb_ct_r : clamp(param("green_contrast"), -100.0, 100.0);
+  let rb_ct_b = rb_lock_c ? rb_ct_r : clamp(param("blue_contrast"), -100.0, 100.0);
+  let rb_gr = rb_grade(rb_cr, rb_br_r, rb_ct_r);
+  let rb_gg = rb_grade(rb_cg, rb_br_g, rb_ct_g);
+  let rb_gb = rb_grade(rb_cb, rb_br_b, rb_ct_b);
+
+  let rb_pr = rb_gr * rb_acomp;
+  let rb_pg = rb_gg * rb_acomp;
+  let rb_pb = rb_gb * rb_acomp;
+
+  // Mix Back: -100 source, 0 composite, +100 Mix Layer (weights from Slider or Original Alpha).
+  let rb_or = rb_pr;
+  let rb_og = rb_pg;
+  let rb_ob = rb_pb;
+  let rb_oa = rb_acomp;
+  if (rb_mb_en) {
+    let rb_w = 0.0;
+    if (rb_orig_mode) {
+      let rb_mmin = clamp(param("mix_back_min"), -100.0, 100.0);
+      let rb_mmax = clamp(param("mix_back_max"), -100.0, 100.0);
+      rb_w = mix(rb_mmin, rb_mmax, rb_sa);
+    } else {
+      rb_w = clamp(param("mix_back"), -100.0, 100.0);
+    }
+    if (rb_w <= 0.0) {
+      let rb_t = -rb_w / 100.0;
+      rb_or = mix(rb_pr, sample_r(0.0, 0.0), rb_t);
+      rb_og = mix(rb_pg, sample_g(0.0, 0.0), rb_t);
+      rb_ob = mix(rb_pb, sample_b(0.0, 0.0), rb_t);
+      rb_oa = mix(rb_acomp, rb_sa, rb_t);
+    } else {
+      let rb_t = rb_w / 100.0;
+      rb_or = mix(rb_pr, rb_mr * rb_ma, rb_t);
+      rb_og = mix(rb_pg, rb_mg * rb_ma, rb_t);
+      rb_ob = mix(rb_pb, rb_mb * rb_ma, rb_t);
+      rb_oa = mix(rb_acomp, rb_ma, rb_t);
+    }
+  }
+
+  r = clamp(rb_or, 0.0, 1.0);
+  g = clamp(rb_og, 0.0, 1.0);
+  b = clamp(rb_ob, 0.0, 1.0);
+  a = clamp(rb_oa, 0.0, 1.0);
+}

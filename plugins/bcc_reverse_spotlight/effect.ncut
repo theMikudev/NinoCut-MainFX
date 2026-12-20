@@ -1,0 +1,261 @@
+// BCC Reverse Spotlight - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 documentation.
+// Derives Light Source, Target and Cone Width from the region between Near Corner and Far Corner;
+// Light Elevation / Light Squeeze shape the lit region. Three-pass edge pipeline + closed-form shader.
+output rgba8;
+
+fn rv_lum(rr, gg, bb) = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
+
+// Channel picker: ch 0 Luma (straight RGB * alpha), 1 Alpha, 2 Red, 3 Green, 4 Blue.
+fn rv_pick(rr, gg, bb, aa, ch) =
+  (ch < 0.5) ? (rv_lum(rr * ((aa > 0.0001) ? (1.0 / aa) : 0.0), gg * ((aa > 0.0001) ? (1.0 / aa) : 0.0), bb * ((aa > 0.0001) ? (1.0 / aa) : 0.0)) * aa) :
+  ((ch < 1.5) ? aa : ((ch < 2.5) ? rr : ((ch < 3.5) ? gg : bb)));
+
+fn rv_ch(px, py, ch) =
+  rv_pick(input_r("source", px, py, 1.0, 0.0), input_g("source", px, py, 1.0, 0.0), input_b("source", px, py, 1.0, 0.0), input_a("source", px, py, 1.0, 0.0), ch);
+
+// Apply Mode: 0 Normal, 1 Multiply, 2 Screen, 3 Overlay, 4 Add, 5 Soft Light.
+fn rv_apply(filt, base, m) =
+  (m < 0.5) ? filt :
+  (m < 1.5) ? (base * filt) :
+  (m < 2.5) ? (base + filt - base * filt) :
+  (m < 3.5) ? ((base < 0.5) ? (2.0 * base * filt) : (1.0 - 2.0 * (1.0 - base) * (1.0 - filt))) :
+  (m < 4.5) ? min(base + filt, 1.0) :
+  ((1.0 - 2.0 * filt) * base * base + 2.0 * filt * base);
+
+// Pass 1: gradient-magnitude edge map from the chosen source channel.
+pass rv_edge : rgba32f {
+  let rve_ch = param("edges_from");
+  let rve_d = 1.0 + clamp(param("edge_pre_blur"), 0.0, 20.0);
+  let rve_gx = (rv_ch(x + rve_d, y, rve_ch) - rv_ch(x - rve_d, y, rve_ch)) * 0.5;
+  let rve_gy = (rv_ch(x, y + rve_d, rve_ch) - rv_ch(x, y - rve_d, rve_ch)) * 0.5;
+  let rve_mag = hypot(rve_gx, rve_gy) * 2.0 / (1.0 + rve_d);
+  let rve_thr = clamp(param("edge_threshold"), 0.0, 100.0) / 100.0 * 0.5;
+  let rve_e = clamp((rve_mag - rve_thr) * 4.0, 0.0, 1.0);
+  r = rve_e;
+  g = rve_e;
+  b = rve_e;
+  a = 1.0;
+}
+
+// Pass 2: horizontal edge post blur (5-tap Gaussian, sigma = Edge Post Blur / 2).
+pass rv_eb_h : rgba32f {
+  let rvh_sig = clamp(param("edge_post_blur"), 0.0, 64.0) * 0.5;
+  let rvh_e = 0.0;
+  if (rvh_sig > 0.25) {
+    let rvh_ws = 0.0;
+    for (let rvh_i = -2.0; rvh_i <= 2.0; rvh_i += 1.0) {
+      let rvh_w = exp(-0.5 * rvh_i * rvh_i);
+      rvh_ws += rvh_w;
+      rvh_e += rvh_w * pass_r("rv_edge", rvh_i * rvh_sig, 0.0, 1.0, 0.0);
+    }
+    rvh_e = rvh_e / rvh_ws;
+  } else {
+    rvh_e = pass_r("rv_edge", 0.0, 0.0, 0.0, 0.0);
+  }
+  r = rvh_e;
+  g = rvh_e;
+  b = rvh_e;
+  a = 1.0;
+}
+
+// Pass 3: vertical edge post blur.
+pass rv_eb_v : rgba32f {
+  let rvv_sig = clamp(param("edge_post_blur"), 0.0, 64.0) * 0.5;
+  let rvv_e = 0.0;
+  if (rvv_sig > 0.25) {
+    let rvv_ws = 0.0;
+    for (let rvv_i = -2.0; rvv_i <= 2.0; rvv_i += 1.0) {
+      let rvv_w = exp(-0.5 * rvv_i * rvv_i);
+      rvv_ws += rvv_w;
+      rvv_e += rvv_w * pass_r("rv_eb_h", 0.0, rvv_i * rvv_sig, 1.0, 0.0);
+    }
+    rvv_e = rvv_e / rvv_ws;
+  } else {
+    rvv_e = pass_r("rv_eb_h", 0.0, 0.0, 0.0, 0.0);
+  }
+  r = rvv_e;
+  g = rvv_e;
+  b = rvv_e;
+  a = 1.0;
+}
+
+shader {
+  let rvs_sa = clamp(a, 0.0, 1.0);
+  let rvs_inva = (rvs_sa > 0.00001) ? (1.0 / rvs_sa) : 0.0;
+  let rvs_sr = clamp(r * rvs_inva, 0.0, 1.0);
+  let rvs_sg = clamp(g * rvs_inva, 0.0, 1.0);
+  let rvs_sb = clamp(b * rvs_inva, 0.0, 1.0);
+  let rvs_em = clamp(pass_r("rv_eb_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+
+  if (param_bool("view_edges_only")) {
+    r = rvs_em * rvs_sa;
+    g = rvs_em * rvs_sa;
+    b = rvs_em * rvs_sa;
+    a = rvs_sa;
+  } else {
+    // Region rig: Near/Far Corner define midpoint M, diameter 2R and direction u.
+    let rvs_nx = (param_x("near_corner") + param_x("displace_light")) * width;
+    let rvs_ny = (param_y("near_corner") + param_y("displace_light")) * height;
+    let rvs_fx = (param_x("far_corner") + param_x("displace_light")) * width;
+    let rvs_fy = (param_y("far_corner") + param_y("displace_light")) * height;
+    let rvs_dx = rvs_fx - rvs_nx;
+    let rvs_dy = rvs_fy - rvs_ny;
+    let rvs_d = max(hypot(rvs_dx, rvs_dy), 1.0);
+    let rvs_ux = rvs_dx / rvs_d;
+    let rvs_uy = rvs_dy / rvs_d;
+    let rvs_r = rvs_d * 0.5;
+    let rvs_mx = 0.5 * (rvs_nx + rvs_fx);
+    let rvs_my = 0.5 * (rvs_ny + rvs_fy);
+    // Light Elevation sets the source height above the image plane (low = stretched, high = rounder).
+    let rvs_h = rvs_d * (0.05 + clamp(param("light_elevation"), 0.0, 100.0) / 100.0 * 1.95);
+    let rvs_sq = clamp(param("light_squeeze"), 0.0, 100.0) / 100.0;
+    // Light Squeeze < 100 moves the source away behind Near Corner; 100 puts it above the center.
+    let rvs_o = (1.0 - rvs_sq) * rvs_r * 3.0;
+    let rvs_sx = rvs_mx - rvs_ux * rvs_o;
+    let rvs_sy = rvs_my - rvs_uy * rvs_o;
+    // Source -> Target (midpoint) axis and cone half-angle that reaches Far Corner.
+    let rvs_ax = rvs_ux * rvs_o;
+    let rvs_ay = rvs_uy * rvs_o;
+    let rvs_az = -rvs_h;
+    let rvs_al = max(sqrt(rvs_ax * rvs_ax + rvs_ay * rvs_ay + rvs_az * rvs_az), 0.00001);
+    let rvs_axn = rvs_ax / rvs_al;
+    let rvs_ayn = rvs_ay / rvs_al;
+    let rvs_azn = rvs_az / rvs_al;
+    let rvs_cosf = (rvs_o * (rvs_o + rvs_r) + rvs_h * rvs_h) / max(sqrt(rvs_o * rvs_o + rvs_h * rvs_h) * sqrt((rvs_o + rvs_r) * (rvs_o + rvs_r) + rvs_h * rvs_h), 0.00001);
+    let rvs_half = acos(clamp(rvs_cosf, -1.0, 1.0));
+    // Moving the source away weakens the light (inverse-square-like attenuation).
+    let rvs_atten = (rvs_h * rvs_h) / max(rvs_o * rvs_o + rvs_h * rvs_h, 0.00001);
+    let rvs_vx = x - rvs_sx;
+    let rvs_vy = y - rvs_sy;
+    let rvs_vz = -rvs_h;
+    let rvs_vl = max(sqrt(rvs_vx * rvs_vx + rvs_vy * rvs_vy + rvs_vz * rvs_vz), 0.00001);
+    let rvs_cos = (rvs_vx * rvs_axn + rvs_vy * rvs_ayn + rvs_vz * rvs_azn) / rvs_vl;
+
+    let rvs_soft = clamp(param("edge_falloff"), 0.0, 100.0) / 100.0;
+    let rvs_cout = cos(rvs_half);
+    let rvs_cin = cos(rvs_half * (1.0 - rvs_soft));
+    let rvs_cone = 0.0;
+    // t: 0 on the cone axis, 1 at the outer cone edge (angular radial coordinate).
+    let rvs_t = 0.0;
+    if (rvs_cos > rvs_cout) {
+      let rvs_ang = acos(clamp(rvs_cos, -1.0, 1.0));
+      rvs_t = clamp(rvs_ang / max(rvs_half, 0.0001), 0.0, 1.0);
+      if ((rvs_cos >= rvs_cin) || ((rvs_cin - rvs_cout) < 0.000001)) {
+        rvs_cone = 1.0;
+      } else {
+        rvs_cone = smoothstep(0.0, 1.0, (rvs_cos - rvs_cout) / (rvs_cin - rvs_cout));
+      }
+    }
+    // Center Falloff: 0 = uniform, positive = brighter center, negative = ring-shaped lit region.
+    let rvs_cf = clamp(param("center_falloff"), -100.0, 100.0) / 100.0;
+    let rvs_cent = 1.0;
+    if (rvs_cf > 0.001) {
+      rvs_cent = pow(max(1.0 - rvs_t, 0.0), rvs_cf * 2.2);
+    }
+    if (rvs_cf < -0.001) {
+      rvs_cent = 1.0 - (-rvs_cf) * (1.0 - smoothstep(0.25, 0.85, rvs_t));
+    }
+    let rvs_geom = rvs_cone * rvs_cent * rvs_atten;
+
+    let rvs_int = clamp(param("intensity"), 0.0, 400.0) / 100.0;
+    let rvs_lca = clamp(param_a("light_color"), 0.0, 1.0);
+    let rvs_lcr = clamp(param_r("light_color"), 0.0, 1.0) * rvs_lca;
+    let rvs_lcg = clamp(param_g("light_color"), 0.0, 1.0) * rvs_lca;
+    let rvs_lcb = clamp(param_b("light_color"), 0.0, 1.0) * rvs_lca;
+    let rvs_lr = rvs_lcr * rvs_int * rvs_geom;
+    let rvs_lg = rvs_lcg * rvs_int * rvs_geom;
+    let rvs_lb = rvs_lcb * rvs_int * rvs_geom;
+
+    // Edges Group: edge light gated by the derived region geometry, colored by Edge Color Mode.
+    let rvs_ecr = clamp(param_r("edge_color"), 0.0, 1.0) * clamp(param_a("edge_color"), 0.0, 1.0);
+    let rvs_ecg = clamp(param_g("edge_color"), 0.0, 1.0) * clamp(param_a("edge_color"), 0.0, 1.0);
+    let rvs_ecb = clamp(param_b("edge_color"), 0.0, 1.0) * clamp(param_a("edge_color"), 0.0, 1.0);
+    let rvs_emr = rvs_ecr;
+    let rvs_emg = rvs_ecg;
+    let rvs_emb = rvs_ecb;
+    if (param_enum_is("edge_color_mode", "Ignore")) {
+      rvs_emr = rvs_lcr;
+      rvs_emg = rvs_lcg;
+      rvs_emb = rvs_lcb;
+    }
+    if (param_enum_is("edge_color_mode", "Mix")) {
+      rvs_emr = 0.5 * (rvs_ecr + rvs_lcr);
+      rvs_emg = 0.5 * (rvs_ecg + rvs_lcg);
+      rvs_emb = 0.5 * (rvs_ecb + rvs_lcb);
+    }
+    if (param_enum_is("edge_color_mode", "Prefer")) {
+      rvs_emr = mix(rvs_lcr, rvs_ecr, rvs_em);
+      rvs_emg = mix(rvs_lcg, rvs_ecg, rvs_em);
+      rvs_emb = mix(rvs_lcb, rvs_ecb, rvs_em);
+    }
+    let rvs_ea = rvs_em * clamp(param("edge_intensity"), 0.0, 300.0) / 100.0 * rvs_geom;
+    rvs_lr += rvs_emr * rvs_ea;
+    rvs_lg += rvs_emg * rvs_ea;
+    rvs_lb += rvs_emb * rvs_ea;
+
+    // Gel-Matte input: Gel = RGB color, Matte = alpha, Luma Gel = luminance, Luma Matte = luminance * alpha.
+    if (input_available("gel_matte") && !param_enum_is("gel_matte", "None")) {
+      let rvs_ga = clamp(input_a("gel_matte", x, y, 0.0, 0.0), 0.0, 1.0);
+      let rvs_gi = (rvs_ga > 0.00001) ? (1.0 / rvs_ga) : 0.0;
+      let rvs_gr = clamp(input_r("gel_matte", x, y, 0.0, 0.0) * rvs_gi, 0.0, 1.0);
+      let rvs_gg = clamp(input_g("gel_matte", x, y, 0.0, 0.0) * rvs_gi, 0.0, 1.0);
+      let rvs_gb = clamp(input_b("gel_matte", x, y, 0.0, 0.0) * rvs_gi, 0.0, 1.0);
+      let rvs_gl = rv_lum(rvs_gr, rvs_gg, rvs_gb);
+      if (param_enum_is("gel_matte", "Gel")) {
+        rvs_lr *= rvs_gr;
+        rvs_lg *= rvs_gg;
+        rvs_lb *= rvs_gb;
+      }
+      if (param_enum_is("gel_matte", "Matte")) {
+        rvs_lr *= rvs_ga;
+        rvs_lg *= rvs_ga;
+        rvs_lb *= rvs_ga;
+      }
+      if (param_enum_is("gel_matte", "Luma Gel")) {
+        rvs_lr *= rvs_gl;
+        rvs_lg *= rvs_gl;
+        rvs_lb *= rvs_gl;
+      }
+      if (param_enum_is("gel_matte", "Luma Matte")) {
+        rvs_lr *= rvs_gl * rvs_ga;
+        rvs_lg *= rvs_gl * rvs_ga;
+        rvs_lb *= rvs_gl * rvs_ga;
+      }
+    }
+    let rvs_lt = clamp(max(rvs_lr, max(rvs_lg, rvs_lb)), 0.0, 1.0);
+
+    // Common Group: Ambient Light scales the source, Ambient Follow removes it where the light hits.
+    let rvs_amb = clamp(param("ambient_light"), 0.0, 200.0) / 100.0;
+    let rvs_follow = clamp(param("ambient_follow"), 0.0, 100.0) / 100.0;
+    let rvs_cov = clamp(rvs_geom * clamp(param("intensity"), 0.0, 400.0) / 100.0, 0.0, 1.0);
+    let rvs_bscl = rvs_amb * (1.0 - rvs_follow * rvs_cov);
+    let rvs_br = clamp(rvs_sr * rvs_bscl, 0.0, 1.0);
+    let rvs_bg = clamp(rvs_sg * rvs_bscl, 0.0, 1.0);
+    let rvs_bb = clamp(rvs_sb * rvs_bscl, 0.0, 1.0);
+    let rvs_fr = rvs_br + rvs_lr;
+    let rvs_fg = rvs_bg + rvs_lg;
+    let rvs_fb = rvs_bb + rvs_lb;
+    let rvs_am = param("apply_mode");
+    let rvs_amx = clamp(param("apply_mix"), 0.0, 100.0) / 100.0;
+    let rvs_or = clamp(mix(rvs_fr, rv_apply(rvs_fr, rvs_br, rvs_am), rvs_amx), 0.0, 1.0);
+    let rvs_og = clamp(mix(rvs_fg, rv_apply(rvs_fg, rvs_bg, rvs_am), rvs_amx), 0.0, 1.0);
+    let rvs_ob = clamp(mix(rvs_fb, rv_apply(rvs_fb, rvs_bb, rvs_am), rvs_amx), 0.0, 1.0);
+
+    // Mix with Original (0 = full effect, 100 = original source color).
+    let rvs_mixv = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+    let rvs_rr = mix(rvs_or, rvs_sr, rvs_mixv);
+    let rvs_rg = mix(rvs_og, rvs_sg, rvs_mixv);
+    let rvs_rb = mix(rvs_ob, rvs_sb, rvs_mixv);
+
+    // Shadow Transparent: unlit regions become transparent.
+    let rvs_oa = rvs_sa;
+    if (param_bool("shadow_transparent")) {
+      rvs_oa = rvs_sa * rvs_lt;
+    }
+    r = clamp(rvs_rr * rvs_oa, 0.0, 1.0);
+    g = clamp(rvs_rg * rvs_oa, 0.0, 1.0);
+    b = clamp(rvs_rb * rvs_oa, 0.0, 1.0);
+    a = clamp(rvs_oa, 0.0, 1.0);
+  }
+}

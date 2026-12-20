@@ -1,0 +1,130 @@
+// WarpTransform - NinoCut MainFX (v3) - clean-room Sapphire 2027 S_WarpTransform
+// Single-shader 2D similarity/shear + perspective 3D swivel/tilt warp with one nearest source sample per pixel.
+output rgba8;
+
+fn wt_wrap(v, size, mode) =
+  (mode < 0.5) ? clamp(v, 0.0, size - 1.0) :
+  ((mode < 1.5) ? clamp(mod(v + 0.5, size) - 0.5, 0.0, size - 1.0) :
+  clamp((((mod(v + 0.5, 2.0 * size) < size) ? mod(v + 0.5, 2.0 * size) : 2.0 * size - mod(v + 0.5, 2.0 * size)) - 0.5), 0.0, size - 1.0));
+
+shader {
+  let wt_use_m = param_bool("use_mask");
+  let wt_mask = 1.0;
+  if (wt_use_m) {
+    let wt_am = param_enum_is("mask_use", "Alpha");
+    let wt_sig = clamp(param("blur_mask"), 0.0, 8.0) * 0.5 * min(width, height);
+    if (wt_sig < 0.001) {
+      if (wt_am) {
+        wt_mask = clamp(input_a("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+      } else {
+        let wt_lr = clamp(input_r("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        let wt_lg = clamp(input_g("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        let wt_lb = clamp(input_b("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        wt_mask = 0.2126 * wt_lr + 0.7152 * wt_lg + 0.0722 * wt_lb;
+      }
+    } else {
+      let wt_mw1 = exp(-0.5);
+      let wt_msum = 0.0;
+      let wt_mwsum = 0.0;
+      for (let wt_mi = 0.0; wt_mi < 5.0; wt_mi += 1.0) {
+        let wt_mox = 0.0;
+        let wt_moy = 0.0;
+        if (wt_mi == 1.0) { wt_mox = wt_sig; }
+        else if (wt_mi == 2.0) { wt_mox = -wt_sig; }
+        else if (wt_mi == 3.0) { wt_moy = wt_sig; }
+        else if (wt_mi == 4.0) { wt_moy = -wt_sig; }
+        let wt_mw = (wt_mi == 0.0) ? 1.0 : wt_mw1;
+        let wt_mv = 0.0;
+        if (wt_am) {
+          wt_mv = clamp(input_a("matte", x + wt_mox, y + wt_moy, 0.0, 0.0), 0.0, 1.0);
+        } else {
+          let wt_mr = clamp(input_r("matte", x + wt_mox, y + wt_moy, 0.0, 0.0), 0.0, 1.0);
+          let wt_mg = clamp(input_g("matte", x + wt_mox, y + wt_moy, 0.0, 0.0), 0.0, 1.0);
+          let wt_mb = clamp(input_b("matte", x + wt_mox, y + wt_moy, 0.0, 0.0), 0.0, 1.0);
+          wt_mv = 0.2126 * wt_mr + 0.7152 * wt_mg + 0.0722 * wt_mb;
+        }
+        wt_msum += wt_mv * wt_mw;
+        wt_mwsum += wt_mw;
+      }
+      wt_mask = wt_msum / wt_mwsum;
+    }
+    if (param_bool("invert_mask")) { wt_mask = 1.0 - wt_mask; }
+    wt_mask = clamp(wt_mask, 0.0, 1.0);
+  }
+  let wt_w = wt_mask;
+  if (wt_w > 0.00001) {
+    let wt_hw = max(0.5 * width, 1.0);
+    let wt_cx = (width - 1.0) * 0.5;
+    let wt_cy = (height - 1.0) * 0.5;
+    let wt_u = (x - wt_cx) / wt_hw;
+    let wt_v = (y - wt_cy) / wt_hw;
+    // inverse shear
+    let wt_shx = clamp(param_x("shear"), -16.0, 16.0);
+    let wt_shy = clamp(param_y("shear"), -16.0, 16.0);
+    let wt_qx = wt_u - wt_shx * wt_v;
+    let wt_qy = wt_v - wt_shy * wt_u;
+    // inverse 2D rotation (positive Rotate = clockwise result)
+    let wt_ra = radians(clamp(param("rotate"), -3600.0, 3600.0));
+    let wt_rc = cos(wt_ra);
+    let wt_rs = sin(wt_ra);
+    let wt_rx = wt_qx * wt_rc + wt_qy * wt_rs;
+    let wt_ry = -wt_qx * wt_rs + wt_qy * wt_rc;
+    // Z Dist and Scale (inverse: sample = r * ZDist / Scale)
+    let wt_scx = param_x("scale");
+    let wt_scy = param_y("scale");
+    if (abs(wt_scx) < 0.01) { wt_scx = (wt_scx >= 0.0) ? 0.01 : -0.01; }
+    if (abs(wt_scy) < 0.01) { wt_scy = (wt_scy >= 0.0) ? 0.01 : -0.01; }
+    let wt_zd = clamp(param("z_dist"), 0.001, 64.0);
+    let wt_sx0 = wt_rx * wt_zd / wt_scx;
+    let wt_sy0 = wt_ry * wt_zd / wt_scy;
+    // inverse 3D projection + R = Ry(swivel) * Rx(tilt)
+    let wt_sw = radians(clamp(param("swivel"), -360.0, 360.0));
+    let wt_tl = radians(clamp(param("tilt"), -360.0, 360.0));
+    let wt_k = 0.15 * clamp(param("perspective_amount"), 0.25, 4.0);
+    let wt_cs = cos(wt_sw);
+    let wt_ss = sin(wt_sw);
+    let wt_ct = cos(wt_tl);
+    let wt_st = sin(wt_tl);
+    let wt_nx = wt_ct * wt_ss;
+    let wt_ny = -wt_st;
+    let wt_nz = wt_ct * wt_cs;
+    let wt_dot = wt_nx * wt_sx0 + wt_ny * wt_sy0;
+    let wt_den = wt_nz - wt_k * wt_dot;
+    if (abs(wt_den) < 0.0001) { wt_den = (wt_den >= 0.0) ? 0.0001 : -0.0001; }
+    let wt_zr = -wt_dot / wt_den;
+    let wt_px = wt_sx0 * (1.0 - wt_k * wt_zr);
+    let wt_py = wt_sy0 * (1.0 - wt_k * wt_zr);
+    let wt_x1 = wt_px * wt_cs - wt_zr * wt_ss;
+    let wt_z1 = wt_px * wt_ss + wt_zr * wt_cs;
+    let wt_xs = wt_x1;
+    let wt_ys = wt_py * wt_ct + wt_z1 * wt_st;
+    // back to pixels and apply Shift (moves image right/down)
+    let wt_fx = wt_cx + wt_xs * wt_hw - param_x("shift") * width;
+    let wt_fy = wt_cy + wt_ys * wt_hw - param_y("shift") * height;
+    let wt_qx2 = x + (wt_fx - x) * wt_w;
+    let wt_qy2 = y + (wt_fy - y) * wt_w;
+    let wt_mx = param("wrap_x");
+    let wt_my = param("wrap_y");
+    let wt_oob = (0.0 > 1.0);
+    if (wt_mx < 0.5) {
+      if ((wt_qx2 < -0.5) || (wt_qx2 > width - 0.5)) { wt_oob = (1.0 > 0.0); }
+    }
+    if (wt_my < 0.5) {
+      if ((wt_qy2 < -0.5) || (wt_qy2 > height - 0.5)) { wt_oob = (1.0 > 0.0); }
+    }
+    if (wt_oob) {
+      r = 0.0;
+      g = 0.0;
+      b = 0.0;
+      a = 0.0;
+    } else {
+      let wt_sx = wt_wrap(wt_qx2, width, wt_mx);
+      let wt_sy = wt_wrap(wt_qy2, height, wt_my);
+      r = clamp(input_r("source", wt_sx, wt_sy, 0.0, 0.0), 0.0, 1.0);
+      g = clamp(input_g("source", wt_sx, wt_sy, 0.0, 0.0), 0.0, 1.0);
+      b = clamp(input_b("source", wt_sx, wt_sy, 0.0, 0.0), 0.0, 1.0);
+      a = clamp(input_a("source", wt_sx, wt_sy, 0.0, 0.0), 0.0, 1.0);
+    }
+  }
+  if (param_enum_is("opacity", "All Opaque")) { a = 1.0; }
+}

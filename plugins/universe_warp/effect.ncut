@@ -1,0 +1,169 @@
+// Warp - NinoCut MainFX (v3)
+// Clean-room remake of Universe | Transitions | Warp Transition (catalog fx-rg-universe-warp).
+// Zoom Forward / Zoom Backward / Slide with lens + per-channel distortion; single nearest sample per channel.
+output rgba8;
+
+shader {
+  let c = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  if (c <= 0.0) {
+    r = sample_r(0.0, 0.0);
+    g = sample_g(0.0, 0.0);
+    b = sample_b(0.0, 0.0);
+    a = sample_a(0.0, 0.0);
+  } else if (c >= 1.0) {
+    r = input_r("to", x, y, 1.0, 0.0);
+    g = input_g("to", x, y, 1.0, 0.0);
+    b = input_b("to", x, y, 1.0, 0.0);
+    a = input_a("to", x, y, 1.0, 0.0);
+  } else {
+    let te = c;
+    if (param_enum_is("animation_curve", "Ease In Out Cubic")) {
+      te = (c < 0.5) ? 4.0 * c * c * c : 1.0 - pow(-2.0 * c + 2.0, 3.0) * 0.5;
+    } else if (param_enum_is("animation_curve", "Ease In Out Quintic")) {
+      te = (c < 0.5) ? 16.0 * pow(c, 5.0) : 1.0 - pow(-2.0 * c + 2.0, 5.0) * 0.5;
+    } else if (param_enum_is("animation_curve", "Ease Out Cubic")) {
+      te = 1.0 - pow(1.0 - c, 3.0);
+    }
+    let ds = clamp(param("dissolve_start"), 0.0, 100.0);
+    let de = clamp(param("dissolve_end"), 0.0, 100.0);
+    let mm = 0.0;
+    if (de <= ds + 0.0001) {
+      mm = (c * 100.0 >= ds) ? 1.0 : 0.0;
+    } else {
+      mm = clamp((c * 100.0 - ds) / (de - ds), 0.0, 1.0);
+    }
+    let m = mm * mm * (3.0 - 2.0 * mm);
+    let zoomf = param_enum_is("transition_type", "Zoom Forward");
+    let zoomb = param_enum_is("transition_type", "Zoom Backward");
+    let zoomtype = zoomf || zoomb;
+    let fxp = param_x("focus_position") * width;
+    let fyp = param_y("focus_position") * height;
+    let wcx = zoomtype ? fxp : width * 0.5;
+    let wcy = zoomtype ? fyp : height * 0.5;
+    let zmax = max(clamp(param("scale"), 100.0, 2000.0) / 100.0, 1.0);
+    let rot = radians(clamp(param("rotation"), -180.0, 180.0));
+    let sdx = 1.0;
+    let sdy = 0.0;
+    if (param_enum_is("slide_direction", "Left")) {
+      sdx = -1.0;
+      sdy = 0.0;
+    } else if (param_enum_is("slide_direction", "Down")) {
+      sdx = 0.0;
+      sdy = 1.0;
+    } else if (param_enum_is("slide_direction", "Up")) {
+      sdx = 0.0;
+      sdy = -1.0;
+    }
+    let sl = clamp(param("slide_blur"), 0.0, 100.0) / 100.0 * 0.5;
+    let lens = clamp(param("lens_distortion"), 0.0, 100.0) / 100.0 * 0.6;
+    let krd = clamp(param("red_distortion"), -100.0, 100.0) / 100.0 * 0.6;
+    let kgd = clamp(param("green_distortion"), -100.0, 100.0) / 100.0 * 0.6;
+    let kbd = clamp(param("blue_distortion"), -100.0, 100.0) / 100.0 * 0.6;
+    let krb = clamp(param("radial_blur"), 0.0, 100.0) / 100.0 * 0.2;
+    let kzb = clamp(param("zoom_blur"), 0.0, 700.0) / 700.0 * 0.3;
+    let hd = max(hypot(width * 0.5, height * 0.5), 1.0);
+
+    // ----- Clip A (outgoing) -----
+    let wA = te;
+    let qax = x - wcx;
+    let qay = y - wcy;
+    if (zoomtype) {
+      let fA = zoomf ? 1.0 / (1.0 + (zmax - 1.0) * te) : pow(zmax, te);
+      let fAz = fA * (1.0 + kzb * wA);
+      qax = qax * fAz;
+      qay = qay * fAz;
+    } else {
+      qax = x - sdx * (te + sl * te) * width - wcx;
+      qay = y - sdy * (te + sl * te) * height - wcy;
+    }
+    let ca = cos(rot * te);
+    let sa_ = sin(rot * te);
+    let rax = ca * qax + sa_ * qay;
+    let ray = -sa_ * qax + ca * qay;
+    let rna = min(hypot(rax, ray) / hd, 1.5);
+    let rsA = 1.0 + (lens * rna * rna + krb * rna) * wA;
+    let qbax = rax * rsA;
+    let qbay = ray * rsA;
+    let scAr = 1.0 + krd * rna * wA;
+    let scAg = 1.0 + kgd * rna * wA;
+    let scAb = 1.0 + kbd * rna * wA;
+    let arx = wcx + qbax * scAr;
+    let ary = wcy + qbay * scAr;
+    let agx = wcx + qbax * scAg;
+    let agy = wcy + qbay * scAg;
+    let abx = wcx + qbax * scAb;
+    let aby = wcy + qbay * scAb;
+    let abx0 = wcx + qbax;
+    let aby0 = wcy + qbay;
+    let ar = 0.0;
+    let ag = 0.0;
+    let ab = 0.0;
+    let aa = 0.0;
+    if (arx >= 0.0 && arx <= width - 1.0 && ary >= 0.0 && ary <= height - 1.0) {
+      ar = input_r("source", arx, ary, 0.0, 0.0);
+    }
+    if (agx >= 0.0 && agx <= width - 1.0 && agy >= 0.0 && agy <= height - 1.0) {
+      ag = input_g("source", agx, agy, 0.0, 0.0);
+    }
+    if (abx >= 0.0 && abx <= width - 1.0 && aby >= 0.0 && aby <= height - 1.0) {
+      ab = input_b("source", abx, aby, 0.0, 0.0);
+    }
+    if (abx0 >= 0.0 && abx0 <= width - 1.0 && aby0 >= 0.0 && aby0 <= height - 1.0) {
+      aa = input_a("source", abx0, aby0, 0.0, 0.0);
+    }
+
+    // ----- Clip B (incoming) -----
+    let wB = 1.0 - te;
+    let qbx = x - wcx;
+    let qby = y - wcy;
+    if (zoomtype) {
+      let fB = zoomb ? 1.0 / (1.0 + (zmax - 1.0) * wB) : pow(zmax, wB);
+      let fBz = fB * (1.0 + kzb * wB);
+      qbx = qbx * fBz;
+      qby = qby * fBz;
+    } else {
+      qbx = x + sdx * (wB + sl * wB) * width - wcx;
+      qby = y + sdy * (wB + sl * wB) * height - wcy;
+    }
+    let cb = cos(rot * (te - 1.0));
+    let sb_ = sin(rot * (te - 1.0));
+    let rbx = cb * qbx + sb_ * qby;
+    let rby = -sb_ * qbx + cb * qby;
+    let rnb = min(hypot(rbx, rby) / hd, 1.5);
+    let rsB = 1.0 + (lens * rnb * rnb + krb * rnb) * wB;
+    let qbbx = rbx * rsB;
+    let qbby = rby * rsB;
+    let scBr = 1.0 + krd * rnb * wB;
+    let scBg = 1.0 + kgd * rnb * wB;
+    let scBb = 1.0 + kbd * rnb * wB;
+    let brx = wcx + qbbx * scBr;
+    let bry = wcy + qbby * scBr;
+    let bgx = wcx + qbbx * scBg;
+    let bgy = wcy + qbby * scBg;
+    let bbx = wcx + qbbx * scBb;
+    let bby = wcy + qbby * scBb;
+    let bbx0 = wcx + qbbx;
+    let bby0 = wcy + qbby;
+    let br = 0.0;
+    let bg = 0.0;
+    let bb = 0.0;
+    let ba = 0.0;
+    if (brx >= 0.0 && brx <= width - 1.0 && bry >= 0.0 && bry <= height - 1.0) {
+      br = input_r("to", brx, bry, 0.0, 0.0);
+    }
+    if (bgx >= 0.0 && bgx <= width - 1.0 && bgy >= 0.0 && bgy <= height - 1.0) {
+      bg = input_g("to", bgx, bgy, 0.0, 0.0);
+    }
+    if (bbx >= 0.0 && bbx <= width - 1.0 && bby >= 0.0 && bby <= height - 1.0) {
+      bb = input_b("to", bbx, bby, 0.0, 0.0);
+    }
+    if (bbx0 >= 0.0 && bbx0 <= width - 1.0 && bby0 >= 0.0 && bby0 <= height - 1.0) {
+      ba = input_a("to", bbx0, bby0, 0.0, 0.0);
+    }
+
+    r = clamp((1.0 - m) * ar + m * br, 0.0, 1.0);
+    g = clamp((1.0 - m) * ag + m * bg, 0.0, 1.0);
+    b = clamp((1.0 - m) * ab + m * bb, 0.0, 1.0);
+    a = clamp((1.0 - m) * aa + m * ba, 0.0, 1.0);
+  }
+}

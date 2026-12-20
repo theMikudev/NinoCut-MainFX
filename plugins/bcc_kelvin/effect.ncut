@@ -1,0 +1,160 @@
+// BCC+ Kelvin - NinoCut MainFX (v3)
+// Clean-room single-pass implementation from public Boris FX Continuum 2027 documentation.
+output rgba8;
+
+// Blackbody color approximation (Tanner Helland-style), normalized 0..1 per channel.
+fn kl_bb_r(tk) = (tk <= 6600.0) ? 1.0 : clamp(329.698727446 * pow(tk / 100.0 - 60.0, -0.1332047592) / 255.0, 0.0, 1.0);
+fn kl_bb_g(tk) = (tk <= 6600.0) ? clamp((99.4708025861 * log(tk / 100.0) - 161.1195681661) / 255.0, 0.0, 1.0) : clamp(288.1221695283 * pow(tk / 100.0 - 60.0, -0.0755148492) / 255.0, 0.0, 1.0);
+fn kl_bb_b(tk) = (tk >= 6600.0) ? 1.0 : ((tk <= 1900.0) ? 0.0 : clamp((138.5177312231 * log(tk / 100.0 - 10.0) - 305.0447927307) / 255.0, 0.0, 1.0));
+
+shader {
+  let kl_is_out = param_enum_is("view", "Output");
+  let kl_opac = clamp(param("opacity"), 0.0, 100.0) / 100.0;
+  let kl_mix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  let kl_dest = clamp(param("destination_kelvin"), 1000.0, 40000.0);
+  let kl_src = clamp(param("source_kelvin"), 1000.0, 40000.0);
+  let kl_ev = clamp(param("exposure_compensation"), -4.0, 4.0);
+  let kl_nd = clamp(param("nd_brightness"), 0.0, 4.0);
+  let kl_enable = param_bool("grad_enable");
+  let kl_gsize = clamp(param("grad_size"), 0.0, 100.0) / 100.0;
+  let kl_active = abs(kl_dest - kl_src) > 0.001;
+
+  // Neutral early-out planning (1 = render, 0 = pass through). Grad view always renders its ramp.
+  let kl_need = 0.0;
+  if (!kl_is_out) {
+    kl_need = 1.0;
+  }
+  if (kl_active && kl_opac > 0.000001 && kl_mix < 0.999999) {
+    if (!kl_enable || kl_gsize > 0.000001) {
+      kl_need = 1.0;
+    }
+  }
+
+  if (kl_need > 0.5) {
+    // Destination/Source blackbody channel ratios, with a 0.05 floor and luma normalization.
+    let kl_gr = max(kl_bb_r(kl_dest), 0.05) / max(kl_bb_r(kl_src), 0.05);
+    let kl_gg = max(kl_bb_g(kl_dest), 0.05) / max(kl_bb_g(kl_src), 0.05);
+    let kl_gb = max(kl_bb_b(kl_dest), 0.05) / max(kl_bb_b(kl_src), 0.05);
+    let kl_gl = 0.2126 * kl_gr + 0.7152 * kl_gg + 0.0722 * kl_gb;
+    let kl_gn = 1.0 / max(kl_gl, 0.001);
+    kl_gr = kl_gr * kl_gn;
+    kl_gg = kl_gg * kl_gn;
+    kl_gb = kl_gb * kl_gn;
+
+    let kl_evg = exp2(kl_ev);
+    let kl_sa = clamp(a, 0.0, 1.0);
+    let kl_inva = (kl_sa > 0.000001) ? 1.0 / kl_sa : 0.0;
+    let kl_sr = clamp(r * kl_inva, 0.0, 1.0);
+    let kl_sg = clamp(g * kl_inva, 0.0, 1.0);
+    let kl_sb = clamp(b * kl_inva, 0.0, 1.0);
+    let kl_luma = clamp(0.2126 * kl_sr + 0.7152 * kl_sg + 0.0722 * kl_sb, 0.0, 1.0);
+    let kl_prot = 0.0;
+    if (param_bool("preserve_highlights")) {
+      kl_prot = smoothstep(0.65, 1.0, kl_luma);
+    }
+
+    if (kl_is_out) {
+      // Grad Group: optional graduated mask with corner pin, rotation, type, size and ND.
+      let kl_gmask = 1.0;
+      if (kl_enable) {
+        if (kl_gsize <= 0.000001) {
+          kl_gmask = 0.0;
+        } else {
+          let kl_gu = (x + 0.5) / width;
+          let kl_gv = (y + 0.5) / height;
+          let kl_ulx = param_x("upper_left");
+          let kl_uly = param_y("upper_left");
+          let kl_urx = param_x("upper_right");
+          let kl_ury = param_y("upper_right");
+          let kl_lrx = param_x("lower_right");
+          let kl_lry = param_y("lower_right");
+          let kl_llx = param_x("lower_left");
+          let kl_lly = param_y("lower_left");
+
+          // Inverse bilinear quad mapping via fixed 5-step Newton solve.
+          let kl_qs = kl_gu;
+          let kl_qt = kl_gv;
+          let kl_e0x = kl_urx - kl_ulx;
+          let kl_e0y = kl_ury - kl_uly;
+          let kl_e1x = kl_llx - kl_ulx;
+          let kl_e1y = kl_lly - kl_uly;
+          let kl_e2x = kl_ulx - kl_urx + kl_lrx - kl_llx;
+          let kl_e2y = kl_uly - kl_ury + kl_lry - kl_lly;
+          for (let kl_it = 0.0; kl_it < 5.0; kl_it += 1.0) {
+            let kl_fx = kl_ulx + kl_e0x * kl_qs + kl_e1x * kl_qt + kl_e2x * kl_qs * kl_qt - kl_gu;
+            let kl_fy = kl_uly + kl_e0y * kl_qs + kl_e1y * kl_qt + kl_e2y * kl_qs * kl_qt - kl_gv;
+            let kl_j00 = kl_e0x + kl_e2x * kl_qt;
+            let kl_j01 = kl_e1x + kl_e2x * kl_qs;
+            let kl_j10 = kl_e0y + kl_e2y * kl_qt;
+            let kl_j11 = kl_e1y + kl_e2y * kl_qs;
+            let kl_det = kl_j00 * kl_j11 - kl_j01 * kl_j10;
+            if (abs(kl_det) > 0.0000001) {
+              kl_qs = kl_qs - (kl_fx * kl_j11 - kl_fy * kl_j01) / kl_det;
+              kl_qt = kl_qt - (kl_j00 * kl_fy - kl_j10 * kl_fx) / kl_det;
+            }
+          }
+          kl_qs = clamp(kl_qs, 0.0, 1.0);
+          kl_qt = clamp(kl_qt, 0.0, 1.0);
+
+          // Pixel offsets from quad center, un-rotated around the center.
+          let kl_pxo = (kl_qs - 0.5) * width;
+          let kl_pyo = (kl_qt - 0.5) * height;
+          let kl_ang = radians(clamp(param("grad_angle"), -180.0, 180.0));
+          let kl_ca = cos(kl_ang);
+          let kl_sa2 = sin(kl_ang);
+          let kl_ux = kl_pxo * kl_ca + kl_pyo * kl_sa2;
+          let kl_uy = -kl_pxo * kl_sa2 + kl_pyo * kl_ca;
+          let kl_nx = kl_ux / width + 0.5;
+          let kl_ny = kl_uy / height + 0.5;
+
+          let kl_gp = kl_ny;
+          if (param_enum_is("grad_type", "Bottom-to-top")) { kl_gp = 1.0 - kl_ny; }
+          if (param_enum_is("grad_type", "Left-to-right")) { kl_gp = kl_nx; }
+          if (param_enum_is("grad_type", "Right-to-left")) { kl_gp = 1.0 - kl_nx; }
+          if (param_enum_is("grad_type", "Horizontal Strip")) { kl_gp = abs(kl_ny - 0.5) * 2.0; }
+          if (param_enum_is("grad_type", "Vertical Strip")) { kl_gp = abs(kl_nx - 0.5) * 2.0; }
+
+          let kl_gt = clamp((kl_gp - (1.0 - kl_gsize)) / kl_gsize, 0.0, 1.0);
+          kl_gmask = 1.0 - smoothstep(0.0, 1.0, kl_gt);
+        }
+      }
+
+      // Color Group: tint, preserve highlights, exposure compensation and grad ND darkening.
+      let kl_tr = clamp(kl_sr * kl_gr * kl_evg, 0.0, 1.0);
+      let kl_tg = clamp(kl_sg * kl_gg * kl_evg, 0.0, 1.0);
+      let kl_tb = clamp(kl_sb * kl_gb * kl_evg, 0.0, 1.0);
+      kl_tr = mix(kl_tr, kl_sr, kl_prot);
+      kl_tg = mix(kl_tg, kl_sg, kl_prot);
+      kl_tb = mix(kl_tb, kl_sb, kl_prot);
+      let kl_ndg = exp2(-kl_nd * kl_gmask);
+      kl_tr = clamp(kl_tr * kl_ndg, 0.0, 1.0);
+      kl_tg = clamp(kl_tg * kl_ndg, 0.0, 1.0);
+      kl_tb = clamp(kl_tb * kl_ndg, 0.0, 1.0);
+
+      // Opacity within the grad, then Mix with Original.
+      let kl_w = kl_opac * kl_gmask;
+      let kl_or = mix(kl_sr, kl_tr, kl_w);
+      let kl_og = mix(kl_sg, kl_tg, kl_w);
+      let kl_ob = mix(kl_sb, kl_tb, kl_w);
+      let kl_fr = clamp(mix(kl_or, kl_sr, kl_mix), 0.0, 1.0);
+      let kl_fg = clamp(mix(kl_og, kl_sg, kl_mix), 0.0, 1.0);
+      let kl_fb = clamp(mix(kl_ob, kl_sb, kl_mix), 0.0, 1.0);
+
+      r = kl_fr * kl_sa;
+      g = kl_fg * kl_sa;
+      b = kl_fb * kl_sa;
+    } else {
+      // Grad diagnostic: horizontal ramp neutral white -> adjusted white (with EV).
+      let kl_u = clamp((x + 0.5) / width, 0.0, 1.0);
+      let kl_dgr = mix(1.0, clamp(kl_gr * kl_evg, 0.0, 1.0), kl_u);
+      let kl_dgg = mix(1.0, clamp(kl_gg * kl_evg, 0.0, 1.0), kl_u);
+      let kl_dgb = mix(1.0, clamp(kl_gb * kl_evg, 0.0, 1.0), kl_u);
+      let kl_dr = clamp(mix(kl_dgr, kl_sr, kl_mix), 0.0, 1.0);
+      let kl_dg = clamp(mix(kl_dgg, kl_sg, kl_mix), 0.0, 1.0);
+      let kl_db = clamp(mix(kl_dgb, kl_sb, kl_mix), 0.0, 1.0);
+      r = kl_dr * kl_sa;
+      g = kl_dg * kl_sa;
+      b = kl_db * kl_sa;
+    }
+  }
+}

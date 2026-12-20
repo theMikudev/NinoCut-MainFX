@@ -1,0 +1,114 @@
+// BCC+ Split Tone - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 documentation.
+// Independently tints shadows, midtones and highlights via luma band selection.
+output rgba8;
+
+shader {
+  let st_sa = clamp(a, 0.0, 1.0);
+  let st_inva = (st_sa > 0.000001) ? 1.0 / st_sa : 0.0;
+  let st_sr = clamp(r * st_inva, 0.0, 1.0);
+  let st_sg = clamp(g * st_inva, 0.0, 1.0);
+  let st_sb = clamp(b * st_inva, 0.0, 1.0);
+
+  let st_ops = clamp(param("shadows_opacity"), 0.0, 100.0) / 100.0;
+  let st_opm = clamp(param("midtones_opacity"), 0.0, 100.0) / 100.0;
+  let st_oph = clamp(param("highlights_opacity"), 0.0, 100.0) / 100.0;
+  let st_mix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+
+  // Neutral early-out for Output: all tint opacities zero or full Mix with Original.
+  let st_neutral = ((st_ops + st_opm + st_oph) <= 0.000001) || (st_mix >= 0.999999);
+  if (param_enum_is("view", "Output") && st_neutral) {
+    r = clamp(r, 0.0, 1.0);
+    g = clamp(g, 0.0, 1.0);
+    b = clamp(b, 0.0, 1.0);
+    a = st_sa;
+  } else {
+    // Source brightness drives the three tonal bands (Rec.709 luma of straight RGB).
+    let st_y = clamp(0.2126 * st_sr + 0.7152 * st_sg + 0.0722 * st_sb, 0.0, 1.0);
+
+    // Band selection: Position = band centre, Range = half-width in luma (0..0.5), smooth falloff.
+    let st_ps = clamp(param("shadows_position"), 0.0, 100.0) / 100.0;
+    let st_hs = max(clamp(param("shadows_range"), 0.0, 100.0) / 100.0 * 0.5, 0.0001);
+    let st_ws = 1.0 - smoothstep(0.0, st_hs, abs(st_y - st_ps));
+
+    let st_pm = clamp(param("midtones_position"), 0.0, 100.0) / 100.0;
+    let st_hm = max(clamp(param("midtones_range"), 0.0, 100.0) / 100.0 * 0.5, 0.0001);
+    let st_wm = 1.0 - smoothstep(0.0, st_hm, abs(st_y - st_pm));
+
+    let st_ph = clamp(param("highlights_position"), 0.0, 100.0) / 100.0;
+    let st_hh = max(clamp(param("highlights_range"), 0.0, 100.0) / 100.0 * 0.5, 0.0001);
+    let st_wh = 1.0 - smoothstep(0.0, st_hh, abs(st_y - st_ph));
+
+    if (param_enum_is("view", "Shadows")) {
+      let st_vs = clamp(st_ws * st_ops, 0.0, 1.0);
+      r = st_vs * st_sa;
+      g = st_vs * st_sa;
+      b = st_vs * st_sa;
+      a = st_sa;
+    } else if (param_enum_is("view", "Midtones")) {
+      let st_vm = clamp(st_wm * st_opm, 0.0, 1.0);
+      r = st_vm * st_sa;
+      g = st_vm * st_sa;
+      b = st_vm * st_sa;
+      a = st_sa;
+    } else if (param_enum_is("view", "Highlights")) {
+      let st_vh = clamp(st_wh * st_oph, 0.0, 1.0);
+      r = st_vh * st_sa;
+      g = st_vh * st_sa;
+      b = st_vh * st_sa;
+      a = st_sa;
+    } else {
+      // Tint strength per band.
+      let st_ks = st_ws * st_ops;
+      let st_km = st_wm * st_opm;
+      let st_kh = st_wh * st_oph;
+      let st_ksum = st_ks + st_km + st_kh;
+
+      // Luminance-normalised tint colours: colour scaled so its Rec.709 luma matches source luma.
+      let st_csr = clamp(param_r("shadows_color"), 0.0, 1.0);
+      let st_csg = clamp(param_g("shadows_color"), 0.0, 1.0);
+      let st_csb = clamp(param_b("shadows_color"), 0.0, 1.0);
+      let st_ls = max(0.2126 * st_csr + 0.7152 * st_csg + 0.0722 * st_csb, 0.05);
+      let st_tsr = clamp(st_csr * st_y / st_ls, 0.0, 1.0);
+      let st_tsg = clamp(st_csg * st_y / st_ls, 0.0, 1.0);
+      let st_tsb = clamp(st_csb * st_y / st_ls, 0.0, 1.0);
+
+      let st_cmr = clamp(param_r("midtones_color"), 0.0, 1.0);
+      let st_cmg = clamp(param_g("midtones_color"), 0.0, 1.0);
+      let st_cmb = clamp(param_b("midtones_color"), 0.0, 1.0);
+      let st_lm = max(0.2126 * st_cmr + 0.7152 * st_cmg + 0.0722 * st_cmb, 0.05);
+      let st_tmr = clamp(st_cmr * st_y / st_lm, 0.0, 1.0);
+      let st_tmg = clamp(st_cmg * st_y / st_lm, 0.0, 1.0);
+      let st_tmb = clamp(st_cmb * st_y / st_lm, 0.0, 1.0);
+
+      let st_chr = clamp(param_r("highlights_color"), 0.0, 1.0);
+      let st_chg = clamp(param_g("highlights_color"), 0.0, 1.0);
+      let st_chb = clamp(param_b("highlights_color"), 0.0, 1.0);
+      let st_lh = max(0.2126 * st_chr + 0.7152 * st_chg + 0.0722 * st_chb, 0.05);
+      let st_thr = clamp(st_chr * st_y / st_lh, 0.0, 1.0);
+      let st_thg = clamp(st_chg * st_y / st_lh, 0.0, 1.0);
+      let st_thb = clamp(st_chb * st_y / st_lh, 0.0, 1.0);
+
+      // Opacity-weighted average tint target; ksum <= 1 per band but may exceed 1 where bands overlap.
+      let st_invk = 1.0 / max(st_ksum, 0.000001);
+      let st_tr = clamp((st_ks * st_tsr + st_km * st_tmr + st_kh * st_thr) * st_invk, 0.0, 1.0);
+      let st_tg = clamp((st_ks * st_tsg + st_km * st_tmg + st_kh * st_thg) * st_invk, 0.0, 1.0);
+      let st_tb = clamp((st_ks * st_tsb + st_km * st_tmb + st_kh * st_thb) * st_invk, 0.0, 1.0);
+
+      // Exposure Compensation adds back brightness lost to tinting; Preserve Highlights protects whites.
+      let st_ev = exp2(clamp(param("exposure_compensation"), -4.0, 4.0));
+      let st_fr = clamp(st_tr * st_ev, 0.0, 1.0);
+      let st_fg = clamp(st_tg * st_ev, 0.0, 1.0);
+      let st_fb = clamp(st_tb * st_ev, 0.0, 1.0);
+
+      let st_pres = clamp(param("preserve_highlights"), 0.0, 100.0) / 100.0;
+      let st_hp = 1.0 - st_pres * smoothstep(0.5, 1.0, st_y);
+      let st_w = clamp(st_ksum, 0.0, 1.0) * st_hp * (1.0 - st_mix);
+
+      r = clamp(mix(st_sr, st_fr, st_w), 0.0, 1.0) * st_sa;
+      g = clamp(mix(st_sg, st_fg, st_w), 0.0, 1.0) * st_sa;
+      b = clamp(mix(st_sb, st_fb, st_w), 0.0, 1.0) * st_sa;
+      a = st_sa;
+    }
+  }
+}

@@ -1,0 +1,110 @@
+// Flicker Cut - Universe (NinoCut MainFX clean-room v3 remake)
+output rgba8;
+
+fn ufc_len(sel) =
+  (sel < 0.5) ? 2.0 :
+  ((sel < 1.5) ? 2.0 :
+  ((sel < 2.5) ? 3.0 :
+  ((sel < 3.5) ? 2.0 :
+  ((sel < 4.5) ? 4.0 :
+  ((sel < 5.5) ? 4.0 : 6.0)))));
+
+fn ufc_tok(sel, i) =
+  (sel < 0.5) ? ((i < 0.5) ? 0.0 : 1.0) :
+  (sel < 1.5) ? ((i < 0.5) ? 2.0 : 0.0) :
+  (sel < 2.5) ? ((i < 0.5) ? 0.0 : ((i < 1.5) ? 2.0 : 1.0)) :
+  (sel < 3.5) ? ((i < 0.5) ? 2.0 : 1.0) :
+  (sel < 4.5) ? ((i < 0.5) ? 2.0 : ((i < 1.5) ? 0.0 : ((i < 2.5) ? 2.0 : 1.0))) :
+  (sel < 5.5) ? ((i < 0.5) ? 0.0 : ((i < 1.5) ? 1.0 : ((i < 2.5) ? 0.0 : 1.0))) :
+  (sel < 6.5) ? ((i < 0.5) ? 2.0 : ((i < 1.5) ? 1.0 : ((i < 2.5) ? 2.0 : ((i < 3.5) ? 0.0 : ((i < 4.5) ? 2.0 : 1.0))))) :
+  ((i < 0.5) ? 0.0 : ((i < 1.5) ? 2.0 : ((i < 2.5) ? 0.0 : ((i < 3.5) ? 1.0 : ((i < 4.5) ? 2.0 : 1.0)))));
+
+fn ufc_ch(p, pa, gain, inv, k, nz) =
+  (pa <= 0.000001) ? 0.0 :
+  clamp(((mix(p, pa - p, inv) / pa - 0.5) * k + 0.5), 0.0, 1.0) * pa * gain + nz * pa;
+
+shader {
+  let ufc_c0 = clamp(param("mix"), 0.0, 100.0) / 100.0;
+  if (ufc_c0 >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else if (ufc_c0 > 0.000001) {
+    let ufc_sel = param_enum("pattern_select");
+    let ufc_plen = ufc_len(ufc_sel);
+    let ufc_cyc = max(round(clamp(param("cycles"), 1.0, 32.0)), 1.0);
+    let ufc_total = ufc_plen * ufc_cyc;
+    let ufc_stepf = clamp(floor(ufc_c0 * ufc_total), 0.0, ufc_total - 1.0);
+    let ufc_ti = mod(ufc_stepf, ufc_plen);
+    let ufc_tok = ufc_tok(ufc_sel, ufc_ti);
+    let ufc_hold = param_bool("hold_ab_frames");
+    if (ufc_hold && (ufc_stepf < 0.5)) { ufc_tok = 0.0; }
+    if (ufc_hold && (ufc_stepf > ufc_total - 1.5)) { ufc_tok = 1.0; }
+    let ufc_cycf = clamp(floor(ufc_c0 * ufc_cyc), 0.0, ufc_cyc - 1.0);
+    let ufc_ph = clamp(ufc_c0 * ufc_cyc - ufc_cycf, 0.0, 1.0);
+    let ufc_gain = 1.0;
+    if (param_bool("fade_clips")) {
+      ufc_gain = mix(clamp(param("fade_exposure"), 0.0, 400.0) / 100.0, 1.0, ufc_ph);
+    }
+    let ufc_inva = param_bool("invert_a_clip") ? 1.0 : 0.0;
+    let ufc_invb = param_bool("invert_b_clip") ? 1.0 : 0.0;
+    let ufc_k = clamp(param("contrast"), 0.0, 400.0) / 100.0;
+    let ufc_nz = (hash3(x * 0.731 + 11.3, y * 0.917 + 5.1, frame * 0.37 + ufc_stepf * 13.7 + 2.1) - 0.5) * clamp(param("noise"), 0.0, 100.0) / 100.0 * 0.5;
+    let ufc_ta = input_a("to", x, y, 0.0, 0.0);
+    let ufc_ar = clamp(ufc_ch(r, a, ufc_gain, ufc_inva, ufc_k, ufc_nz), 0.0, 1.0);
+    let ufc_ag = clamp(ufc_ch(g, a, ufc_gain, ufc_inva, ufc_k, ufc_nz), 0.0, 1.0);
+    let ufc_ab = clamp(ufc_ch(b, a, ufc_gain, ufc_inva, ufc_k, ufc_nz), 0.0, 1.0);
+    let ufc_br = clamp(ufc_ch(input_r("to", x, y, 0.0, 0.0), ufc_ta, ufc_gain, ufc_invb, ufc_k, ufc_nz), 0.0, 1.0);
+    let ufc_bg = clamp(ufc_ch(input_g("to", x, y, 0.0, 0.0), ufc_ta, ufc_gain, ufc_invb, ufc_k, ufc_nz), 0.0, 1.0);
+    let ufc_bb = clamp(ufc_ch(input_b("to", x, y, 0.0, 0.0), ufc_ta, ufc_gain, ufc_invb, ufc_k, ufc_nz), 0.0, 1.0);
+    let ufc_mr = mix(ufc_ar, ufc_br, ufc_c0);
+    let ufc_mg = mix(ufc_ag, ufc_bg, ufc_c0);
+    let ufc_mb = mix(ufc_ab, ufc_bb, ufc_c0);
+    let ufc_ma = mix(a, ufc_ta, ufc_c0);
+    let ufc_op = clamp(param("color_opacity"), 0.0, 100.0) / 100.0;
+    let ufc_cr = mix(ufc_mr, param_r("color"), ufc_op);
+    let ufc_cg = mix(ufc_mg, param_g("color"), ufc_op);
+    let ufc_cb = mix(ufc_mb, param_b("color"), ufc_op);
+    let ufc_ca = mix(ufc_ma, 1.0, ufc_op);
+    let ufc_end = param_enum("end_behavior");
+    let ufc_last = (ufc_stepf >= ufc_total - 1.0) ? 1.0 : 0.0;
+    let ufc_tail = clamp((ufc_c0 - (1.0 - 1.0 / ufc_total)) * ufc_total, 0.0, 1.0);
+    if ((ufc_end > 0.5) && (ufc_end < 1.5) && (ufc_last > 0.5)) { ufc_tok = 2.0; }
+    let ufc_or = 0.0;
+    let ufc_og = 0.0;
+    let ufc_ob = 0.0;
+    let ufc_oa = 0.0;
+    if (ufc_tok < 0.5) {
+      ufc_or = ufc_ar;
+      ufc_og = ufc_ag;
+      ufc_ob = ufc_ab;
+      ufc_oa = a;
+    } else if (ufc_tok < 1.5) {
+      ufc_or = ufc_br;
+      ufc_og = ufc_bg;
+      ufc_ob = ufc_bb;
+      ufc_oa = ufc_ta;
+    } else {
+      ufc_or = ufc_cr;
+      ufc_og = ufc_cg;
+      ufc_ob = ufc_cb;
+      ufc_oa = ufc_ca;
+    }
+    if ((ufc_last > 0.5) && (ufc_end > 1.5) && (ufc_end < 2.5)) {
+      ufc_or = mix(ufc_cr, ufc_or, ufc_tail);
+      ufc_og = mix(ufc_cg, ufc_og, ufc_tail);
+      ufc_ob = mix(ufc_cb, ufc_ob, ufc_tail);
+      ufc_oa = mix(ufc_ca, ufc_oa, ufc_tail);
+    } else if ((ufc_last > 0.5) && (ufc_end > 2.5)) {
+      ufc_or = mix(1.0, ufc_or, ufc_tail);
+      ufc_og = mix(1.0, ufc_og, ufc_tail);
+      ufc_ob = mix(1.0, ufc_ob, ufc_tail);
+      ufc_oa = mix(1.0, ufc_oa, ufc_tail);
+    }
+    r = clamp(ufc_or, 0.0, 1.0);
+    g = clamp(ufc_og, 0.0, 1.0);
+    b = clamp(ufc_ob, 0.0, 1.0);
+    a = clamp(ufc_oa, 0.0, 1.0);
+  }
+}

@@ -1,0 +1,282 @@
+// EmbossGlass - NinoCut MainFX (v3)
+// Clean-room remake from public Boris FX Sapphire 2027 documentation (EmbossGlass, Embossing).
+// Pass 1 raw bump height, Pass 2 5-tap cross smoothing, final shader: 4-tap slopes -> normal,
+// diffuse + Blinn-Phong specular lighting, bump-driven lens warp with spectral dispersion
+// (Warp Red..Warp Blue across Steps samples, triangular R/G/B spectral weights, no-dispersion
+// early-out, effective Steps clamped 3..12 for fuel), opacities, matte and Crop.
+output rgba8;
+
+fn eog_luma(cr, cg, cb) = cr * 0.2126 + cg * 0.7152 + cb * 0.0722;
+
+fn eog_mluma(px, py, ft) =
+  input_r("matte", px, py, ft, 0.0) * 0.2126 +
+  input_g("matte", px, py, ft, 0.0) * 0.7152 +
+  input_b("matte", px, py, ft, 0.0) * 0.0722;
+
+// Axis wrap mapping for mode 0 No, 1 Tile, 2 Reflect (pixel-centre mirroring).
+fn eog_map(q, size, mode) =
+  (mode < 0.5) ? q :
+  ((mode < 1.5) ? mod(q, max(size, 1.0)) :
+    ((size <= 1.0) ? 0.0 :
+      ((mod(q, 2.0 * (size - 1.0)) <= (size - 1.0)) ? mod(q, 2.0 * (size - 1.0)) : 2.0 * (size - 1.0) - mod(q, 2.0 * (size - 1.0)))));
+
+// Pass 1: bump height = max(straight luminance - Bumps Threshold, 0).
+pass eog_bump : rgba32f {
+  let eog_thr = max(param("bumps_threshold"), 0.0);
+  let eog_h = 0.0;
+  if (param_bool("use_bumps_input")) {
+    let eog_ba = clamp(input_a("bumps", x, y, 0.0, 0.0), 0.0, 1.0);
+    let eog_bi = (eog_ba > 0.00001) ? (1.0 / eog_ba) : 0.0;
+    let eog_br = clamp(input_r("bumps", x, y, 0.0, 0.0) * eog_bi, 0.0, 1.0);
+    let eog_bg = clamp(input_g("bumps", x, y, 0.0, 0.0) * eog_bi, 0.0, 1.0);
+    let eog_bb = clamp(input_b("bumps", x, y, 0.0, 0.0) * eog_bi, 0.0, 1.0);
+    eog_h = max(eog_luma(eog_br, eog_bg, eog_bb) - eog_thr, 0.0);
+  } else {
+    let eog_sa = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+    let eog_si = (eog_sa > 0.00001) ? (1.0 / eog_sa) : 0.0;
+    let eog_sr = clamp(sample_r(0.0, 0.0) * eog_si, 0.0, 1.0);
+    let eog_sg = clamp(sample_g(0.0, 0.0) * eog_si, 0.0, 1.0);
+    let eog_sb = clamp(sample_b(0.0, 0.0) * eog_si, 0.0, 1.0);
+    eog_h = max(eog_luma(eog_sr, eog_sg, eog_sb) - eog_thr, 0.0);
+  }
+  r = eog_h;
+  g = 0.0;
+  b = 0.0;
+  a = 0.0;
+}
+
+// Pass 2: 5-tap cross smoothing of the bump height (center + four neighbours at +/-Bumps Smooth px).
+pass eog_smooth : rgba32f {
+  let eog_sig = max(param("bumps_smooth"), 0.0);
+  let eog_sh = 0.0;
+  if (eog_sig <= 0.0001) {
+    eog_sh = pass_r("eog_bump", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    let eog_w1 = exp(-0.5);
+    let eog_ws = 1.0 + 4.0 * eog_w1;
+    if (param_bool("subpixel_smooth")) {
+      eog_sh = (pass_r("eog_bump", 0.0, 0.0, 1.0, 0.0) + eog_w1 * (pass_r("eog_bump", -eog_sig, 0.0, 1.0, 0.0) + pass_r("eog_bump", eog_sig, 0.0, 1.0, 0.0) + pass_r("eog_bump", 0.0, -eog_sig, 1.0, 0.0) + pass_r("eog_bump", 0.0, eog_sig, 1.0, 0.0))) / eog_ws;
+    } else {
+      let eog_rs = round(eog_sig);
+      eog_sh = (pass_r("eog_bump", 0.0, 0.0, 0.0, 0.0) + eog_w1 * (pass_r("eog_bump", -eog_rs, 0.0, 0.0, 0.0) + pass_r("eog_bump", eog_rs, 0.0, 0.0, 0.0) + pass_r("eog_bump", 0.0, -eog_rs, 0.0, 0.0) + pass_r("eog_bump", 0.0, eog_rs, 0.0, 0.0))) / eog_ws;
+    }
+  }
+  r = eog_sh;
+  g = 0.0;
+  b = 0.0;
+  a = 0.0;
+}
+
+shader {
+  let eog_cl = clamp(param("crop_left"), 0.0, max(width - 1.0, 0.0));
+  let eog_cr = max(width - 1.0 - clamp(param("crop_right"), 0.0, max(width - 1.0, 0.0)), eog_cl);
+  let eog_ct = clamp(param("crop_top"), 0.0, max(height - 1.0, 0.0));
+  let eog_cb = max(height - 1.0 - clamp(param("crop_bottom"), 0.0, max(height - 1.0, 0.0)), eog_ct);
+  if ((x < eog_cl) || (x > eog_cr) || (y < eog_ct) || (y > eog_cb)) {
+    r = 0.0;
+    g = 0.0;
+    b = 0.0;
+    a = 0.0;
+  } else {
+    // Slopes from four neighbouring smoothed-height taps.
+    let eog_hx = 0.5 * (pass_r("eog_smooth", 1.0, 0.0, 0.0, 0.0) - pass_r("eog_smooth", -1.0, 0.0, 0.0, 0.0));
+    let eog_hy = 0.5 * (pass_r("eog_smooth", 0.0, 1.0, 0.0, 0.0) - pass_r("eog_smooth", 0.0, -1.0, 0.0, 0.0));
+    let eog_gain = clamp(param("bumps_scale"), -10.0, 10.0) * 4.0;
+    let eog_nx = -eog_hx * eog_gain;
+    let eog_ny = -eog_hy * eog_gain;
+    let eog_nl = sqrt(eog_nx * eog_nx + eog_ny * eog_ny + 1.0);
+    let eog_nnx = eog_nx / eog_nl;
+    let eog_nny = eog_ny / eog_nl;
+    let eog_nnz = 1.0 / eog_nl;
+
+    // Diffuse light: normalize (Light Dir X, Light Dir Y, 0.35 elevation); flat surface shade = 1.
+    let eog_lx = param_x("light_dir");
+    let eog_ly = param_y("light_dir");
+    let eog_lz = 0.35;
+    let eog_ll = sqrt(eog_lx * eog_lx + eog_ly * eog_ly + eog_lz * eog_lz);
+    let eog_lnx = eog_lx / eog_ll;
+    let eog_lny = eog_ly / eog_ll;
+    let eog_lnz = eog_lz / eog_ll;
+    let eog_dot = eog_nnx * eog_lnx + eog_nny * eog_lny + eog_nnz * eog_lnz;
+    let eog_shade = clamp(eog_dot / max(eog_lnz, 0.001), 0.0, 2.0);
+
+    // Blinn-Phong specular highlight; exponent = 8 / Hilight Size.
+    let eog_hvx = eog_lnx;
+    let eog_hvy = eog_lny;
+    let eog_hvz = eog_lnz + 1.0;
+    let eog_hvl = sqrt(eog_hvx * eog_hvx + eog_hvy * eog_hvy + eog_hvz * eog_hvz);
+    let eog_hdot = max((eog_nnx * eog_hvx + eog_nny * eog_hvy + eog_nnz * eog_hvz) / eog_hvl, 0.0);
+    let eog_hb = clamp(param("hilight_brightness"), 0.0, 1.0);
+    let eog_hs = max(param("hilight_size"), 0.1);
+    let eog_spec = eog_hb * pow(eog_hdot, 8.0 / eog_hs);
+    let eog_illum = eog_shade + eog_spec;
+
+    // Base lens displacement (at spectral warp factor 1); 24 px per unit height slope at defaults.
+    let eog_amt = clamp(param("distort_amount"), -10.0, 10.0);
+    let eog_dx0 = eog_nx * eog_amt * 6.0;
+    let eog_dy0 = eog_ny * eog_amt * 6.0;
+    let eog_wr = clamp(param("warp_red"), -4.0, 4.0);
+    let eog_wb = clamp(param("warp_blue"), -4.0, 4.0);
+    let eog_wmx = param_enum("wrap_x");
+    let eog_wmy = param_enum("wrap_y");
+    let eog_filt = param_bool("filter") ? 1.0 : 0.0;
+    let eog_sr = 0.0;
+    let eog_sg = 0.0;
+    let eog_sb = 0.0;
+    let eog_sa = 0.0;
+
+    // No-dispersion early-out: equal warps or zero displacement use one warped source sample.
+    let eog_disp = (abs(eog_wb - eog_wr) > 0.0001) && ((abs(eog_dx0) + abs(eog_dy0)) > 0.000001);
+    if (!eog_disp) {
+      let eog_sx1 = x + eog_dx0 * eog_wr;
+      let eog_sy1 = y + eog_dy0 * eog_wr;
+      let eog_ok1 = ((eog_wmx >= 0.5) || ((eog_sx1 >= 0.0) && (eog_sx1 <= width - 1.0))) && ((eog_wmy >= 0.5) || ((eog_sy1 >= 0.0) && (eog_sy1 <= height - 1.0)));
+      if (eog_ok1) {
+        let eog_mx1 = eog_map(eog_sx1, width, eog_wmx);
+        let eog_my1 = eog_map(eog_sy1, height, eog_wmy);
+        eog_sr = input_r("source", eog_mx1, eog_my1, eog_filt, 0.0);
+        eog_sg = input_g("source", eog_mx1, eog_my1, eog_filt, 0.0);
+        eog_sb = input_b("source", eog_mx1, eog_my1, eog_filt, 0.0);
+        eog_sa = input_a("source", eog_mx1, eog_my1, eog_filt, 0.0);
+      }
+    } else {
+      // Spectral integration: triangular R/G/B responses across Warp Red..Warp Blue, trapezoid weights.
+      // Effective samples are clamped to 3..12 (manifest Steps is 3..100) for the SDK 1.8.0 fuel budget.
+      let eog_n = clamp(round(param_int("steps")), 3.0, 12.0);
+      let eog_last = eog_n - 1.0;
+      let eog_accr = 0.0;
+      let eog_accg = 0.0;
+      let eog_accb = 0.0;
+      let eog_acca = 0.0;
+      let eog_sumr = 0.0;
+      let eog_sumg = 0.0;
+      let eog_sumb = 0.0;
+      let eog_suma = 0.0;
+      for (let eog_i = 0.0; eog_i < eog_n; eog_i += 1.0) {
+        let eog_t = eog_i / eog_last;
+        let eog_wf = mix(eog_wr, eog_wb, eog_t);
+        let eog_lx = x + eog_dx0 * eog_wf;
+        let eog_ly = y + eog_dy0 * eog_wf;
+        let eog_lok = ((eog_wmx >= 0.5) || ((eog_lx >= 0.0) && (eog_lx <= width - 1.0))) && ((eog_wmy >= 0.5) || ((eog_ly >= 0.0) && (eog_ly <= height - 1.0)));
+        let eog_spr = 0.0;
+        let eog_spg = 0.0;
+        let eog_spb = 0.0;
+        let eog_spa = 0.0;
+        if (eog_lok) {
+          let eog_lmx = eog_map(eog_lx, width, eog_wmx);
+          let eog_lmy = eog_map(eog_ly, height, eog_wmy);
+          eog_spr = input_r("source", eog_lmx, eog_lmy, eog_filt, 0.0);
+          eog_spg = input_g("source", eog_lmx, eog_lmy, eog_filt, 0.0);
+          eog_spb = input_b("source", eog_lmx, eog_lmy, eog_filt, 0.0);
+          eog_spa = input_a("source", eog_lmx, eog_lmy, eog_filt, 0.0);
+        }
+        let eog_tw = ((eog_i == 0.0) || (eog_i == eog_last)) ? 0.5 : 1.0;
+        let eog_cr = max(1.0 - 2.0 * eog_t, 0.0);
+        let eog_cg = max(1.0 - abs(2.0 * eog_t - 1.0), 0.0);
+        let eog_cb = max(2.0 * eog_t - 1.0, 0.0);
+        eog_accr = eog_accr + eog_spr * eog_cr * eog_tw;
+        eog_accg = eog_accg + eog_spg * eog_cg * eog_tw;
+        eog_accb = eog_accb + eog_spb * eog_cb * eog_tw;
+        eog_acca = eog_acca + eog_spa * eog_tw;
+        eog_sumr = eog_sumr + eog_cr * eog_tw;
+        eog_sumg = eog_sumg + eog_cg * eog_tw;
+        eog_sumb = eog_sumb + eog_cb * eog_tw;
+        eog_suma = eog_suma + eog_tw;
+      }
+      eog_sr = (eog_sumr > 0.000001) ? (eog_accr / eog_sumr) : 0.0;
+      eog_sg = (eog_sumg > 0.000001) ? (eog_accg / eog_sumg) : 0.0;
+      eog_sb = (eog_sumb > 0.000001) ? (eog_accb / eog_sumb) : 0.0;
+      eog_sa = (eog_suma > 0.000001) ? (eog_acca / eog_suma) : 0.0;
+    }
+
+    // Opacity handling on the dispersed warped sample.
+    let eog_sa_c = clamp(eog_sa, 0.0, 1.0);
+    let eog_sr0 = clamp(eog_sr, 0.0, 1.0);
+    let eog_sg0 = clamp(eog_sg, 0.0, 1.0);
+    let eog_sb0 = clamp(eog_sb, 0.0, 1.0);
+    let eog_all = param_enum_is("opacity", "All Opaque");
+    let eog_as = param_enum_is("opacity", "As Premult");
+    let eog_norm = !eog_all && !eog_as;
+    let eog_out_a = eog_all ? 1.0 : eog_sa_c;
+    let eog_wsr = eog_sr0;
+    let eog_wsg = eog_sg0;
+    let eog_wsb = eog_sb0;
+    if (eog_norm) {
+      let eog_inv = (eog_sa_c > 0.00001) ? (1.0 / eog_sa_c) : 0.0;
+      eog_wsr = clamp(eog_sr0 * eog_inv, 0.0, 1.0);
+      eog_wsg = clamp(eog_sg0 * eog_inv, 0.0, 1.0);
+      eog_wsb = clamp(eog_sb0 * eog_inv, 0.0, 1.0);
+    }
+
+    // Emboss colour = dispersed warped source * (diffuse + specular) * Brightness * Light Color.
+    let eog_brt = clamp(param("brightness"), 0.0, 10.0);
+    let eog_lcr = param_r("light_color");
+    let eog_lcg = param_g("light_color");
+    let eog_lcb = param_b("light_color");
+    let eog_lr = eog_wsr * eog_illum * eog_brt * eog_lcr;
+    let eog_lg = eog_wsg * eog_illum * eog_brt * eog_lcg;
+    let eog_lb = eog_wsb * eog_illum * eog_brt * eog_lcb;
+    let eog_resr = clamp(eog_lr, 0.0, 1.0);
+    let eog_resg = clamp(eog_lg, 0.0, 1.0);
+    let eog_resb = clamp(eog_lb, 0.0, 1.0);
+    if (eog_as) {
+      eog_resr = min(clamp(eog_lr, 0.0, 1.0), eog_sa_c);
+      eog_resg = min(clamp(eog_lg, 0.0, 1.0), eog_sa_c);
+      eog_resb = min(clamp(eog_lb, 0.0, 1.0), eog_sa_c);
+    } else if (eog_norm) {
+      eog_resr = clamp(eog_lr * eog_sa_c, 0.0, 1.0);
+      eog_resg = clamp(eog_lg * eog_sa_c, 0.0, 1.0);
+      eog_resb = clamp(eog_lb * eog_sa_c, 0.0, 1.0);
+    }
+
+    // Optional matte: Luma or Alpha, 5-tap cross blur at Blur Matte px, optional invert.
+    let eog_cov = 1.0;
+    if (param_bool("use_matte")) {
+      let eog_blur = max(param("blur_matte"), 0.0);
+      let eog_mv = 0.0;
+      if (eog_blur <= 0.0001) {
+        if (param_enum_is("matte_use", "Alpha")) {
+          eog_mv = clamp(input_a("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        } else {
+          eog_mv = clamp(eog_mluma(x, y, 0.0), 0.0, 1.0);
+        }
+      } else {
+        let eog_mw1 = exp(-0.5);
+        let eog_mws = 1.0 + 4.0 * eog_mw1;
+        let eog_m0 = 0.0;
+        let eog_ml = 0.0;
+        let eog_mr = 0.0;
+        let eog_mu = 0.0;
+        let eog_md = 0.0;
+        if (param_enum_is("matte_use", "Alpha")) {
+          eog_m0 = clamp(input_a("matte", x, y, 1.0, 0.0), 0.0, 1.0);
+          eog_ml = clamp(input_a("matte", x - eog_blur, y, 1.0, 0.0), 0.0, 1.0);
+          eog_mr = clamp(input_a("matte", x + eog_blur, y, 1.0, 0.0), 0.0, 1.0);
+          eog_mu = clamp(input_a("matte", x, y - eog_blur, 1.0, 0.0), 0.0, 1.0);
+          eog_md = clamp(input_a("matte", x, y + eog_blur, 1.0, 0.0), 0.0, 1.0);
+        } else {
+          eog_m0 = clamp(eog_mluma(x, y, 1.0), 0.0, 1.0);
+          eog_ml = clamp(eog_mluma(x - eog_blur, y, 1.0), 0.0, 1.0);
+          eog_mr = clamp(eog_mluma(x + eog_blur, y, 1.0), 0.0, 1.0);
+          eog_mu = clamp(eog_mluma(x, y - eog_blur, 1.0), 0.0, 1.0);
+          eog_md = clamp(eog_mluma(x, y + eog_blur, 1.0), 0.0, 1.0);
+        }
+        eog_mv = (eog_m0 + eog_mw1 * (eog_ml + eog_mr + eog_mu + eog_md)) / eog_mws;
+      }
+      eog_mv = clamp(eog_mv, 0.0, 1.0);
+      if (param_bool("invert_matte")) {
+        eog_mv = 1.0 - eog_mv;
+      }
+      eog_cov = clamp(eog_mv, 0.0, 1.0);
+    }
+
+    let eog_org_r = clamp(sample_r(0.0, 0.0), 0.0, 1.0);
+    let eog_org_g = clamp(sample_g(0.0, 0.0), 0.0, 1.0);
+    let eog_org_b = clamp(sample_b(0.0, 0.0), 0.0, 1.0);
+    let eog_org_a = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+    r = clamp(mix(eog_org_r, eog_resr, eog_cov), 0.0, 1.0);
+    g = clamp(mix(eog_org_g, eog_resg, eog_cov), 0.0, 1.0);
+    b = clamp(mix(eog_org_b, eog_resb, eog_cov), 0.0, 1.0);
+    a = clamp(mix(eog_org_a, eog_out_a, eog_cov), 0.0, 1.0);
+  }
+}

@@ -1,0 +1,172 @@
+// BCC Cross Melt - NinoCut MainFX (v3, clean-room)
+// Underlying dissolve warped by a smooth displacement map, bounded 5-tap blur and Distant/Point surface lighting.
+output rgba8;
+
+fn xm_ch(pr, pg, pb, pa, md) = (pa > 0.00001) ? ((md < 0.5) ? clamp(0.2126 * pr / pa + 0.7152 * pg / pa + 0.0722 * pb / pa, 0.0, 1.0) : (md < 1.5) ? clamp(pr / pa, 0.0, 1.0) : (md < 2.5) ? clamp(pg / pa, 0.0, 1.0) : clamp(pb / pa, 0.0, 1.0)) : 0.0;
+
+shader {
+  let xm_t = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  if (xm_t <= 0.000001) {
+    r = r; g = g; b = b; a = a;
+  } else if (xm_t >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    // Timing: centered dissolve window, eased effect hump.
+    let xm_dd = max(clamp(param("dissolve_duration"), 0.0, 100.0) / 100.0, 0.0001);
+    let xm_d = clamp(0.5 + (xm_t - 0.5) / xm_dd, 0.0, 1.0);
+    let xm_ei = clamp(param("ease_in"), 0.0, 100.0) / 100.0;
+    let xm_em = clamp(param("ease_mid"), 0.0, 100.0) / 100.0;
+    let xm_eo = clamp(param("ease_out"), 0.0, 100.0) / 100.0;
+    let xm_u = mix(xm_t, xm_t * xm_t, xm_ei);
+    xm_u = mix(xm_u, 1.0 - (1.0 - xm_u) * (1.0 - xm_u), xm_eo);
+    let xm_hump = pow(max(4.0 * xm_u * (1.0 - xm_u), 0.000001), 1.0 + xm_em);
+
+    // Center dissolve sample and displacement channel.
+    let xm_chn = param_enum("displacement_channel");
+    let xm_tr = input_r("to", x, y, 0.0, 0.0);
+    let xm_tg = input_g("to", x, y, 0.0, 0.0);
+    let xm_tb = input_b("to", x, y, 0.0, 0.0);
+    let xm_ta = input_a("to", x, y, 0.0, 0.0);
+    let xm_cr = mix(r, xm_tr, xm_d);
+    let xm_cg = mix(g, xm_tg, xm_d);
+    let xm_cb = mix(b, xm_tb, xm_d);
+    let xm_ca = mix(a, xm_ta, xm_d);
+    let xm_m0 = xm_ch(xm_cr, xm_cg, xm_cb, xm_ca, xm_chn);
+
+    // Four bounded neighbor map taps at radius rad; smoothness blends toward their average.
+    let xm_sm = clamp(param("smoothness"), 0.0, 100.0) / 100.0;
+    let xm_rad = 1.0 + xm_sm * max(3.0, max(width, height) * 0.02);
+    let xm_mr = xm_ch(
+      mix(input_r("source", x + xm_rad, y, 0.0, 0.0), input_r("to", x + xm_rad, y, 0.0, 0.0), xm_d),
+      mix(input_g("source", x + xm_rad, y, 0.0, 0.0), input_g("to", x + xm_rad, y, 0.0, 0.0), xm_d),
+      mix(input_b("source", x + xm_rad, y, 0.0, 0.0), input_b("to", x + xm_rad, y, 0.0, 0.0), xm_d),
+      mix(input_a("source", x + xm_rad, y, 0.0, 0.0), input_a("to", x + xm_rad, y, 0.0, 0.0), xm_d), xm_chn);
+    let xm_ml = xm_ch(
+      mix(input_r("source", x - xm_rad, y, 0.0, 0.0), input_r("to", x - xm_rad, y, 0.0, 0.0), xm_d),
+      mix(input_g("source", x - xm_rad, y, 0.0, 0.0), input_g("to", x - xm_rad, y, 0.0, 0.0), xm_d),
+      mix(input_b("source", x - xm_rad, y, 0.0, 0.0), input_b("to", x - xm_rad, y, 0.0, 0.0), xm_d),
+      mix(input_a("source", x - xm_rad, y, 0.0, 0.0), input_a("to", x - xm_rad, y, 0.0, 0.0), xm_d), xm_chn);
+    let xm_md = xm_ch(
+      mix(input_r("source", x, y + xm_rad, 0.0, 0.0), input_r("to", x, y + xm_rad, 0.0, 0.0), xm_d),
+      mix(input_g("source", x, y + xm_rad, 0.0, 0.0), input_g("to", x, y + xm_rad, 0.0, 0.0), xm_d),
+      mix(input_b("source", x, y + xm_rad, 0.0, 0.0), input_b("to", x, y + xm_rad, 0.0, 0.0), xm_d),
+      mix(input_a("source", x, y + xm_rad, 0.0, 0.0), input_a("to", x, y + xm_rad, 0.0, 0.0), xm_d), xm_chn);
+    let xm_mu = xm_ch(
+      mix(input_r("source", x, y - xm_rad, 0.0, 0.0), input_r("to", x, y - xm_rad, 0.0, 0.0), xm_d),
+      mix(input_g("source", x, y - xm_rad, 0.0, 0.0), input_g("to", x, y - xm_rad, 0.0, 0.0), xm_d),
+      mix(input_b("source", x, y - xm_rad, 0.0, 0.0), input_b("to", x, y - xm_rad, 0.0, 0.0), xm_d),
+      mix(input_a("source", x, y - xm_rad, 0.0, 0.0), input_a("to", x, y - xm_rad, 0.0, 0.0), xm_d), xm_chn);
+    let xm_ms = mix(xm_m0, (xm_mr + xm_ml + xm_md + xm_mu) * 0.25, xm_sm);
+
+    // Diagonal melt displacement from the smoothed map, zero at transition endpoints.
+    let xm_disp = clamp(param("displace_amount"), 0.0, 200.0);
+    let xm_dx = (xm_ms - 0.5) * 2.0 * xm_disp * xm_hump;
+    let xm_dy = xm_dx * 0.6;
+    let xm_px = x + xm_dx;
+    let xm_py = y + xm_dy;
+
+    // Nearest sample of the dissolved image at the displaced coordinate (reuse center if unmoved).
+    let xm_wr = xm_cr;
+    let xm_wg = xm_cg;
+    let xm_wb = xm_cb;
+    let xm_wa = xm_ca;
+    if (abs(xm_dx) + abs(xm_dy) > 0.001) {
+      xm_wr = mix(input_r("source", xm_px, xm_py, 0.0, 0.0), input_r("to", xm_px, xm_py, 0.0, 0.0), xm_d);
+      xm_wg = mix(input_g("source", xm_px, xm_py, 0.0, 0.0), input_g("to", xm_px, xm_py, 0.0, 0.0), xm_d);
+      xm_wb = mix(input_b("source", xm_px, xm_py, 0.0, 0.0), input_b("to", xm_px, xm_py, 0.0, 0.0), xm_d);
+      xm_wa = mix(input_a("source", xm_px, xm_py, 0.0, 0.0), input_a("to", xm_px, xm_py, 0.0, 0.0), xm_d);
+    }
+
+    // Bounded 5-tap cross blur on the displaced dissolve, active while blur radius >= 0.5 px.
+    let xm_bd = max(clamp(param("blur_duration"), 0.0, 100.0) / 100.0, 0.0001);
+    let xm_bwin = clamp(1.0 - abs(2.0 * xm_t - 1.0) / xm_bd, 0.0, 1.0);
+    let xm_br = xm_bwin * clamp(param("blur_amount"), 0.0, 100.0);
+    let xm_brr = xm_wr;
+    let xm_brg = xm_wg;
+    let xm_brb = xm_wb;
+    let xm_bra = xm_wa;
+    if (xm_br >= 0.5) {
+      xm_brr = 0.36 * xm_wr + 0.16 * (mix(input_r("source", xm_px + xm_br, xm_py, 0.0, 0.0), input_r("to", xm_px + xm_br, xm_py, 0.0, 0.0), xm_d) + mix(input_r("source", xm_px - xm_br, xm_py, 0.0, 0.0), input_r("to", xm_px - xm_br, xm_py, 0.0, 0.0), xm_d) + mix(input_r("source", xm_px, xm_py + xm_br, 0.0, 0.0), input_r("to", xm_px, xm_py + xm_br, 0.0, 0.0), xm_d) + mix(input_r("source", xm_px, xm_py - xm_br, 0.0, 0.0), input_r("to", xm_px, xm_py - xm_br, 0.0, 0.0), xm_d));
+      xm_brg = 0.36 * xm_wg + 0.16 * (mix(input_g("source", xm_px + xm_br, xm_py, 0.0, 0.0), input_g("to", xm_px + xm_br, xm_py, 0.0, 0.0), xm_d) + mix(input_g("source", xm_px - xm_br, xm_py, 0.0, 0.0), input_g("to", xm_px - xm_br, xm_py, 0.0, 0.0), xm_d) + mix(input_g("source", xm_px, xm_py + xm_br, 0.0, 0.0), input_g("to", xm_px, xm_py + xm_br, 0.0, 0.0), xm_d) + mix(input_g("source", xm_px, xm_py - xm_br, 0.0, 0.0), input_g("to", xm_px, xm_py - xm_br, 0.0, 0.0), xm_d));
+      xm_brb = 0.36 * xm_wb + 0.16 * (mix(input_b("source", xm_px + xm_br, xm_py, 0.0, 0.0), input_b("to", xm_px + xm_br, xm_py, 0.0, 0.0), xm_d) + mix(input_b("source", xm_px - xm_br, xm_py, 0.0, 0.0), input_b("to", xm_px - xm_br, xm_py, 0.0, 0.0), xm_d) + mix(input_b("source", xm_px, xm_py + xm_br, 0.0, 0.0), input_b("to", xm_px, xm_py + xm_br, 0.0, 0.0), xm_d) + mix(input_b("source", xm_px, xm_py - xm_br, 0.0, 0.0), input_b("to", xm_px, xm_py - xm_br, 0.0, 0.0), xm_d));
+      xm_bra = 0.36 * xm_wa + 0.16 * (mix(input_a("source", xm_px + xm_br, xm_py, 0.0, 0.0), input_a("to", xm_px + xm_br, xm_py, 0.0, 0.0), xm_d) + mix(input_a("source", xm_px - xm_br, xm_py, 0.0, 0.0), input_a("to", xm_px - xm_br, xm_py, 0.0, 0.0), xm_d) + mix(input_a("source", xm_px, xm_py + xm_br, 0.0, 0.0), input_a("to", xm_px, xm_py + xm_br, 0.0, 0.0), xm_d) + mix(input_a("source", xm_px, xm_py - xm_br, 0.0, 0.0), input_a("to", xm_px, xm_py - xm_br, 0.0, 0.0), xm_d));
+    }
+
+    // Surface lighting from the displacement-map gradient.
+    let xm_fr = xm_brr;
+    let xm_fg = xm_brg;
+    let xm_fb = xm_brb;
+    let xm_fa = xm_bra;
+    if (param_bool("light_on") && xm_bra > 0.00001) {
+      let xm_gx = (xm_mr - xm_ml) / (2.0 * xm_rad);
+      let xm_gy = (xm_md - xm_mu) / (2.0 * xm_rad);
+      let xm_nx = -xm_gx * 64.0;
+      let xm_ny = -xm_gy * 64.0;
+      let xm_ni = 1.0 / sqrt(xm_nx * xm_nx + xm_ny * xm_ny + 1.0);
+      xm_nx = xm_nx * xm_ni;
+      xm_ny = xm_ny * xm_ni;
+      let xm_nz = xm_ni;
+
+      let xm_lx = 0.0;
+      let xm_ly = 0.0;
+      let xm_lz = 1.0;
+      if (param_enum_is("light_type", "Point")) {
+        let xm_lp = clamp(xm_t * clamp(param("light_position_animation"), 0.0, 100.0) / 100.0, 0.0, 1.0);
+        let xm_lpx = mix(clamp(param_x("light_start"), 0.0, 1.0), clamp(param_x("light_end"), 0.0, 1.0), xm_lp);
+        let xm_lpy = mix(clamp(param_y("light_start"), 0.0, 1.0), clamp(param_y("light_end"), 0.0, 1.0), xm_lp);
+        xm_lx = xm_lpx - (x + 0.5) / width;
+        xm_ly = xm_lpy - (y + 0.5) / height;
+        xm_lz = 0.25 + clamp(param("elevation"), 0.0, 90.0) / 90.0 * 1.75;
+        let xm_ln = 1.0 / sqrt(xm_lx * xm_lx + xm_ly * xm_ly + xm_lz * xm_lz);
+        xm_lx = xm_lx * xm_ln;
+        xm_ly = xm_ly * xm_ln;
+        xm_lz = xm_lz * xm_ln;
+      } else {
+        let xm_az = radians(clamp(param("direction"), -180.0, 180.0));
+        let xm_el = radians(clamp(param("elevation"), 0.0, 90.0));
+        let xm_ce = cos(xm_el);
+        xm_lx = cos(xm_az) * xm_ce;
+        xm_ly = sin(xm_az) * xm_ce;
+        xm_lz = sin(xm_el) + 0.05;
+        let xm_ln = 1.0 / sqrt(xm_lx * xm_lx + xm_ly * xm_ly + xm_lz * xm_lz);
+        xm_lx = xm_lx * xm_ln;
+        xm_ly = xm_ly * xm_ln;
+        xm_lz = xm_lz * xm_ln;
+      }
+
+      let xm_ndl = max(xm_nx * xm_lx + xm_ny * xm_ly + xm_nz * xm_lz, 0.0);
+      let xm_hx = xm_lx;
+      let xm_hy = xm_ly;
+      let xm_hz = xm_lz + 1.0;
+      let xm_hn = 1.0 / sqrt(xm_hx * xm_hx + xm_hy * xm_hy + xm_hz * xm_hz);
+      let xm_ndh = max(xm_nx * xm_hx * xm_hn + xm_ny * xm_hy * xm_hn + xm_nz * xm_hz * xm_hn, 0.0);
+      let xm_spread = clamp(param("specular_spread"), 0.0, 100.0) / 100.0;
+      let xm_shin = 1.0 + 64.0 * (1.0 - xm_spread) * (1.0 - xm_spread);
+      let xm_spec = (xm_ndl > 0.0001) ? pow(xm_ndh, xm_shin) : 0.0;
+      let xm_met = clamp(param("metallic"), 0.0, 100.0) / 100.0;
+      let xm_diffg = clamp(param("diffuse"), 0.0, 200.0) / 100.0 * (1.0 - 0.35 * xm_met) * xm_ndl;
+      let xm_specg = clamp(param("specular"), 0.0, 200.0) / 100.0 * xm_spec;
+      let xm_lr = clamp(param_r("light_color"), 0.0, 1.0);
+      let xm_lg = clamp(param_g("light_color"), 0.0, 1.0);
+      let xm_lb = clamp(param_b("light_color"), 0.0, 1.0);
+      let xm_ia = 1.0 / xm_bra;
+      let xm_bsr = clamp(xm_brr * xm_ia, 0.0, 1.0);
+      let xm_bsg = clamp(xm_brg * xm_ia, 0.0, 1.0);
+      let xm_bsb = clamp(xm_brb * xm_ia, 0.0, 1.0);
+      let xm_spr = mix(xm_lr, xm_lr * xm_bsr, xm_met);
+      let xm_spg = mix(xm_lg, xm_lg * xm_bsg, xm_met);
+      let xm_spb = mix(xm_lb, xm_lb * xm_bsb, xm_met);
+      xm_fr = clamp(xm_brr * (0.35 + xm_diffg * xm_lr) + xm_spr * xm_specg * xm_bra, 0.0, xm_bra);
+      xm_fg = clamp(xm_brg * (0.35 + xm_diffg * xm_lg) + xm_spg * xm_specg * xm_bra, 0.0, xm_bra);
+      xm_fb = clamp(xm_brb * (0.35 + xm_diffg * xm_lb) + xm_spb * xm_specg * xm_bra, 0.0, xm_bra);
+    }
+
+    r = clamp(xm_fr, 0.0, 1.0);
+    g = clamp(xm_fg, 0.0, 1.0);
+    b = clamp(xm_fb, 0.0, 1.0);
+    a = clamp(xm_fa, 0.0, 1.0);
+  }
+}

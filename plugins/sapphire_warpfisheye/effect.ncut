@@ -1,0 +1,101 @@
+// WarpFishEye - NinoCut MainFX (v3) - clean-room Sapphire 2027 S_WarpFishEye
+// Single-shader radial barrel/pincushion warp with one nearest source sample per pixel.
+output rgba8;
+
+fn fe_wrap(v, size, mode) =
+  (mode < 0.5) ? clamp(v, 0.0, size - 1.0) :
+  ((mode < 1.5) ? clamp(mod(v + 0.5, size) - 0.5, 0.0, size - 1.0) :
+  clamp((((mod(v + 0.5, 2.0 * size) < size) ? mod(v + 0.5, 2.0 * size) : 2.0 * size - mod(v + 0.5, 2.0 * size)) - 0.5), 0.0, size - 1.0));
+
+shader {
+  let fe_use_m = param_bool("use_mask");
+  let fe_mask = 1.0;
+  if (fe_use_m) {
+    let fe_am = param_enum_is("mask_use", "Alpha");
+    let fe_sig = clamp(param("blur_mask"), 0.0, 8.0) * 0.5 * min(width, height);
+    if (fe_sig < 0.001) {
+      if (fe_am) {
+        fe_mask = clamp(input_a("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+      } else {
+        let fe_lr = clamp(input_r("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        let fe_lg = clamp(input_g("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        let fe_lb = clamp(input_b("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        fe_mask = 0.2126 * fe_lr + 0.7152 * fe_lg + 0.0722 * fe_lb;
+      }
+    } else {
+      let fe_mw1 = exp(-0.5);
+      let fe_msum = 0.0;
+      let fe_mwsum = 0.0;
+      for (let fe_mi = 0.0; fe_mi < 5.0; fe_mi += 1.0) {
+        let fe_mox = 0.0;
+        let fe_moy = 0.0;
+        if (fe_mi == 1.0) { fe_mox = fe_sig; }
+        else if (fe_mi == 2.0) { fe_mox = -fe_sig; }
+        else if (fe_mi == 3.0) { fe_moy = fe_sig; }
+        else if (fe_mi == 4.0) { fe_moy = -fe_sig; }
+        let fe_mw = (fe_mi == 0.0) ? 1.0 : fe_mw1;
+        let fe_mv = 0.0;
+        if (fe_am) {
+          fe_mv = clamp(input_a("matte", x + fe_mox, y + fe_moy, 0.0, 0.0), 0.0, 1.0);
+        } else {
+          let fe_mr = clamp(input_r("matte", x + fe_mox, y + fe_moy, 0.0, 0.0), 0.0, 1.0);
+          let fe_mg = clamp(input_g("matte", x + fe_mox, y + fe_moy, 0.0, 0.0), 0.0, 1.0);
+          let fe_mb = clamp(input_b("matte", x + fe_mox, y + fe_moy, 0.0, 0.0), 0.0, 1.0);
+          fe_mv = 0.2126 * fe_mr + 0.7152 * fe_mg + 0.0722 * fe_mb;
+        }
+        fe_msum += fe_mv * fe_mw;
+        fe_mwsum += fe_mw;
+      }
+      fe_mask = fe_msum / fe_mwsum;
+    }
+    if (param_bool("invert_mask")) { fe_mask = 1.0 - fe_mask; }
+    fe_mask = clamp(fe_mask, 0.0, 1.0);
+  }
+  let fe_w = fe_mask;
+  if (fe_w > 0.00001) {
+    let fe_cx = (width - 1.0) * 0.5 + param_x("center") * width;
+    let fe_cy = (height - 1.0) * 0.5 + param_y("center") * width;
+    let fe_dx = x - fe_cx;
+    let fe_dy = y - fe_cy;
+    let fe_ra = radians(clamp(param("rotate"), -3600.0, 3600.0));
+    let fe_rc = cos(fe_ra);
+    let fe_rs = sin(fe_ra);
+    let fe_zd = clamp(param("z_dist"), 0.001, 64.0);
+    let fe_rx = (fe_dx * fe_rc + fe_dy * fe_rs) * fe_zd;
+    let fe_ry = (-fe_dx * fe_rs + fe_dy * fe_rc) * fe_zd;
+    let fe_rad = max(0.5 * min(width, height), 0.001);
+    let fe_d = hypot(fe_rx, fe_ry) / fe_rad;
+    let fe_amt = clamp(param("amount"), -8.0, 8.0);
+    let fe_k = fe_amt / (1.0 + abs(fe_amt));
+    let fe_sc = 1.0 - fe_k * (1.0 - fe_d * fe_d);
+    let fe_fx = fe_cx + fe_rx * fe_sc;
+    let fe_fy = fe_cy + fe_ry * fe_sc;
+    let fe_mx = x + (fe_fx - x) * fe_w;
+    let fe_my = y + (fe_fy - y) * fe_w;
+    let fe_qx = fe_mx - param_x("shift_orig") * width;
+    let fe_qy = fe_my - param_y("shift_orig") * height;
+    let fe_wx = param("wrap_x");
+    let fe_wy = param("wrap_y");
+    let fe_oob = (0.0 > 1.0);
+    if (fe_wx < 0.5) {
+      if ((fe_qx < -0.5) || (fe_qx > width - 0.5)) { fe_oob = (1.0 > 0.0); }
+    }
+    if (fe_wy < 0.5) {
+      if ((fe_qy < -0.5) || (fe_qy > height - 0.5)) { fe_oob = (1.0 > 0.0); }
+    }
+    if (fe_oob) {
+      r = 0.0;
+      g = 0.0;
+      b = 0.0;
+      a = 0.0;
+    } else {
+      let fe_sx = fe_wrap(fe_qx, width, fe_wx);
+      let fe_sy = fe_wrap(fe_qy, height, fe_wy);
+      r = clamp(input_r("source", fe_sx, fe_sy, 0.0, 0.0), 0.0, 1.0);
+      g = clamp(input_g("source", fe_sx, fe_sy, 0.0, 0.0), 0.0, 1.0);
+      b = clamp(input_b("source", fe_sx, fe_sy, 0.0, 0.0), 0.0, 1.0);
+      a = clamp(input_a("source", fe_sx, fe_sy, 0.0, 0.0), 0.0, 1.0);
+    }
+  }
+  if (param_enum_is("opacity", "All Opaque")) { a = 1.0; }
+}

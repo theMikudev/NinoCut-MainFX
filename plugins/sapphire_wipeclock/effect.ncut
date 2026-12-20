@@ -1,0 +1,154 @@
+// WipeClock - NinoCut MainFX (v3)
+// Clean-room remake of the documented Boris FX Sapphire 2027 WipeClock (S_WipeClock) transition.
+// Direct single-pass shader: radial sector (single- or double-edged clock) wipe with arc-length edge distance.
+output rgba8;
+
+shader {
+  let ck_prog = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let ck_tot = duration * fps;
+    ck_prog = (ck_tot > 1.000001) ? clamp(frame / (ck_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let ck_pe = ck_prog;
+  if (param_enum_is("transition_dir", "Wipe On from Bg")) {
+    ck_pe = 1.0 - ck_prog;
+  }
+
+  if (ck_pe <= 0.000001) {
+    r = r;
+    g = g;
+    b = b;
+    a = a;
+  } else if (ck_pe >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    let ck_w = max(width, 1.0);
+    let ck_tau = 6.28318530718;
+    let ck_cx = (width - 1.0) * 0.5 + param_x("center") * ck_w;
+    let ck_cy = (height - 1.0) * 0.5 + param_y("center") * ck_w;
+    let ck_dx = x - ck_cx;
+    let ck_dy = y - ck_cy;
+    // Clockwise rotation uses atan2(y, x) directly (screen y points down); CounterCW negates the angle.
+    let ck_sgn = param_enum_is("wipe_dir", "CounterCW") ? -1.0 : 1.0;
+    let ck_a = mod(atan2(ck_dy, ck_dx) * ck_sgn, ck_tau);
+    let ck_open = radians(param("angle_open"));
+    let ck_close = radians(param("angle_close"));
+    let ck_delta = mod(ck_close - ck_open, ck_tau);
+    // Revealed sector grows clockwise from 0 to 360 degrees; trailing edge rotates by pe*delta.
+    let ck_trail = mod(ck_open + ck_pe * ck_delta, ck_tau);
+    let ck_span = ck_pe * ck_tau;
+    let ck_d = mod(ck_a - ck_trail, ck_tau);
+    let ck_r = hypot(ck_dx, ck_dy) / ck_w;
+    // Signed arc-length distance to the nearest sector edge in frame-width units (negative = wiped / to).
+    let wc_s = 0.0;
+    if (ck_d <= ck_span) {
+      wc_s = -min(ck_d, ck_span - ck_d) * ck_r;
+    } else {
+      wc_s = min(ck_d - ck_span, ck_tau - ck_d) * ck_r;
+    }
+
+    // Shared Sapphire-style border, glow, noise and opacity compositing (clean-room).
+    let wc_half = 0.5 * clamp(param("edge_softness"), 0.0, 1.0);
+    let wc_m = 0.0;
+    if (wc_half <= 0.000001) {
+      wc_m = (wc_s <= 0.0) ? 1.0 : 0.0;
+    } else {
+      wc_m = 1.0 - smoothstep(-wc_half, wc_half, wc_s);
+    }
+
+    let wc_bw = clamp(param("border_width"), 0.0, 1.0);
+    let wc_bshift = clamp(param("border_shift"), -1.0, 1.0);
+    let wc_q = abs(wc_s - wc_bshift);
+    let wc_bhalf = 0.5 * wc_bw;
+    let wc_bmask = 0.0;
+    if (wc_bw > 0.000001) {
+      let wc_bs = clamp(param("border_softness"), 0.0, 1.0);
+      if (wc_bs <= 0.000001) {
+        wc_bmask = (wc_q <= wc_bhalf) ? 1.0 : 0.0;
+      } else {
+        let wc_bhalfsoft = 0.5 * wc_bs;
+        wc_bmask = 1.0 - smoothstep(wc_bhalf - wc_bhalfsoft, wc_bhalf + wc_bhalfsoft, wc_q);
+      }
+    }
+    let wc_ba = clamp(wc_bmask * clamp(param("border_opacity"), 0.0, 1.0), 0.0, 1.0);
+
+    let wc_glow = clamp(param("border_glow"), 0.0, 4.0);
+    let wc_ar = 0.0;
+    let wc_ag = 0.0;
+    let wc_ab = 0.0;
+    if (wc_glow > 0.000001) {
+      let wc_gdist = max(wc_q - wc_bhalf, 0.0);
+      let wc_gw = clamp(param("glow_width"), 0.0, 1.0);
+      let wc_wr = wc_gw * clamp(param("width_red"), 0.0, 4.0);
+      let wc_wg = wc_gw * clamp(param("width_green"), 0.0, 4.0);
+      let wc_wbl = wc_gw * clamp(param("width_blue"), 0.0, 4.0);
+      let wc_fr = (wc_wr > 0.000001) ? exp(-3.0 * (wc_gdist / wc_wr) * (wc_gdist / wc_wr)) : ((wc_gdist <= 0.000001) ? 1.0 : 0.0);
+      let wc_fg = (wc_wg > 0.000001) ? exp(-3.0 * (wc_gdist / wc_wg) * (wc_gdist / wc_wg)) : ((wc_gdist <= 0.000001) ? 1.0 : 0.0);
+      let wc_fb = (wc_wbl > 0.000001) ? exp(-3.0 * (wc_gdist / wc_wbl) * (wc_gdist / wc_wbl)) : ((wc_gdist <= 0.000001) ? 1.0 : 0.0);
+      let wc_nmod = 1.0;
+      let wc_namp = clamp(param("noise_amp"), 0.0, 4.0);
+      if (wc_namp > 0.000001) {
+        let wc_nf = clamp(param("noise_freq"), 0.1, 20.0);
+        let wc_nspeed = clamp(param("noise_speed"), -20.0, 20.0);
+        let wc_nz = noise3((x / ck_w) * wc_nf, (y / ck_w) * wc_nf, time * wc_nspeed + 17.3, 4.2);
+        wc_nmod = clamp(1.0 + wc_namp * (wc_nz - 0.5), 0.0, 2.0);
+      }
+      wc_ar = wc_glow * wc_fr * wc_nmod * param_r("glow_color");
+      wc_ag = wc_glow * wc_fg * wc_nmod * param_g("glow_color");
+      wc_ab = wc_glow * wc_fb * wc_nmod * param_b("glow_color");
+    }
+
+    let wc_bcolr = param_r("border_color");
+    let wc_bcolg = param_g("border_color");
+    let wc_bcolb = param_b("border_color");
+    let wc_all = param_enum_is("opacity", "All Opaque");
+    let wc_sa = clamp(a, 0.0, 1.0);
+    let wc_ta = clamp(input_a("to", x, y, 0.0, 0.0), 0.0, 1.0);
+    let wc_tpr = input_r("to", x, y, 0.0, 0.0);
+    let wc_tpg = input_g("to", x, y, 0.0, 0.0);
+    let wc_tpb = input_b("to", x, y, 0.0, 0.0);
+
+    if (wc_all) {
+      // All Opaque: unpremultiply both clips, ignore alpha, output alpha 1.
+      let wc_is = (wc_sa > 0.00001) ? (1.0 / wc_sa) : 0.0;
+      let wc_it = (wc_ta > 0.00001) ? (1.0 / wc_ta) : 0.0;
+      let wc_ssr = clamp(r * wc_is, 0.0, 1.0);
+      let wc_ssg = clamp(g * wc_is, 0.0, 1.0);
+      let wc_ssb = clamp(b * wc_is, 0.0, 1.0);
+      let wc_tsr = clamp(wc_tpr * wc_it, 0.0, 1.0);
+      let wc_tsg = clamp(wc_tpg * wc_it, 0.0, 1.0);
+      let wc_tsb = clamp(wc_tpb * wc_it, 0.0, 1.0);
+      let wc_mr = mix(wc_ssr, wc_tsr, wc_m);
+      let wc_mg = mix(wc_ssg, wc_tsg, wc_m);
+      let wc_mb = mix(wc_ssb, wc_tsb, wc_m);
+      let wc_or = mix(wc_mr, wc_bcolr, wc_ba) + wc_ar;
+      let wc_og = mix(wc_mg, wc_bcolg, wc_ba) + wc_ag;
+      let wc_ob = mix(wc_mb, wc_bcolb, wc_ba) + wc_ab;
+      r = clamp(wc_or, 0.0, 1.0);
+      g = clamp(wc_og, 0.0, 1.0);
+      b = clamp(wc_ob, 0.0, 1.0);
+      a = 1.0;
+    } else {
+      // Normal / As Premult: premultiplied wipe, border overlay, additive glow, alpha raised to cover emission.
+      let wc_mr2 = mix(r, wc_tpr, wc_m);
+      let wc_mg2 = mix(g, wc_tpg, wc_m);
+      let wc_mb2 = mix(b, wc_tpb, wc_m);
+      let wc_ma = mix(wc_sa, wc_ta, wc_m);
+      let wc_or2 = wc_mr2 * (1.0 - wc_ba) + wc_bcolr * wc_ba + wc_ar;
+      let wc_og2 = wc_mg2 * (1.0 - wc_ba) + wc_bcolg * wc_ba + wc_ag;
+      let wc_ob2 = wc_mb2 * (1.0 - wc_ba) + wc_bcolb * wc_ba + wc_ab;
+      let wc_oa = wc_ma * (1.0 - wc_ba) + wc_ba;
+      let wc_fr2 = clamp(wc_or2, 0.0, 1.0);
+      let wc_fg2 = clamp(wc_og2, 0.0, 1.0);
+      let wc_fb2 = clamp(wc_ob2, 0.0, 1.0);
+      let wc_fa = clamp(max(wc_oa, max(wc_fr2, max(wc_fg2, wc_fb2))), 0.0, 1.0);
+      r = clamp(wc_fr2, 0.0, wc_fa);
+      g = clamp(wc_fg2, 0.0, wc_fa);
+      b = clamp(wc_fb2, 0.0, wc_fa);
+      a = wc_fa;
+    }
+  }
+}

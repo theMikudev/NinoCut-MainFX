@@ -1,0 +1,103 @@
+// DissolveDistort - NinoCut MainFX (v3)
+// Clean-room remake of the documented Boris FX Sapphire 2027 DissolveDistort (S_DissolveDistort) transition.
+// Each clip is warped along the luminance gradient of the other clip; nearest single-sample lookups only.
+output rgba8;
+
+fn ddx_wrapc(c, size, mode) =
+  (size <= 1.0) ? 0.0 :
+  ((mode < 0.5) ? clamp(c, 0.0, size - 1.0) :
+  ((mode < 1.5) ? mod(c, size) :
+  ((mod(c, 2.0 * (size - 1.0)) <= (size - 1.0)) ? mod(c, 2.0 * (size - 1.0)) : (2.0 * (size - 1.0)) - mod(c, 2.0 * (size - 1.0)))));
+
+shader {
+  let ddx_prog = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let ddx_tot = duration * fps;
+    ddx_prog = (ddx_tot > 1.000001) ? clamp(frame / (ddx_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let ddx_m0 = 1.0 - clamp(param("slow_in"), 0.0, 1.0);
+  let ddx_m1 = 1.0 - clamp(param("slow_out"), 0.0, 1.0);
+  let ddx_p2 = ddx_prog * ddx_prog;
+  let ddx_p3 = ddx_p2 * ddx_prog;
+  let ddx_p = clamp((ddx_p3 - 2.0 * ddx_p2 + ddx_prog) * ddx_m0 + (-2.0 * ddx_p3 + 3.0 * ddx_p2) + (ddx_p3 - ddx_p2) * ddx_m1, 0.0, 1.0);
+  if (param_enum_is("transition_dir", "Dissolve On from Bg")) {
+    ddx_p = 1.0 - ddx_p;
+  }
+
+  if (ddx_p <= 0.000001) {
+    r = r;
+    g = g;
+    b = b;
+    a = a;
+  } else if (ddx_p >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    let ddx_minwh = max(min(width, height), 1.0);
+    let ddx_sm = clamp(param("smoothness"), 0.0, 4.0);
+    let ddx_dmax = max(0.1 * ddx_minwh, 1.0);
+    let ddx_d = clamp(1.0 + ddx_sm * 0.02 * ddx_minwh, 1.0, ddx_dmax);
+
+    // Luminance-gradient probes (green channel, nearest) of the opposite clip.
+    let ddx_tgx = input_g("to", x + ddx_d, y, 0.0, 0.0) - input_g("to", x - ddx_d, y, 0.0, 0.0);
+    let ddx_tgy = input_g("to", x, y + ddx_d, 0.0, 0.0) - input_g("to", x, y - ddx_d, 0.0, 0.0);
+    let ddx_sgx = input_g("source", x + ddx_d, y, 0.0, 0.0) - input_g("source", x - ddx_d, y, 0.0, 0.0);
+    let ddx_sgy = input_g("source", x, y + ddx_d, 0.0, 0.0) - input_g("source", x, y - ddx_d, 0.0, 0.0);
+
+    let ddx_rot = radians(clamp(param("rotate_warp_dir"), -360.0, 360.0));
+    let ddx_cr = cos(ddx_rot);
+    let ddx_sn = sin(ddx_rot);
+    let ddx_rgx = ddx_sgx * ddx_cr - ddx_sgy * ddx_sn;
+    let ddx_rgy = ddx_sgx * ddx_sn + ddx_sgy * ddx_cr;
+    let ddx_rtx = ddx_tgx * ddx_cr - ddx_tgy * ddx_sn;
+    let ddx_rty = ddx_tgx * ddx_sn + ddx_tgy * ddx_cr;
+
+    let ddx_env = sin(3.14159265359 * ddx_p);
+    let ddx_amp = clamp(param("amplitude"), -4.0, 4.0);
+    let ddx_af = clamp(param("rel_amp_from"), -4.0, 4.0);
+    let ddx_at = clamp(param("rel_amp_to"), -4.0, 4.0);
+    let ddx_scale = 0.06 * ddx_minwh;
+    let ddx_maxoff = 0.3 * ddx_minwh;
+
+    // From/source warps along the gradient of to.
+    let ddx_fx = clamp(ddx_amp * ddx_af * ddx_env * ddx_scale * ddx_rtx, -ddx_maxoff, ddx_maxoff);
+    let ddx_fy = clamp(ddx_amp * ddx_af * ddx_env * ddx_scale * ddx_rty, -ddx_maxoff, ddx_maxoff);
+    // To warps along the gradient of source.
+    let ddx_tx = clamp(ddx_amp * ddx_at * ddx_env * ddx_scale * ddx_rgx, -ddx_maxoff, ddx_maxoff);
+    let ddx_ty = clamp(ddx_amp * ddx_at * ddx_env * ddx_scale * ddx_rgy, -ddx_maxoff, ddx_maxoff);
+
+    let ddx_mx = param_enum("wrap_x");
+    let ddx_my = param_enum("wrap_y");
+    let ddx_w = max(width, 1.0);
+    let ddx_h = max(height, 1.0);
+    let ddx_twi = max(input_width("to"), 1.0);
+    let ddx_thi = max(input_height("to"), 1.0);
+    let ddx_sx = x + ddx_fx;
+    let ddx_sy = y + ddx_fy;
+    let ddx_ux = x + ddx_tx;
+    let ddx_uy = y + ddx_ty;
+    let ddx_qsx = ddx_wrapc(ddx_sx, ddx_w, ddx_mx);
+    let ddx_qsy = ddx_wrapc(ddx_sy, ddx_h, ddx_my);
+    let ddx_qtx = ddx_wrapc(ddx_ux, ddx_twi, ddx_mx);
+    let ddx_qty = ddx_wrapc(ddx_uy, ddx_thi, ddx_my);
+    let ddx_ins = ((ddx_mx > 0.5) || ((ddx_sx >= 0.0) && (ddx_sx <= ddx_w - 1.0))) && ((ddx_my > 0.5) || ((ddx_sy >= 0.0) && (ddx_sy <= ddx_h - 1.0)));
+    let ddx_int = ((ddx_mx > 0.5) || ((ddx_ux >= 0.0) && (ddx_ux <= ddx_twi - 1.0))) && ((ddx_my > 0.5) || ((ddx_uy >= 0.0) && (ddx_uy <= ddx_thi - 1.0)));
+    let ddx_ms = ddx_ins ? 1.0 : 0.0;
+    let ddx_mt = ddx_int ? 1.0 : 0.0;
+
+    let ddx_sr = input_r("source", ddx_qsx, ddx_qsy, 0.0, 0.0) * ddx_ms;
+    let ddx_sg = input_g("source", ddx_qsx, ddx_qsy, 0.0, 0.0) * ddx_ms;
+    let ddx_sb = input_b("source", ddx_qsx, ddx_qsy, 0.0, 0.0) * ddx_ms;
+    let ddx_sa = input_a("source", ddx_qsx, ddx_qsy, 0.0, 0.0) * ddx_ms;
+    let ddx_tr = input_r("to", ddx_qtx, ddx_qty, 0.0, 0.0) * ddx_mt;
+    let ddx_tg = input_g("to", ddx_qtx, ddx_qty, 0.0, 0.0) * ddx_mt;
+    let ddx_tb = input_b("to", ddx_qtx, ddx_qty, 0.0, 0.0) * ddx_mt;
+    let ddx_ta = input_a("to", ddx_qtx, ddx_qty, 0.0, 0.0) * ddx_mt;
+    r = clamp(mix(ddx_sr, ddx_tr, ddx_p), 0.0, 1.0);
+    g = clamp(mix(ddx_sg, ddx_tg, ddx_p), 0.0, 1.0);
+    b = clamp(mix(ddx_sb, ddx_tb, ddx_p), 0.0, 1.0);
+    a = clamp(mix(ddx_sa, ddx_ta, ddx_p), 0.0, 1.0);
+  }
+}

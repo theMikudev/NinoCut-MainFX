@@ -1,0 +1,127 @@
+// BCC Artists Poster - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 documentation of the controls.
+// Eight-colour posterization (black, red, green, blue, cyan, magenta, yellow, white) from
+// per-channel thresholds, optional NTSC-safe studio-swing palette, Black mode handling,
+// compact 2-tap horizontal blur controls, optional Mix Layer input and Mix with Original.
+output rgba8;
+
+shader {
+  let ap_keep = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  let ap_sa = clamp(a, 0.0, 1.0);
+  let ap_inva = (ap_sa > 0.0) ? 1.0 / ap_sa : 0.0;
+  let ap_sr0 = clamp(r * ap_inva, 0.0, 1.0);
+  let ap_sg0 = clamp(g * ap_inva, 0.0, 1.0);
+  let ap_sb0 = clamp(b * ap_inva, 0.0, 1.0);
+  let ap_sr = ap_sr0;
+  let ap_sg = ap_sg0;
+  let ap_sb = ap_sb0;
+
+  // Pre Blur: compact 2-tap horizontal average (center + right neighbour, clamped edges).
+  let ap_pre = clamp(param("pre_blur"), 0.0, 100.0) / 100.0;
+  if (ap_pre > 0.0001) {
+    let ap_pna = sample_a(1.0, 0.0);
+    let ap_pni = (ap_pna > 0.0) ? 1.0 / ap_pna : 0.0;
+    let ap_pnr = clamp(sample_r(1.0, 0.0) * ap_pni, 0.0, 1.0);
+    let ap_png = clamp(sample_g(1.0, 0.0) * ap_pni, 0.0, 1.0);
+    let ap_pnb = clamp(sample_b(1.0, 0.0) * ap_pni, 0.0, 1.0);
+    ap_sr = mix(ap_sr, 0.5 * (ap_sr + ap_pnr), ap_pre);
+    ap_sg = mix(ap_sg, 0.5 * (ap_sg + ap_png), ap_pre);
+    ap_sb = mix(ap_sb, 0.5 * (ap_sb + ap_pnb), ap_pre);
+  }
+
+  // Threshold bits per channel (0..1); Color Soften widens each threshold into a smooth transition.
+  let ap_tr = clamp(param("red_threshold"), 0.0, 1.0);
+  let ap_tg = clamp(param("green_threshold"), 0.0, 1.0);
+  let ap_tb = clamp(param("blue_threshold"), 0.0, 1.0);
+  let ap_soft = clamp(param("color_soften"), 0.0, 100.0) / 100.0 * 0.5;
+  let ap_br = (ap_sr >= ap_tr) ? 1.0 : 0.0;
+  let ap_bg = (ap_sg >= ap_tg) ? 1.0 : 0.0;
+  let ap_bb = (ap_sb >= ap_tb) ? 1.0 : 0.0;
+  if (ap_soft > 0.0001) {
+    ap_br = smoothstep(ap_tr - ap_soft, ap_tr + ap_soft, ap_sr);
+    ap_bg = smoothstep(ap_tg - ap_soft, ap_tg + ap_soft, ap_sg);
+    ap_bb = smoothstep(ap_tb - ap_soft, ap_tb + ap_soft, ap_sb);
+  }
+
+  // Palette: pure RGB corners, or NTSC-safe studio-swing mapping (Rec.601 luma, chroma 0.80).
+  let ap_ntsc = param_bool("ntsc_safe");
+  let ap_pr = ap_br;
+  let ap_pg = ap_bg;
+  let ap_pb = ap_bb;
+  if (ap_ntsc) {
+    let ap_y = 0.299 * ap_br + 0.587 * ap_bg + 0.114 * ap_bb;
+    let ap_gy = 0.0627 + 0.8589 * ap_y;
+    ap_pr = clamp(ap_gy + 0.8 * (ap_br - ap_y), 0.0, 1.0);
+    ap_pg = clamp(ap_gy + 0.8 * (ap_bg - ap_y), 0.0, 1.0);
+    ap_pb = clamp(ap_gy + 0.8 * (ap_bb - ap_y), 0.0, 1.0);
+  }
+
+  // Black handling: black weight = (1-br)*(1-bg)*(1-bb), smooth for softened thresholds.
+  let ap_bw = clamp((1.0 - ap_br) * (1.0 - ap_bg) * (1.0 - ap_bb), 0.0, 1.0);
+  let ap_bmix = clamp(param("black_mix"), 0.0, 100.0) / 100.0;
+  let ap_tr_mode = param_enum_is("black_mode", "Transparent");
+  let ap_colw = ap_bw * (1.0 - ap_bmix);
+  let ap_newr = param_r("black_color");
+  let ap_newg = param_g("black_color");
+  let ap_newb = param_b("black_color");
+  if (param_enum_is("black_mode", "Mix Layer") && ap_colw > 0.0001 && input_available("mix_layer")) {
+    let ap_la = clamp(input_a("mix_layer", x, y, 0.0, 0.0), 0.0, 1.0);
+    let ap_li = (ap_la > 0.0) ? 1.0 / ap_la : 0.0;
+    ap_newr = clamp(input_r("mix_layer", x, y, 0.0, 0.0) * ap_li, 0.0, 1.0);
+    ap_newg = clamp(input_g("mix_layer", x, y, 0.0, 0.0) * ap_li, 0.0, 1.0);
+    ap_newb = clamp(input_b("mix_layer", x, y, 0.0, 0.0) * ap_li, 0.0, 1.0);
+  }
+  if (ap_tr_mode && ap_colw > 0.0001) {
+    ap_newr = 0.0;
+    ap_newg = 0.0;
+    ap_newb = 0.0;
+  }
+  let ap_or = mix(ap_pr, ap_newr, ap_colw);
+  let ap_og = mix(ap_pg, ap_newg, ap_colw);
+  let ap_ob = mix(ap_pb, ap_newb, ap_colw);
+  let ap_oa = ap_sa * (1.0 - (ap_tr_mode ? ap_colw : 0.0));
+
+  // Post Blur: compact 2-tap horizontal average with the right neighbour's palette colour.
+  let ap_post = clamp(param("post_blur"), 0.0, 100.0) / 100.0;
+  if (ap_post > 0.0001) {
+    let ap_qna = sample_a(1.0, 0.0);
+    let ap_qni = (ap_qna > 0.0) ? 1.0 / ap_qna : 0.0;
+    let ap_qr = clamp(sample_r(1.0, 0.0) * ap_qni, 0.0, 1.0);
+    let ap_qg = clamp(sample_g(1.0, 0.0) * ap_qni, 0.0, 1.0);
+    let ap_qb = clamp(sample_b(1.0, 0.0) * ap_qni, 0.0, 1.0);
+    let ap_nbr = (ap_qr >= ap_tr) ? 1.0 : 0.0;
+    let ap_nbg = (ap_qg >= ap_tg) ? 1.0 : 0.0;
+    let ap_nbb = (ap_qb >= ap_tb) ? 1.0 : 0.0;
+    let ap_npr = ap_nbr;
+    let ap_npg = ap_nbg;
+    let ap_npb = ap_nbb;
+    if (ap_ntsc) {
+      let ap_ny = 0.299 * ap_nbr + 0.587 * ap_nbg + 0.114 * ap_nbb;
+      let ap_ngy = 0.0627 + 0.8589 * ap_ny;
+      ap_npr = clamp(ap_ngy + 0.8 * (ap_nbr - ap_ny), 0.0, 1.0);
+      ap_npg = clamp(ap_ngy + 0.8 * (ap_nbg - ap_ny), 0.0, 1.0);
+      ap_npb = clamp(ap_ngy + 0.8 * (ap_nbb - ap_ny), 0.0, 1.0);
+    }
+    ap_or = mix(ap_or, 0.5 * (ap_or + ap_npr), ap_post);
+    ap_og = mix(ap_og, 0.5 * (ap_og + ap_npg), ap_post);
+    ap_ob = mix(ap_ob, 0.5 * (ap_ob + ap_npb), ap_post);
+  }
+
+  // Blur Transparency: compact 2-tap horizontal blur of the output alpha.
+  let ap_bt = clamp(param("blur_transparency"), 0.0, 100.0) / 100.0;
+  if (ap_bt > 0.0001) {
+    let ap_na = sample_a(1.0, 0.0);
+    ap_oa = mix(ap_oa, 0.5 * (ap_oa + ap_na), ap_bt);
+  }
+
+  // Mix with Original: 0 = posterized result, 100 = original source.
+  let ap_fr = clamp(mix(ap_or, ap_sr0, ap_keep), 0.0, 1.0);
+  let ap_fg = clamp(mix(ap_og, ap_sg0, ap_keep), 0.0, 1.0);
+  let ap_fb = clamp(mix(ap_ob, ap_sb0, ap_keep), 0.0, 1.0);
+  let ap_fa = clamp(mix(ap_oa, ap_sa, ap_keep), 0.0, 1.0);
+
+  r = ap_fr * ap_fa;
+  g = ap_fg * ap_fa;
+  b = ap_fb * ap_fa;
+  a = ap_fa;
+}

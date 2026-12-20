@@ -1,0 +1,324 @@
+// BCC Curl Dissolve - NinoCut MainFX (v3, clean-room)
+// Animated curl warp regions from a 3x3 cell neighborhood, surface lighting, optional chromatic separation, edge modes, color correction.
+output rgba8;
+
+shader {
+  let cu_t = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  if (cu_t <= 0.000001) {
+    r = r; g = g; b = b; a = a;
+  } else if (cu_t >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    // Eased progress: quadratic Ease In/Out, Ease Mid blends toward smoothstep.
+    let cu_ei = clamp(param("ease_in"), 0.0, 100.0) / 100.0;
+    let cu_em = clamp(param("ease_mid"), 0.0, 100.0) / 100.0;
+    let cu_eo = clamp(param("ease_out"), 0.0, 100.0) / 100.0;
+    let cu_u = mix(cu_t, cu_t * cu_t, cu_ei);
+    cu_u = mix(cu_u, 1.0 - (1.0 - cu_u) * (1.0 - cu_u), cu_eo);
+    cu_u = mix(cu_u, cu_u * cu_u * (3.0 - 2.0 * cu_u), cu_em);
+    let cu_env = clamp(4.0 * cu_u * (1.0 - cu_u), 0.0, 1.0);
+
+    // Curl field parameters.
+    let cu_dens = clamp(floor(param("density") + 0.5), 1.0, 32.0);
+    let cu_cell = max(width, max(height, 1.0)) / cu_dens;
+    let cu_gx = x / max(cu_cell, 0.0001);
+    let cu_gy = y / max(cu_cell, 0.0001);
+    let cu_cix = floor(cu_gx);
+    let cu_ciy = floor(cu_gy);
+    let cu_seed = clamp(floor(param("random_seed") + 0.5), 0.0, 9999.0);
+    let cu_seedx = cu_seed * 0.137 + 1.7;
+    let cu_seedy = cu_seed * 0.293 + 3.1;
+    let cu_fbase = 0.0;
+    if (param_enum_is("flow_direction", "Left")) { cu_fbase = 3.14159265359; }
+    else if (param_enum_is("flow_direction", "Up")) { cu_fbase = -1.57079632679; }
+    else if (param_enum_is("flow_direction", "Down")) { cu_fbase = 1.57079632679; }
+    let cu_fdirr = clamp(param("flow_direction_randomizer"), 0.0, 100.0) / 100.0;
+    let cu_fspeed = clamp(param("flow_speed"), 0.0, 10.0);
+    let cu_fspr = clamp(param("flow_speed_randomizer"), 0.0, 100.0) / 100.0;
+    let cu_ampr = clamp(param("warp_amplitude_randomizer"), 0.0, 100.0) / 100.0;
+    let cu_dirr = clamp(param("warp_direction_randomizer"), 0.0, 100.0) / 100.0;
+    let cu_radr = clamp(param("radius_randomizer"), 0.0, 100.0) / 100.0;
+    let cu_radpx = clamp(param("radius"), 1.0, 100.0) / 100.0 * min(width, height) * 0.5;
+    let cu_radc = clamp(cu_radpx / max(cu_cell, 0.0001), 0.03, 2.5);
+    let cu_tm = time;
+
+    // Bounded 3x3 cell neighborhood search for the strongest animated warp region.
+    let cu_best = -1.0;
+    let cu_bvx = 0.0;
+    let cu_bvy = 0.0;
+    let cu_bdist = 1.0;
+    let cu_bang = 0.0;
+    let cu_baf = 1.0;
+    let cu_brad = 1.0;
+    for (let cu_oy = -1.0; cu_oy <= 1.0; cu_oy += 1.0) {
+      for (let cu_ox = -1.0; cu_ox <= 1.0; cu_ox += 1.0) {
+        let cu_cx = cu_cix + cu_ox;
+        let cu_cy = cu_ciy + cu_oy;
+        let cu_a = hash2(cu_cx * 1.37 + cu_seedx, cu_cy * 1.73 + cu_seedy);
+        let cu_b = hash2(cu_cx * 2.11 - cu_seedy + 9.1, cu_cy * 0.83 + cu_seedx - 4.7);
+        let cu_r1 = fract(cu_a * 17.31 + 0.11);
+        let cu_r2 = fract(cu_a * 31.73 + cu_b * 7.17 + 0.37);
+        let cu_r3 = fract(cu_b * 13.91 + cu_a * 3.37 + 0.59);
+        let cu_r4 = fract(cu_a * 7.13 + cu_b * 19.31 + 0.71);
+        let cu_r5 = fract(cu_b * 23.71 + cu_a * 1.93 + 0.29);
+        let cu_r6 = fract(cu_a * 11.17 + cu_b * 5.31 + 0.47);
+        let cu_r7 = fract(cu_b * 17.87 + cu_a * 9.13 + 0.83);
+        let cu_fang = cu_fbase + (cu_r2 - 0.5) * 6.2831853 * cu_fdirr;
+        let cu_fspd = cu_fspeed * mix(1.0, 0.25 + 1.5 * cu_r6, cu_fspr);
+        let cu_fdrift = 0.45 * sin(cu_fspd * cu_tm * 1.6 + 6.2831853 * cu_r5);
+        let cu_px = cu_cx + 0.25 + 0.5 * cu_r1 + cos(cu_fang) * cu_fdrift;
+        let cu_py = cu_cy + 0.25 + 0.5 * cu_r3 + sin(cu_fang) * cu_fdrift;
+        let cu_rr = max(cu_radc * mix(1.0, 0.35 + 1.3 * cu_r7, cu_radr), 0.03);
+        let cu_vx = cu_gx - cu_px;
+        let cu_vy = cu_gy - cu_py;
+        let cu_dist = hypot(cu_vx, cu_vy);
+        let cu_q = cu_dist / cu_rr;
+        let cu_fall = 0.0;
+        if (cu_q < 1.0) {
+          cu_fall = 1.0 - cu_q;
+          cu_fall = cu_fall * cu_fall * (3.0 - 2.0 * cu_fall);
+        }
+        if (cu_fall > cu_best) {
+          cu_best = cu_fall;
+          cu_bvx = cu_vx;
+          cu_bvy = cu_vy;
+          cu_bdist = cu_dist;
+          cu_bang = (cu_r4 - 0.5) * 6.2831853 * cu_dirr;
+          cu_baf = mix(1.0, 0.3 + 1.4 * cu_r5, cu_ampr);
+          cu_brad = cu_rr;
+        }
+      }
+    }
+
+    // Curl displacement in pixels (selected region falloff x per-region randomizers x eased envelope).
+    let cu_dx = 0.0;
+    let cu_dy = 0.0;
+    if (cu_best > 0.00001 && cu_bdist > 0.00001) {
+      let cu_urx = cu_bvx / cu_bdist;
+      let cu_ury = cu_bvy / cu_bdist;
+      let cu_tnx = -cu_ury;
+      let cu_tny = cu_urx;
+      let cu_rca = cos(cu_bang);
+      let cu_rsa = sin(cu_bang);
+      let cu_rtx = cu_tnx * cu_rca - cu_tny * cu_rsa;
+      let cu_rty = cu_tnx * cu_rsa + cu_tny * cu_rca;
+      let cu_amp = clamp(param("warp_amplitude"), 0.0, 300.0) * cu_env * cu_baf;
+      let cu_twist = 0.95;
+      let cu_pull = 0.30;
+      if (param_enum_is("warp_type", "Swirl")) { cu_twist = 1.25; cu_pull = 0.0; }
+      if (param_enum_is("warp_type", "Ripple")) {
+        let cu_wv = sin(clamp(cu_bdist / max(cu_brad, 0.001), 0.0, 1.0) * 6.2831853);
+        cu_dx = cu_urx * cu_wv * cu_best * cu_amp;
+        cu_dy = cu_ury * cu_wv * cu_best * cu_amp;
+      } else {
+        cu_dx = (cu_rtx * cu_twist - cu_urx * cu_pull) * cu_best * cu_amp;
+        cu_dy = (cu_rty * cu_twist - cu_ury * cu_pull) * cu_best * cu_amp;
+      }
+    }
+
+    // Edge mode and warped sample coordinates for Source and To (Apply Curl To).
+    let cu_wrp = 0.0;
+    if (param_enum_is("edge_mode", "Repeat") || param_enum_is("edge_mode", "Wrap")) { cu_wrp = 1.0; }
+    else if (param_enum_is("edge_mode", "Reflect")) { cu_wrp = 2.0; }
+    let cu_trans = param_enum_is("edge_mode", "Transparent");
+    let cu_sx0 = x + (param_enum_is("apply_curl_to", "To") ? 0.0 : cu_dx);
+    let cu_sy0 = y + (param_enum_is("apply_curl_to", "To") ? 0.0 : cu_dy);
+    let cu_tx0 = x + (param_enum_is("apply_curl_to", "Source") ? 0.0 : cu_dx);
+    let cu_ty0 = y + (param_enum_is("apply_curl_to", "Source") ? 0.0 : cu_dy);
+    let cu_spread_px = clamp(param("spread"), 0.0, 100.0) / 100.0 * min(width, height) * 0.12 * cu_env;
+
+    // Base premultiplied dissolve sample (nearest taps, edge mode aware).
+    let cu_br = 0.0;
+    let cu_bg = 0.0;
+    let cu_bb = 0.0;
+    let cu_ba = 0.0;
+    if (param_bool("chromatic_separation") && cu_spread_px > 0.0001) {
+      // Spectral chromatic separation: radial from frame center, per-channel target and amount.
+      let cu_pdx = (x + 0.5) - width * 0.5;
+      let cu_pdy = (y + 0.5) - height * 0.5;
+      let cu_plen = hypot(cu_pdx, cu_pdy);
+      let cu_dux = (cu_plen > 0.0001) ? cu_pdx / cu_plen : 1.0;
+      let cu_duy = (cu_plen > 0.0001) ? cu_pdy / cu_plen : 0.0;
+      let cu_bias = clamp(param("bias"), -100.0, 100.0) / 100.0;
+      let cu_tgt_r = 1.0 + 0.5 * cu_bias;
+      let cu_tgt_g = 0.5 * cu_bias;
+      let cu_tgt_b = -1.0 + 0.5 * cu_bias;
+      let cu_tgt_a = 0.5 * cu_bias;
+      let cu_redamt = clamp(param("red_amount"), 0.0, 100.0) / 100.0;
+      let cu_greenamt = clamp(param("green_amount"), 0.0, 100.0) / 100.0;
+      let cu_blueamt = clamp(param("blue_amount"), 0.0, 100.0) / 100.0;
+      let cu_alphaamt = clamp(param("alpha_amount"), 0.0, 100.0) / 100.0;
+      let cu_sbl = clamp(param("spectral_blend"), 0.0, 100.0) / 100.0;
+      let cu_nraw = clamp(floor(param("samples") + 0.5), 1.0, 8.0);
+      let cu_ns = (cu_sbl > 0.0001) ? cu_nraw : 1.0;
+      let cu_accr = 0.0;
+      let cu_accg = 0.0;
+      let cu_accb = 0.0;
+      let cu_acca = 0.0;
+      for (let cu_i = 0.0; cu_i < cu_ns; cu_i += 1.0) {
+        let cu_f = (cu_ns > 1.5) ? (cu_i / (cu_ns - 1.0)) * 2.0 - 1.0 : 0.0;
+        // Red channel sample
+        let cu_roff = (cu_tgt_r + cu_f * cu_sbl) * cu_spread_px * cu_redamt;
+        let cu_rox = cu_dux * cu_roff;
+        let cu_roy = cu_duy * cu_roff;
+        let cu_rsx = cu_sx0 + cu_rox;
+        let cu_rsy = cu_sy0 + cu_roy;
+        let cu_rtx = cu_tx0 + cu_rox;
+        let cu_rty = cu_ty0 + cu_roy;
+        let cu_rms = cu_trans ? ((cu_rsx >= 0.0 && cu_rsx <= width - 1.0 && cu_rsy >= 0.0 && cu_rsy <= height - 1.0) ? 1.0 : 0.0) : 1.0;
+        let cu_rmt = cu_trans ? ((cu_rtx >= 0.0 && cu_rtx <= width - 1.0 && cu_rty >= 0.0 && cu_rty <= height - 1.0) ? 1.0 : 0.0) : 1.0;
+        cu_accr += mix(cu_rms * input_r("source", cu_rsx, cu_rsy, 0.0, cu_wrp), cu_rmt * input_r("to", cu_rtx, cu_rty, 0.0, cu_wrp), cu_u);
+        // Green channel sample
+        let cu_goff = (cu_tgt_g + cu_f * cu_sbl) * cu_spread_px * cu_greenamt;
+        let cu_gox = cu_dux * cu_goff;
+        let cu_goy = cu_duy * cu_goff;
+        let cu_gsx = cu_sx0 + cu_gox;
+        let cu_gsy = cu_sy0 + cu_goy;
+        let cu_gtx = cu_tx0 + cu_gox;
+        let cu_gty = cu_ty0 + cu_goy;
+        let cu_gms = cu_trans ? ((cu_gsx >= 0.0 && cu_gsx <= width - 1.0 && cu_gsy >= 0.0 && cu_gsy <= height - 1.0) ? 1.0 : 0.0) : 1.0;
+        let cu_gmt = cu_trans ? ((cu_gtx >= 0.0 && cu_gtx <= width - 1.0 && cu_gty >= 0.0 && cu_gty <= height - 1.0) ? 1.0 : 0.0) : 1.0;
+        cu_accg += mix(cu_gms * input_g("source", cu_gsx, cu_gsy, 0.0, cu_wrp), cu_gmt * input_g("to", cu_gtx, cu_gty, 0.0, cu_wrp), cu_u);
+        // Blue channel sample
+        let cu_boff = (cu_tgt_b + cu_f * cu_sbl) * cu_spread_px * cu_blueamt;
+        let cu_box = cu_dux * cu_boff;
+        let cu_boy = cu_duy * cu_boff;
+        let cu_bsx = cu_sx0 + cu_box;
+        let cu_bsy = cu_sy0 + cu_boy;
+        let cu_btx = cu_tx0 + cu_box;
+        let cu_bty = cu_ty0 + cu_boy;
+        let cu_bms = cu_trans ? ((cu_bsx >= 0.0 && cu_bsx <= width - 1.0 && cu_bsy >= 0.0 && cu_bsy <= height - 1.0) ? 1.0 : 0.0) : 1.0;
+        let cu_bmt = cu_trans ? ((cu_btx >= 0.0 && cu_btx <= width - 1.0 && cu_bty >= 0.0 && cu_bty <= height - 1.0) ? 1.0 : 0.0) : 1.0;
+        cu_accb += mix(cu_bms * input_b("source", cu_bsx, cu_bsy, 0.0, cu_wrp), cu_bmt * input_b("to", cu_btx, cu_bty, 0.0, cu_wrp), cu_u);
+        // Alpha channel sample
+        let cu_aoff = (cu_tgt_a + cu_f * cu_sbl) * cu_spread_px * cu_alphaamt;
+        let cu_aox = cu_dux * cu_aoff;
+        let cu_aoy = cu_duy * cu_aoff;
+        let cu_asx = cu_sx0 + cu_aox;
+        let cu_asy = cu_sy0 + cu_aoy;
+        let cu_atx = cu_tx0 + cu_aox;
+        let cu_aty = cu_ty0 + cu_aoy;
+        let cu_ams = cu_trans ? ((cu_asx >= 0.0 && cu_asx <= width - 1.0 && cu_asy >= 0.0 && cu_asy <= height - 1.0) ? 1.0 : 0.0) : 1.0;
+        let cu_amt = cu_trans ? ((cu_atx >= 0.0 && cu_atx <= width - 1.0 && cu_aty >= 0.0 && cu_aty <= height - 1.0) ? 1.0 : 0.0) : 1.0;
+        cu_acca += mix(cu_ams * input_a("source", cu_asx, cu_asy, 0.0, cu_wrp), cu_amt * input_a("to", cu_atx, cu_aty, 0.0, cu_wrp), cu_u);
+      }
+      let cu_invn = 1.0 / cu_ns;
+      cu_br = cu_accr * cu_invn;
+      cu_bg = cu_accg * cu_invn;
+      cu_bb = cu_accb * cu_invn;
+      cu_ba = cu_acca * cu_invn;
+    } else {
+      let cu_msrc = cu_trans ? ((cu_sx0 >= 0.0 && cu_sx0 <= width - 1.0 && cu_sy0 >= 0.0 && cu_sy0 <= height - 1.0) ? 1.0 : 0.0) : 1.0;
+      let cu_mto = cu_trans ? ((cu_tx0 >= 0.0 && cu_tx0 <= width - 1.0 && cu_ty0 >= 0.0 && cu_ty0 <= height - 1.0) ? 1.0 : 0.0) : 1.0;
+      cu_br = mix(cu_msrc * input_r("source", cu_sx0, cu_sy0, 0.0, cu_wrp), cu_mto * input_r("to", cu_tx0, cu_ty0, 0.0, cu_wrp), cu_u);
+      cu_bg = mix(cu_msrc * input_g("source", cu_sx0, cu_sy0, 0.0, cu_wrp), cu_mto * input_g("to", cu_tx0, cu_ty0, 0.0, cu_wrp), cu_u);
+      cu_bb = mix(cu_msrc * input_b("source", cu_sx0, cu_sy0, 0.0, cu_wrp), cu_mto * input_b("to", cu_tx0, cu_ty0, 0.0, cu_wrp), cu_u);
+      cu_ba = mix(cu_msrc * input_a("source", cu_sx0, cu_sy0, 0.0, cu_wrp), cu_mto * input_a("to", cu_tx0, cu_ty0, 0.0, cu_wrp), cu_u);
+    }
+
+    // Bulge / Spherize lighting on the curled surface.
+    let cu_lfa = clamp(cu_ba, 0.0, 1.0);
+    let cu_ampmax = clamp(param("warp_amplitude"), 0.0, 300.0);
+    let cu_lnx = 0.0;
+    let cu_lny = 0.0;
+    let cu_lnz = 1.0;
+    if (cu_ampmax > 0.0001) {
+      let cu_lnrx = -(cu_dx / cu_ampmax) * 1.6;
+      let cu_lnry = -(cu_dy / cu_ampmax) * 1.6;
+      let cu_lnn = 1.0 / sqrt(cu_lnrx * cu_lnrx + cu_lnry * cu_lnry + 1.0);
+      cu_lnx = cu_lnrx * cu_lnn;
+      cu_lny = cu_lnry * cu_lnn;
+      cu_lnz = cu_lnn;
+    }
+    let cu_ldir = radians(clamp(param("light_direction"), -180.0, 180.0));
+    let cu_lelev = radians(clamp(param("light_elevation"), 0.0, 90.0));
+    let cu_lce = cos(cu_lelev);
+    let cu_llx = cos(cu_ldir) * cu_lce;
+    let cu_lly = sin(cu_ldir) * cu_lce;
+    let cu_llz = sin(cu_lelev) + 0.08;
+    let cu_lln = 1.0 / sqrt(cu_llx * cu_llx + cu_lly * cu_lly + cu_llz * cu_llz);
+    cu_llx = cu_llx * cu_lln;
+    cu_lly = cu_lly * cu_lln;
+    cu_llz = cu_llz * cu_lln;
+    let cu_lndl = max(cu_lnx * cu_llx + cu_lny * cu_lly + cu_lnz * cu_llz, 0.0);
+    let cu_lwidth = clamp(param("light_width"), 0.0, 100.0) / 100.0;
+    let cu_ldiff = pow(cu_lndl, 1.0 + 3.0 * (1.0 - cu_lwidth));
+    let cu_lshade = clamp(param("shade_level"), 0.0, 100.0) / 100.0 * clamp(1.0 - cu_lndl, 0.0, 1.0);
+    let cu_llev = clamp(param("light_level"), 0.0, 200.0) / 100.0 * 0.65 * cu_ldiff;
+    let cu_lhx = cu_llx;
+    let cu_lhy = cu_lly;
+    let cu_lhz = cu_llz + 1.0;
+    let cu_lhn = 1.0 / sqrt(cu_lhx * cu_lhx + cu_lhy * cu_lhy + cu_lhz * cu_lhz);
+    let cu_lndh = max(cu_lnx * cu_lhx * cu_lhn + cu_lny * cu_lhy * cu_lhn + cu_lnz * cu_lhz * cu_lhn, 0.0);
+    let cu_lspec = pow(cu_lndh, 24.0) * clamp(param("specular_level"), 0.0, 200.0) / 100.0 * 0.9;
+    let cu_lsh_r = clamp(param_r("shade_color"), 0.0, 1.0);
+    let cu_lsh_g = clamp(param_g("shade_color"), 0.0, 1.0);
+    let cu_lsh_b = clamp(param_b("shade_color"), 0.0, 1.0);
+    let cu_llt_r = clamp(param_r("light_color"), 0.0, 1.0);
+    let cu_llt_g = clamp(param_g("light_color"), 0.0, 1.0);
+    let cu_llt_b = clamp(param_b("light_color"), 0.0, 1.0);
+    let cu_lsp_r = clamp(param_r("specular_color"), 0.0, 1.0);
+    let cu_lsp_g = clamp(param_g("specular_color"), 0.0, 1.0);
+    let cu_lsp_b = clamp(param_b("specular_color"), 0.0, 1.0);
+    let cu_lit_r = cu_br * mix(1.0, cu_lsh_r, cu_lshade) + cu_llt_r * cu_llev * cu_lfa + cu_lsp_r * cu_lspec * cu_lfa;
+    let cu_lit_g = cu_bg * mix(1.0, cu_lsh_g, cu_lshade) + cu_llt_g * cu_llev * cu_lfa + cu_lsp_g * cu_lspec * cu_lfa;
+    let cu_lit_b = cu_bb * mix(1.0, cu_lsh_b, cu_lshade) + cu_llt_b * cu_llev * cu_lfa + cu_lsp_b * cu_lspec * cu_lfa;
+
+    // Color Correct Group, applied to the active transition output only.
+    let cu_gr_hue = clamp(param("hue"), -180.0, 180.0);
+    let cu_gr_sat = clamp(param("saturation"), 0.0, 400.0) / 100.0;
+    let cu_gr_bri = clamp(param("brightness"), -100.0, 100.0) / 100.0;
+    let cu_gr_con = clamp(param("contrast"), 0.0, 400.0) / 100.0;
+    let cu_gr_gam = clamp(param("gamma"), 0.1, 4.0);
+    let cu_gr_tmp = clamp(param("temperature"), -100.0, 100.0) / 100.0;
+    let cu_gr_cm = clamp(param("cyan_magenta"), -100.0, 100.0) / 100.0;
+    let cu_gr_r = clamp(param("red"), 0.0, 400.0) / 100.0;
+    let cu_gr_g = clamp(param("green"), 0.0, 400.0) / 100.0;
+    let cu_gr_b = clamp(param("blue"), 0.0, 400.0) / 100.0;
+    let cu_gr_on = (abs(cu_gr_hue) > 0.0001) || (abs(cu_gr_sat - 1.0) > 0.0001) || (abs(cu_gr_bri) > 0.0001) || (abs(cu_gr_con - 1.0) > 0.0001) || (abs(cu_gr_gam - 1.0) > 0.0001) || (abs(cu_gr_tmp) > 0.0001) || (abs(cu_gr_cm) > 0.0001) || (abs(cu_gr_r - 1.0) > 0.0001) || (abs(cu_gr_g - 1.0) > 0.0001) || (abs(cu_gr_b - 1.0) > 0.0001);
+    let cu_out_a = cu_lfa;
+    let cu_out_r = clamp(cu_lit_r, 0.0, cu_out_a);
+    let cu_out_g = clamp(cu_lit_g, 0.0, cu_out_a);
+    let cu_out_b = clamp(cu_lit_b, 0.0, cu_out_a);
+    if (cu_gr_on && cu_out_a > 0.000001) {
+      let cu_gr_inv = 1.0 / cu_out_a;
+      let cu_gr_cr = clamp(cu_out_r * cu_gr_inv, 0.0, 1.0);
+      let cu_gr_cg = clamp(cu_out_g * cu_gr_inv, 0.0, 1.0);
+      let cu_gr_cb = clamp(cu_out_b * cu_gr_inv, 0.0, 1.0);
+      let cu_gr_xr = cu_gr_cr * cu_gr_r * (1.0 + 0.20 * cu_gr_tmp) + 0.10 * cu_gr_cm;
+      let cu_gr_xg = cu_gr_cg * cu_gr_g - 0.10 * cu_gr_cm;
+      let cu_gr_xb = cu_gr_cb * cu_gr_b * (1.0 - 0.20 * cu_gr_tmp) + 0.10 * cu_gr_cm;
+      let cu_gr_lum = 0.213 * cu_gr_xr + 0.715 * cu_gr_xg + 0.072 * cu_gr_xb;
+      cu_gr_xr = mix(cu_gr_lum, cu_gr_xr, cu_gr_sat);
+      cu_gr_xg = mix(cu_gr_lum, cu_gr_xg, cu_gr_sat);
+      cu_gr_xb = mix(cu_gr_lum, cu_gr_xb, cu_gr_sat);
+      if (abs(cu_gr_hue) > 0.0001) {
+        let cu_gr_ha = radians(cu_gr_hue);
+        let cu_gr_hc = cos(cu_gr_ha);
+        let cu_gr_hs = sin(cu_gr_ha);
+        let cu_gr_hr = (0.213 + cu_gr_hc * 0.787 - cu_gr_hs * 0.213) * cu_gr_xr + (0.715 - cu_gr_hc * 0.715 - cu_gr_hs * 0.715) * cu_gr_xg + (0.072 - cu_gr_hc * 0.072 + cu_gr_hs * 0.928) * cu_gr_xb;
+        let cu_gr_hg = (0.213 - cu_gr_hc * 0.213 + cu_gr_hs * 0.143) * cu_gr_xr + (0.715 + cu_gr_hc * 0.285 + cu_gr_hs * 0.140) * cu_gr_xg + (0.072 - cu_gr_hc * 0.072 - cu_gr_hs * 0.283) * cu_gr_xb;
+        let cu_gr_hb = (0.213 - cu_gr_hc * 0.213 - cu_gr_hs * 0.787) * cu_gr_xr + (0.715 - cu_gr_hc * 0.715 + cu_gr_hs * 0.715) * cu_gr_xg + (0.072 + cu_gr_hc * 0.928 + cu_gr_hs * 0.072) * cu_gr_xb;
+        cu_gr_xr = cu_gr_hr;
+        cu_gr_xg = cu_gr_hg;
+        cu_gr_xb = cu_gr_hb;
+      }
+      cu_gr_xr = (cu_gr_xr + cu_gr_bri - 0.5) * cu_gr_con + 0.5;
+      cu_gr_xg = (cu_gr_xg + cu_gr_bri - 0.5) * cu_gr_con + 0.5;
+      cu_gr_xb = (cu_gr_xb + cu_gr_bri - 0.5) * cu_gr_con + 0.5;
+      cu_gr_xr = pow(max(cu_gr_xr, 0.0), 1.0 / cu_gr_gam);
+      cu_gr_xg = pow(max(cu_gr_xg, 0.0), 1.0 / cu_gr_gam);
+      cu_gr_xb = pow(max(cu_gr_xb, 0.0), 1.0 / cu_gr_gam);
+      cu_out_r = clamp(cu_gr_xr, 0.0, 1.0) * cu_out_a;
+      cu_out_g = clamp(cu_gr_xg, 0.0, 1.0) * cu_out_a;
+      cu_out_b = clamp(cu_gr_xb, 0.0, 1.0) * cu_out_a;
+    }
+    r = clamp(cu_out_r, 0.0, 1.0);
+    g = clamp(cu_out_g, 0.0, 1.0);
+    b = clamp(cu_out_b, 0.0, 1.0);
+    a = clamp(cu_out_a, 0.0, 1.0);
+  }
+}

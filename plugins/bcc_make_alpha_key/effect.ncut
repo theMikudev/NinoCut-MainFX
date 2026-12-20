@@ -1,0 +1,216 @@
+// BCC Make Alpha Key - NinoCut MainFX (v3, clean-room)
+// Pipeline: channel extraction -> levels + gamma -> output levels -> Alpha Offset
+// -> horizontal/vertical bounded cross morphology Choke -> 5-tap Gaussian Post Blur
+// -> Output view (Composite, Composite Inv Alpha, Show Matte, Show Invert Matte, Mask Transparent Pixels).
+output rgba8;
+
+fn mak_fold(x) = 1.0 - abs(2.0 * x - 1.0);
+
+pass mak_base : rgba32f {
+  let b_alt = param_enum_is("alpha_source_layer", "Alpha Source Layer") && input_available("alpha_source");
+  let b_pr = 0.0;
+  let b_pg = 0.0;
+  let b_pb = 0.0;
+  let b_pa = 0.0;
+  if (b_alt) {
+    b_pr = input_r("alpha_source", x, y, 0.0, 0.0);
+    b_pg = input_g("alpha_source", x, y, 0.0, 0.0);
+    b_pb = input_b("alpha_source", x, y, 0.0, 0.0);
+    b_pa = input_a("alpha_source", x, y, 0.0, 0.0);
+  } else {
+    b_pr = input_r("source", x, y, 0.0, 0.0);
+    b_pg = input_g("source", x, y, 0.0, 0.0);
+    b_pb = input_b("source", x, y, 0.0, 0.0);
+    b_pa = input_a("source", x, y, 0.0, 0.0);
+  }
+  let b_sa = clamp(b_pa, 0.0, 1.0);
+  let b_inv = (b_sa > 0.0) ? (1.0 / b_sa) : 0.0;
+  let b_sr = clamp(b_pr * b_inv, 0.0, 1.0);
+  let b_sg = clamp(b_pg * b_inv, 0.0, 1.0);
+  let b_sb = clamp(b_pb * b_inv, 0.0, 1.0);
+  let b_lum = 0.2126 * b_sr + 0.7152 * b_sg + 0.0722 * b_sb;
+  let b_flum = mak_fold(b_lum);
+  let b_ch = param_enum("alpha_from_channel");
+  let b_v = b_lum;
+  if (b_ch > 0.5 && b_ch < 1.5) {
+    b_v = b_sr;
+  } else if (b_ch > 1.5 && b_ch < 2.5) {
+    b_v = b_sg;
+  } else if (b_ch > 2.5 && b_ch < 3.5) {
+    b_v = b_sb;
+  } else if (b_ch > 3.5 && b_ch < 4.5) {
+    b_v = b_sa;
+  } else if (b_ch > 4.5 && b_ch < 5.5) {
+    b_v = 1.0;
+  } else if (b_ch > 5.5 && b_ch < 6.5) {
+    b_v = 0.0;
+  } else if (b_ch > 6.5 && b_ch < 7.5) {
+    b_v = 1.0 - b_lum;
+  } else if (b_ch > 7.5 && b_ch < 8.5) {
+    b_v = 1.0 - b_sr;
+  } else if (b_ch > 8.5 && b_ch < 9.5) {
+    b_v = 1.0 - b_sg;
+  } else if (b_ch > 9.5 && b_ch < 10.5) {
+    b_v = 1.0 - b_sb;
+  } else if (b_ch > 10.5 && b_ch < 11.5) {
+    b_v = b_flum;
+  } else if (b_ch > 11.5 && b_ch < 12.5) {
+    b_v = mak_fold(b_sr);
+  } else if (b_ch > 12.5 && b_ch < 13.5) {
+    b_v = mak_fold(b_sg);
+  } else if (b_ch > 13.5) {
+    b_v = mak_fold(b_sb);
+  }
+  b_v = clamp(b_v, 0.0, 1.0);
+
+  // Input Black/White levels and gamma.
+  let b_ib = clamp(param("input_black"), 0.0, 1.0);
+  let b_iw = clamp(param("input_white"), 0.0, 1.0);
+  let b_t = 0.0;
+  if (b_iw > b_ib + 0.000001) {
+    b_t = clamp((b_v - b_ib) / (b_iw - b_ib), 0.0, 1.0);
+  } else {
+    b_t = (b_v >= b_iw) ? 1.0 : 0.0;
+  }
+  let b_g = max(clamp(param("gamma"), 1.0, 400.0), 0.001);
+  b_t = pow(b_t, 100.0 / b_g);
+
+  // Output Black/White levels.
+  let b_ob = clamp(param("output_black"), 0.0, 1.0);
+  let b_ow = clamp(param("output_white"), 0.0, 1.0);
+  let b_m = b_ob + (b_ow - b_ob) * b_t;
+
+  // Alpha Offset in 1/255 units.
+  b_m = clamp(b_m + clamp(param("alpha_offset"), -255.0, 255.0) / 255.0, 0.0, 1.0);
+  r = b_m;
+  g = b_m;
+  b = b_m;
+  a = 1.0;
+}
+
+pass mak_choke_h : rgba32f {
+  let ch_ch = clamp(param("choke"), -100.0, 100.0);
+  let ch_rad = abs(ch_ch);
+  let ch_m = pass_r("mak_base", 0.0, 0.0, 0.0, 0.0);
+  if (ch_rad >= 0.5) {
+    let ch_st = max(1.0, ch_rad / 5.0);
+    let ch_nt = ceil(ch_rad / ch_st);
+    if (ch_ch > 0.0) {
+      for (let ch_k = -ch_nt; ch_k <= ch_nt; ch_k += 1.0) {
+        ch_m = max(ch_m, pass_r("mak_base", ch_k * ch_st, 0.0, 1.0, 0.0));
+      }
+    } else {
+      for (let ch_j = -ch_nt; ch_j <= ch_nt; ch_j += 1.0) {
+        ch_m = min(ch_m, pass_r("mak_base", ch_j * ch_st, 0.0, 1.0, 0.0));
+      }
+    }
+  }
+  ch_m = clamp(ch_m, 0.0, 1.0);
+  r = ch_m;
+  g = ch_m;
+  b = ch_m;
+  a = 1.0;
+}
+
+pass mak_choke_v : rgba32f {
+  let cv_ch = clamp(param("choke"), -100.0, 100.0);
+  let cv_rad = abs(cv_ch);
+  let cv_m = pass_r("mak_choke_h", 0.0, 0.0, 0.0, 0.0);
+  if (cv_rad >= 0.5) {
+    let cv_st = max(1.0, cv_rad / 5.0);
+    let cv_nt = ceil(cv_rad / cv_st);
+    if (cv_ch > 0.0) {
+      for (let cv_k = -cv_nt; cv_k <= cv_nt; cv_k += 1.0) {
+        cv_m = max(cv_m, pass_r("mak_choke_h", 0.0, cv_k * cv_st, 1.0, 0.0));
+      }
+    } else {
+      for (let cv_j = -cv_nt; cv_j <= cv_nt; cv_j += 1.0) {
+        cv_m = min(cv_m, pass_r("mak_choke_h", 0.0, cv_j * cv_st, 1.0, 0.0));
+      }
+    }
+  }
+  cv_m = clamp(cv_m, 0.0, 1.0);
+  r = cv_m;
+  g = cv_m;
+  b = cv_m;
+  a = 1.0;
+}
+
+pass mak_blur_h : rgba32f {
+  let bh_sig = clamp(param("post_blur"), 0.0, 50.0);
+  let bh_v = pass_r("mak_choke_v", 0.0, 0.0, 0.0, 0.0);
+  if (bh_sig > 0.001) {
+    let bh_st = 1.040138 * bh_sig;
+    bh_v = 0.0;
+    for (let bh_k = -2.0; bh_k <= 2.0; bh_k += 1.0) {
+      let bh_ak = abs(bh_k);
+      let bh_w = (bh_ak < 0.5) ? 0.4026199 : ((bh_ak < 1.5) ? 0.2442013 : 0.0544887);
+      bh_v += bh_w * pass_r("mak_choke_v", bh_k * bh_st, 0.0, 1.0, 0.0);
+    }
+  }
+  r = clamp(bh_v, 0.0, 1.0);
+  g = r;
+  b = r;
+  a = r;
+}
+
+pass mak_blur_v : rgba32f {
+  let bv_sig = clamp(param("post_blur"), 0.0, 50.0);
+  let bv_v = pass_r("mak_blur_h", 0.0, 0.0, 0.0, 0.0);
+  if (bv_sig > 0.001) {
+    let bv_st = 1.040138 * bv_sig;
+    bv_v = 0.0;
+    for (let bv_k = -2.0; bv_k <= 2.0; bv_k += 1.0) {
+      let bv_ak = abs(bv_k);
+      let bv_w = (bv_ak < 0.5) ? 0.4026199 : ((bv_ak < 1.5) ? 0.2442013 : 0.0544887);
+      bv_v += bv_w * pass_r("mak_blur_h", 0.0, bv_k * bv_st, 1.0, 0.0);
+    }
+  }
+  r = clamp(bv_v, 0.0, 1.0);
+  g = r;
+  b = r;
+  a = r;
+}
+
+shader {
+  let mk_m = clamp(pass_r("mak_blur_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+  let mk_sa = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+  let mk_inv = (mk_sa > 0.0) ? (1.0 / mk_sa) : 0.0;
+  let mk_sr = clamp(sample_r(0.0, 0.0) * mk_inv, 0.0, 1.0);
+  let mk_sg = clamp(sample_g(0.0, 0.0) * mk_inv, 0.0, 1.0);
+  let mk_sb = clamp(sample_b(0.0, 0.0) * mk_inv, 0.0, 1.0);
+  let mk_out = param_enum("output");
+  if (mk_out < 0.5) {
+    r = mk_sr * mk_m;
+    g = mk_sg * mk_m;
+    b = mk_sb * mk_m;
+    a = mk_m;
+  } else if (mk_out < 1.5) {
+    let mk_ia = 1.0 - mk_m;
+    r = mk_sr * mk_ia;
+    g = mk_sg * mk_ia;
+    b = mk_sb * mk_ia;
+    a = mk_ia;
+  } else if (mk_out < 2.5) {
+    r = mk_m;
+    g = mk_m;
+    b = mk_m;
+    a = 1.0;
+  } else if (mk_out < 3.5) {
+    let mk_im = 1.0 - mk_m;
+    r = mk_im;
+    g = mk_im;
+    b = mk_im;
+    a = 1.0;
+  } else {
+    let mk_mask = 1.0 - mk_m;
+    r = mix(mk_sr, 1.0, mk_mask);
+    g = mix(mk_sg, 0.0, mk_mask);
+    b = mix(mk_sb, 0.0, mk_mask);
+    a = 1.0;
+  }
+  r = clamp(r, 0.0, 1.0);
+  g = clamp(g, 0.0, 1.0);
+  b = clamp(b, 0.0, 1.0);
+  a = clamp(a, 0.0, 1.0);
+}

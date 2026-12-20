@@ -1,0 +1,275 @@
+// Shake - NinoCut MainFX (v3) - clean-room remake of Boris FX Sapphire 2027 S_Shake
+// Single-shader: deterministic noise/wave/jump shake with optional 5-tap motion blur; one nearest source sample per channel per tap.
+output rgba8;
+
+fn sk_luma(cr, cg, cb) = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
+
+fn sk_rand(t, f, sd) = noise1(t * f + sd * 0.137, sd + 11.7) * 2.0 - 1.0;
+fn sk_wave(t, f) = sin(6.28318530718 * f * t);
+fn sk_jtgt(j, sd, cb) = ((hash1(j * 1.37 + sd * 3.71) < cb) ? 0.0 : (hash1(j * 2.11 + sd * 7.31 + 5.0) * 2.0 - 1.0));
+fn sk_jval(jt, sd, dr, cb) = sk_jtgt(floor(jt), sd, cb) + dr * 0.45 * (jt - floor(jt)) * (noise1((jt - floor(jt)) * 1.7 + floor(jt) * 2.3 + sd * 0.31, sd + 19.0) * 2.0 - 1.0);
+fn sk_rpart(tt, style, sd, rfreq, dr, cb) = (style > 1.5) ? sk_jval(tt * 0.5, sd, dr, cb) : (noise1(tt * rfreq + sd * 0.137, sd + 11.7) * 2.0 - 1.0);
+fn sk_gate(tt, style, still, twf, sd) = (style > 0.5) ? ((style < 1.5) ? ((still < 0.999) ? smoothstep(still, min(still + 0.08, 1.0), noise1(tt * twf + sd * 0.173, sd + 53.1)) : 0.0) : 1.0) : 1.0;
+
+fn sk_map(q, x0, span, mode) =
+  (mode > 1.5) ? (x0 - 0.5 + span - abs(mod(q - x0 + 0.5, 2.0 * span) - span)) :
+  ((mode > 0.5) ? (x0 - 0.5 + mod(q - x0 + 0.5, span)) : q);
+
+fn sk_ok(q, x0, span, mode) =
+  (mode > 0.5) ? 1.0 : (((q >= x0 - 0.5001) && (q <= x0 + span - 0.4999)) ? 1.0 : 0.0);
+
+shader {
+  let sk_fcx = (width - 1.0) * 0.5;
+  let sk_fcy = (height - 1.0) * 0.5;
+  let sk_style = param_enum("style");
+  let sk_pre = param_enum_is("apply_mask", "Pre-effect");
+  let sk_amp = clamp(param("amplitude"), 0.0, 8.0);
+  let sk_freq = clamp(param("frequency"), 0.0, 64.0);
+  let sk_phase = clamp(param("phase"), -3600.0, 3600.0);
+  let sk_still = clamp(param("stillness"), 0.0, 1.0);
+  let sk_twfq = clamp(param("twitch_frequency"), 0.0, 64.0);
+  let sk_drift = clamp(param("drift"), 0.0, 1.0);
+  let sk_cbias = clamp(param("center_bias"), 0.0, 1.0);
+  let sk_seed = clamp(param("seed"), 0.0, 100000.0);
+  let sk_zdist = clamp(param("z_dist"), 0.001, 64.0);
+  let sk_mb = param_bool("motion_blur");
+  let sk_mbl = clamp(param("mo_blur_length"), 0.0, 4.0);
+  let sk_flip = param_bool("flip_shake_vertically");
+  let sk_wx = param_enum("wrap_x");
+  let sk_wy = param_enum("wrap_y");
+
+  // X shake
+  let sk_xra = clamp(param("x_rand_amp"), 0.0, 8.0);
+  let sk_xrf = clamp(param("x_rand_freq"), 0.0, 64.0);
+  let sk_xwa = clamp(param("x_wave_amp"), 0.0, 8.0);
+  let sk_xwf = clamp(param("x_wave_freq"), 0.0, 64.0);
+  let sk_xph = clamp(param("x_phase"), -3600.0, 3600.0);
+  // Y shake
+  let sk_yra = clamp(param("y_rand_amp"), 0.0, 8.0);
+  let sk_yrf = clamp(param("y_rand_freq"), 0.0, 64.0);
+  let sk_ywa = clamp(param("y_wave_amp"), 0.0, 8.0);
+  let sk_ywf = clamp(param("y_wave_freq"), 0.0, 64.0);
+  let sk_yph = clamp(param("y_phase"), -3600.0, 3600.0);
+  // Z shake
+  let sk_zra = clamp(param("z_rand_amp"), 0.0, 8.0);
+  let sk_zrf = clamp(param("z_rand_freq"), 0.0, 64.0);
+  let sk_zwa = clamp(param("z_wave_amp"), 0.0, 8.0);
+  let sk_zwf = clamp(param("z_wave_freq"), 0.0, 64.0);
+  let sk_zph = clamp(param("z_phase"), -3600.0, 3600.0);
+  // Tilt shake
+  let sk_tra = clamp(param("tilt_rand_amp"), 0.0, 8.0);
+  let sk_trf = clamp(param("tilt_rand_freq"), 0.0, 64.0);
+  let sk_twa = clamp(param("tilt_wave_amp"), 0.0, 8.0);
+  let sk_twavef = clamp(param("tilt_wave_freq"), 0.0, 64.0);
+  let sk_tph = clamp(param("tilt_phase"), -3600.0, 3600.0);
+  // Channels
+  let sk_ramp = clamp(param("red_amplitude"), 0.0, 4.0);
+  let sk_gamp = clamp(param("green_amplitude"), 0.0, 4.0);
+  let sk_bamp = clamp(param("blue_amplitude"), 0.0, 4.0);
+  let sk_rph = clamp(param("red_phase"), -3600.0, 3600.0);
+  let sk_gph = clamp(param("green_phase"), -3600.0, 3600.0);
+  let sk_bph = clamp(param("blue_phase"), -3600.0, 3600.0);
+  let sk_rgbvar = clamp(param("rgb_randomness"), 0.0, 8.0);
+  let sk_rgf = clamp(param("rgb_frequency"), 0.0, 64.0);
+  let sk_op = param_enum("opacity");
+  let sk_same = (abs(sk_ramp - sk_gamp) < 0.00001) && (abs(sk_ramp - sk_bamp) < 0.00001) && (sk_rgbvar < 0.00001);
+  let sk_chn = sk_same ? 1.0 : 4.0;
+
+  // Optional matte
+  let sk_mat_on = input_available("matte");
+  let sk_mat_alpha = param_enum_is("mask_use", "Alpha");
+  let sk_mat_inv = param_bool("invert_mask");
+  let sk_mat_pre = sk_mat_on && sk_pre;
+
+  // Crop input box
+  let sk_cl = clamp(param("crop_left"), 0.0, max(width - 1.0, 0.0));
+  let sk_cr = clamp(param("crop_right"), 0.0, max(width - 1.0, 0.0));
+  let sk_bx0 = min(sk_cl, max(width - 1.0, 0.0));
+  let sk_bx1 = max(width - 1.0 - sk_cr, sk_bx0);
+  let sk_bwx = max(sk_bx1 - sk_bx0 + 1.0, 1.0);
+  let sk_ct = clamp(param("crop_top"), 0.0, max(height - 1.0, 0.0));
+  let sk_cb = clamp(param("crop_bottom"), 0.0, max(height - 1.0, 0.0));
+  let sk_by0 = min(sk_ct, max(height - 1.0, 0.0));
+  let sk_by1 = max(height - 1.0 - sk_cb, sk_by0);
+  let sk_bwy = max(sk_by1 - sk_by0 + 1.0, 1.0);
+
+  let sk_or = 0.0;
+  let sk_og = 0.0;
+  let sk_ob = 0.0;
+  let sk_oa = 0.0;
+
+  let sk_idle = (sk_amp < 0.00001) && (abs(sk_zdist - 1.0) < 0.0001) && ((sk_cl + sk_cr + sk_ct + sk_cb) < 0.0001) && (!sk_mat_pre);
+  if (sk_idle) {
+    // Neutral early-out: zero amplitude, Z Dist 1 and no crop is an identity copy.
+    sk_or = clamp(input_r("source", x, y, 0.0, 0.0), 0.0, 1.0);
+    sk_og = clamp(input_g("source", x, y, 0.0, 0.0), 0.0, 1.0);
+    sk_ob = clamp(input_b("source", x, y, 0.0, 0.0), 0.0, 1.0);
+    sk_oa = clamp(input_a("source", x, y, 0.0, 0.0), 0.0, 1.0);
+  } else {
+    let sk_taps = sk_mb ? 5.0 : 1.0;
+    let sk_span = sk_mbl / max(fps, 1.0);
+    let sk_ar = 0.0;
+    let sk_ag = 0.0;
+    let sk_ab = 0.0;
+    let sk_aa = 0.0;
+    let sk_ti = 0.0;
+    while (sk_ti < sk_taps) {
+      let sk_tt0 = time;
+      if (sk_taps > 1.5) {
+        sk_tt0 = time + (sk_ti / (sk_taps - 1.0) - 0.5) * sk_span;
+      }
+      let sk_ch = 0.0;
+      while (sk_ch < sk_chn) {
+        let sk_ca = 1.0;
+        let sk_cp = 0.0;
+        let sk_crnd = 0.0;
+        if (sk_ch < 0.5) { sk_ca = sk_ramp; sk_cp = sk_rph; sk_crnd = sk_rgbvar; }
+        else if (sk_ch < 1.5) { sk_ca = sk_gamp; sk_cp = sk_gph; sk_crnd = sk_rgbvar; }
+        else if (sk_ch < 2.5) { sk_ca = sk_bamp; sk_cp = sk_bph; sk_crnd = sk_rgbvar; }
+        let sk_tbase = sk_tt0 + sk_phase + sk_cp;
+
+        // X motion (frame-width units, positive moves image right)
+        let sk_tx = (sk_tbase + sk_xph) * sk_freq;
+        let sk_gx = sk_gate(sk_tx, sk_style, sk_still, sk_twfq, sk_seed + 1.0);
+        let sk_rx = sk_rpart(sk_tx, sk_style, sk_seed + 1.0, sk_xrf, sk_drift, sk_cbias) + sk_crnd * sk_rand(sk_tx, sk_rgf, sk_seed + 31.1 + sk_ch * 7.7);
+        let sk_mx = sk_amp * sk_ca * sk_gx * (sk_xra * sk_rx + sk_xwa * sk_wave(sk_tx, sk_xwf));
+
+        // Y motion (frame-width units, positive moves image down unless flipped)
+        let sk_ty = (sk_tbase + sk_yph) * sk_freq;
+        let sk_gy = sk_gate(sk_ty, sk_style, sk_still, sk_twfq, sk_seed + 2.0);
+        let sk_ry = sk_rpart(sk_ty, sk_style, sk_seed + 2.0, sk_yrf, sk_drift, sk_cbias) + sk_crnd * sk_rand(sk_ty, sk_rgf, sk_seed + 41.3 + sk_ch * 7.7);
+        let sk_my = sk_amp * sk_ca * sk_gy * (sk_yra * sk_ry + sk_ywa * sk_wave(sk_ty, sk_ywf));
+        if (sk_flip) { sk_my = -sk_my; }
+
+        // Z motion (relative zoom shake)
+        let sk_tz = (sk_tbase + sk_zph) * sk_freq;
+        let sk_gz = sk_gate(sk_tz, sk_style, sk_still, sk_twfq, sk_seed + 3.0);
+        let sk_rz = sk_rpart(sk_tz, sk_style, sk_seed + 3.0, sk_zrf, sk_drift, sk_cbias) + sk_crnd * sk_rand(sk_tz, sk_rgf, sk_seed + 47.9 + sk_ch * 7.7);
+        let sk_mz = sk_amp * sk_ca * sk_gz * (sk_zra * sk_rz + sk_zwa * sk_wave(sk_tz, sk_zwf));
+
+        // Tilt motion (degrees, positive = clockwise)
+        let sk_tt = (sk_tbase + sk_tph) * sk_freq;
+        let sk_gt = sk_gate(sk_tt, sk_style, sk_still, sk_twfq, sk_seed + 4.0);
+        let sk_rt = sk_rpart(sk_tt, sk_style, sk_seed + 4.0, sk_trf, sk_drift, sk_cbias) + sk_crnd * sk_rand(sk_tt, sk_rgf, sk_seed + 53.7 + sk_ch * 7.7);
+        let sk_mt = sk_amp * sk_ca * sk_gt * (sk_tra * sk_rt + sk_twa * sk_wave(sk_tt, sk_twavef));
+
+        let sk_zoom = max(0.01, sk_zdist * (1.0 + sk_mz));
+        let sk_tilt = radians(sk_mt);
+        let sk_cc = cos(sk_tilt);
+        let sk_ss = sin(sk_tilt);
+        let sk_dx = x - sk_fcx;
+        let sk_dy = y - sk_fcy;
+        let sk_rxs = (sk_dx * sk_cc + sk_dy * sk_ss) * sk_zoom;
+        let sk_rys = (-sk_dx * sk_ss + sk_dy * sk_cc) * sk_zoom;
+        let sk_qx = sk_fcx + sk_rxs - sk_mx * width;
+        let sk_qy = sk_fcy + sk_rys - sk_my * width;
+        let sk_okxy = sk_ok(sk_qx, sk_bx0, sk_bwx, sk_wx) * sk_ok(sk_qy, sk_by0, sk_bwy, sk_wy);
+        let sk_val = 0.0;
+        if (sk_okxy > 0.5) {
+          let sk_qmx = sk_map(sk_qx, sk_bx0, sk_bwx, sk_wx);
+          let sk_qmy = sk_map(sk_qy, sk_by0, sk_bwy, sk_wy);
+          let sk_mmfac = 1.0;
+          if (sk_mat_pre) {
+            let sk_mm = 0.0;
+            if (sk_mat_alpha) {
+              sk_mm = clamp(input_a("matte", sk_qmx, sk_qmy, 0.0, 0.0), 0.0, 1.0);
+            } else {
+              let sk_mlr = clamp(input_r("matte", sk_qmx, sk_qmy, 0.0, 0.0), 0.0, 1.0);
+              let sk_mlg = clamp(input_g("matte", sk_qmx, sk_qmy, 0.0, 0.0), 0.0, 1.0);
+              let sk_mlb = clamp(input_b("matte", sk_qmx, sk_qmy, 0.0, 0.0), 0.0, 1.0);
+              sk_mm = sk_luma(sk_mlr, sk_mlg, sk_mlb);
+            }
+            if (sk_mat_inv) { sk_mm = 1.0 - sk_mm; }
+            sk_mmfac = clamp(sk_mm, 0.0, 1.0);
+          }
+          // Single nearest source sample per channel (filter 0). When channel settings are identical, sample RGBA in one transform step (fuel optimization).
+          if (sk_same) {
+            sk_ar += clamp(input_r("source", sk_qmx, sk_qmy, 0.0, 0.0), 0.0, 1.0) * sk_mmfac;
+            sk_ag += clamp(input_g("source", sk_qmx, sk_qmy, 0.0, 0.0), 0.0, 1.0) * sk_mmfac;
+            sk_ab += clamp(input_b("source", sk_qmx, sk_qmy, 0.0, 0.0), 0.0, 1.0) * sk_mmfac;
+            sk_aa += clamp(input_a("source", sk_qmx, sk_qmy, 0.0, 0.0), 0.0, 1.0) * sk_mmfac;
+          } else {
+            if (sk_ch < 0.5) { sk_val = clamp(input_r("source", sk_qmx, sk_qmy, 0.0, 0.0), 0.0, 1.0); }
+            else if (sk_ch < 1.5) { sk_val = clamp(input_g("source", sk_qmx, sk_qmy, 0.0, 0.0), 0.0, 1.0); }
+            else if (sk_ch < 2.5) { sk_val = clamp(input_b("source", sk_qmx, sk_qmy, 0.0, 0.0), 0.0, 1.0); }
+            else { sk_val = clamp(input_a("source", sk_qmx, sk_qmy, 0.0, 0.0), 0.0, 1.0); }
+            sk_val = sk_val * sk_mmfac;
+            if (sk_ch < 0.5) { sk_ar += sk_val; }
+            else if (sk_ch < 1.5) { sk_ag += sk_val; }
+            else if (sk_ch < 2.5) { sk_ab += sk_val; }
+            else { sk_aa += sk_val; }
+          }
+        }
+        sk_ch = sk_ch + 1.0;
+      }
+      sk_ti = sk_ti + 1.0;
+    }
+    let sk_ir = 1.0 / sk_taps;
+    sk_or = sk_ar * sk_ir;
+    sk_og = sk_ag * sk_ir;
+    sk_ob = sk_ab * sk_ir;
+    sk_oa = sk_aa * sk_ir;
+  }
+
+  // Post-effect matte (default): mix(Source, Result, matte) with optional fixed 5-tap blur.
+  if (sk_mat_on && !sk_pre) {
+    let sk_blur = clamp(param("blur_mask"), 0.0, 8.0);
+    let sk_sig = sk_blur * 0.5 * min(width, height);
+    let sk_pm = 0.0;
+    if (sk_sig < 0.001) {
+      if (sk_mat_alpha) {
+        sk_pm = clamp(input_a("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+      } else {
+        let sk_lr = clamp(input_r("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        let sk_lg = clamp(input_g("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        let sk_lb = clamp(input_b("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        sk_pm = sk_luma(sk_lr, sk_lg, sk_lb);
+      }
+    } else {
+      let sk_mw1 = exp(-0.5);
+      let sk_msum = 0.0;
+      let sk_mwsum = 0.0;
+      for (let sk_mi = 0.0; sk_mi < 5.0; sk_mi += 1.0) {
+        let sk_mox = 0.0;
+        let sk_moy = 0.0;
+        if (sk_mi == 1.0) { sk_mox = sk_sig; }
+        else if (sk_mi == 2.0) { sk_mox = -sk_sig; }
+        else if (sk_mi == 3.0) { sk_moy = sk_sig; }
+        else if (sk_mi == 4.0) { sk_moy = -sk_sig; }
+        let sk_mw = (sk_mi == 0.0) ? 1.0 : sk_mw1;
+        let sk_mv = 0.0;
+        if (sk_mat_alpha) {
+          sk_mv = clamp(input_a("matte", x + sk_mox, y + sk_moy, 0.0, 0.0), 0.0, 1.0);
+        } else {
+          let sk_mr = clamp(input_r("matte", x + sk_mox, y + sk_moy, 0.0, 0.0), 0.0, 1.0);
+          let sk_mg = clamp(input_g("matte", x + sk_mox, y + sk_moy, 0.0, 0.0), 0.0, 1.0);
+          let sk_mb = clamp(input_b("matte", x + sk_mox, y + sk_moy, 0.0, 0.0), 0.0, 1.0);
+          sk_mv = sk_luma(sk_mr, sk_mg, sk_mb);
+        }
+        sk_msum += sk_mv * sk_mw;
+        sk_mwsum += sk_mw;
+      }
+      sk_pm = sk_msum / sk_mwsum;
+    }
+    if (sk_mat_inv) { sk_pm = 1.0 - sk_pm; }
+    sk_pm = clamp(sk_pm, 0.0, 1.0);
+    let sk_br = clamp(input_r("source", x, y, 0.0, 0.0), 0.0, 1.0);
+    let sk_bg = clamp(input_g("source", x, y, 0.0, 0.0), 0.0, 1.0);
+    let sk_bb = clamp(input_b("source", x, y, 0.0, 0.0), 0.0, 1.0);
+    let sk_ba = clamp(input_a("source", x, y, 0.0, 0.0), 0.0, 1.0);
+    sk_or = mix(sk_br, sk_or, sk_pm);
+    sk_og = mix(sk_bg, sk_og, sk_pm);
+    sk_ob = mix(sk_bb, sk_ob, sk_pm);
+    sk_oa = mix(sk_ba, sk_oa, sk_pm);
+  }
+
+  // Opacity: All Opaque forces alpha 1; Normal and As Premult process stored premultiplied RGBA alike.
+  if (sk_op < 0.5) {
+    sk_oa = 1.0;
+  }
+  let sk_ol = clamp(sk_oa, 0.0, 1.0);
+  r = clamp(sk_or, 0.0, sk_ol);
+  g = clamp(sk_og, 0.0, sk_ol);
+  b = clamp(sk_ob, 0.0, sk_ol);
+  a = sk_ol;
+}

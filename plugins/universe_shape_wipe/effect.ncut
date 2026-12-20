@@ -1,0 +1,169 @@
+// Shape Wipe - Universe (NinoCut MainFX clean-room v3 remake)
+output rgba8;
+
+fn usw_ft(lx, ly, n) =
+  (mod(atan2(ly, lx), 6.28318530717959 / n) > (3.14159265358979 / n))
+  ? (6.28318530717959 / n - mod(atan2(ly, lx), 6.28318530717959 / n))
+  : mod(atan2(ly, lx), 6.28318530717959 / n);
+
+fn usw_sb(lx, ly, inset, n) =
+  (hypot(lx, ly) < 0.000001) ? 1.0 :
+  (inset * sin(3.14159265358979 / n)) / (inset * sin(3.14159265358979 / n - usw_ft(lx, ly, n)) + sin(usw_ft(lx, ly, n)));
+
+fn usw_bl(cb, cs, md) =
+  (md < 0.5) ? cs :
+  ((md < 1.5) ? min(1.0, cb + cs) :
+  ((md < 2.5) ? (cb + cs - cb * cs) :
+  ((md < 3.5) ? (cb * cs) :
+  ((md < 4.5) ? ((cb < 0.5) ? (2.0 * cb * cs) : (1.0 - 2.0 * (1.0 - cb) * (1.0 - cs))) :
+  ((md < 5.5) ? min(cb, cs) :
+  ((md < 6.5) ? max(cb, cs) :
+  ((1.0 - 2.0 * cs) * cb * cb + 2.0 * cs * cb)))))));
+
+shader {
+  let usw_c = clamp(param("mix"), 0.0, 100.0) / 100.0;
+  if (usw_c >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else if (usw_c > 0.000001) {
+    let usw_px = param_x("position") * width;
+    let usw_py = param_y("position") * height;
+    let usw_rev = param_bool("reverse");
+    let usw_kc = usw_rev ? (1.0 - usw_c) : usw_c;
+    let usw_ang = radians(clamp(param("start_angle"), -360.0, 360.0) + clamp(param("rotation_speed"), -720.0, 720.0) * usw_c);
+    let usw_cr = cos(usw_ang);
+    let usw_sr = sin(usw_ang);
+    let usw_dx = x - usw_px;
+    let usw_dy = y - usw_py;
+    let usw_lx = usw_dx * usw_cr + usw_dy * usw_sr;
+    let usw_ly = -usw_dx * usw_sr + usw_dy * usw_cr;
+    let usw_dist = hypot(usw_lx, usw_ly);
+    let usw_inset = clamp(param("star_inset"), 0.4, 1.0);
+    let usw_np = max(round(clamp(param("star_points"), 3.0, 24.0)), 3.0);
+    let usw_rw = clamp(param("rectangle_width"), 10.0, 1000.0) / 100.0;
+    let usw_rnd = clamp(param("rectangle_rounding"), 0.0, 100.0) / 100.0;
+
+    // Rotated frame corners relative to the shape center (growth radius reference).
+    let usw_x1 = (width - 1.0) - usw_px;
+    let usw_y1 = (height - 1.0) - usw_py;
+    let usw_c1x = -usw_px * usw_cr - usw_py * usw_sr;
+    let usw_c1y = usw_px * usw_sr - usw_py * usw_cr;
+    let usw_c2x = usw_x1 * usw_cr - usw_py * usw_sr;
+    let usw_c2y = -usw_x1 * usw_sr - usw_py * usw_cr;
+    let usw_c3x = -usw_px * usw_cr + usw_y1 * usw_sr;
+    let usw_c3y = usw_px * usw_sr + usw_y1 * usw_cr;
+    let usw_c4x = usw_x1 * usw_cr + usw_y1 * usw_sr;
+    let usw_c4y = -usw_x1 * usw_sr + usw_y1 * usw_cr;
+
+    let usw_sd = 0.0;
+    if (param_enum_is("shape", "Star")) {
+      let usw_n1 = hypot(usw_c1x, usw_c1y) / max(usw_sb(usw_c1x, usw_c1y, usw_inset, usw_np), 0.0001);
+      let usw_n2 = hypot(usw_c2x, usw_c2y) / max(usw_sb(usw_c2x, usw_c2y, usw_inset, usw_np), 0.0001);
+      let usw_n3 = hypot(usw_c3x, usw_c3y) / max(usw_sb(usw_c3x, usw_c3y, usw_inset, usw_np), 0.0001);
+      let usw_n4 = hypot(usw_c4x, usw_c4y) / max(usw_sb(usw_c4x, usw_c4y, usw_inset, usw_np), 0.0001);
+      let usw_rmax = max(max(usw_n1, usw_n2), max(usw_n3, usw_n4));
+      let usw_rpx = usw_kc * usw_rmax;
+      usw_sd = usw_rpx * usw_sb(usw_lx, usw_ly, usw_inset, usw_np) - usw_dist;
+    } else if (param_enum_is("shape", "Circle")) {
+      let usw_m1 = hypot(usw_c1x, usw_c1y);
+      let usw_m2 = hypot(usw_c2x, usw_c2y);
+      let usw_m3 = hypot(usw_c3x, usw_c3y);
+      let usw_m4 = hypot(usw_c4x, usw_c4y);
+      let usw_cmax = max(max(usw_m1, usw_m2), max(usw_m3, usw_m4));
+      usw_sd = usw_kc * usw_cmax - usw_dist;
+    } else {
+      let usw_isrect = param_enum_is("shape", "Rectangle") ? 1.0 : 0.0;
+      let usw_ux = (usw_isrect > 0.5) ? usw_rw : 1.0;
+      let usw_uy = usw_isrect;
+      let usw_a1 = max(abs(usw_c1x) / usw_ux, abs(usw_c1y));
+      let usw_a2 = max(abs(usw_c2x) / usw_ux, abs(usw_c2y));
+      let usw_a3 = max(abs(usw_c3x) / usw_ux, abs(usw_c3y));
+      let usw_a4 = max(abs(usw_c4x) / usw_ux, abs(usw_c4y));
+      let usw_bmax = max(max(usw_a1, usw_a2), max(usw_a3, usw_a4));
+      let usw_grow = usw_kc * usw_bmax * (1.0 + usw_rnd * 0.45);
+      let usw_hw = usw_grow * usw_ux;
+      let usw_hh = usw_grow * usw_uy;
+      let usw_rr = usw_rnd * min(usw_hw, usw_hh);
+      let usw_qx = abs(usw_lx) - (usw_hw - usw_rr);
+      let usw_qy = abs(usw_ly) - (usw_hh - usw_rr);
+      usw_sd = -(hypot(max(usw_qx, 0.0), max(usw_qy, 0.0)) + min(max(usw_qx, usw_qy), 0.0) - usw_rr);
+    }
+
+    let usw_softpx = max(clamp(param("edge_softness"), 0.0, 500.0), 1.0);
+    let usw_in = smoothstep(-usw_softpx * 0.5, usw_softpx * 0.5, usw_sd);
+    let usw_m = usw_rev ? (1.0 - usw_in) : usw_in;
+    let usw_or = mix(r, input_r("to", x, y, 1.0, 0.0), usw_m);
+    let usw_og = mix(g, input_g("to", x, y, 1.0, 0.0), usw_m);
+    let usw_ob = mix(b, input_b("to", x, y, 1.0, 0.0), usw_m);
+    let usw_oa = mix(a, input_a("to", x, y, 1.0, 0.0), usw_m);
+
+    // Optional glow emanating from both inner and outer strokes.
+    if (param_bool("stroke_glow")) {
+      let usw_giw = clamp(param("inner_stroke_width"), 0.0, 500.0) * 0.5;
+      let usw_gow = clamp(param("outer_stroke_width"), 0.0, 500.0);
+      let usw_grad = clamp(param("glow_radius"), 0.0, 200.0);
+      let usw_gint = clamp(param("glow_intensity"), 0.0, 20.0);
+      let usw_asd = abs(usw_sd);
+      let usw_gdist = max(usw_asd - usw_giw, 0.0);
+      let usw_gw = exp(-usw_gdist / max(usw_grad, 0.0001)) * (usw_gint / 6.0);
+      let usw_gn = clamp(param("glow_noise"), 0.0, 100.0) / 100.0;
+      let usw_grnd = (hash3(x * 0.731 + 3.1, y * 0.917 + 7.7, 17.3) - 0.5) * 2.0;
+      usw_gw = clamp(usw_gw * (1.0 + usw_gn * usw_grnd), 0.0, 1.0);
+      let usw_gout = ((usw_asd > usw_giw) && (usw_gow > 0.0001)) ? 1.0 : 0.0;
+      let usw_gr = mix(param_r("inner_stroke_color"), param_r("outer_stroke_color"), usw_gout);
+      let usw_gg = mix(param_g("inner_stroke_color"), param_g("outer_stroke_color"), usw_gout);
+      let usw_gb = mix(param_b("inner_stroke_color"), param_b("outer_stroke_color"), usw_gout);
+      usw_or = usw_gr * usw_gw + usw_or * (1.0 - usw_gw);
+      usw_og = usw_gg * usw_gw + usw_og * (1.0 - usw_gw);
+      usw_ob = usw_gb * usw_gw + usw_ob * (1.0 - usw_gw);
+      usw_oa = usw_gw + usw_oa * (1.0 - usw_gw);
+    }
+
+    // Two-part contour stroke: inner centered on the contour, outer ring outside it.
+    if (param_bool("enable_stroke")) {
+      let usw_siw = clamp(param("inner_stroke_width"), 0.0, 500.0) * 0.5;
+      let usw_sow = clamp(param("outer_stroke_width"), 0.0, 500.0) * 0.5;
+      let usw_asd2 = abs(usw_sd);
+      let usw_oh = usw_siw + usw_sow;
+      let usw_md = param_enum("stroke_blend_mode");
+      let usw_oc = clamp((usw_oh - usw_asd2) + 0.5, 0.0, 1.0);
+      let usw_ic = clamp((usw_siw - usw_asd2) + 0.5, 0.0, 1.0);
+      if (usw_oh <= 0.0001) { usw_oc = 0.0; }
+      if (usw_siw <= 0.0001) { usw_ic = 0.0; }
+      let usw_sr = param_r("outer_stroke_color");
+      let usw_sg = param_g("outer_stroke_color");
+      let usw_sb2 = param_b("outer_stroke_color");
+      let usw_cbr = (usw_oa > 0.0001) ? (usw_or / usw_oa) : 0.0;
+      let usw_cbg = (usw_oa > 0.0001) ? (usw_og / usw_oa) : 0.0;
+      let usw_cbb = (usw_oa > 0.0001) ? (usw_ob / usw_oa) : 0.0;
+      let usw_br = usw_bl(usw_cbr, usw_sr, usw_md);
+      let usw_bg = usw_bl(usw_cbg, usw_sg, usw_md);
+      let usw_bb = usw_bl(usw_cbb, usw_sb2, usw_md);
+      let usw_na = usw_oc + usw_oa * (1.0 - usw_oc);
+      usw_or = clamp(mix(usw_cbr, usw_br, usw_oc), 0.0, 1.0) * usw_na;
+      usw_og = clamp(mix(usw_cbg, usw_bg, usw_oc), 0.0, 1.0) * usw_na;
+      usw_ob = clamp(mix(usw_cbb, usw_bb, usw_oc), 0.0, 1.0) * usw_na;
+      usw_oa = usw_na;
+      let usw_ir = param_r("inner_stroke_color");
+      let usw_ig = param_g("inner_stroke_color");
+      let usw_ib = param_b("inner_stroke_color");
+      let usw_cir = (usw_oa > 0.0001) ? (usw_or / usw_oa) : 0.0;
+      let usw_cig = (usw_oa > 0.0001) ? (usw_og / usw_oa) : 0.0;
+      let usw_cib = (usw_oa > 0.0001) ? (usw_ob / usw_oa) : 0.0;
+      let usw_bir = usw_bl(usw_cir, usw_ir, usw_md);
+      let usw_big = usw_bl(usw_cig, usw_ig, usw_md);
+      let usw_bib = usw_bl(usw_cib, usw_ib, usw_md);
+      let usw_nia = usw_ic + usw_oa * (1.0 - usw_ic);
+      usw_or = clamp(mix(usw_cir, usw_bir, usw_ic), 0.0, 1.0) * usw_nia;
+      usw_og = clamp(mix(usw_cig, usw_big, usw_ic), 0.0, 1.0) * usw_nia;
+      usw_ob = clamp(mix(usw_cib, usw_bib, usw_ic), 0.0, 1.0) * usw_nia;
+      usw_oa = usw_nia;
+    }
+    r = clamp(usw_or, 0.0, 1.0);
+    g = clamp(usw_og, 0.0, 1.0);
+    b = clamp(usw_ob, 0.0, 1.0);
+    a = clamp(usw_oa, 0.0, 1.0);
+  }
+}

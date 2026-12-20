@@ -1,0 +1,123 @@
+// WipePointalize - NinoCut MainFX (v3)
+// Clean-room remake of the documented Boris FX Sapphire 2027 WipePointalize (S_WipePointalize) transition.
+// Direct single-pass shader: bounded 3x3 Voronoi search over jittered grid sites gives brush-like polygonal shapes
+// (Stroke Length elongates shapes along Stroke Align smoothed directions), filled with nearest samples of the chosen
+// clip and switched from source to `to` in a semi-random order (Chunky clusters, Edge Width scatter around Angle).
+output rgba8;
+
+shader {
+  let pt_prog = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let pt_tot = duration * fps;
+    pt_prog = (pt_tot > 1.000001) ? clamp(frame / (pt_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let pt_pe = pt_prog;
+  if (param_enum_is("transition_dir", "Wipe On from Bg")) {
+    pt_pe = 1.0 - pt_prog;
+  }
+
+  if (pt_pe <= 0.000001) {
+    r = r;
+    g = g;
+    b = b;
+    a = a;
+  } else if (pt_pe >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    let pt_w = max(width, 1.0);
+    let pt_h = max(height, 1.0);
+    let pt_freq = clamp(param("frequency"), 5.0, 100.0);
+    let pt_cw = max(pt_w / pt_freq, 1.0);
+    let pt_u = x / pt_cw;
+    let pt_v = y / pt_cw;
+    let pt_iu = floor(pt_u);
+    let pt_iv = floor(pt_v);
+    let pt_seed = max(param("seed"), 0.0) * 97.31 + 3.7;
+    let pt_sl = clamp(param("stroke_length"), -8.0, 8.0);
+    let pt_asl = abs(pt_sl);
+    let pt_align = clamp(param("stroke_align"), 0.0, 1.0);
+    let pt_chunky = clamp(param("chunky"), 0.0, 10.0);
+    let pt_ks = 1.0 + pt_chunky * 1.5;
+    let pt_kmix = clamp(pt_chunky * 0.22, 0.0, 0.85);
+    let pt_ang = radians(param("angle"));
+    let pt_dirx = cos(pt_ang);
+    let pt_diry = sin(pt_ang);
+    // Stroke direction baseline (along the wipe direction); negative Stroke Length turns strokes a quarter turn.
+    let pt_base = (pt_sl < 0.0) ? (pt_ang + 1.5707963) : pt_ang;
+    // Per-cell repaint oscillation only when Stroke Length is non-zero.
+    let pt_tim = (pt_asl > 0.000001) ? time * 1.7 : 0.0;
+    let pt_elen = 1.0 + pt_asl * 3.0;
+
+    // Wipe direction projection at the pixel, normalized to the frame corner span.
+    let pt_xmax = pt_w - 1.0;
+    let pt_ymax = pt_h - 1.0;
+    let pt_pmin = min(0.0, pt_xmax * pt_dirx) + min(0.0, pt_ymax * pt_diry);
+    let pt_pmax = max(0.0, pt_xmax * pt_dirx) + max(0.0, pt_ymax * pt_diry);
+    let pt_span = max(pt_pmax - pt_pmin, 0.0001);
+    let pt_t = clamp((x * pt_dirx + y * pt_diry - pt_pmin) / pt_span, 0.0, 1.0);
+
+    // Bounded 3x3 Voronoi search with anisotropic (stroke) metric and per-cell ordering.
+    let pt_best = 1000000000.0;
+    let pt_bx = 0.0;
+    let pt_by = 0.0;
+    let pt_bq = 0.0;
+    for (let pt_oy = -1.0; pt_oy <= 1.0; pt_oy += 1.0) {
+      for (let pt_ox = -1.0; pt_ox <= 1.0; pt_ox += 1.0) {
+        let pt_ci = pt_iu + pt_ox;
+        let pt_cj = pt_iv + pt_oy;
+        let pt_j1 = hash3(pt_ci + 0.37, pt_cj - 0.71, pt_seed + 3.0);
+        let pt_j2 = hash3(pt_ci - 0.93, pt_cj + 0.19, pt_seed + 17.0);
+        let pt_j3 = hash3(pt_ci + 1.13, pt_cj + 2.41, pt_seed + 29.0);
+        let pt_fx = pt_ci + 0.5 + (pt_j1 - 0.5) * 0.8 + 0.12 * sin(pt_tim + pt_j2 * 6.2831853);
+        let pt_fy = pt_cj + 0.5 + (pt_j2 - 0.5) * 0.8 + 0.12 * cos(pt_tim + pt_j3 * 6.2831853);
+        let pt_fl = noise2(pt_ci * 0.23 + pt_seed * 0.01, pt_cj * 0.23 - pt_seed * 0.02, pt_seed + 5.0);
+        let pt_oa = mix(pt_base + (pt_fl - 0.5) * 2.4, pt_base, pt_align) + 0.35 * sin(pt_tim * 0.7 + pt_j3 * 6.2831853) * (1.0 - pt_align * 0.5);
+        let pt_sdx = pt_u - pt_fx;
+        let pt_sdy = pt_v - pt_fy;
+        let pt_co = cos(pt_oa);
+        let pt_si = sin(pt_oa);
+        let pt_du = pt_sdx * pt_co + pt_sdy * pt_si;
+        let pt_dv = -pt_sdx * pt_si + pt_sdy * pt_co;
+        let pt_d2 = (pt_du * pt_du) / (pt_elen * pt_elen) + pt_dv * pt_dv;
+        if (pt_d2 < pt_best) {
+          let pt_hf = hash3(pt_ci + 5.5, pt_cj - 3.5, pt_seed + 53.0);
+          let pt_hc = hash3(floor((pt_ci + 0.5) / pt_ks) + 31.5, floor((pt_cj + 0.5) / pt_ks) - 17.5, pt_seed + 41.0);
+          pt_best = pt_d2;
+          pt_bx = pt_fx;
+          pt_by = pt_fy;
+          pt_bq = mix(pt_hf, pt_hc * 0.75 + pt_hf * 0.25, pt_kmix);
+        }
+      }
+    }
+
+    // Edge Width e: shapes switch within +/- 0.25*e (normalized span) of the wipe front.
+    let pt_ew = clamp(param("edge_width"), 0.05, 8.0);
+    let pt_jit = 0.25 * pt_ew;
+    let pt_order = pt_t + (pt_bq - 0.5) * 2.0 * pt_jit;
+
+    let pt_sx = clamp(pt_bx * pt_cw, 0.0, pt_w - 1.0);
+    let pt_sy = clamp(pt_by * pt_cw, 0.0, pt_h - 1.0);
+    if (pt_order <= pt_pe) {
+      r = input_r("to", pt_sx, pt_sy, 0.0, 0.0);
+      g = input_g("to", pt_sx, pt_sy, 0.0, 0.0);
+      b = input_b("to", pt_sx, pt_sy, 0.0, 0.0);
+      a = input_a("to", pt_sx, pt_sy, 0.0, 0.0);
+    } else {
+      r = sample_r(pt_sx - x, pt_sy - y);
+      g = sample_g(pt_sx - x, pt_sy - y);
+      b = sample_b(pt_sx - x, pt_sy - y);
+      a = sample_a(pt_sx - x, pt_sy - y);
+    }
+    if (param_enum_is("opacity", "All Opaque")) {
+      let pt_sa = clamp(a, 0.0, 1.0);
+      let pt_ia = (pt_sa > 0.00001) ? (1.0 / pt_sa) : 0.0;
+      r = clamp(r * pt_ia, 0.0, 1.0);
+      g = clamp(g * pt_ia, 0.0, 1.0);
+      b = clamp(b * pt_ia, 0.0, 1.0);
+      a = 1.0;
+    }
+  }
+}

@@ -1,0 +1,109 @@
+// KaleidoRadial - NinoCut MainFX (v3) - clean-room Sapphire 2027 S_KaleidoRadial
+// Single-shader, single-nearest-sample conventional multi-mirror radial kaleidoscope.
+output rgba8;
+
+fn kr_luma(cr, cg, cb) = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
+
+shader {
+  let kr_use_m = param_bool("use_mask");
+  let kr_mask = 1.0;
+  if (kr_use_m) {
+    let kr_alpha_mode = param_enum_is("mask_use", "Alpha");
+    let kr_blur = clamp(param("blur_mask"), 0.0, 8.0);
+    let kr_sig = kr_blur * 0.5 * min(width, height);
+    if (kr_sig < 0.001) {
+      if (kr_alpha_mode) {
+        kr_mask = clamp(input_a("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+      } else {
+        let kr_lr = clamp(input_r("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        let kr_lg = clamp(input_g("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        let kr_lb = clamp(input_b("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        kr_mask = kr_luma(kr_lr, kr_lg, kr_lb);
+      }
+    } else {
+      let kr_mw1 = exp(-0.5);
+      let kr_msum = 0.0;
+      let kr_mwsum = 0.0;
+      for (let kr_mi = 0.0; kr_mi < 5.0; kr_mi += 1.0) {
+        let kr_mox = 0.0;
+        let kr_moy = 0.0;
+        if (kr_mi == 1.0) { kr_mox = kr_sig; }
+        else if (kr_mi == 2.0) { kr_mox = -kr_sig; }
+        else if (kr_mi == 3.0) { kr_moy = kr_sig; }
+        else if (kr_mi == 4.0) { kr_moy = -kr_sig; }
+        let kr_mw = (kr_mi == 0.0) ? 1.0 : kr_mw1;
+        let kr_mv = 0.0;
+        if (kr_alpha_mode) {
+          kr_mv = clamp(input_a("matte", x + kr_mox, y + kr_moy, 0.0, 0.0), 0.0, 1.0);
+        } else {
+          let kr_mr = clamp(input_r("matte", x + kr_mox, y + kr_moy, 0.0, 0.0), 0.0, 1.0);
+          let kr_mg = clamp(input_g("matte", x + kr_mox, y + kr_moy, 0.0, 0.0), 0.0, 1.0);
+          let kr_mb = clamp(input_b("matte", x + kr_mox, y + kr_moy, 0.0, 0.0), 0.0, 1.0);
+          kr_mv = kr_luma(kr_mr, kr_mg, kr_mb);
+        }
+        kr_msum += kr_mv * kr_mw;
+        kr_mwsum += kr_mw;
+      }
+      kr_mask = kr_msum / kr_mwsum;
+    }
+    if (param_bool("invert_mask")) { kr_mask = 1.0 - kr_mask; }
+    kr_mask = clamp(kr_mask, 0.0, 1.0);
+  }
+  let kr_amt = clamp(param("kaleido_amount"), 0.0, 1.0);
+  // For Polar/Radial the matte scales warping amplitude by interpolating the sample coordinate itself.
+  let kr_w = kr_amt * kr_mask;
+  if (kr_w > 0.00001) {
+    let kr_cx = (width - 1.0) * 0.5 + param_x("center") * max(width, 1.0);
+    let kr_cy = (height - 1.0) * 0.5 + param_y("center") * max(width, 1.0);
+    let kr_zd = clamp(param("z_dist"), 0.001, 64.0);
+    let kr_qx = (x - kr_cx) * kr_zd;
+    let kr_qy = (y - kr_cy) * kr_zd;
+    // Rotate turns the whole pattern; positive is clockwise on screen (inverse mapping).
+    let kr_ra = radians(param("rotate"));
+    let kr_rca = cos(kr_ra);
+    let kr_rsa = sin(kr_ra);
+    let kr_rx = kr_qx * kr_rca + kr_qy * kr_rsa;
+    let kr_ry = -kr_qx * kr_rsa + kr_qy * kr_rca;
+    let kr_rad = hypot(kr_rx, kr_ry);
+    // Rotate Kaleido turns only the mirror wedge layout (clockwise positive, independent of the image inside).
+    let kr_th = atan2(kr_ry, kr_rx) - radians(param("rotate_kaleido"));
+    let kr_n = clamp(param("slices"), 0.01, 64.0);
+    let kr_wedge = 6.28318530718 / kr_n;
+    let kr_raw = (kr_th + 0.5 * kr_wedge) / kr_wedge;
+    let kr_idx = floor(kr_raw);
+    let kr_frac = kr_raw - kr_idx;
+    let kr_a = (kr_frac - 0.5) * kr_wedge;
+    // Alternate mirror parity between neighboring wedges, so copies reflect continuously across each boundary.
+    let kr_sa = (mod(kr_idx, 2.0) < 0.5) ? kr_a : -kr_a;
+    let kr_wx = kr_rad * cos(kr_sa);
+    let kr_wy = kr_rad * sin(kr_sa);
+    // Inside: Rotate Inside plus auto-rotation speed, then Shift Inside (positive shift moves source right/down).
+    let kr_ia = radians(param("rotate_inside") + param("rotate_inside_speed") * time);
+    let kr_ica = cos(kr_ia);
+    let kr_isa = sin(kr_ia);
+    let kr_ix = kr_wx * kr_ica + kr_wy * kr_isa;
+    let kr_iy = -kr_wx * kr_isa + kr_wy * kr_ica;
+    let kr_scx = (width - 1.0) * 0.5;
+    let kr_scy = (height - 1.0) * 0.5;
+    let kr_u = kr_scx + kr_ix - param_x("shift_inside") * max(width, 1.0);
+    let kr_v = kr_scy + kr_iy - param_y("shift_inside") * max(width, 1.0);
+    let kr_fx = x + (kr_u - x) * kr_w;
+    let kr_fy = y + (kr_v - y) * kr_w;
+    let kr_wrap = param_enum("wrap");
+    // Wrap No (0) samples black outside source bounds; Tile (1) and Reflect (2) use the native sampler wrap modes.
+    let kr_ok = ((kr_wrap > 0.5) ? 1.0 : (((kr_fx >= -0.0001) && (kr_fx <= width - 1.0 + 0.0001) && (kr_fy >= -0.0001) && (kr_fy <= height - 1.0 + 0.0001)) ? 1.0 : 0.0));
+    if (kr_ok > 0.5) {
+      // Single nearest source sample (filter 0).
+      r = clamp(input_r("source", kr_fx, kr_fy, 0.0, kr_wrap), 0.0, 1.0);
+      g = clamp(input_g("source", kr_fx, kr_fy, 0.0, kr_wrap), 0.0, 1.0);
+      b = clamp(input_b("source", kr_fx, kr_fy, 0.0, kr_wrap), 0.0, 1.0);
+      a = clamp(input_a("source", kr_fx, kr_fy, 0.0, kr_wrap), 0.0, 1.0);
+    } else {
+      r = 0.0;
+      g = 0.0;
+      b = 0.0;
+      a = 0.0;
+    }
+  }
+  if (param_enum("opacity") < 0.5) { a = 1.0; }
+}

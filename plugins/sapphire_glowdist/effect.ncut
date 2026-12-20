@@ -1,0 +1,289 @@
+// GlowDist - NinoCut MainFX (v3)
+// Clean-room implementation of the Boris FX Sapphire 2027 GlowDist documented controls; no vendor code or internals used.
+// Edge-distance glows: thresholded bright emission is spread by a compact per-channel-width 5-tap Gaussian and extended into the darker side of each threshold edge.
+output rgba8;
+
+fn gd_comb(bv, gv, md) =
+  (md == 0.0) ? (bv * gv) :
+  (md == 1.0) ? (bv + gv) :
+  (md == 2.0) ? (bv + gv - bv * gv) :
+  (md == 3.0) ? abs(bv - gv) :
+  ((bv < 0.5) ? (2.0 * bv * gv) : (1.0 - 2.0 * (1.0 - bv) * (1.0 - gv)));
+
+// Pass gd_prep: thresholded glow-emission map. rgb = glow color * weight e; a = local threshold weight e (used for edge direction).
+// Opacity mode defines working colors; optional Matte (inverted by Invert Matte) scales glow colors before generation.
+// Threshold Add Color raises the local threshold for pixels containing that color; Glow From Alpha blends RGB thresholding/colors toward alpha.
+pass gd_prep : rgba32f {
+  let gd_all = param_enum_is("opacity", "All Opaque");
+  let gd_pre = param_enum_is("opacity", "As Premult");
+  let gd_sa0 = clamp(a, 0.0, 1.0);
+  let gd_sa = gd_all ? 1.0 : gd_sa0;
+  let gd_sinv = (gd_sa0 > 0.00001) ? (1.0 / gd_sa0) : 0.0;
+  let gd_sr = clamp(r, 0.0, 1.0);
+  let gd_sg = clamp(g, 0.0, 1.0);
+  let gd_sb = clamp(b, 0.0, 1.0);
+  if (!gd_all && !gd_pre) {
+    gd_sr = clamp(r * gd_sinv, 0.0, 1.0);
+    gd_sg = clamp(g * gd_sinv, 0.0, 1.0);
+    gd_sb = clamp(b * gd_sinv, 0.0, 1.0);
+  }
+
+  let gd_mr = 1.0;
+  let gd_mg = 1.0;
+  let gd_mb = 1.0;
+  if (input_available("matte")) {
+    let gd_m0r = clamp(input_r("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+    let gd_m0g = clamp(input_g("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+    let gd_m0b = clamp(input_b("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+    if (param_bool("invert_matte")) {
+      gd_mr = 1.0 - gd_m0r;
+      gd_mg = 1.0 - gd_m0g;
+      gd_mb = 1.0 - gd_m0b;
+    } else {
+      gd_mr = gd_m0r;
+      gd_mg = gd_m0g;
+      gd_mb = gd_m0b;
+    }
+  }
+  let gd_ml = 0.2126 * gd_mr + 0.7152 * gd_mg + 0.0722 * gd_mb;
+
+  let gd_thr = clamp(param("threshold"), 0.0, 4.0);
+  let gd_adr = max(param_r("threshold_add_color"), 0.0);
+  let gd_adg = max(param_g("threshold_add_color"), 0.0);
+  let gd_adb = max(param_b("threshold_add_color"), 0.0);
+  let gd_extra = max(0.0, gd_sr * gd_adr + gd_sg * gd_adg + gd_sb * gd_adb);
+  let gd_te = gd_thr + gd_extra;
+  let gd_den = max(1.0 - min(gd_te, 1.0), 0.001);
+  let gd_v = max(gd_sr, max(gd_sg, gd_sb));
+  let gd_er = clamp((gd_v - gd_te) / gd_den, 0.0, 1.0);
+  let gd_ea = clamp((gd_sa - gd_te) / gd_den, 0.0, 1.0);
+  let gd_gfa = clamp(param("glow_from_alpha"), 0.0, 1.0);
+  let gd_e = mix(gd_er, gd_ea, gd_gfa);
+  let gd_ae = gd_ea * gd_ml;
+
+  r = clamp(mix(gd_sr * gd_mr * gd_er, gd_ae, gd_gfa), 0.0, 1.0);
+  g = clamp(mix(gd_sg * gd_mg * gd_er, gd_ae, gd_gfa), 0.0, 1.0);
+  b = clamp(mix(gd_sb * gd_mb * gd_er, gd_ae, gd_gfa), 0.0, 1.0);
+  a = clamp(gd_e, 0.0, 1.0);
+}
+
+// Pass gd_h: horizontal 5-tap Gaussian glow spread, per-channel tap spacing = 0.25 * Glow Width * {0.25 base} * Width Red/Green/Blue * max(w,h) px.
+pass gd_h : rgba32f {
+  let gd_base = clamp(param("glow_width"), 0.0, 4.0) * 0.25 * max(width, height);
+  let gd_sr = gd_base * clamp(param("width_red"), 0.0, 8.0);
+  let gd_sg = gd_base * clamp(param("width_green"), 0.0, 8.0);
+  let gd_sb = gd_base * clamp(param("width_blue"), 0.0, 8.0);
+  let gd_ar = 0.0;
+  if (gd_sr > 0.01) {
+    for (let gd_kr = -2.0; gd_kr <= 2.0; gd_kr += 1.0) {
+      let gd_or = gd_kr * gd_sr;
+      let gd_wr = exp(-0.5 * gd_kr * gd_kr) / 2.4837319;
+      gd_ar = gd_ar + gd_wr * pass_r("gd_prep", gd_or, 0.0, 1.0, 0.0);
+    }
+  } else {
+    gd_ar = pass_r("gd_prep", 0.0, 0.0, 1.0, 0.0);
+  }
+  let gd_ag = 0.0;
+  if (gd_sg > 0.01) {
+    for (let gd_kg = -2.0; gd_kg <= 2.0; gd_kg += 1.0) {
+      let gd_og = gd_kg * gd_sg;
+      let gd_wg = exp(-0.5 * gd_kg * gd_kg) / 2.4837319;
+      gd_ag = gd_ag + gd_wg * pass_g("gd_prep", gd_og, 0.0, 1.0, 0.0);
+    }
+  } else {
+    gd_ag = pass_g("gd_prep", 0.0, 0.0, 1.0, 0.0);
+  }
+  let gd_ab = 0.0;
+  if (gd_sb > 0.01) {
+    for (let gd_kb = -2.0; gd_kb <= 2.0; gd_kb += 1.0) {
+      let gd_ob = gd_kb * gd_sb;
+      let gd_wb = exp(-0.5 * gd_kb * gd_kb) / 2.4837319;
+      gd_ab = gd_ab + gd_wb * pass_b("gd_prep", gd_ob, 0.0, 1.0, 0.0);
+    }
+  } else {
+    gd_ab = pass_b("gd_prep", 0.0, 0.0, 1.0, 0.0);
+  }
+  r = gd_ar;
+  g = gd_ag;
+  b = gd_ab;
+  a = 0.0;
+}
+
+// Pass gd_v: vertical 5-tap Gaussian glow spread, per-channel tap spacing = 0.25 * Glow Width * {0.25 base} * Width Red/Green/Blue * max(w,h) px.
+pass gd_v : rgba32f {
+  let gd_base = clamp(param("glow_width"), 0.0, 4.0) * 0.25 * max(width, height);
+  let gd_sr = gd_base * clamp(param("width_red"), 0.0, 8.0);
+  let gd_sg = gd_base * clamp(param("width_green"), 0.0, 8.0);
+  let gd_sb = gd_base * clamp(param("width_blue"), 0.0, 8.0);
+  let gd_ar = 0.0;
+  if (gd_sr > 0.01) {
+    for (let gd_kr = -2.0; gd_kr <= 2.0; gd_kr += 1.0) {
+      let gd_or = gd_kr * gd_sr;
+      let gd_wr = exp(-0.5 * gd_kr * gd_kr) / 2.4837319;
+      gd_ar = gd_ar + gd_wr * pass_r("gd_h", 0.0, gd_or, 1.0, 0.0);
+    }
+  } else {
+    gd_ar = pass_r("gd_h", 0.0, 0.0, 1.0, 0.0);
+  }
+  let gd_ag = 0.0;
+  if (gd_sg > 0.01) {
+    for (let gd_kg = -2.0; gd_kg <= 2.0; gd_kg += 1.0) {
+      let gd_og = gd_kg * gd_sg;
+      let gd_wg = exp(-0.5 * gd_kg * gd_kg) / 2.4837319;
+      gd_ag = gd_ag + gd_wg * pass_g("gd_h", 0.0, gd_og, 1.0, 0.0);
+    }
+  } else {
+    gd_ag = pass_g("gd_h", 0.0, 0.0, 1.0, 0.0);
+  }
+  let gd_ab = 0.0;
+  if (gd_sb > 0.01) {
+    for (let gd_kb = -2.0; gd_kb <= 2.0; gd_kb += 1.0) {
+      let gd_ob = gd_kb * gd_sb;
+      let gd_wb = exp(-0.5 * gd_kb * gd_kb) / 2.4837319;
+      gd_ab = gd_ab + gd_wb * pass_b("gd_h", 0.0, gd_ob, 1.0, 0.0);
+    }
+  } else {
+    gd_ab = pass_b("gd_h", 0.0, 0.0, 1.0, 0.0);
+  }
+  r = gd_ar;
+  g = gd_ag;
+  b = gd_ab;
+  a = 0.0;
+}
+
+shader {
+  if (param_enum_is("show", "Threshold")) {
+    r = clamp(pass_r("gd_prep", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    g = clamp(pass_g("gd_prep", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    b = clamp(pass_b("gd_prep", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    a = 1.0;
+  } else {
+    // Edge-extending glow: the blurred thresholded emission is attenuated on the bright side (1 - 0.75 * local e), so it extends into the darker side while zero width still enhances bright areas.
+    let gd_dir = 1.0 - 0.75 * clamp(pass_a("gd_prep", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    let gd_bri = clamp(param("brightness"), 0.0, 8.0);
+    let gd_kr = gd_dir * gd_bri * max(param_r("color"), 0.0);
+    let gd_kg = gd_dir * gd_bri * max(param_g("color"), 0.0);
+    let gd_kb = gd_dir * gd_bri * max(param_b("color"), 0.0);
+    let gd_pr = max(pass_r("gd_v", 0.0, 0.0, 0.0, 0.0), 0.0) * gd_kr;
+    let gd_pg = max(pass_g("gd_v", 0.0, 0.0, 0.0, 0.0), 0.0) * gd_kg;
+    let gd_pb = max(pass_b("gd_v", 0.0, 0.0, 0.0, 0.0), 0.0) * gd_kb;
+    let gd_gcr = clamp(gd_pr, 0.0, 1.0);
+    let gd_gcg = clamp(gd_pg, 0.0, 1.0);
+    let gd_gcb = clamp(gd_pb, 0.0, 1.0);
+    let gd_gmax = max(gd_pr, max(gd_pg, gd_pb));
+    let gd_aff = clamp(param("affect_alpha"), 0.0, 8.0);
+    let gd_ga = clamp(gd_gmax * gd_aff, 0.0, 1.0);
+
+    // Source layer: Opacity mode + Source Opacity.
+    let gd_all = param_enum_is("opacity", "All Opaque");
+    let gd_pre = param_enum_is("opacity", "As Premult");
+    let gd_sa0 = clamp(a, 0.0, 1.0);
+    let gd_sinv = (gd_sa0 > 0.00001) ? (1.0 / gd_sa0) : 0.0;
+    let gd_sr = clamp(r, 0.0, 1.0);
+    let gd_sg = clamp(g, 0.0, 1.0);
+    let gd_sb = clamp(b, 0.0, 1.0);
+    if (!gd_all && !gd_pre) {
+      gd_sr = clamp(r * gd_sinv, 0.0, 1.0);
+      gd_sg = clamp(g * gd_sinv, 0.0, 1.0);
+      gd_sb = clamp(b * gd_sinv, 0.0, 1.0);
+    }
+    let gd_sop = clamp(param("source_opacity"), 0.0, 1.0);
+    let gd_ta = clamp((gd_all ? 1.0 : gd_sa0) * gd_sop, 0.0, 1.0);
+    let gd_tr = gd_pre ? clamp(gd_sr * gd_sop, 0.0, 1.0) : clamp(gd_sr * gd_ta, 0.0, 1.0);
+    let gd_tg = gd_pre ? clamp(gd_sg * gd_sop, 0.0, 1.0) : clamp(gd_sg * gd_ta, 0.0, 1.0);
+    let gd_tb = gd_pre ? clamp(gd_sb * gd_sop, 0.0, 1.0) : clamp(gd_sb * gd_ta, 0.0, 1.0);
+
+    // Optional Background layer (absent = transparent black), scaled by Bg Brightness.
+    let gd_hasbg = input_available("background");
+    let gd_b0r = 0.0;
+    let gd_b0g = 0.0;
+    let gd_b0b = 0.0;
+    let gd_b0a = 0.0;
+    if (gd_hasbg) {
+      gd_b0r = clamp(input_r("background", x, y, 1.0, 0.0), 0.0, 1.0);
+      gd_b0g = clamp(input_g("background", x, y, 1.0, 0.0), 0.0, 1.0);
+      gd_b0b = clamp(input_b("background", x, y, 1.0, 0.0), 0.0, 1.0);
+      gd_b0a = clamp(input_a("background", x, y, 1.0, 0.0), 0.0, 1.0);
+    }
+    let gd_bain = clamp(gd_b0a, 0.0, 1.0);
+    let gd_binv = (gd_bain > 0.00001) ? (1.0 / gd_bain) : 0.0;
+    let gd_bsr = clamp(gd_b0r * gd_binv, 0.0, 1.0);
+    let gd_bsg = clamp(gd_b0g * gd_binv, 0.0, 1.0);
+    let gd_bsb = clamp(gd_b0b * gd_binv, 0.0, 1.0);
+    if (gd_all) {
+      gd_bsr = gd_b0r;
+      gd_bsg = gd_b0g;
+      gd_bsb = gd_b0b;
+    }
+    let gd_ba = gd_all ? 1.0 : gd_bain;
+    let gd_bgb = clamp(param("bg_brightness"), 0.0, 8.0);
+    let gd_bcr = clamp(gd_bsr * gd_bgb, 0.0, 1.0);
+    let gd_bcg = clamp(gd_bsg * gd_bgb, 0.0, 1.0);
+    let gd_bcb = clamp(gd_bsb * gd_bgb, 0.0, 1.0);
+    let gd_br = gd_pre ? clamp(gd_b0r * gd_bgb, 0.0, 1.0) : gd_bcr * gd_ba;
+    let gd_bg = gd_pre ? clamp(gd_b0g * gd_bgb, 0.0, 1.0) : gd_bcg * gd_ba;
+    let gd_bb = gd_pre ? clamp(gd_b0b * gd_bgb, 0.0, 1.0) : gd_bcb * gd_ba;
+
+    // Base = Source over Background (premultiplied).
+    let gd_bp_r = gd_tr + gd_br * (1.0 - gd_ta);
+    let gd_bp_g = gd_tg + gd_bg * (1.0 - gd_ta);
+    let gd_bp_b = gd_tb + gd_bb * (1.0 - gd_ta);
+    let gd_basea = clamp(gd_ta + gd_ba * (1.0 - gd_ta), 0.0, 1.0);
+    let gd_basei = (gd_basea > 0.00001) ? (1.0 / gd_basea) : 0.0;
+    let gd_base_r = clamp(gd_bp_r * gd_basei, 0.0, 1.0);
+    let gd_base_g = clamp(gd_bp_g * gd_basei, 0.0, 1.0);
+    let gd_base_b = clamp(gd_bp_b * gd_basei, 0.0, 1.0);
+
+    // Path 0: glow combined on top of the base (Combine, Light Background).
+    let gd_md = param_enum("combine");
+    let gd_lbg = clamp(param("light_background"), 0.0, 1.0);
+    let gd_cmr = gd_comb(gd_base_r, gd_gcr, gd_md);
+    let gd_cmg = gd_comb(gd_base_g, gd_gcg, gd_md);
+    let gd_cmb = gd_comb(gd_base_b, gd_gcb, gd_md);
+    let gd_ltr = clamp(gd_base_r + gd_lbg * gd_gcr * (0.25 + 0.75 * gd_base_r), 0.0, 1.0);
+    let gd_ltg = clamp(gd_base_g + gd_lbg * gd_gcg * (0.25 + 0.75 * gd_base_g), 0.0, 1.0);
+    let gd_ltb = clamp(gd_base_b + gd_lbg * gd_gcb * (0.25 + 0.75 * gd_base_b), 0.0, 1.0);
+    let gd_finr = clamp(mix(gd_cmr, gd_ltr, gd_lbg), 0.0, 1.0);
+    let gd_fing = clamp(mix(gd_cmg, gd_ltg, gd_lbg), 0.0, 1.0);
+    let gd_finb = clamp(mix(gd_cmb, gd_ltb, gd_lbg), 0.0, 1.0);
+    let gd_p0a = clamp(gd_basea + gd_ga * (1.0 - gd_basea), 0.0, 1.0);
+    let gd_p0r = gd_finr * gd_p0a;
+    let gd_p0g = gd_fing * gd_p0a;
+    let gd_p0b = gd_finb * gd_p0a;
+
+    // Path 1: Source over (glow combined with Background, or the glow layer alone without Background).
+    let gd_bota = gd_ga;
+    let gd_botr = gd_gcr * gd_ga;
+    let gd_botg = gd_gcg * gd_ga;
+    let gd_botb = gd_gcb * gd_ga;
+    if (gd_hasbg) {
+      let gd_ucr = gd_comb(gd_bcr, gd_gcr, gd_md);
+      let gd_ucg = gd_comb(gd_bcg, gd_gcg, gd_md);
+      let gd_ucb = gd_comb(gd_bcb, gd_gcb, gd_md);
+      let gd_ulr = clamp(gd_bcr + gd_lbg * gd_gcr * (0.25 + 0.75 * gd_bcr), 0.0, 1.0);
+      let gd_ulg = clamp(gd_bcg + gd_lbg * gd_gcg * (0.25 + 0.75 * gd_bcg), 0.0, 1.0);
+      let gd_ulb = clamp(gd_bcb + gd_lbg * gd_gcb * (0.25 + 0.75 * gd_bcb), 0.0, 1.0);
+      let gd_ubr2 = clamp(mix(gd_ucr, gd_ulr, gd_lbg), 0.0, 1.0);
+      let gd_ubg2 = clamp(mix(gd_ucg, gd_ulg, gd_lbg), 0.0, 1.0);
+      let gd_ubb2 = clamp(mix(gd_ucb, gd_ulb, gd_lbg), 0.0, 1.0);
+      let gd_ua = clamp(gd_ba + gd_ga * (1.0 - gd_ba), 0.0, 1.0);
+      gd_bota = gd_ua;
+      gd_botr = gd_ubr2 * gd_ua;
+      gd_botg = gd_ubg2 * gd_ua;
+      gd_botb = gd_ubb2 * gd_ua;
+    }
+    let gd_p1a = clamp(gd_ta + gd_bota * (1.0 - gd_ta), 0.0, 1.0);
+    let gd_p1r = gd_tr + gd_botr * (1.0 - gd_ta);
+    let gd_p1g = gd_tg + gd_botg * (1.0 - gd_ta);
+    let gd_p1b = gd_tb + gd_botb * (1.0 - gd_ta);
+    let gd_gu = clamp(param("glow_under_source"), 0.0, 1.0);
+    let gd_or = mix(gd_p0r, gd_p1r, gd_gu);
+    let gd_og = mix(gd_p0g, gd_p1g, gd_gu);
+    let gd_ob = mix(gd_p0b, gd_p1b, gd_gu);
+    let gd_oa = gd_all ? 1.0 : clamp(mix(gd_p0a, gd_p1a, gd_gu), 0.0, 1.0);
+    r = clamp(gd_or, 0.0, gd_oa);
+    g = clamp(gd_og, 0.0, gd_oa);
+    b = clamp(gd_ob, 0.0, gd_oa);
+    a = gd_oa;
+  }
+}

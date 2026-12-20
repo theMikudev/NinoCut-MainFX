@@ -1,0 +1,178 @@
+// BCC Alpha Process - NinoCut MainFX (v3, clean-room)
+// Clean-room model from public Continuum 2027 documentation:
+//   pre-blur alpha (H,V) -> Black/White levels + gamma -> composite with original alpha
+//   via Apply Mode/Apply Mix -> post-blur alpha -> View Matte / re-premultiply / Mix with Original.
+// Blur kernels are variance-matched to sigma^2 and use at most 7 bilinear alpha taps per pass.
+output rgba8;
+
+fn ap_softlight(cb, cs) =
+  (cs <= 0.5) ? (cb - (1.0 - 2.0 * cs) * cb * (1.0 - cb)) :
+  ((cb <= 0.25) ? (cb + (2.0 * cs - 1.0) * ((((16.0 * cb - 12.0) * cb + 4.0) * cb) - cb)) :
+  (cb + (2.0 * cs - 1.0) * (sqrt(cb) - cb)));
+
+fn ap_kmax(q) = (q < 0.5) ? 1.0 : ((q < 1.5) ? 2.0 : ((q < 2.5) ? 1.0 : ((q < 3.5) ? 2.0 : 3.0)));
+
+fn ap_kw(q, k) =
+  (q < 0.5) ? ((abs(k) < 0.5) ? 0.5 : ((abs(k) < 1.5) ? 0.25 : 0.0)) :
+  ((q < 1.5) ? ((abs(k) < 0.5) ? 0.375 : ((abs(k) < 1.5) ? 0.25 : ((abs(k) < 2.5) ? 0.0625 : 0.0))) :
+  ((q < 2.5) ? ((abs(k) < 0.5) ? 0.4518628 : ((abs(k) < 1.5) ? 0.2740686 : 0.0)) :
+  ((q < 3.5) ? ((abs(k) < 0.5) ? 0.4026199 : ((abs(k) < 1.5) ? 0.2442013 : ((abs(k) < 2.5) ? 0.0544887 : 0.0))) : ((abs(k) < 0.5) ? 0.399051 : ((abs(k) < 1.5) ? 0.242036 : ((abs(k) < 2.5) ? 0.054005 : ((abs(k) < 3.5) ? 0.004433 : 0.0)))))));
+
+fn ap_step(q) =
+  (q < 0.5) ? 1.4142136 :
+  ((q < 1.5) ? 1.0 :
+  ((q < 2.5) ? 1.350689 :
+  ((q < 3.5) ? 1.040138 :
+  (1.002053 * (1.0 + 0.04 * (q - 4.0))))));
+
+pass ap_h : rgba32f {
+  let h_q = param_enum("blur_quality");
+  let h_sig = clamp(param("horizontal_blur"), 0.0, 50.0);
+  let h_v = 0.0;
+  if (h_sig <= 0.001) {
+    h_v = input_a("source", x, y, 0.0, 0.0);
+  } else {
+    let h_km = ap_kmax(h_q);
+    let h_st = ap_step(h_q) * h_sig;
+    for (let hk = -3.0; hk <= 3.0; hk += 1.0) {
+      if (abs(hk) <= h_km + 0.001) {
+        let h_w = ap_kw(h_q, hk);
+        h_v += h_w * input_a("source", x + hk * h_st, y, 1.0, 0.0);
+      }
+    }
+  }
+  r = clamp(h_v, 0.0, 1.0);
+  g = r;
+  b = r;
+  a = r;
+}
+
+pass ap_v : rgba32f {
+  let v_q = param_enum("blur_quality");
+  let v_h = clamp(param("horizontal_blur"), 0.0, 50.0);
+  let v_sig = param_bool("lock_blurriness") ? v_h : clamp(param("vertical_blur"), 0.0, 50.0);
+  let v_bl = 0.0;
+  if (v_sig <= 0.001) {
+    v_bl = pass_r("ap_h", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    let v_km = ap_kmax(v_q);
+    let v_st = ap_step(v_q) * v_sig;
+    for (let vk = -3.0; vk <= 3.0; vk += 1.0) {
+      if (abs(vk) <= v_km + 0.001) {
+        let v_w = ap_kw(v_q, vk);
+        v_bl += v_w * pass_r("ap_h", 0.0, vk * v_st, 1.0, 0.0);
+      }
+    }
+  }
+  v_bl = clamp(v_bl, 0.0, 1.0);
+
+  // Levels and gamma on the blurred alpha.
+  let v_black = clamp(param("black_level"), 0.0, 1.0);
+  let v_white = clamp(param("white_level"), 0.0, 1.0);
+  let v_t = 0.0;
+  if (v_white > v_black + 0.000001) {
+    v_t = clamp((v_bl - v_black) / (v_white - v_black), 0.0, 1.0);
+  } else {
+    v_t = (v_bl >= v_white) ? 1.0 : 0.0;
+  }
+  let v_g = max(clamp(param("gamma"), 1.0, 400.0), 0.001);
+  v_t = pow(v_t, 100.0 / v_g);
+
+  // Composite processed alpha (top) with original alpha (backdrop) using Apply Mode.
+  let v_orig = clamp(input_a("source", x, y, 0.0, 0.0), 0.0, 1.0);
+  let v_mode = param_enum("apply_mode");
+  let v_sel = v_t;
+  if (v_mode > 0.5 && v_mode < 1.5) {
+    v_sel = clamp(v_t + v_orig, 0.0, 1.0);
+  } else if (v_mode > 1.5 && v_mode < 2.5) {
+    v_sel = clamp(v_t - v_orig, 0.0, 1.0);
+  } else if (v_mode > 2.5 && v_mode < 3.5) {
+    v_sel = v_t * v_orig;
+  } else if (v_mode > 3.5 && v_mode < 4.5) {
+    v_sel = v_t + v_orig - v_t * v_orig;
+  } else if (v_mode > 4.5 && v_mode < 5.5) {
+    v_sel = min(v_t, v_orig);
+  } else if (v_mode > 5.5 && v_mode < 6.5) {
+    v_sel = max(v_t, v_orig);
+  } else if (v_mode > 6.5 && v_mode < 7.5) {
+    v_sel = abs(v_t - v_orig);
+  } else if (v_mode > 7.5 && v_mode < 8.5) {
+    v_sel = (v_orig <= 0.5) ? (2.0 * v_t * v_orig) : (1.0 - 2.0 * (1.0 - v_t) * (1.0 - v_orig));
+  } else if (v_mode > 8.5 && v_mode < 9.5) {
+    v_sel = ap_softlight(v_orig, v_t);
+  } else if (v_mode > 9.5) {
+    v_sel = (v_t <= 0.5) ? (2.0 * v_t * v_orig) : (1.0 - 2.0 * (1.0 - v_t) * (1.0 - v_orig));
+  }
+  v_sel = clamp(v_sel, 0.0, 1.0);
+  let v_am = clamp(param("apply_mix"), 0.0, 100.0) / 100.0;
+  v_t = clamp(mix(v_t, v_sel, v_am), 0.0, 1.0);
+  r = v_t;
+  g = v_t;
+  b = v_t;
+  a = v_t;
+}
+
+pass ap_ph : rgba32f {
+  let ph_q = param_enum("blur_quality");
+  let ph_sig = clamp(param("post_blur"), 0.0, 50.0);
+  let ph_v = 0.0;
+  if (ph_sig <= 0.001) {
+    ph_v = pass_r("ap_v", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    let ph_km = ap_kmax(ph_q);
+    let ph_st = ap_step(ph_q) * ph_sig;
+    for (let phk = -3.0; phk <= 3.0; phk += 1.0) {
+      if (abs(phk) <= ph_km + 0.001) {
+        let ph_w = ap_kw(ph_q, phk);
+        ph_v += ph_w * pass_r("ap_v", phk * ph_st, 0.0, 1.0, 0.0);
+      }
+    }
+  }
+  r = clamp(ph_v, 0.0, 1.0);
+  g = r;
+  b = r;
+  a = r;
+}
+
+pass ap_pv : rgba32f {
+  let pv_q = param_enum("blur_quality");
+  let pv_sig = clamp(param("post_blur"), 0.0, 50.0);
+  let pv_v = 0.0;
+  if (pv_sig <= 0.001) {
+    pv_v = pass_r("ap_ph", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    let pv_km = ap_kmax(pv_q);
+    let pv_st = ap_step(pv_q) * pv_sig;
+    for (let pvk = -3.0; pvk <= 3.0; pvk += 1.0) {
+      if (abs(pvk) <= pv_km + 0.001) {
+        let pv_w = ap_kw(pv_q, pvk);
+        pv_v += pv_w * pass_r("ap_ph", 0.0, pvk * pv_st, 1.0, 0.0);
+      }
+    }
+  }
+  r = clamp(pv_v, 0.0, 1.0);
+  g = r;
+  b = r;
+  a = r;
+}
+
+shader {
+  let ap_matte = clamp(pass_r("ap_pv", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+  let ap_sa = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+  if (param_bool("view_matte")) {
+    r = ap_matte;
+    g = ap_matte;
+    b = ap_matte;
+    a = 1.0;
+  } else {
+    let ap_inv = (ap_sa > 0.0) ? (1.0 / ap_sa) : 0.0;
+    let ap_sr = clamp(sample_r(0.0, 0.0) * ap_inv, 0.0, 1.0);
+    let ap_sg = clamp(sample_g(0.0, 0.0) * ap_inv, 0.0, 1.0);
+    let ap_sb = clamp(sample_b(0.0, 0.0) * ap_inv, 0.0, 1.0);
+    let ap_keep = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+    r = clamp(mix(ap_sr * ap_matte, sample_r(0.0, 0.0), ap_keep), 0.0, 1.0);
+    g = clamp(mix(ap_sg * ap_matte, sample_g(0.0, 0.0), ap_keep), 0.0, 1.0);
+    b = clamp(mix(ap_sb * ap_matte, sample_b(0.0, 0.0), ap_keep), 0.0, 1.0);
+    a = clamp(mix(ap_matte, ap_sa, ap_keep), 0.0, 1.0);
+  }
+}

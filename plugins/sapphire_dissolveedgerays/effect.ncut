@@ -1,0 +1,286 @@
+// DissolveEdgeRays - NinoCut MainFX (v3)
+// Clean-room remake of the documented Boris FX Sapphire 2027 DissolveEdgeRays (S_DissolveEdgeRays) transition.
+// Three stages: bounded edge-source pass -> 8-tap (+ optional reverse 8-tap) radial ray pass -> final dissolve combine.
+output rgba8;
+
+fn er_speed_p(p, speed) = clamp((p - 0.5) * speed + 0.5, 0.0, 1.0);
+fn er_rayw(u, bias) =
+  (bias <= 0.5) ? mix(pow(clamp(1.0 - u, 0.0, 1.0), 1.3), 1.0, clamp(bias * 2.0, 0.0, 1.0))
+                : mix(1.0, pow(clamp(u, 0.0, 1.0), 1.3), clamp((bias - 0.5) * 2.0, 0.0, 1.0));
+fn er_luma(rr, gg, bb) = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
+
+// ----- Pass 1: edge source image (premultiplied edge color, alpha = edge magnitude) -----
+pass edges : rgba32f {
+  r = 0.0; g = 0.0; b = 0.0; a = 0.0;
+  let er_e_raw = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let er_e_tot = duration * fps;
+    er_e_raw = (er_e_tot > 1.000001) ? clamp(frame / (er_e_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let er_e_p = er_e_raw;
+  if (param_enum_is("transition_dir", "Dissolve On from Bg")) { er_e_p = 1.0 - er_e_p; }
+  let er_e_bright = clamp(param("edge_brightness"), 0.0, 4.0);
+  if (er_e_p > 0.0 && er_e_p < 1.0 && er_e_bright > 0.00001 && !param_enum_is("show", "Edges")) {
+    let er_e_pd = er_speed_p(er_e_p, clamp(param("dissolve_speed"), 1.0, 10.0));
+    let er_e_minwh = max(min(width, height), 1.0);
+    let er_e_d = max(1.0, max(param("edge_thickness"), 0.0) * er_e_minwh);
+    let er_e_flt = param_bool("edge_subpixel") ? 1.0 : 0.0;
+    let er_e_rfa = clamp(param("rays_from_alpha"), 0.0, 1.0);
+
+    // Four gradient samples around the pixel, each blending source and to at the base dissolve ratio.
+    let er_e_rx = x + er_e_d;
+    let er_e_lx = x - er_e_d;
+    let er_e_dy = y + er_e_d;
+    let er_e_uy = y - er_e_d;
+
+    let er_e_r = mix(
+      er_luma(mix(input_r("source", er_e_rx, y, er_e_flt, 0.0), input_r("to", er_e_rx, y, er_e_flt, 0.0), er_e_pd),
+              mix(input_g("source", er_e_rx, y, er_e_flt, 0.0), input_g("to", er_e_rx, y, er_e_flt, 0.0), er_e_pd),
+              mix(input_b("source", er_e_rx, y, er_e_flt, 0.0), input_b("to", er_e_rx, y, er_e_flt, 0.0), er_e_pd)),
+      mix(input_a("source", er_e_rx, y, er_e_flt, 0.0), input_a("to", er_e_rx, y, er_e_flt, 0.0), er_e_pd), er_e_rfa);
+    let er_e_l = mix(
+      er_luma(mix(input_r("source", er_e_lx, y, er_e_flt, 0.0), input_r("to", er_e_lx, y, er_e_flt, 0.0), er_e_pd),
+              mix(input_g("source", er_e_lx, y, er_e_flt, 0.0), input_g("to", er_e_lx, y, er_e_flt, 0.0), er_e_pd),
+              mix(input_b("source", er_e_lx, y, er_e_flt, 0.0), input_b("to", er_e_lx, y, er_e_flt, 0.0), er_e_pd)),
+      mix(input_a("source", er_e_lx, y, er_e_flt, 0.0), input_a("to", er_e_lx, y, er_e_flt, 0.0), er_e_pd), er_e_rfa);
+    let er_e_dn = mix(
+      er_luma(mix(input_r("source", x, er_e_dy, er_e_flt, 0.0), input_r("to", x, er_e_dy, er_e_flt, 0.0), er_e_pd),
+              mix(input_g("source", x, er_e_dy, er_e_flt, 0.0), input_g("to", x, er_e_dy, er_e_flt, 0.0), er_e_pd),
+              mix(input_b("source", x, er_e_dy, er_e_flt, 0.0), input_b("to", x, er_e_dy, er_e_flt, 0.0), er_e_pd)),
+      mix(input_a("source", x, er_e_dy, er_e_flt, 0.0), input_a("to", x, er_e_dy, er_e_flt, 0.0), er_e_pd), er_e_rfa);
+    let er_e_up = mix(
+      er_luma(mix(input_r("source", x, er_e_uy, er_e_flt, 0.0), input_r("to", x, er_e_uy, er_e_flt, 0.0), er_e_pd),
+              mix(input_g("source", x, er_e_uy, er_e_flt, 0.0), input_g("to", x, er_e_uy, er_e_flt, 0.0), er_e_pd),
+              mix(input_b("source", x, er_e_uy, er_e_flt, 0.0), input_b("to", x, er_e_uy, er_e_flt, 0.0), er_e_pd)),
+      mix(input_a("source", x, er_e_uy, er_e_flt, 0.0), input_a("to", x, er_e_uy, er_e_flt, 0.0), er_e_pd), er_e_rfa);
+
+    let er_e_mag = hypot(er_e_r - er_e_l, er_e_dn - er_e_up) * er_e_bright;
+    let er_e_shmod = 1.0;
+    let er_e_sa = clamp(param("shimmer_amp"), 0.0, 2.0);
+    if (er_e_sa > 0.0001) {
+      let er_e_sf = clamp(param("shimmer_freq"), 0.01, 200.0);
+      let er_e_ss = max(param("shimmer_seed"), 0.0);
+      let er_e_shx = param_x("shimmer_shift") + param_x("shimmer_speed") * time;
+      let er_e_shy = param_y("shimmer_shift") + param_y("shimmer_speed") * time;
+      let er_e_sn = noise2(((x + er_e_shx) / max(width, 1.0)) * er_e_sf, ((y + er_e_shy) / max(height, 1.0)) * er_e_sf, er_e_ss);
+      er_e_shmod = max(0.0, 1.0 + er_e_sa * (er_e_sn - 0.5) * 2.0);
+    }
+
+    // Center color from the base dissolve in straight workspace unless As Premult.
+    let er_e_sa0 = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+    let er_e_ta0 = clamp(input_a("to", x, y, 0.0, 0.0), 0.0, 1.0);
+    let er_e_ca = clamp(mix(er_e_sa0, er_e_ta0, er_e_pd), 0.0, 1.0);
+    let er_e_cr = mix(sample_r(0.0, 0.0), input_r("to", x, y, 0.0, 0.0), er_e_pd);
+    let er_e_cg = mix(sample_g(0.0, 0.0), input_g("to", x, y, 0.0, 0.0), er_e_pd);
+    let er_e_cb = mix(sample_b(0.0, 0.0), input_b("to", x, y, 0.0, 0.0), er_e_pd);
+    if (!param_enum_is("opacity", "As Premult")) {
+      let er_e_inv = (er_e_ca > 0.00001) ? (1.0 / er_e_ca) : 0.0;
+      er_e_cr = clamp(er_e_cr * er_e_inv, 0.0, 1.0);
+      er_e_cg = clamp(er_e_cg * er_e_inv, 0.0, 1.0);
+      er_e_cb = clamp(er_e_cb * er_e_inv, 0.0, 1.0);
+    }
+    let er_e_gain = er_e_mag * er_e_shmod;
+    r = clamp(er_e_cr * er_e_gain, 0.0, 8.0);
+    g = clamp(er_e_cg * er_e_gain, 0.0, 8.0);
+    b = clamp(er_e_cb * er_e_gain, 0.0, 8.0);
+    a = clamp(er_e_gain, 0.0, 8.0);
+  }
+}
+
+// ----- Pass 2: radial ray accumulation from the edge pass -----
+pass rays : rgba32f {
+  r = 0.0; g = 0.0; b = 0.0; a = 0.0;
+  let er_r_raw = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let er_r_tot = duration * fps;
+    er_r_raw = (er_r_tot > 1.000001) ? clamp(frame / (er_r_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let er_r_p = er_r_raw;
+  if (param_enum_is("transition_dir", "Dissolve On from Bg")) { er_r_p = 1.0 - er_r_p; }
+  let er_r_bright = clamp(param("rays_brightness"), 0.0, 32.0);
+  let er_r_len = clamp(param("rays_length"), 0.0, 2.0);
+  if (er_r_p > 0.0 && er_r_p < 1.0 && er_r_bright > 0.00001 && er_r_len > 0.00001 && !param_enum_is("show", "Edges")) {
+    let er_r_env = clamp(sin(3.14159265359 * er_r_p), 0.0, 1.0);
+    let er_r_minwh = max(min(width, height), 1.0);
+    let er_r_lenf = (1.0 - clamp(param("rays_shrink"), 0.0, 1.0)) + clamp(param("rays_shrink"), 0.0, 1.0) * er_r_env;
+    let er_r_brf = (1.0 - clamp(param("rays_fade"), 0.0, 1.0)) + clamp(param("rays_fade"), 0.0, 1.0) * er_r_env;
+    let er_r_ang = radians(param("rays_center_angle"));
+    let er_r_spd = clamp(param("rays_center_speed"), 0.0, 2.0);
+    let er_r_cx = width * (0.5 + 0.5 * param_x("rays_center") + (er_r_p - 0.5) * er_r_spd * cos(er_r_ang));
+    let er_r_cy = height * (0.5 - 0.5 * param_y("rays_center") + (er_r_p - 0.5) * er_r_spd * sin(er_r_ang));
+    let er_r_dx = er_r_cx - x;
+    let er_r_dy = er_r_cy - y;
+    let er_r_dist = max(hypot(er_r_dx, er_r_dy), 0.5);
+    let er_r_ux = er_r_dx / er_r_dist;
+    let er_r_uy = er_r_dy / er_r_dist;
+    let er_r_base = er_r_len * er_r_lenf * er_r_minwh;
+    let er_r_lr = er_r_base * clamp(param("length_red"), 0.0, 4.0);
+    let er_r_lg = er_r_base * clamp(param("length_green"), 0.0, 4.0);
+    let er_r_lb = er_r_base * clamp(param("length_blue"), 0.0, 4.0);
+    let er_r_rev = clamp(param("reverse_rays"), 0.0, 2.0);
+    let er_r_bias = clamp(param("bias_outer_bright"), 0.0, 1.0);
+    let er_r_sr = 0.0; let er_r_sg = 0.0; let er_r_sb = 0.0;
+    // Bounded radial march: 8 taps outward from centre; optional 8-tap reverse march on the opposite side.
+    for (let er_r_i = 0.0; er_r_i <= 7.0; er_r_i += 1.0) {
+      let er_r_u = er_r_i / 7.0;
+      let er_r_w = er_rayw(er_r_u, er_r_bias);
+      er_r_sr += pass_r("edges", -er_r_ux * er_r_lr * er_r_u, -er_r_uy * er_r_lr * er_r_u, 0.0, 0.0) * er_r_w;
+      er_r_sg += pass_g("edges", -er_r_ux * er_r_lg * er_r_u, -er_r_uy * er_r_lg * er_r_u, 0.0, 0.0) * er_r_w;
+      er_r_sb += pass_b("edges", -er_r_ux * er_r_lb * er_r_u, -er_r_uy * er_r_lb * er_r_u, 0.0, 0.0) * er_r_w;
+      if (er_r_rev > 0.001) {
+        let er_r_t = er_r_u * er_r_rev;
+        er_r_sr += pass_r("edges", er_r_ux * er_r_lr * er_r_t, er_r_uy * er_r_lr * er_r_t, 0.0, 0.0) * er_r_w;
+        er_r_sg += pass_g("edges", er_r_ux * er_r_lg * er_r_t, er_r_uy * er_r_lg * er_r_t, 0.0, 0.0) * er_r_w;
+        er_r_sb += pass_b("edges", er_r_ux * er_r_lb * er_r_t, er_r_uy * er_r_lb * er_r_t, 0.0, 0.0) * er_r_w;
+      }
+    }
+    let er_r_atm = 1.0;
+    let er_r_amp = clamp(param("atmosphere_amp"), 0.0, 2.0);
+    if (er_r_amp > 0.0001) {
+      let er_r_af = clamp(param("atmosphere_freq"), 0.1, 20.0);
+      let er_r_ad = clamp(param("atmosphere_detail"), 0.0, 1.0);
+      let er_r_as = clamp(param("atmosphere_speed"), -10.0, 10.0);
+      let er_r_ax = (x / max(width, 1.0)) * er_r_af + 11.7;
+      let er_r_ay = (y / max(height, 1.0)) * er_r_af * 0.5625 + time * er_r_as * 0.35 + 3.1;
+      let er_r_n1 = fbm2(er_r_ax, er_r_ay, 0.123 + er_r_af * 0.17, 4.0);
+      let er_r_n2 = noise2(er_r_ax * 3.1 + 7.3, er_r_ay * 3.1, 0.71 + er_r_af * 0.23);
+      let er_r_an = mix(er_r_n1, er_r_n2, er_r_ad);
+      er_r_atm = max(0.02, 1.0 + er_r_amp * (er_r_an - 0.5) * 1.8);
+    }
+    let er_r_scale = er_r_brf * er_r_bright * 0.35 * er_r_atm;
+    r = clamp(er_r_sr * er_r_scale, 0.0, 64.0);
+    g = clamp(er_r_sg * er_r_scale, 0.0, 64.0);
+    b = clamp(er_r_sb * er_r_scale, 0.0, 64.0);
+    a = max(r, max(g, b));
+  }
+}
+
+// ----- Final combine: base dissolve + optionally blurred rays -----
+shader {
+  let er_f_raw = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let er_f_tot = duration * fps;
+    er_f_raw = (er_f_tot > 1.000001) ? clamp(frame / (er_f_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let er_f_p = er_f_raw;
+  if (param_enum_is("transition_dir", "Dissolve On from Bg")) { er_f_p = 1.0 - er_f_p; }
+
+  if (param_enum_is("show", "Edges")) {
+    r = clamp(pass_r("edges", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    g = clamp(pass_g("edges", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    b = clamp(pass_b("edges", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    a = 1.0;
+  } else if (er_f_p <= 0.0) {
+    r = r;
+    g = g;
+    b = b;
+    a = a;
+  } else if (er_f_p >= 1.0) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    let er_f_pd = er_speed_p(er_f_p, clamp(param("dissolve_speed"), 1.0, 10.0));
+    let er_f_all = param_enum_is("opacity", "All Opaque");
+    let er_f_pre = param_enum_is("opacity", "As Premult");
+    let er_f_so = clamp(param("source_opacity"), 0.0, 1.0);
+
+    // Base dissolve in the selected opacity workspace.
+    let er_f_sa0 = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+    let er_f_ta0 = clamp(input_a("to", x, y, 0.0, 0.0), 0.0, 1.0);
+    let er_f_ba = clamp(mix(er_f_sa0, er_f_ta0, er_f_pd), 0.0, 1.0);
+    let er_f_br = mix(sample_r(0.0, 0.0), input_r("to", x, y, 0.0, 0.0), er_f_pd);
+    let er_f_bg = mix(sample_g(0.0, 0.0), input_g("to", x, y, 0.0, 0.0), er_f_pd);
+    let er_f_bb = mix(sample_b(0.0, 0.0), input_b("to", x, y, 0.0, 0.0), er_f_pd);
+    if (!er_f_pre) {
+      let er_f_su = (er_f_sa0 > 0.00001) ? (1.0 / er_f_sa0) : 0.0;
+      let er_f_tu = (er_f_ta0 > 0.00001) ? (1.0 / er_f_ta0) : 0.0;
+      let er_f_bsr = clamp(sample_r(0.0, 0.0) * er_f_su, 0.0, 1.0);
+      let er_f_bsg = clamp(sample_g(0.0, 0.0) * er_f_su, 0.0, 1.0);
+      let er_f_bsb = clamp(sample_b(0.0, 0.0) * er_f_su, 0.0, 1.0);
+      let er_f_btr = clamp(input_r("to", x, y, 0.0, 0.0) * er_f_tu, 0.0, 1.0);
+      let er_f_btg = clamp(input_g("to", x, y, 0.0, 0.0) * er_f_tu, 0.0, 1.0);
+      let er_f_btb = clamp(input_b("to", x, y, 0.0, 0.0) * er_f_tu, 0.0, 1.0);
+      er_f_br = mix(er_f_bsr, er_f_btr, er_f_pd);
+      er_f_bg = mix(er_f_bsg, er_f_btg, er_f_pd);
+      er_f_bb = mix(er_f_bsb, er_f_btb, er_f_pd);
+      if (er_f_all) { er_f_ba = 1.0; }
+    }
+
+    // Rays-only bounded 3x3 binomial smoothing; Rays Res Half/Quarter adds a mild smoothing approximation.
+    let er_f_rsoft = param_enum_is("rays_res", "Quarter") ? 0.7 : (param_enum_is("rays_res", "Half") ? 0.35 : 0.0);
+    let er_f_bl = max(clamp(param("blur_rays"), 0.0, 2.0), 0.0) + er_f_rsoft;
+    let er_f_rrx = 0.0; let er_f_rgx = 0.0; let er_f_rbx = 0.0;
+    if (er_f_bl > 0.0001) {
+      let er_f_scale = max(min(width, height), 1.0) / 540.0;
+      let er_f_rx = er_f_bl * 2.0 * er_f_scale * param_x("blur_rays_rel");
+      let er_f_ry = er_f_bl * 2.0 * er_f_scale * param_y("blur_rays_rel");
+      let er_f_c = pass_r("rays", 0.0, 0.0, 0.0, 0.0) * 4.0;
+      let er_f_l = er_f_rx > 0.000001 ? pass_r("rays", -er_f_rx, 0.0, 0.0, 0.0) * 2.0 : 0.0;
+      let er_f_rt = er_f_rx > 0.000001 ? pass_r("rays", er_f_rx, 0.0, 0.0, 0.0) * 2.0 : 0.0;
+      let er_f_u = er_f_ry > 0.000001 ? pass_r("rays", 0.0, -er_f_ry, 0.0, 0.0) * 2.0 : 0.0;
+      let er_f_d = er_f_ry > 0.000001 ? pass_r("rays", 0.0, er_f_ry, 0.0, 0.0) * 2.0 : 0.0;
+      let er_f_ul = (er_f_rx > 0.000001 && er_f_ry > 0.000001) ? pass_r("rays", -er_f_rx, -er_f_ry, 0.0, 0.0) : 0.0;
+      let er_f_ur = (er_f_rx > 0.000001 && er_f_ry > 0.000001) ? pass_r("rays", er_f_rx, -er_f_ry, 0.0, 0.0) : 0.0;
+      let er_f_dl = (er_f_rx > 0.000001 && er_f_ry > 0.000001) ? pass_r("rays", -er_f_rx, er_f_ry, 0.0, 0.0) : 0.0;
+      let er_f_dr = (er_f_rx > 0.000001 && er_f_ry > 0.000001) ? pass_r("rays", er_f_rx, er_f_ry, 0.0, 0.0) : 0.0;
+      let er_f_w = 4.0 + (er_f_rx > 0.000001 ? 4.0 : 0.0) + (er_f_ry > 0.000001 ? 4.0 : 0.0) + ((er_f_rx > 0.000001 && er_f_ry > 0.000001) ? 4.0 : 0.0);
+      er_f_rrx = (er_f_c + er_f_l + er_f_rt + er_f_u + er_f_d + er_f_ul + er_f_ur + er_f_dl + er_f_dr) / er_f_w;
+      let er_f_cg = pass_g("rays", 0.0, 0.0, 0.0, 0.0) * 4.0;
+      let er_f_lg = er_f_rx > 0.000001 ? pass_g("rays", -er_f_rx, 0.0, 0.0, 0.0) * 2.0 : 0.0;
+      let er_f_rg = er_f_rx > 0.000001 ? pass_g("rays", er_f_rx, 0.0, 0.0, 0.0) * 2.0 : 0.0;
+      let er_f_ug = er_f_ry > 0.000001 ? pass_g("rays", 0.0, -er_f_ry, 0.0, 0.0) * 2.0 : 0.0;
+      let er_f_dg = er_f_ry > 0.000001 ? pass_g("rays", 0.0, er_f_ry, 0.0, 0.0) * 2.0 : 0.0;
+      let er_f_ulg = (er_f_rx > 0.000001 && er_f_ry > 0.000001) ? pass_g("rays", -er_f_rx, -er_f_ry, 0.0, 0.0) : 0.0;
+      let er_f_urg = (er_f_rx > 0.000001 && er_f_ry > 0.000001) ? pass_g("rays", er_f_rx, -er_f_ry, 0.0, 0.0) : 0.0;
+      let er_f_dlg = (er_f_rx > 0.000001 && er_f_ry > 0.000001) ? pass_g("rays", -er_f_rx, er_f_ry, 0.0, 0.0) : 0.0;
+      let er_f_drg = (er_f_rx > 0.000001 && er_f_ry > 0.000001) ? pass_g("rays", er_f_rx, er_f_ry, 0.0, 0.0) : 0.0;
+      er_f_rgx = (er_f_cg + er_f_lg + er_f_rg + er_f_ug + er_f_dg + er_f_ulg + er_f_urg + er_f_dlg + er_f_drg) / er_f_w;
+      let er_f_cb = pass_b("rays", 0.0, 0.0, 0.0, 0.0) * 4.0;
+      let er_f_lb = er_f_rx > 0.000001 ? pass_b("rays", -er_f_rx, 0.0, 0.0, 0.0) * 2.0 : 0.0;
+      let er_f_rb = er_f_rx > 0.000001 ? pass_b("rays", er_f_rx, 0.0, 0.0, 0.0) * 2.0 : 0.0;
+      let er_f_ub = er_f_ry > 0.000001 ? pass_b("rays", 0.0, -er_f_ry, 0.0, 0.0) * 2.0 : 0.0;
+      let er_f_db = er_f_ry > 0.000001 ? pass_b("rays", 0.0, er_f_ry, 0.0, 0.0) * 2.0 : 0.0;
+      let er_f_ulb = (er_f_rx > 0.000001 && er_f_ry > 0.000001) ? pass_b("rays", -er_f_rx, -er_f_ry, 0.0, 0.0) : 0.0;
+      let er_f_urb = (er_f_rx > 0.000001 && er_f_ry > 0.000001) ? pass_b("rays", er_f_rx, -er_f_ry, 0.0, 0.0) : 0.0;
+      let er_f_dlb = (er_f_rx > 0.000001 && er_f_ry > 0.000001) ? pass_b("rays", -er_f_rx, er_f_ry, 0.0, 0.0) : 0.0;
+      let er_f_drb = (er_f_rx > 0.000001 && er_f_ry > 0.000001) ? pass_b("rays", er_f_rx, er_f_ry, 0.0, 0.0) : 0.0;
+      er_f_rbx = (er_f_cb + er_f_lb + er_f_rb + er_f_ub + er_f_db + er_f_ulb + er_f_urb + er_f_dlb + er_f_drb) / er_f_w;
+    } else {
+      er_f_rrx = pass_r("rays", 0.0, 0.0, 0.0, 0.0);
+      er_f_rgx = pass_g("rays", 0.0, 0.0, 0.0, 0.0);
+      er_f_rbx = pass_b("rays", 0.0, 0.0, 0.0, 0.0);
+    }
+    let er_f_rr = er_f_rrx * param_r("rays_color");
+    let er_f_rg = er_f_rgx * param_g("rays_color");
+    let er_f_rb = er_f_rbx * param_b("rays_color");
+    let er_f_rmax = max(er_f_rr, max(er_f_rg, er_f_rb));
+    let er_f_ray_a = clamp(er_f_rmax * clamp(param("affect_alpha"), 0.0, 4.0), 0.0, 1.0);
+
+    if (er_f_all) {
+      let er_f_dr = param_bool("enable_dark_rays") ? (1.0 - clamp(er_f_rmax, 0.0, 1.0)) * (1.0 - max(param_r("rays_color"), max(param_g("rays_color"), param_b("rays_color")))) * 0.5 : 0.0;
+      let er_f_bm = er_f_so * (1.0 - er_f_dr);
+      r = clamp(er_f_br * er_f_bm + er_f_rr, 0.0, 1.0);
+      g = clamp(er_f_bg * er_f_bm + er_f_rg, 0.0, 1.0);
+      b = clamp(er_f_bb * er_f_bm + er_f_rb, 0.0, 1.0);
+      a = 1.0;
+    } else if (er_f_pre) {
+      let er_f_ao = clamp(er_f_ba * er_f_so + er_f_ray_a, 0.0, 1.0);
+      let er_f_dr = param_bool("enable_dark_rays") ? (1.0 - clamp(er_f_rmax, 0.0, 1.0)) * (1.0 - max(param_r("rays_color"), max(param_g("rays_color"), param_b("rays_color")))) * 0.5 : 0.0;
+      let er_f_bm = 1.0 - er_f_dr;
+      r = clamp(er_f_br * er_f_so * er_f_bm + er_f_rr, 0.0, er_f_ao);
+      g = clamp(er_f_bg * er_f_so * er_f_bm + er_f_rg, 0.0, er_f_ao);
+      b = clamp(er_f_bb * er_f_so * er_f_bm + er_f_rb, 0.0, er_f_ao);
+      a = er_f_ao;
+    } else {
+      let er_f_ao = clamp(er_f_ba * er_f_so + er_f_ray_a, 0.0, 1.0);
+      let er_f_dr = param_bool("enable_dark_rays") ? (1.0 - clamp(er_f_rmax, 0.0, 1.0)) * (1.0 - max(param_r("rays_color"), max(param_g("rays_color"), param_b("rays_color")))) * 0.5 : 0.0;
+      let er_f_bm = 1.0 - er_f_dr;
+      r = clamp(er_f_br * er_f_ba * er_f_so * er_f_bm + er_f_rr, 0.0, er_f_ao);
+      g = clamp(er_f_bg * er_f_ba * er_f_so * er_f_bm + er_f_rg, 0.0, er_f_ao);
+      b = clamp(er_f_bb * er_f_ba * er_f_so * er_f_bm + er_f_rb, 0.0, er_f_ao);
+      a = er_f_ao;
+    }
+  }
+}

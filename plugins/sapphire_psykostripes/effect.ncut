@@ -1,0 +1,206 @@
+// PsykoStripes - NinoCut MainFX (v3)
+// Clean-room remake of the documented Boris FX Sapphire 2027 PsykoStripes controls.
+// Capped 3-tap Gaussian source and mask preparation passes, then the stripe field and colorization shader.
+output rgba8;
+
+pass ps_src_h : rgba32f {
+  let ps_shs = max(param("source_blur"), 0.0);
+  r = 0.0;
+  g = 0.0;
+  b = 0.0;
+  a = 0.0;
+  if (ps_shs > 0.0001) {
+    for (let ps_shi = -1.0; ps_shi <= 1.0; ps_shi += 1.0) {
+      let ps_shw = exp(-0.5 * ps_shi * ps_shi) / 2.2130613;
+      let ps_shx = clamp(x + ps_shi * ps_shs, 0.0, width - 1.0);
+      r += input_r("source", ps_shx, y, 1.0, 0.0) * ps_shw;
+      g += input_g("source", ps_shx, y, 1.0, 0.0) * ps_shw;
+      b += input_b("source", ps_shx, y, 1.0, 0.0) * ps_shw;
+      a += input_a("source", ps_shx, y, 1.0, 0.0) * ps_shw;
+    }
+  } else {
+    r = input_r("source", x, y, 0.0, 0.0);
+    g = input_g("source", x, y, 0.0, 0.0);
+    b = input_b("source", x, y, 0.0, 0.0);
+    a = input_a("source", x, y, 0.0, 0.0);
+  }
+}
+
+pass ps_src_v : rgba32f {
+  let ps_svs = max(param("source_blur"), 0.0);
+  r = 0.0;
+  g = 0.0;
+  b = 0.0;
+  a = 0.0;
+  if (ps_svs > 0.0001) {
+    for (let ps_svi = -1.0; ps_svi <= 1.0; ps_svi += 1.0) {
+      let ps_svw = exp(-0.5 * ps_svi * ps_svi) / 2.2130613;
+      let ps_svy = clamp(y + ps_svi * ps_svs, 0.0, height - 1.0) - y;
+      r += pass_r("ps_src_h", 0.0, ps_svy, 1.0, 0.0) * ps_svw;
+      g += pass_g("ps_src_h", 0.0, ps_svy, 1.0, 0.0) * ps_svw;
+      b += pass_b("ps_src_h", 0.0, ps_svy, 1.0, 0.0) * ps_svw;
+      a += pass_a("ps_src_h", 0.0, ps_svy, 1.0, 0.0) * ps_svw;
+    }
+  } else {
+    r = pass_r("ps_src_h", 0.0, 0.0, 0.0, 0.0);
+    g = pass_g("ps_src_h", 0.0, 0.0, 0.0, 0.0);
+    b = pass_b("ps_src_h", 0.0, 0.0, 0.0, 0.0);
+    a = pass_a("ps_src_h", 0.0, 0.0, 0.0, 0.0);
+  }
+}
+
+pass ps_mask_h : rgba32f {
+  let ps_mhs = max(param("blur_mask"), 0.0);
+  let ps_mha = param_enum_is("mask_use", "Alpha");
+  r = 0.0;
+  g = 0.0;
+  b = 0.0;
+  a = 1.0;
+  if (input_available("mask")) {
+    if (ps_mhs > 0.0001) {
+      for (let ps_mhi = -1.0; ps_mhi <= 1.0; ps_mhi += 1.0) {
+        let ps_mhw = exp(-0.5 * ps_mhi * ps_mhi) / 2.2130613;
+        let ps_mhx = clamp(x + ps_mhi * ps_mhs, 0.0, width - 1.0);
+        let ps_mr = input_r("mask", ps_mhx, y, 1.0, 0.0);
+        let ps_mg = input_g("mask", ps_mhx, y, 1.0, 0.0);
+        let ps_mb = input_b("mask", ps_mhx, y, 1.0, 0.0);
+        let ps_ma = input_a("mask", ps_mhx, y, 1.0, 0.0);
+        let ps_minv = (ps_ma > 0.00001) ? (1.0 / ps_ma) : 0.0;
+        let ps_mlum = 0.2126 * clamp(ps_mr * ps_minv, 0.0, 1.0) + 0.7152 * clamp(ps_mg * ps_minv, 0.0, 1.0) + 0.0722 * clamp(ps_mb * ps_minv, 0.0, 1.0);
+        let ps_mval = ps_mha ? clamp(ps_ma, 0.0, 1.0) : ps_mlum;
+        r += ps_mval * ps_mhw;
+        g += max(max(ps_mr, ps_mg), max(ps_mb, ps_ma)) * ps_mhw;
+      }
+    } else {
+      let ps_er = input_r("mask", x, y, 0.0, 0.0);
+      let ps_eg = input_g("mask", x, y, 0.0, 0.0);
+      let ps_eb = input_b("mask", x, y, 0.0, 0.0);
+      let ps_ea = input_a("mask", x, y, 0.0, 0.0);
+      let ps_einv = (ps_ea > 0.00001) ? (1.0 / ps_ea) : 0.0;
+      let ps_elum = 0.2126 * clamp(ps_er * ps_einv, 0.0, 1.0) + 0.7152 * clamp(ps_eg * ps_einv, 0.0, 1.0) + 0.0722 * clamp(ps_eb * ps_einv, 0.0, 1.0);
+      r = ps_mha ? clamp(ps_ea, 0.0, 1.0) : ps_elum;
+      g = max(max(ps_er, ps_eg), max(ps_eb, ps_ea));
+    }
+  }
+}
+
+pass ps_mask_v : rgba32f {
+  let ps_mvs = max(param("blur_mask"), 0.0);
+  r = 0.0;
+  g = 0.0;
+  b = 0.0;
+  a = 1.0;
+  if (input_available("mask")) {
+    if (ps_mvs > 0.0001) {
+      for (let ps_mvi = -1.0; ps_mvi <= 1.0; ps_mvi += 1.0) {
+        let ps_mvw = exp(-0.5 * ps_mvi * ps_mvi) / 2.2130613;
+        let ps_mvy = clamp(y + ps_mvi * ps_mvs, 0.0, height - 1.0) - y;
+        r += pass_r("ps_mask_h", 0.0, ps_mvy, 1.0, 0.0) * ps_mvw;
+        g += pass_g("ps_mask_h", 0.0, ps_mvy, 1.0, 0.0) * ps_mvw;
+      }
+    } else {
+      r = pass_r("ps_mask_h", 0.0, 0.0, 0.0, 0.0);
+      g = pass_g("ps_mask_h", 0.0, 0.0, 0.0, 0.0);
+    }
+  }
+}
+
+shader {
+  let ps_rawa = clamp(a, 0.0, 1.0);
+  let ps_op = param_enum("input_opacity");
+  let ps_outop = param_enum("output_opacity");
+
+  // Original (unblurred) straight source for Mix With Source, Scale By Source and the mask blend.
+  let ps_ounp = (ps_rawa > 0.00001) ? (1.0 / ps_rawa) : 0.0;
+  let ps_or = clamp(r * ps_ounp, 0.0, 1.0);
+  let ps_og = clamp(g * ps_ounp, 0.0, 1.0);
+  let ps_ob = clamp(b * ps_ounp, 0.0, 1.0);
+  let ps_oy = 0.2126 * ps_or + 0.7152 * ps_og + 0.0722 * ps_ob;
+
+  // Prepared (blurred) source normalized by Input Opacity.
+  let ps_pr = pass_r("ps_src_v", 0.0, 0.0, 0.0, 0.0);
+  let ps_pg = pass_g("ps_src_v", 0.0, 0.0, 0.0, 0.0);
+  let ps_pb = pass_b("ps_src_v", 0.0, 0.0, 0.0, 0.0);
+  let ps_pa = clamp(pass_a("ps_src_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+  let ps_sr = 0.0;
+  let ps_sg = 0.0;
+  let ps_sb = 0.0;
+  let ps_basea = 1.0;
+  if (ps_op < 0.5) {
+    ps_sr = clamp(ps_pr, 0.0, 1.0);
+    ps_sg = clamp(ps_pg, 0.0, 1.0);
+    ps_sb = clamp(ps_pb, 0.0, 1.0);
+    ps_basea = 1.0;
+  } else if (ps_op < 1.5) {
+    let ps_sun = (ps_pa > 0.00001) ? (1.0 / ps_pa) : 0.0;
+    ps_sr = clamp(ps_pr * ps_sun, 0.0, 1.0);
+    ps_sg = clamp(ps_pg * ps_sun, 0.0, 1.0);
+    ps_sb = clamp(ps_pb * ps_sun, 0.0, 1.0);
+    ps_basea = ps_pa;
+  } else {
+    ps_sr = clamp(ps_pr, 0.0, 1.0);
+    ps_sg = clamp(ps_pg, 0.0, 1.0);
+    ps_sb = clamp(ps_pb, 0.0, 1.0);
+    ps_basea = ps_pa;
+  }
+  let ps_ysrc = 0.2126 * ps_sr + 0.7152 * ps_sg + 0.0722 * ps_sb;
+
+  // Stripe field: cosine stripes along the rotated direction, scaled by Stripe Mag.
+  let ps_ang = param("stripe_dir") * 0.017453292519943295;
+  let ps_cx = (width - 1.0) * 0.5;
+  let ps_cy = (height - 1.0) * 0.5;
+  let ps_q = (x - ps_cx) * sin(ps_ang) + (y - ps_cy) * cos(ps_ang);
+  let ps_phase = ps_q * (max(param("stripe_mag"), 0.0) / max(height, 1.0));
+  let ps_pattern = (0.5 + 0.5 * cos(6.283185307179586 * ps_phase)) * 1.0;
+
+  // Blend the prepared source with the added pattern, then colorize the combined value.
+  let ps_comb = max(ps_ysrc * max(param("source_scale"), 0.0) + ps_pattern, 0.0);
+  let ps_ph = param("phase_start") + time * param("phase_speed");
+  let ps_base = ps_comb * max(param("freq_colors"), 0.0);
+  let ps_cr = 0.5 + 0.5 * cos(6.283185307179586 * (ps_ph + param("phase_red") + ps_base * max(param("freq_red"), 0.0)));
+  let ps_cg = 0.5 + 0.5 * cos(6.283185307179586 * (ps_ph + param("phase_green") + ps_base * max(param("freq_green"), 0.0)));
+  let ps_cb = 0.5 + 0.5 * cos(6.283185307179586 * (ps_ph + param("phase_blue") + ps_base * max(param("freq_blue"), 0.0)));
+
+  // Grade: Brightness, Color, Offset, Saturation, Scale By Source, Mix With Source.
+  let ps_br = max(param("brightness"), 0.0);
+  let ps_off = param("offset");
+  let ps_gr = ps_cr * ps_br * param_r("color") + ps_off;
+  let ps_gg = ps_cg * ps_br * param_g("color") + ps_off;
+  let ps_gb = ps_cb * ps_br * param_b("color") + ps_off;
+  let ps_sat = clamp(param("saturation"), 0.0, 10.0);
+  let ps_gl = 0.2126 * ps_gr + 0.7152 * ps_gg + 0.0722 * ps_gb;
+  ps_gr = ps_gl + (ps_gr - ps_gl) * ps_sat;
+  ps_gg = ps_gl + (ps_gg - ps_gl) * ps_sat;
+  ps_gb = ps_gl + (ps_gb - ps_gl) * ps_sat;
+  let ps_sbs = clamp(param("scale_by_source"), 0.0, 1.0);
+  let ps_srcf = 1.0;
+  if (ps_sbs > 0.0001) {
+    ps_srcf = pow(clamp(ps_oy * max(param("scale_by_src_amp"), 0.0), 0.0, 1.0), ps_sbs);
+  }
+  ps_gr = clamp(ps_gr * ps_srcf, 0.0, 1.0);
+  ps_gg = clamp(ps_gg * ps_srcf, 0.0, 1.0);
+  ps_gb = clamp(ps_gb * ps_srcf, 0.0, 1.0);
+
+  let ps_mixs = clamp(param("mix_with_source"), 0.0, 1.0);
+  ps_gr = mix(ps_gr, ps_or, ps_mixs);
+  ps_gg = mix(ps_gg, ps_og, ps_mixs);
+  ps_gb = mix(ps_gb, ps_ob, ps_mixs);
+
+  // Output opacity: Copy From Input keeps the input alpha, All Opaque forces alpha 1.
+  let ps_outa = (ps_outop > 0.5) ? 1.0 : ps_basea;
+  let ps_mul = (ps_outop > 0.5) ? 1.0 : ps_basea;
+  let ps_rr = clamp(ps_gr, 0.0, 1.0) * ps_mul;
+  let ps_rg = clamp(ps_gg, 0.0, 1.0) * ps_mul;
+  let ps_rb = clamp(ps_gb, 0.0, 1.0) * ps_mul;
+
+  // Optional mask: white = effect, black = source; absent mask = full effect.
+  let ps_mpres = pass_g("ps_mask_v", 0.0, 0.0, 0.0, 0.0);
+  let ps_mval = clamp(pass_r("ps_mask_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+  if (param_bool("invert_mask")) { ps_mval = 1.0 - ps_mval; }
+  if (ps_mpres <= 0.001) { ps_mval = 1.0; }
+
+  r = clamp(mix(r, ps_rr, ps_mval), 0.0, 1.0);
+  g = clamp(mix(g, ps_rg, ps_mval), 0.0, 1.0);
+  b = clamp(mix(b, ps_rb, ps_mval), 0.0, 1.0);
+  a = clamp(ps_outa, 0.0, 1.0);
+}

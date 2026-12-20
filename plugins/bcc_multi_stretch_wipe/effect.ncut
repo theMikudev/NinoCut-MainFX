@@ -1,0 +1,71 @@
+// BCC Multi-Stretch Wipe - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 control descriptions.
+// Radial wipe warped by three taffy stretch lobes, optional linear gradient bias, radius scaling and ease tuning.
+output rgba8;
+
+shader {
+  let msw_raw = clamp(param("progress"), 0.0, 1.0);
+  let msw_ei = clamp(param("ease_in"), 0.0, 100.0) / 100.0;
+  let msw_eo = clamp(param("ease_out"), 0.0, 100.0) / 100.0;
+  let msw_c1 = mix(msw_raw, msw_raw * msw_raw, msw_ei);
+  let msw_c = mix(msw_c1, 1.0 - (1.0 - msw_c1) * (1.0 - msw_c1), msw_eo);
+
+  if (msw_c <= 0.000001) {
+    r = r; g = g; b = b; a = a;
+  } else if (msw_c >= 0.999999) {
+    r = input_r("to", x, y, 1.0, 0.0);
+    g = input_g("to", x, y, 1.0, 0.0);
+    b = input_b("to", x, y, 1.0, 0.0);
+    a = input_a("to", x, y, 1.0, 0.0);
+  } else {
+    let msw_w = max(width, 1.0);
+    let msw_h = max(height, 1.0);
+    let msw_min = min(msw_w, msw_h);
+    let msw_cx = clamp(param_x("center"), -2.0, 3.0) * msw_w;
+    let msw_cy = clamp(param_y("center"), -2.0, 3.0) * msw_h;
+    let msw_dx = (x + 0.5 - msw_cx) / msw_min;
+    let msw_dy = (y + 0.5 - msw_cy) / msw_min;
+    let msw_cx0 = msw_cx / msw_min;
+    let msw_cy0 = msw_cy / msw_min;
+    let msw_w0 = msw_w / msw_min;
+    let msw_h0 = msw_h / msw_min;
+    let msw_rmax = max(max(hypot(msw_cx0, msw_cy0), hypot(msw_w0 - msw_cx0, msw_cy0)), max(hypot(msw_cx0, msw_h0 - msw_cy0), hypot(msw_w0 - msw_cx0, msw_h0 - msw_cy0)));
+
+    let msw_ts = clamp(param("taffy_stretch"), -100.0, 100.0) / 100.0;
+    let msw_ta = radians(clamp(param("taffy_angle"), -360.0, 360.0));
+    let msw_tr = clamp(param("taffy_rot_rate"), -10.0, 10.0) * time;
+    let msw_ang = atan2(msw_dy, msw_dx);
+    let msw_env = 0.40 * cos(3.0 * (msw_ang - msw_ta) + msw_tr * 9.0)
+                + 0.26 * cos(5.0 * (msw_ang - msw_ta) + 1.2 - msw_tr * 6.2831853)
+                + 0.18 * cos(7.0 * (msw_ang - msw_ta) + 2.3 + msw_tr * 12.5663706);
+    let msw_warp = max(1.0 + msw_ts * 0.72 * msw_env, 0.08);
+    let msw_rn = clamp(hypot(msw_dx, msw_dy) * msw_warp / max(msw_rmax, 0.0001), 0.0, 1.0);
+
+    let msw_radius = clamp(param("radius"), 1.0, 200.0) / 100.0;
+    let msw_rg = clamp(msw_rn / max(msw_radius, 0.01), 0.0, 1.0);
+    let msw_soft = clamp(param("softness"), 0.0, 100.0) / 100.0;
+    if (param_bool("scale_controls_to_radius")) {
+      msw_soft = msw_soft * msw_radius;
+    }
+
+    let msw_front = msw_rg;
+    if (param_bool("gradient_on")) {
+      let msw_ga = clamp(param("gradient_amount"), 0.0, 100.0) / 100.0;
+      let msw_gang = radians(clamp(param("gradient_angle"), -360.0, 360.0));
+      let msw_gdx = cos(msw_gang);
+      let msw_gdy = sin(msw_gang);
+      let msw_gmin = min(0.0, (msw_w - 1.0) * msw_gdx) + min(0.0, (msw_h - 1.0) * msw_gdy);
+      let msw_gmax = max(0.0, (msw_w - 1.0) * msw_gdx) + max(0.0, (msw_h - 1.0) * msw_gdy);
+      let msw_g01 = clamp((x * msw_gdx + y * msw_gdy - msw_gmin) / max(msw_gmax - msw_gmin, 0.0001), 0.0, 1.0);
+      let msw_gsc = param_bool("scale_controls_to_radius") ? msw_radius : 1.0;
+      msw_front = clamp(msw_rg + msw_ga * (msw_g01 - 0.5) * 0.55 * msw_gsc, 0.0, 1.0);
+    }
+
+    let msw_hw = max(msw_soft * 0.5, 0.5 / max(msw_rmax * msw_min, 1.0));
+    let msw_m = 1.0 - smoothstep(msw_c - msw_hw, msw_c + msw_hw, msw_front);
+    r = mix(r, input_r("to", x, y, 1.0, 0.0), msw_m);
+    g = mix(g, input_g("to", x, y, 1.0, 0.0), msw_m);
+    b = mix(b, input_b("to", x, y, 1.0, 0.0), msw_m);
+    a = mix(a, input_a("to", x, y, 1.0, 0.0), msw_m);
+  }
+}

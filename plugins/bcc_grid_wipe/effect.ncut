@@ -1,0 +1,117 @@
+// BCC Grid Wipe - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 control descriptions.
+// Cross-hatched grid: within each cell q=min(|fx|,|fy|) opens as a cross, ordered radially outward by cell center.
+output rgba8;
+
+shader {
+  let gw_craw = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  let gw_ei = clamp(param("ease_in"), 0.0, 100.0) / 100.0;
+  let gw_eo = clamp(param("ease_out"), 0.0, 100.0) / 100.0;
+  let gw_c1 = mix(gw_craw, gw_craw * gw_craw, gw_ei);
+  let gw_c = mix(gw_c1, 1.0 - (1.0 - gw_c1) * (1.0 - gw_c1), gw_eo);
+
+  if (gw_c <= 0.000001) {
+    r = r; g = g; b = b; a = a;
+  } else if (gw_c >= 0.999999) {
+    r = input_r("to", x, y, 1.0, 0.0);
+    g = input_g("to", x, y, 1.0, 0.0);
+    b = input_b("to", x, y, 1.0, 0.0);
+    a = input_a("to", x, y, 1.0, 0.0);
+  } else {
+    let gw_cx = param_x("center") * width;
+    let gw_cy = param_y("center") * height;
+    let gw_rot = radians(param("rotation"));
+    let gw_rc = cos(gw_rot);
+    let gw_rs = sin(gw_rot);
+    let gw_tiles = clamp(floor(param("tiles") + 0.5), 2.0, 64.0);
+    let gw_cell = max(width, height) / gw_tiles;
+    let gw_inv = 1.0 / max(gw_cell, 0.0001);
+    let gw_spread = clamp(param("spread"), 0.0, 100.0) / 100.0;
+    let gw_halfw = max(gw_cx, width - gw_cx);
+    let gw_halfh = max(gw_cy, height - gw_cy);
+    let gw_rmax = max(hypot(gw_halfw, gw_halfh), 0.0001);
+    let gw_den = 1.0 + gw_spread;
+
+    let gw_dx = x - gw_cx;
+    let gw_dy = y - gw_cy;
+    let gw_rx = gw_dx * gw_rc + gw_dy * gw_rs;
+    let gw_ry = -gw_dx * gw_rs + gw_dy * gw_rc;
+    let gw_gx = gw_rx * gw_inv;
+    let gw_gy = gw_ry * gw_inv;
+    let gw_ix = floor(gw_gx);
+    let gw_iy = floor(gw_gy);
+    let gw_fx = (gw_gx - gw_ix) * 2.0 - 1.0;
+    let gw_fy = (gw_gy - gw_iy) * 2.0 - 1.0;
+    let gw_q = min(abs(gw_fx), abs(gw_fy));
+    let gw_ccx = (gw_ix + 0.5) * gw_cell;
+    let gw_ccy = (gw_iy + 0.5) * gw_cell;
+    let gw_r = clamp(hypot(gw_ccx, gw_ccy) / gw_rmax, 0.0, 1.0);
+    let gw_th = (gw_q + gw_r * gw_spread) / gw_den;
+
+    let gw_soft = clamp(param("softness"), 0.0, 100.0) / 100.0 * 0.25;
+    let gw_m = 0.0;
+    if (gw_soft <= 0.0001) {
+      gw_m = (gw_c >= gw_th) ? 1.0 : 0.0;
+    } else {
+      gw_m = smoothstep(gw_th - gw_soft, gw_th + gw_soft, gw_c);
+    }
+
+    // Analytic shadow: coverage of the remaining outgoing source at the shadow cast point,
+    // masked to the already-revealed region.
+    let gw_sha = 0.0;
+    let gw_strength = clamp(param("drop_shadow_strength"), 0.0, 100.0) / 100.0;
+    if (param_bool("drop_shadow_on") && gw_strength > 0.0001 && gw_m > 0.000001) {
+      let gw_sdir = radians(param("drop_shadow_direction"));
+      let gw_sdist = clamp(param("drop_shadow_distance"), 0.0, 500.0);
+      let gw_sox = cos(gw_sdir) * gw_sdist;
+      let gw_soy = sin(gw_sdir) * gw_sdist;
+      let gw_sdx = (x - gw_sox) - gw_cx;
+      let gw_sdy = (y - gw_soy) - gw_cy;
+      let gw_srx = gw_sdx * gw_rc + gw_sdy * gw_rs;
+      let gw_sry = -gw_sdx * gw_rs + gw_sdy * gw_rc;
+      let gw_sgx = gw_srx * gw_inv;
+      let gw_sgy = gw_sry * gw_inv;
+      let gw_six = floor(gw_sgx);
+      let gw_siy = floor(gw_sgy);
+      let gw_sfx = (gw_sgx - gw_six) * 2.0 - 1.0;
+      let gw_sfy = (gw_sgy - gw_siy) * 2.0 - 1.0;
+      let gw_sq = min(abs(gw_sfx), abs(gw_sfy));
+      let gw_sccx = (gw_six + 0.5) * gw_cell;
+      let gw_sccy = (gw_siy + 0.5) * gw_cell;
+      let gw_srn = clamp(hypot(gw_sccx, gw_sccy) / gw_rmax, 0.0, 1.0);
+      let gw_sth = (gw_sq + gw_srn * gw_spread) / gw_den;
+      let gw_shpx = clamp(param("drop_shadow_softness"), 0.0, 200.0);
+      let gw_shw = max(gw_soft + gw_shpx * gw_inv / gw_den, 0.002);
+      let gw_scover = 1.0 - smoothstep(gw_sth - gw_shw, gw_sth + gw_shw, gw_c);
+      gw_sha = gw_strength * gw_scover * gw_m;
+    }
+
+    let gw_rr = r;
+    let gw_rg = g;
+    let gw_rb = b;
+    let gw_ra = a;
+    if (gw_m > 0.000001) {
+      let gw_tr = input_r("to", x, y, 1.0, 0.0);
+      let gw_tg = input_g("to", x, y, 1.0, 0.0);
+      let gw_tb = input_b("to", x, y, 1.0, 0.0);
+      let gw_ta = input_a("to", x, y, 1.0, 0.0);
+      gw_rr = mix(gw_rr, gw_tr, gw_m);
+      gw_rg = mix(gw_rg, gw_tg, gw_m);
+      gw_rb = mix(gw_rb, gw_tb, gw_m);
+      gw_ra = mix(gw_ra, gw_ta, gw_m);
+    }
+    if (gw_sha > 0.000001) {
+      let gw_scr = param_r("drop_shadow_color");
+      let gw_scg = param_g("drop_shadow_color");
+      let gw_scb = param_b("drop_shadow_color");
+      gw_rr = gw_rr * (1.0 - gw_sha) + gw_scr * gw_sha;
+      gw_rg = gw_rg * (1.0 - gw_sha) + gw_scg * gw_sha;
+      gw_rb = gw_rb * (1.0 - gw_sha) + gw_scb * gw_sha;
+      gw_ra = gw_ra * (1.0 - gw_sha) + gw_sha;
+    }
+    r = gw_rr;
+    g = gw_rg;
+    b = gw_rb;
+    a = gw_ra;
+  }
+}

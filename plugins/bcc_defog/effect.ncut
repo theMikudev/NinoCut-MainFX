@@ -1,0 +1,120 @@
+// BCC+ DeFog - NinoCut MainFX (v3)
+// Clean-room single-pass implementation from public Boris FX Continuum 2027 documentation.
+output rgba8;
+
+// Rec.709 luminance of straight RGB.
+fn df_lum(ir, ig, ib) = 0.2126 * ir + 0.7152 * ig + 0.0722 * ib;
+
+shader {
+  let df_def = clamp(param("defog"), 0.0, 100.0) / 100.0;
+  let df_hue = clamp(param("hue"), -180.0, 180.0);
+  let df_sat = clamp(param("saturation"), -100.0, 100.0) / 100.0;
+  let df_bri = clamp(param("brightness"), -100.0, 100.0) / 100.0;
+  let df_con = clamp(param("contrast"), -100.0, 100.0) / 100.0;
+  let df_gam = clamp(param("gamma"), -100.0, 100.0) / 100.0;
+  let df_tmp = clamp(param("temperature"), -100.0, 100.0) / 100.0;
+  let df_cm = clamp(param("cyan_magenta"), -100.0, 100.0) / 100.0;
+  let df_red = clamp(param("red"), -100.0, 100.0) / 100.0;
+  let df_grn = clamp(param("green"), -100.0, 100.0) / 100.0;
+  let df_blu = clamp(param("blue"), -100.0, 100.0) / 100.0;
+  let df_mix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  let df_ccsum = abs(df_hue) + abs(df_sat) + abs(df_bri) + abs(df_con) + abs(df_gam) + abs(df_tmp) + abs(df_cm) + abs(df_red) + abs(df_grn) + abs(df_blu);
+
+  // Neutral early-out: no defog and no color correction leaves the input untouched.
+  if (df_def > 0.000001 || df_ccsum > 0.000001) {
+    let df_sa = clamp(a, 0.0, 1.0);
+    let df_inva = (df_sa > 0.000001) ? 1.0 / df_sa : 0.0;
+    let df_sr = clamp(r * df_inva, 0.0, 1.0);
+    let df_sg = clamp(g * df_inva, 0.0, 1.0);
+    let df_sb = clamp(b * df_inva, 0.0, 1.0);
+    let df_cr = df_sr;
+    let df_cg = df_sg;
+    let df_cb = df_sb;
+
+    // Defog Group / Vanishing Point: radial fog color subtraction with depth ramp.
+    if (df_def > 0.000001) {
+      let df_fr = clamp(param_r("color"), 0.0, 1.0);
+      let df_fg = clamp(param_g("color"), 0.0, 1.0);
+      let df_fb = clamp(param_b("color"), 0.0, 1.0);
+      let df_vx = clamp(param_x("vanishing_point"), 0.0, 1.0);
+      let df_vy = clamp(param_y("vanishing_point"), 0.0, 1.0);
+      let df_du = ((x + 0.5) / width) - df_vx;
+      let df_dv = ((y + 0.5) / height) - df_vy;
+      let df_rn = clamp(sqrt(df_du * df_du + df_dv * df_dv) / 0.70710678, 0.0, 1.0);
+      let df_radial = 1.0 - smoothstep(0.0, 1.0, df_rn);
+      let df_dl = clamp(df_lum(df_cr, df_cg, df_cb), 0.0, 1.0);
+      let df_mind = clamp(param("min_depth"), 0.0, 100.0) / 100.0;
+      let df_maxd = clamp(param("max_depth"), 0.0, 100.0) / 100.0;
+      let df_depth = mix(df_mind, df_maxd, df_dl);
+      let df_f = clamp(df_def * df_radial * df_depth, 0.0, 1.0) * 0.85;
+      let df_if = 1.0 / (1.0 - df_f);
+      df_cr = clamp((df_cr - df_f * df_fr) * df_if, 0.0, 1.0);
+      df_cg = clamp((df_cg - df_f * df_fg) * df_if, 0.0, 1.0);
+      df_cb = clamp((df_cb - df_f * df_fb) * df_if, 0.0, 1.0);
+    }
+
+    // Color Correct Group - Hue: closed-form hue rotation around luma.
+    if (abs(df_hue) > 0.000001) {
+      let df_ang = radians(df_hue);
+      let df_hc = cos(df_ang);
+      let df_hs = sin(df_ang);
+      let df_hr = (0.213 + 0.787 * df_hc - 0.213 * df_hs) * df_cr + (0.715 - 0.715 * df_hc - 0.715 * df_hs) * df_cg + (0.072 - 0.072 * df_hc + 0.928 * df_hs) * df_cb;
+      let df_hg = (0.213 - 0.213 * df_hc + 0.143 * df_hs) * df_cr + (0.715 + 0.285 * df_hc + 0.140 * df_hs) * df_cg + (0.072 - 0.072 * df_hc - 0.283 * df_hs) * df_cb;
+      let df_hb = (0.213 - 0.213 * df_hc - 0.787 * df_hs) * df_cr + (0.715 - 0.715 * df_hc + 0.715 * df_hs) * df_cg + (0.072 + 0.928 * df_hc + 0.072 * df_hs) * df_cb;
+      df_cr = df_hr;
+      df_cg = df_hg;
+      df_cb = df_hb;
+    }
+
+    // Color Correct Group - Saturation: scale chroma around Rec.709 luminance.
+    if (abs(df_sat) > 0.000001) {
+      let df_sl = df_lum(df_cr, df_cg, df_cb);
+      let df_sf = 1.0 + df_sat;
+      df_cr = df_sl + (df_cr - df_sl) * df_sf;
+      df_cg = df_sl + (df_cg - df_sl) * df_sf;
+      df_cb = df_sl + (df_cb - df_sl) * df_sf;
+    }
+
+    // Brightness: additive offset.
+    df_cr = df_cr + df_bri;
+    df_cg = df_cg + df_bri;
+    df_cb = df_cb + df_bri;
+
+    // Contrast: gain around mid-gray 0.5.
+    let df_cgain = 1.0 + df_con;
+    df_cr = 0.5 + (df_cr - 0.5) * df_cgain;
+    df_cg = 0.5 + (df_cg - 0.5) * df_cgain;
+    df_cb = 0.5 + (df_cb - 0.5) * df_cgain;
+
+    // Gamma: positive lightens midtones, preserving 0 and 1.
+    if (abs(df_gam) > 0.000001) {
+      let df_gexp = exp2(-df_gam);
+      df_cr = pow(clamp(df_cr, 0.0, 1.0), df_gexp);
+      df_cg = pow(clamp(df_cg, 0.0, 1.0), df_gexp);
+      df_cb = pow(clamp(df_cb, 0.0, 1.0), df_gexp);
+    }
+
+    // Temperature: positive cools (bluer), negative warms (redder).
+    df_cr = df_cr * (1.0 - 0.25 * df_tmp);
+    df_cg = df_cg * (1.0 + 0.04 * df_tmp);
+    df_cb = df_cb * (1.0 + 0.25 * df_tmp);
+
+    // Cyan/Magenta: positive adds magenta, negative adds cyan.
+    df_cr = df_cr + 0.18 * df_cm;
+    df_cg = df_cg - 0.18 * df_cm;
+    df_cb = df_cb + 0.18 * df_cm;
+
+    // Per-channel RGB offsets.
+    df_cr = df_cr + 0.25 * df_red;
+    df_cg = df_cg + 0.25 * df_grn;
+    df_cb = df_cb + 0.25 * df_blu;
+
+    // Clamp, mix with original, re-premultiply by the untouched alpha.
+    df_cr = mix(clamp(df_cr, 0.0, 1.0), df_sr, df_mix);
+    df_cg = mix(clamp(df_cg, 0.0, 1.0), df_sg, df_mix);
+    df_cb = mix(clamp(df_cb, 0.0, 1.0), df_sb, df_mix);
+    r = df_cr * df_sa;
+    g = df_cg * df_sa;
+    b = df_cb * df_sa;
+  }
+}

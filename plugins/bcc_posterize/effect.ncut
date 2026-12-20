@@ -1,0 +1,90 @@
+// BCC Posterize - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 documentation of the controls.
+// Single-pass per-channel quantization with Lock Level Count, Bias, Soften, deterministic level
+// Scramble, compact 2-tap horizontal Pre/Post Blur and Mix with Original. Alpha is preserved.
+output rgba8;
+
+// Hard step at fract 0.5 when soften is 0; otherwise widen the transition around 0.5.
+fn bp_soft(f, sw) = (sw < 0.001) ? step(0.5, f) : smoothstep(0.5 - 0.5 * sw, 0.5 + 0.5 * sw, f);
+
+// Deterministic scramble displacement in level steps: signed hash in [-1,1] * max distance * scramble.
+fn bp_scr(k, seed, chan, maxd, scr) =
+  (scr <= 0.0001 || maxd <= 0.0001) ? 0.0 :
+  round((hash2(k * 1.371 + chan * 17.13 + 0.5, seed * 0.713 + chan * 5.91 + 1.0) * 2.0 - 1.0) * maxd) * scr;
+
+// Quantise one straight 0..1 channel to n levels (n-1 steps) with bias, soften and scramble.
+fn bp_quant(c, n, bias, sw, scr, seed, chan, maxd) =
+  clamp((floor(c * (n - 1.0) + bias) + bp_soft(fract(c * (n - 1.0) + bias), sw)
+    + bp_scr(clamp(floor(c * (n - 1.0) + bias + 0.5), 0.0, n - 1.0), seed, chan, maxd, scr)) / (n - 1.0), 0.0, 1.0);
+
+shader {
+  let bp_keep = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  let bp_sa = clamp(a, 0.0, 1.0);
+  let bp_inva = (bp_sa > 0.0) ? 1.0 / bp_sa : 0.0;
+  let bp_sr = clamp(r * bp_inva, 0.0, 1.0);
+  let bp_sg = clamp(g * bp_inva, 0.0, 1.0);
+  let bp_sb = clamp(b * bp_inva, 0.0, 1.0);
+
+  // Pre Blur: compact 2-tap horizontal average (center + right neighbour, clamped edges).
+  let bp_pre = clamp(param("pre_blur"), 0.0, 100.0) / 100.0;
+  if (bp_pre > 0.0001) {
+    let bp_pna = sample_a(1.0, 0.0);
+    let bp_pni = (bp_pna > 0.0) ? 1.0 / bp_pna : 0.0;
+    let bp_pnr = clamp(sample_r(1.0, 0.0) * bp_pni, 0.0, 1.0);
+    let bp_png = clamp(sample_g(1.0, 0.0) * bp_pni, 0.0, 1.0);
+    let bp_pnb = clamp(sample_b(1.0, 0.0) * bp_pni, 0.0, 1.0);
+    bp_sr = mix(bp_sr, 0.5 * (bp_sr + bp_pnr), bp_pre);
+    bp_sg = mix(bp_sg, 0.5 * (bp_sg + bp_png), bp_pre);
+    bp_sb = mix(bp_sb, 0.5 * (bp_sb + bp_pnb), bp_pre);
+  }
+
+  // Levels: Lock Level Count on => Red Levels drives R, G and B together.
+  let bp_lock = param_bool("lock_level_count");
+  let bp_nr = max(2.0, round(param("red_levels")));
+  let bp_ng = bp_lock ? bp_nr : max(2.0, round(param("green_levels")));
+  let bp_nb = bp_lock ? bp_nr : max(2.0, round(param("blue_levels")));
+
+  let bp_br = clamp(param("red_bias"), -100.0, 100.0) / 100.0;
+  let bp_bg = clamp(param("green_bias"), -100.0, 100.0) / 100.0;
+  let bp_bb = clamp(param("blue_bias"), -100.0, 100.0) / 100.0;
+  let bp_swr = clamp(param("red_soften"), 0.0, 100.0) / 100.0;
+  let bp_swg = clamp(param("green_soften"), 0.0, 100.0) / 100.0;
+  let bp_swb = clamp(param("blue_soften"), 0.0, 100.0) / 100.0;
+  let bp_scr_r = clamp(param("red_scramble"), 0.0, 100.0) / 100.0;
+  let bp_scr_g = clamp(param("green_scramble"), 0.0, 100.0) / 100.0;
+  let bp_scr_b = clamp(param("blue_scramble"), 0.0, 100.0) / 100.0;
+  let bp_maxf = clamp(param("maximum_scramble"), 0.0, 100.0) / 100.0;
+  let bp_seed = param("random_seed");
+  let bp_mdr = bp_maxf * (bp_nr - 1.0);
+  let bp_mdg = bp_maxf * (bp_ng - 1.0);
+  let bp_mdb = bp_maxf * (bp_nb - 1.0);
+
+  let bp_qr = bp_quant(bp_sr, bp_nr, bp_br, bp_swr, bp_scr_r, bp_seed, 1.0, bp_mdr);
+  let bp_qg = bp_quant(bp_sg, bp_ng, bp_bg, bp_swg, bp_scr_g, bp_seed, 2.0, bp_mdg);
+  let bp_qb = bp_quant(bp_sb, bp_nb, bp_bb, bp_swb, bp_scr_b, bp_seed, 3.0, bp_mdb);
+
+  // Post Blur: compact 2-tap horizontal average with the quantised right neighbour.
+  let bp_post = clamp(param("post_blur"), 0.0, 100.0) / 100.0;
+  if (bp_post > 0.0001) {
+    let bp_qna = sample_a(1.0, 0.0);
+    let bp_qni = (bp_qna > 0.0) ? 1.0 / bp_qna : 0.0;
+    let bp_qnr = clamp(sample_r(1.0, 0.0) * bp_qni, 0.0, 1.0);
+    let bp_qng = clamp(sample_g(1.0, 0.0) * bp_qni, 0.0, 1.0);
+    let bp_qnb = clamp(sample_b(1.0, 0.0) * bp_qni, 0.0, 1.0);
+    let bp_qrr = bp_quant(bp_qnr, bp_nr, bp_br, bp_swr, bp_scr_r, bp_seed, 1.0, bp_mdr);
+    let bp_qrg = bp_quant(bp_qng, bp_ng, bp_bg, bp_swg, bp_scr_g, bp_seed, 2.0, bp_mdg);
+    let bp_qrb = bp_quant(bp_qnb, bp_nb, bp_bb, bp_swb, bp_scr_b, bp_seed, 3.0, bp_mdb);
+    bp_qr = mix(bp_qr, 0.5 * (bp_qr + bp_qrr), bp_post);
+    bp_qg = mix(bp_qg, 0.5 * (bp_qg + bp_qrg), bp_post);
+    bp_qb = mix(bp_qb, 0.5 * (bp_qb + bp_qrb), bp_post);
+  }
+
+  // Mix with Original: 0 = posterised result, 100 = original source.
+  let bp_fr = clamp(mix(bp_qr, bp_sr, bp_keep), 0.0, 1.0);
+  let bp_fg = clamp(mix(bp_qg, bp_sg, bp_keep), 0.0, 1.0);
+  let bp_fb = clamp(mix(bp_qb, bp_sb, bp_keep), 0.0, 1.0);
+
+  r = bp_fr * bp_sa;
+  g = bp_fg * bp_sa;
+  b = bp_fb * bp_sa;
+}

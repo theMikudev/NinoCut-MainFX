@@ -1,0 +1,291 @@
+// TextureWeave - NinoCut MainFX (v3)
+// Clean-room remake of Boris FX Sapphire 2027 TextureWeave (S_TextureWeave) from public documentation.
+// Plain-weave strand field: horizontal and vertical rounded strands (sinusoidal cross-section) wiggle through separate
+// fBm value-noise modulations (H/V frequency, relative frequency, octaves, crawl speed); alternating over/under creates
+// the woven look, then analytic S-curve sharpening, five-stop ramp, grade, combine and mask.
+output rgba8;
+
+fn wv_ramp(a0, a1, a2, a3, a4, tt, f1, f2, f3) =
+  ((f1 < 0.5) && (f2 < 0.5) && (f3 < 0.5)) ? mix(a0, a4, tt) :
+  ((f1 > 0.5) && (f2 < 0.5) && (f3 < 0.5)) ? ((tt < 0.5) ? mix(a0, a1, tt * 2.0) : mix(a1, a4, (tt - 0.5) * 2.0)) :
+  ((f1 < 0.5) && (f2 > 0.5) && (f3 < 0.5)) ? ((tt < 0.5) ? mix(a0, a2, tt * 2.0) : mix(a2, a4, (tt - 0.5) * 2.0)) :
+  ((f1 < 0.5) && (f2 < 0.5) && (f3 > 0.5)) ? ((tt < 0.5) ? mix(a0, a3, tt * 2.0) : mix(a3, a4, (tt - 0.5) * 2.0)) :
+  (f3 < 0.5) ? ((tt < 0.33333334) ? mix(a0, a1, tt * 3.0) : ((tt < 0.6666667) ? mix(a1, a2, (tt - 0.33333334) * 3.0) : mix(a2, a4, (tt - 0.6666667) * 3.0))) :
+  (f2 < 0.5) ? ((tt < 0.33333334) ? mix(a0, a1, tt * 3.0) : ((tt < 0.6666667) ? mix(a1, a3, (tt - 0.33333334) * 3.0) : mix(a3, a4, (tt - 0.6666667) * 3.0))) :
+  (f1 < 0.5) ? ((tt < 0.33333334) ? mix(a0, a2, tt * 3.0) : ((tt < 0.6666667) ? mix(a2, a3, (tt - 0.33333334) * 3.0) : mix(a3, a4, (tt - 0.6666667) * 3.0))) :
+  ((tt < 0.25) ? mix(a0, a1, tt * 4.0) : ((tt < 0.5) ? mix(a1, a2, (tt - 0.25) * 4.0) : ((tt < 0.75) ? mix(a2, a3, (tt - 0.5) * 4.0) : mix(a3, a4, (tt - 0.75) * 4.0))));
+
+// Pass 1-3: optional Mask input -> monochrome matte (Luma of straight RGB, or Alpha), 5-tap separable blur.
+pass wv_mask_prep : rgba32f {
+  let wv_mp = 0.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    let wv_mpa = clamp(input_a("mask", x, y, 0.0, 0.0), 0.0, 1.0);
+    if (param_enum_is("mask_use", "Alpha")) {
+      wv_mp = wv_mpa;
+    } else {
+      let wv_minv = (wv_mpa > 0.00001) ? (1.0 / wv_mpa) : 0.0;
+      let wv_mr = clamp(input_r("mask", x, y, 0.0, 0.0) * wv_minv, 0.0, 1.0);
+      let wv_mg = clamp(input_g("mask", x, y, 0.0, 0.0) * wv_minv, 0.0, 1.0);
+      let wv_mb = clamp(input_b("mask", x, y, 0.0, 0.0) * wv_minv, 0.0, 1.0);
+      wv_mp = clamp(0.2126 * wv_mr + 0.7152 * wv_mg + 0.0722 * wv_mb, 0.0, 1.0);
+    }
+  }
+  r = wv_mp;
+  g = wv_mp;
+  b = wv_mp;
+  a = 1.0;
+}
+
+pass wv_mask_h : rgba32f {
+  let wv_mhs = clamp(param("blur_mask"), 0.0, 100.0);
+  let wv_mha = 0.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    if (wv_mhs < 0.0001) {
+      wv_mha = pass_r("wv_mask_prep", 0.0, 0.0, 1.0, 0.0);
+    } else {
+      let wv_mhw = 0.0;
+      for (let wv_mhi = -2.0; wv_mhi <= 2.0; wv_mhi = wv_mhi + 1.0) {
+        let wv_mhwt = exp(-0.5 * wv_mhi * wv_mhi);
+        wv_mhw = wv_mhw + wv_mhwt;
+        wv_mha = wv_mha + wv_mhwt * pass_r("wv_mask_prep", wv_mhi * wv_mhs, 0.0, 1.0, 0.0);
+      }
+      wv_mha = wv_mha / max(wv_mhw, 0.000001);
+    }
+  }
+  r = clamp(wv_mha, 0.0, 1.0);
+  g = clamp(wv_mha, 0.0, 1.0);
+  b = clamp(wv_mha, 0.0, 1.0);
+  a = 1.0;
+}
+
+pass wv_mask_v : rgba32f {
+  let wv_mvs = clamp(param("blur_mask"), 0.0, 100.0);
+  let wv_mva = 0.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    if (wv_mvs < 0.0001) {
+      wv_mva = pass_r("wv_mask_h", 0.0, 0.0, 1.0, 0.0);
+    } else {
+      let wv_mvw = 0.0;
+      for (let wv_mvi = -2.0; wv_mvi <= 2.0; wv_mvi = wv_mvi + 1.0) {
+        let wv_mvwt = exp(-0.5 * wv_mvi * wv_mvi);
+        wv_mvw = wv_mvw + wv_mvwt;
+        wv_mva = wv_mva + wv_mvwt * pass_r("wv_mask_h", 0.0, wv_mvi * wv_mvs, 1.0, 0.0);
+      }
+      wv_mva = wv_mva / max(wv_mvw, 0.000001);
+    }
+  }
+  r = clamp(wv_mva, 0.0, 1.0);
+  g = clamp(wv_mva, 0.0, 1.0);
+  b = clamp(wv_mva, 0.0, 1.0);
+  a = 1.0;
+}
+
+shader {
+  let wv_w = max(width, 1.0);
+  let wv_h = max(height, 1.0);
+  let wv_min = min(wv_w, wv_h);
+
+  let wv_freq = clamp(param("frequency"), 0.01, 100.0);
+  let wv_fe = min(wv_freq, 0.35 * wv_min);
+  let wv_hrel = clamp(param("h_freq_rel_x"), 0.01, 100.0);
+  let wv_hoct = clamp(floor(param("h_octaves") + 0.5), 1.0, 10.0);
+  let wv_hspd = clamp(param("h_speed_x"), -64.0, 64.0);
+  let wv_vfreq = clamp(param("v_frequency"), 0.01, 100.0);
+  let wv_vrel = clamp(param("v_freq_rel_y"), 0.01, 100.0);
+  let wv_voct = clamp(floor(param("v_octaves") + 0.5), 1.0, 10.0);
+  let wv_vspd = clamp(param("v_speed_y"), -64.0, 64.0);
+  let wv_seed = clamp(param("seed"), 0.0, 10000.0) * 53.0 + 3.0;
+  let wv_sx = clamp(param_x("shift"), -100.0, 100.0) + clamp(param_x("shift_speed"), -100.0, 100.0) * time;
+  let wv_sy = clamp(param_y("shift"), -100.0, 100.0) + clamp(param_y("shift_speed"), -100.0, 100.0) * time;
+  let wv_u = (x - (wv_w - 1.0) * 0.5) / wv_min + wv_sx;
+  let wv_v = (y - (wv_h - 1.0) * 0.5) / wv_min + wv_sy;
+
+  // Horizontal-strand wiggle: fBm varying mainly along x (shortens/lengthens strands via H Freq Rel X).
+  let wv_hfmax = 0.5 * wv_min / pow(2.0, wv_hoct - 1.0);
+  let wv_hf0 = min(max(wv_fe * wv_hrel * 0.5, 0.001), wv_hfmax);
+  let wv_hacc = 0.0;
+  let wv_hamp = 0.0;
+  let wv_ha = 1.0;
+  let wv_hf = wv_hf0;
+  for (let wv_i = 0.0; wv_i < wv_hoct; wv_i += 1.0) {
+    wv_hacc = wv_hacc + wv_ha * noise2(wv_u * wv_hf - time * wv_hspd * 0.25 + wv_i * 3.17, wv_v * wv_fe * 0.07 + wv_i * 1.71, wv_seed + wv_i * 13.7);
+    wv_hamp = wv_hamp + wv_ha;
+    wv_ha = wv_ha * 0.5;
+    wv_hf = wv_hf * 2.0;
+  }
+  let wv_hwave = wv_hacc / max(wv_hamp, 0.0001) - 0.5;
+
+  // Vertical-strand wiggle: fBm varying mainly along y.
+  let wv_vfmax = 0.5 * wv_min / pow(2.0, wv_voct - 1.0);
+  let wv_vf0 = min(max(wv_fe * wv_vrel * 0.5, 0.001), wv_vfmax);
+  let wv_vacc = 0.0;
+  let wv_vamp = 0.0;
+  let wv_va = 1.0;
+  let wv_vf = wv_vf0;
+  for (let wv_j = 0.0; wv_j < wv_voct; wv_j += 1.0) {
+    wv_vacc = wv_vacc + wv_va * noise2(wv_u * wv_fe * 0.07 + wv_j * 1.31, wv_v * wv_vf - time * wv_vspd * 0.25 + wv_j * 2.93, wv_seed + 41.3 + wv_j * 13.7);
+    wv_vamp = wv_vamp + wv_va;
+    wv_va = wv_va * 0.5;
+    wv_vf = wv_vf * 2.0;
+  }
+  let wv_vwave = wv_vacc / max(wv_vamp, 0.0001) - 0.5;
+
+  // Strand coordinates (strand units) and rounded cross-section profiles.
+  let wv_ph = wv_v * wv_fe + 0.45 * wv_hwave;
+  let wv_pv = wv_u * wv_fe * wv_vfreq + 0.45 * wv_vwave;
+  let wv_fh = fract(wv_ph);
+  let wv_fv = fract(wv_pv);
+  let wv_hprof = sin(3.14159265 * wv_fh);
+  let wv_vprof = sin(3.14159265 * wv_fv);
+
+  // Plain weave: alternating over/under cells; the strand on top dominates, the lower strand peeks at its edges.
+  let wv_ih = floor(wv_ph);
+  let wv_iv = floor(wv_pv);
+  let wv_over = mod(wv_ih + wv_iv, 2.0) < 0.5;
+  let wv_t = wv_over ? max(wv_hprof, 0.18 * wv_vprof) : max(wv_vprof, 0.18 * wv_hprof);
+
+  // Analytic S-curve sharpening (no resampling): pushes values away from mid-grey near edges.
+  let wv_sh = clamp(param("sharpen"), -8.0, 8.0);
+  let wv_sw = clamp(param("sharpen_width"), 0.0, 2.0);
+  let wv_gain = clamp(wv_sw * 2.5, 0.0, 1.0);
+  wv_t = clamp(wv_t + wv_sh * wv_gain * 1.5 * wv_t * (1.0 - wv_t) * (2.0 * wv_t - 1.0), 0.0, 1.0);
+
+  // Pre Scale Lights / Pre Offset Darks on the procedural scalar.
+  wv_t = wv_t * clamp(param("pre_scale_lights"), 0.0, 8.0);
+  wv_t = wv_t + clamp(param("pre_offset_darks"), -8.0, 8.0) * (1.0 - clamp(wv_t, 0.0, 1.0));
+  wv_t = clamp(wv_t, 0.0, 1.0);
+
+  // Five-stop colour ramp: Color0 (0) -> Mid Color3 (0.25) -> Mid Color2 (0.5) -> Mid Color1 (0.75) -> Color1 (1).
+  let wv_b1 = clamp(param("brightness1"), 0.0, 8.0);
+  let wv_off0 = clamp(param("offset0"), -4.0, 4.0);
+  let wv_c0r = clamp(param_r("color0") + wv_off0, 0.0, 1.0);
+  let wv_c0g = clamp(param_g("color0") + wv_off0, 0.0, 1.0);
+  let wv_c0b = clamp(param_b("color0") + wv_off0, 0.0, 1.0);
+  let wv_c1r = clamp(param_r("color1") * wv_b1, 0.0, 1.0);
+  let wv_c1g = clamp(param_g("color1") * wv_b1, 0.0, 1.0);
+  let wv_c1b = clamp(param_b("color1") * wv_b1, 0.0, 1.0);
+  let wv_m3r = clamp(param_r("mid_color3"), 0.0, 1.0);
+  let wv_m3g = clamp(param_g("mid_color3"), 0.0, 1.0);
+  let wv_m3b = clamp(param_b("mid_color3"), 0.0, 1.0);
+  let wv_m2r = clamp(param_r("mid_color2"), 0.0, 1.0);
+  let wv_m2g = clamp(param_g("mid_color2"), 0.0, 1.0);
+  let wv_m2b = clamp(param_b("mid_color2"), 0.0, 1.0);
+  let wv_m1r = clamp(param_r("mid_color1"), 0.0, 1.0);
+  let wv_m1g = clamp(param_g("mid_color1"), 0.0, 1.0);
+  let wv_m1b = clamp(param_b("mid_color1"), 0.0, 1.0);
+  let wv_r1 = param_bool("mid_color3_enable") ? 1.0 : 0.0;
+  let wv_r2 = param_bool("mid_color2_enable") ? 1.0 : 0.0;
+  let wv_r3 = param_bool("mid_color1_enable") ? 1.0 : 0.0;
+  let wv_cr = wv_ramp(wv_c0r, wv_m3r, wv_m2r, wv_m1r, wv_c1r, wv_t, wv_r1, wv_r2, wv_r3);
+  let wv_cg = wv_ramp(wv_c0g, wv_m3g, wv_m2g, wv_m1g, wv_c1g, wv_t, wv_r1, wv_r2, wv_r3);
+  let wv_cb = wv_ramp(wv_c0b, wv_m3b, wv_m2b, wv_m1b, wv_c1b, wv_t, wv_r1, wv_r2, wv_r3);
+
+  // Grade: Scale Lights -> Offset Darks -> Hue Shift -> Saturation.
+  let wv_scl = clamp(param("scale_lights"), 0.0, 8.0);
+  wv_cr = wv_cr * wv_scl;
+  wv_cg = wv_cg * wv_scl;
+  wv_cb = wv_cb * wv_scl;
+  let wv_dk = 1.0 - clamp(0.2126 * wv_cr + 0.7152 * wv_cg + 0.0722 * wv_cb, 0.0, 1.0);
+  let wv_od = clamp(param("offset_darks"), -8.0, 2.0) * wv_dk;
+  wv_cr = wv_cr + wv_od;
+  wv_cg = wv_cg + wv_od;
+  wv_cb = wv_cb + wv_od;
+  let wv_hue = clamp(param("hue_shift"), -8.0, 8.0);
+  if (abs(wv_hue) > 0.00001) {
+    let wv_ha = wv_hue * 6.28318530718;
+    let wv_hc = cos(wv_ha);
+    let wv_hs = sin(wv_ha);
+    let wv_hq = 0.57735026919 * wv_hs;
+    let wv_hx = (1.0 + 2.0 * wv_hc) / 3.0;
+    let wv_hb = (1.0 - wv_hc) / 3.0;
+    let wv_hm = wv_hb - wv_hq;
+    let wv_hp = wv_hb + wv_hq;
+    let wv_hr = wv_hx * wv_cr + wv_hm * wv_cg + wv_hp * wv_cb;
+    let wv_hg = wv_hp * wv_cr + wv_hx * wv_cg + wv_hm * wv_cb;
+    let wv_hbl = wv_hm * wv_cr + wv_hp * wv_cg + wv_hx * wv_cb;
+    wv_cr = wv_hr;
+    wv_cg = wv_hg;
+    wv_cb = wv_hbl;
+  }
+  let wv_sat = clamp(param("saturation"), -2.0, 8.0);
+  let wv_yl = 0.2126 * wv_cr + 0.7152 * wv_cg + 0.0722 * wv_cb;
+  wv_cr = clamp(wv_yl + (wv_cr - wv_yl) * wv_sat, 0.0, 1.0);
+  wv_cg = clamp(wv_yl + (wv_cg - wv_yl) * wv_sat, 0.0, 1.0);
+  wv_cb = clamp(wv_yl + (wv_cb - wv_yl) * wv_sat, 0.0, 1.0);
+
+  // Texture colour already graded (straight, clamped).
+  let wv_tr = clamp(wv_cr, 0.0, 1.0);
+  let wv_tg = clamp(wv_cg, 0.0, 1.0);
+  let wv_tb = clamp(wv_cb, 0.0, 1.0);
+
+  // Background layer: optional background input, else the implicit source.
+  let wv_bgon = input_available("background");
+  let wv_br0 = wv_bgon ? input_r("background", x, y, 0.0, 0.0) : r;
+  let wv_bg0 = wv_bgon ? input_g("background", x, y, 0.0, 0.0) : g;
+  let wv_bb0 = wv_bgon ? input_b("background", x, y, 0.0, 0.0) : b;
+  let wv_ba0 = wv_bgon ? clamp(input_a("background", x, y, 0.0, 0.0), 0.0, 1.0) : clamp(a, 0.0, 1.0);
+  let wv_sa = clamp(a, 0.0, 1.0);
+  let wv_in_all = param_enum_is("input_opacity", "All Opaque");
+  let wv_in_pre = param_enum_is("input_opacity", "As Premult");
+  let wv_bi = (wv_ba0 > 0.00001) ? (1.0 / wv_ba0) : 0.0;
+  let wv_bgr0 = (wv_in_all || wv_in_pre) ? clamp(wv_br0, 0.0, 1.0) : clamp(wv_br0 * wv_bi, 0.0, 1.0);
+  let wv_bgg0 = (wv_in_all || wv_in_pre) ? clamp(wv_bg0, 0.0, 1.0) : clamp(wv_bg0 * wv_bi, 0.0, 1.0);
+  let wv_bgb0 = (wv_in_all || wv_in_pre) ? clamp(wv_bb0, 0.0, 1.0) : clamp(wv_bb0 * wv_bi, 0.0, 1.0);
+  let wv_bgb = clamp(param("bg_brightness"), 0.0, 8.0);
+  let wv_bkr = clamp(wv_bgr0 * wv_bgb, 0.0, 1.0);
+  let wv_bkg = clamp(wv_bgg0 * wv_bgb, 0.0, 1.0);
+  let wv_bkb = clamp(wv_bgb0 * wv_bgb, 0.0, 1.0);
+
+  // Combine texture with Background (straight channels); mode 0 = Texture Only.
+  let wv_cmode = param_enum("combine");
+  let wv_or = wv_tr;
+  let wv_og = wv_tg;
+  let wv_ob = wv_tb;
+  if (wv_cmode == 1.0) {
+    wv_or = wv_tr * wv_bkr;
+    wv_og = wv_tg * wv_bkg;
+    wv_ob = wv_tb * wv_bkb;
+  } else if (wv_cmode == 2.0) {
+    wv_or = wv_tr + wv_bkr;
+    wv_og = wv_tg + wv_bkg;
+    wv_ob = wv_tb + wv_bkb;
+  } else if (wv_cmode == 3.0) {
+    wv_or = wv_tr + wv_bkr - wv_tr * wv_bkr;
+    wv_og = wv_tg + wv_bkg - wv_tg * wv_bkg;
+    wv_ob = wv_tb + wv_bkb - wv_tb * wv_bkb;
+  } else if (wv_cmode == 4.0) {
+    wv_or = abs(wv_tr - wv_bkr);
+    wv_og = abs(wv_tg - wv_bkg);
+    wv_ob = abs(wv_tb - wv_bkb);
+  } else if (wv_cmode == 5.0) {
+    wv_or = (wv_bkr < 0.5) ? (2.0 * wv_bkr * wv_tr) : (1.0 - 2.0 * (1.0 - wv_bkr) * (1.0 - wv_tr));
+    wv_og = (wv_bkg < 0.5) ? (2.0 * wv_bkg * wv_tg) : (1.0 - 2.0 * (1.0 - wv_bkg) * (1.0 - wv_tg));
+    wv_ob = (wv_bkb < 0.5) ? (2.0 * wv_bkb * wv_tb) : (1.0 - 2.0 * (1.0 - wv_bkb) * (1.0 - wv_tb));
+  }
+  wv_or = clamp(wv_or, 0.0, 1.0);
+  wv_og = clamp(wv_og, 0.0, 1.0);
+  wv_ob = clamp(wv_ob, 0.0, 1.0);
+
+  // Output opacity: All Opaque forces alpha 1; Copy From Input copies source alpha.
+  let wv_oa = (param_enum_is("output_opacity", "All Opaque") || wv_in_all) ? 1.0 : wv_sa;
+
+  // Mask blend: white uses the texture result, black keeps the Source clip.
+  let wv_use = param_bool("use_mask") && input_available("mask");
+  if (wv_use) {
+    let wv_sinv = (wv_sa > 0.00001) ? (1.0 / wv_sa) : 0.0;
+    let wv_ssr = (wv_in_all || wv_in_pre) ? clamp(r, 0.0, 1.0) : clamp(r * wv_sinv, 0.0, 1.0);
+    let wv_ssg = (wv_in_all || wv_in_pre) ? clamp(g, 0.0, 1.0) : clamp(g * wv_sinv, 0.0, 1.0);
+    let wv_ssb = (wv_in_all || wv_in_pre) ? clamp(b, 0.0, 1.0) : clamp(b * wv_sinv, 0.0, 1.0);
+    let wv_mv = clamp(pass_r("wv_mask_v", 0.0, 0.0, 1.0, 0.0), 0.0, 1.0);
+    let wv_mf = param_bool("invert_mask") ? (1.0 - wv_mv) : wv_mv;
+    wv_or = mix(wv_ssr, wv_or, wv_mf);
+    wv_og = mix(wv_ssg, wv_og, wv_mf);
+    wv_ob = mix(wv_ssb, wv_ob, wv_mf);
+  }
+
+  // Premultiplied RGBA8 output.
+  r = clamp(wv_or * wv_oa, 0.0, 1.0);
+  g = clamp(wv_og * wv_oa, 0.0, 1.0);
+  b = clamp(wv_ob * wv_oa, 0.0, 1.0);
+  a = clamp(wv_oa, 0.0, 1.0);
+}

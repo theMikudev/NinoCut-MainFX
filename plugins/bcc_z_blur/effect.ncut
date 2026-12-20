@@ -1,0 +1,125 @@
+// BCC Z-blur - NinoCut MainFX (v3, clean-room)
+// Vendor reference: Boris FX Continuum 2027, BCC Blur category.
+// Single-pass shader: extracts a depth value from z_map (or source), computes a
+// defocus weight from Focal Point / Depth of Field and blurs with a bounded
+// 5-tap (Faster) or 9-tap (Smoother) kernel. See README.md for formulas.
+output rgba8;
+
+shader {
+  // ---- Depth channel extraction (optionally 3x3 binomial smoothed) ----
+  let sc_use_map = param_enum_is("z_layer", "Z Map") && input_available("z_map");
+  let sc_is_r = param_enum_is("z_channel", "Red");
+  let sc_is_g = param_enum_is("z_channel", "Green");
+  let sc_is_b = param_enum_is("z_channel", "Blue");
+  let sc_is_a = param_enum_is("z_channel", "Alpha");
+  let sc_is_light = param_enum_is("z_channel", "Lightness");
+  let sc_is_bright = param_enum_is("z_channel", "Brightness");
+  let sc_zrad = param_bool("smooth_z_channel") ? 1.0 : 0.0;
+  let sc_zsum = 0.0;
+  let sc_wsum = 0.0;
+  for (let sc_sy = -sc_zrad; sc_sy <= sc_zrad; sc_sy += 1.0) {
+    for (let sc_sx = -sc_zrad; sc_sx <= sc_zrad; sc_sx += 1.0) {
+      let sc_wx = (abs(sc_sx) < 0.5) ? 2.0 : 1.0;
+      let sc_wy = (abs(sc_sy) < 0.5) ? 2.0 : 1.0;
+      let sc_qx = x + sc_sx;
+      let sc_qy = y + sc_sy;
+      let sc_tr = sc_use_map ? input_r("z_map", sc_qx, sc_qy, 0.0, 0.0) : input_r("source", sc_qx, sc_qy, 0.0, 0.0);
+      let sc_tg = sc_use_map ? input_g("z_map", sc_qx, sc_qy, 0.0, 0.0) : input_g("source", sc_qx, sc_qy, 0.0, 0.0);
+      let sc_tb = sc_use_map ? input_b("z_map", sc_qx, sc_qy, 0.0, 0.0) : input_b("source", sc_qx, sc_qy, 0.0, 0.0);
+      let sc_ta = sc_use_map ? input_a("z_map", sc_qx, sc_qy, 0.0, 0.0) : input_a("source", sc_qx, sc_qy, 0.0, 0.0);
+      let sc_tmax = max(max(sc_tr, sc_tg), sc_tb);
+      let sc_tmin = min(min(sc_tr, sc_tg), sc_tb);
+      let sc_tval = 0.2126 * sc_tr + 0.7152 * sc_tg + 0.0722 * sc_tb;
+      if (sc_is_r) { sc_tval = sc_tr; }
+      if (sc_is_g) { sc_tval = sc_tg; }
+      if (sc_is_b) { sc_tval = sc_tb; }
+      if (sc_is_a) { sc_tval = sc_ta; }
+      if (sc_is_light) { sc_tval = (sc_tmax + sc_tmin) * 0.5; }
+      if (sc_is_bright) { sc_tval = sc_tmax; }
+      sc_zsum += sc_tval * sc_wx * sc_wy;
+      sc_wsum += sc_wx * sc_wy;
+    }
+  }
+  let sc_z = sc_zsum / sc_wsum;
+  if (param_bool("invert_z_channel")) { sc_z = 1.0 - sc_z; }
+  sc_z = pow(clamp(sc_z, 0.0, 1.0), clamp(param("z_channel_gamma"), 0.1, 4.0));
+
+  // ---- Focus model on the 0..10 depth scale ----
+  let sc_focal = clamp(param("focal_point"), 0.0, 10.0);
+  let sc_dof = clamp(param("depth_of_field"), 0.0, 10.0);
+  let sc_maxd = max(sc_focal, 10.0 - sc_focal);
+  let sc_h = sc_maxd * (sc_dof / 10.0);
+  let sc_ramp = sc_maxd - sc_h;
+  let sc_dist = abs(sc_z * 10.0 - sc_focal);
+  let sc_w = 0.0;
+  if (sc_ramp > 0.0005) { sc_w = smoothstep(sc_h, sc_h + sc_ramp, sc_dist); }
+
+  let sc_view_z = param_enum_is("view", "Z Map");
+  let sc_view_in = param_enum_is("view", "In-Focus Zone");
+  if (sc_view_z) {
+    // Final Z-map preview: dark blue (0, 0, 0.25) where there is no blur.
+    r = 0.0;
+    g = 0.0;
+    b = 0.25;
+    a = 1.0;
+    if (sc_w > 0.001) {
+      r = sc_z;
+      g = sc_z;
+      b = sc_z;
+    }
+  } else {
+    if (sc_view_in) {
+      // In-focus zone: keep in-focus pixels, make defocused pixels transparent black.
+      if (sc_w > 0.001) {
+        r = 0.0;
+        g = 0.0;
+        b = 0.0;
+        a = 0.0;
+      }
+    } else {
+      let sc_maxb = clamp(param("max_blur"), 0.0, 80.0);
+      let sc_amt = sc_maxb * sc_w;
+      if (sc_amt > 0.001) {
+        let sc_asp = clamp(param("blur_aspect_ratio"), -1.0, 1.0);
+        let sc_rx = sc_amt * (1.0 + max(sc_asp, 0.0));
+        let sc_ry = sc_amt * (1.0 + max(-sc_asp, 0.0));
+        let sc_smoother = param_enum_is("blur_type", "Smoother");
+        let sc_fac = sc_smoother ? 1.41421356 : 1.8257419;
+        let sc_spx = sc_rx * sc_fac;
+        let sc_spy = sc_ry * sc_fac;
+        let sc_acc_r = 0.0;
+        let sc_acc_g = 0.0;
+        let sc_acc_b = 0.0;
+        let sc_acc_a = 0.0;
+        for (let sc_bj = -1.0; sc_bj <= 1.0; sc_bj += 1.0) {
+          for (let sc_bi = -1.0; sc_bi <= 1.0; sc_bi += 1.0) {
+            let sc_ax = abs(sc_bi);
+            let sc_ay = abs(sc_bj);
+            // Faster skips the four diagonal taps (5-tap cross).
+            if (!((!sc_smoother) && (sc_ax > 0.5) && (sc_ay > 0.5))) {
+              let sc_bw = 0.15;
+              if ((sc_ax < 0.5) && (sc_ay < 0.5)) {
+                sc_bw = sc_smoother ? 0.25 : 0.4;
+              } else {
+                if (sc_smoother) {
+                  if ((sc_ax < 0.5) || (sc_ay < 0.5)) { sc_bw = 0.125; } else { sc_bw = 0.0625; }
+                }
+              }
+              let sc_bx = x + sc_bi * sc_spx;
+              let sc_by = y + sc_bj * sc_spy;
+              sc_acc_r += sc_bw * input_r("source", sc_bx, sc_by, 1.0, 0.0);
+              sc_acc_g += sc_bw * input_g("source", sc_bx, sc_by, 1.0, 0.0);
+              sc_acc_b += sc_bw * input_b("source", sc_bx, sc_by, 1.0, 0.0);
+              sc_acc_a += sc_bw * input_a("source", sc_bx, sc_by, 1.0, 0.0);
+            }
+          }
+        }
+        let sc_mix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+        r = clamp(mix(sc_acc_r, sample_r(0.0, 0.0), sc_mix), 0.0, 1.0);
+        g = clamp(mix(sc_acc_g, sample_g(0.0, 0.0), sc_mix), 0.0, 1.0);
+        b = clamp(mix(sc_acc_b, sample_b(0.0, 0.0), sc_mix), 0.0, 1.0);
+        a = clamp(mix(sc_acc_a, sample_a(0.0, 0.0), sc_mix), 0.0, 1.0);
+      }
+    }
+  }
+}

@@ -1,0 +1,122 @@
+// WarpMagnify - NinoCut MainFX (v3) - clean-room Sapphire 2027 S_WarpMagnify
+// Single-shader elliptical glass lens with one nearest source sample per pixel.
+output rgba8;
+
+fn mg_wrap(v, size, mode) =
+  (mode < 0.5) ? clamp(v, 0.0, size - 1.0) :
+  ((mode < 1.5) ? clamp(mod(v + 0.5, size) - 0.5, 0.0, size - 1.0) :
+  clamp((((mod(v + 0.5, 2.0 * size) < size) ? mod(v + 0.5, 2.0 * size) : 2.0 * size - mod(v + 0.5, 2.0 * size)) - 0.5), 0.0, size - 1.0));
+
+shader {
+  let mg_use_m = param_bool("use_mask");
+  let mg_mask = 1.0;
+  if (mg_use_m) {
+    let mg_am = param_enum_is("mask_use", "Alpha");
+    let mg_sig = clamp(param("blur_mask"), 0.0, 8.0) * 0.5 * min(width, height);
+    if (mg_sig < 0.001) {
+      if (mg_am) {
+        mg_mask = clamp(input_a("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+      } else {
+        let mg_lr = clamp(input_r("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        let mg_lg = clamp(input_g("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        let mg_lb = clamp(input_b("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        mg_mask = 0.2126 * mg_lr + 0.7152 * mg_lg + 0.0722 * mg_lb;
+      }
+    } else {
+      let mg_mw1 = exp(-0.5);
+      let mg_msum = 0.0;
+      let mg_mwsum = 0.0;
+      for (let mg_mi = 0.0; mg_mi < 5.0; mg_mi += 1.0) {
+        let mg_mox = 0.0;
+        let mg_moy = 0.0;
+        if (mg_mi == 1.0) { mg_mox = mg_sig; }
+        else if (mg_mi == 2.0) { mg_mox = -mg_sig; }
+        else if (mg_mi == 3.0) { mg_moy = mg_sig; }
+        else if (mg_mi == 4.0) { mg_moy = -mg_sig; }
+        let mg_mw = (mg_mi == 0.0) ? 1.0 : mg_mw1;
+        let mg_mv = 0.0;
+        if (mg_am) {
+          mg_mv = clamp(input_a("matte", x + mg_mox, y + mg_moy, 0.0, 0.0), 0.0, 1.0);
+        } else {
+          let mg_mr = clamp(input_r("matte", x + mg_mox, y + mg_moy, 0.0, 0.0), 0.0, 1.0);
+          let mg_mg = clamp(input_g("matte", x + mg_mox, y + mg_moy, 0.0, 0.0), 0.0, 1.0);
+          let mg_mb = clamp(input_b("matte", x + mg_mox, y + mg_moy, 0.0, 0.0), 0.0, 1.0);
+          mg_mv = 0.2126 * mg_mr + 0.7152 * mg_mg + 0.0722 * mg_mb;
+        }
+        mg_msum += mg_mv * mg_mw;
+        mg_mwsum += mg_mw;
+      }
+      mg_mask = mg_msum / mg_mwsum;
+    }
+    if (param_bool("invert_mask")) { mg_mask = 1.0 - mg_mask; }
+    mg_mask = clamp(mg_mask, 0.0, 1.0);
+  }
+  let mg_w = mg_mask;
+  if (mg_w > 0.00001) {
+    let mg_cx = (width - 1.0) * 0.5 + param_x("lens_center") * width;
+    let mg_cy = (height - 1.0) * 0.5 + param_y("lens_center") * width;
+    let mg_dx = x - mg_cx;
+    let mg_dy = y - mg_cy;
+    let mg_rin = clamp(param("lens_radius"), 0.0, 8.0) * 0.5 * max(min(width, height), 1.0);
+    let mg_ew = clamp(param("lens_edge_width"), 0.0, 8.0);
+    let mg_fx = x;
+    let mg_fy = y;
+    if (mg_rin > 0.00001) {
+      let mg_rot = radians(clamp(param("lens_rotate"), -3600.0, 3600.0));
+      let mg_rc = cos(mg_rot);
+      let mg_rs = sin(mg_rot);
+      let mg_rw = clamp(param("lens_rel_width"), 0.1, 8.0);
+      let mg_rh = clamp(param("lens_rel_height"), 0.1, 8.0);
+      let mg_lx = (mg_dx * mg_rc + mg_dy * mg_rs) / mg_rw;
+      let mg_ly = (-mg_dx * mg_rs + mg_dy * mg_rc) / mg_rh;
+      let mg_d = hypot(mg_lx, mg_ly);
+      let mg_rout = mg_rin * (1.0 + mg_ew);
+      if (mg_d < mg_rout) {
+        let mg_e = 1.0;
+        if (mg_d > mg_rin) {
+          let mg_span = mg_rout - mg_rin;
+          let mg_t = clamp((mg_rout - mg_d) / mg_span, 0.0, 1.0);
+          let mg_sh = clamp(param("lens_edge_shape"), -1.0, 1.0);
+          let mg_sm = mg_t * mg_t * (3.0 - 2.0 * mg_t);
+          if (mg_sh >= 0.0) {
+            mg_e = mg_t + (mg_sm - mg_t) * mg_sh;
+          } else {
+            mg_e = mg_t + (mg_t * mg_t - mg_t) * (-mg_sh);
+          }
+        }
+        let mg_amt = clamp(param("magnify_amount"), -32.0, 64.0);
+        let mg_mx = 1.0 + (mg_amt * clamp(param_x("magnify_rel"), 0.01, 64.0) - 1.0) * mg_e;
+        let mg_my = 1.0 + (mg_amt * clamp(param_y("magnify_rel"), 0.01, 64.0) - 1.0) * mg_e;
+        if (abs(mg_mx) < 0.02) { mg_mx = (mg_mx >= 0.0) ? 0.02 : -0.02; }
+        if (abs(mg_my) < 0.02) { mg_my = (mg_my >= 0.0) ? 0.02 : -0.02; }
+        mg_fx = mg_cx + mg_dx / mg_mx;
+        mg_fy = mg_cy + mg_dy / mg_my;
+      }
+    }
+    let mg_qx = x + (mg_fx - x) * mg_w;
+    let mg_qy = y + (mg_fy - y) * mg_w;
+    let mg_wx = param("wrap_x");
+    let mg_wy = param("wrap_y");
+    let mg_oob = (0.0 > 1.0);
+    if (mg_wx < 0.5) {
+      if ((mg_qx < -0.5) || (mg_qx > width - 0.5)) { mg_oob = (1.0 > 0.0); }
+    }
+    if (mg_wy < 0.5) {
+      if ((mg_qy < -0.5) || (mg_qy > height - 0.5)) { mg_oob = (1.0 > 0.0); }
+    }
+    if (mg_oob) {
+      r = 0.0;
+      g = 0.0;
+      b = 0.0;
+      a = 0.0;
+    } else {
+      let mg_sx = mg_wrap(mg_qx, width, mg_wx);
+      let mg_sy = mg_wrap(mg_qy, height, mg_wy);
+      r = clamp(input_r("source", mg_sx, mg_sy, 0.0, 0.0), 0.0, 1.0);
+      g = clamp(input_g("source", mg_sx, mg_sy, 0.0, 0.0), 0.0, 1.0);
+      b = clamp(input_b("source", mg_sx, mg_sy, 0.0, 0.0), 0.0, 1.0);
+      a = clamp(input_a("source", mg_sx, mg_sy, 0.0, 0.0), 0.0, 1.0);
+    }
+  }
+  if (param_enum_is("opacity", "All Opaque")) { a = 1.0; }
+}

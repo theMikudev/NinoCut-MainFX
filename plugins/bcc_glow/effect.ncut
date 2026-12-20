@@ -1,0 +1,207 @@
+// BCC+ Glow - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 documentation of the controls.
+// Thresholded emission -> separable 5-tap anisotropic Gaussian blur -> glow Color Correct ->
+// Screen/Add composite with optional Glow From Alpha / Glow Under Source and Mix with Original.
+output rgba8;
+
+fn bg_luma(rr, gg, bb) = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
+
+// Pass 1: thresholded glow emission. rgb = glow source color * matte, a = matte (0..1).
+pass bg_prep : rgba32f {
+  let bgp_inva = (a > 0.00001) ? (1.0 / a) : 0.0;
+  let bgp_sr = clamp(r * bgp_inva, 0.0, 1.0);
+  let bgp_sg = clamp(g * bgp_inva, 0.0, 1.0);
+  let bgp_sb = clamp(b * bgp_inva, 0.0, 1.0);
+  let bgp_l = bg_luma(bgp_sr, bgp_sg, bgp_sb);
+  let bgp_pos = clamp(param("matte_position"), 0.0, 100.0) / 100.0;
+  let bgp_rng = clamp(param("matte_range"), 0.0, 100.0) / 100.0;
+  let bgp_soft = clamp(param("matte_blur"), 0.0, 100.0) / 200.0;
+  let bgp_lo = max(0.0, bgp_pos - bgp_rng - bgp_soft);
+  let bgp_hi = min(1.0, bgp_pos + bgp_rng + bgp_soft);
+  let bgp_m = smoothstep(bgp_lo, max(bgp_hi, bgp_lo + 0.001), bgp_l);
+  let bgp_gfa = clamp(param("glow_from_alpha"), 0.0, 1.0);
+  let bgp_sa = clamp(a, 0.0, 1.0);
+  r = mix(bgp_sr, bgp_sa, bgp_gfa) * bgp_m;
+  g = mix(bgp_sg, bgp_sa, bgp_gfa) * bgp_m;
+  b = mix(bgp_sb, bgp_sa, bgp_gfa) * bgp_m;
+  a = bgp_m;
+}
+
+// Pass 2: horizontal 5-tap Gaussian glow blur (sigma = Blur X / 2).
+pass bg_blur_h : rgba32f {
+  let bgh_sig = clamp(param("blur_x"), 0.0, 400.0) * 0.5;
+  let bgh_r = 0.0;
+  let bgh_g = 0.0;
+  let bgh_b = 0.0;
+  let bgh_a = 0.0;
+  if (bgh_sig > 0.25) {
+    let bgh_ws = 0.0;
+    for (let bgh_i = -2.0; bgh_i <= 2.0; bgh_i += 1.0) {
+      let bgh_w = exp(-0.5 * bgh_i * bgh_i);
+      let bgh_ox = bgh_i * bgh_sig;
+      bgh_ws += bgh_w;
+      bgh_r += bgh_w * pass_r("bg_prep", bgh_ox, 0.0, 1.0, 0.0);
+      bgh_g += bgh_w * pass_g("bg_prep", bgh_ox, 0.0, 1.0, 0.0);
+      bgh_b += bgh_w * pass_b("bg_prep", bgh_ox, 0.0, 1.0, 0.0);
+      bgh_a += bgh_w * pass_a("bg_prep", bgh_ox, 0.0, 1.0, 0.0);
+    }
+    bgh_r = bgh_r / bgh_ws;
+    bgh_g = bgh_g / bgh_ws;
+    bgh_b = bgh_b / bgh_ws;
+    bgh_a = bgh_a / bgh_ws;
+  } else {
+    bgh_r = pass_r("bg_prep", 0.0, 0.0, 0.0, 0.0);
+    bgh_g = pass_g("bg_prep", 0.0, 0.0, 0.0, 0.0);
+    bgh_b = pass_b("bg_prep", 0.0, 0.0, 0.0, 0.0);
+    bgh_a = pass_a("bg_prep", 0.0, 0.0, 0.0, 0.0);
+  }
+  r = bgh_r;
+  g = bgh_g;
+  b = bgh_b;
+  a = bgh_a;
+}
+
+// Pass 3: vertical 5-tap Gaussian glow blur (Blur Y, or Blur X when Blur Gang is on).
+pass bg_blur_v : rgba32f {
+  let bgv_bx = clamp(param("blur_x"), 0.0, 400.0);
+  let bgv_by = param_bool("blur_gang") ? bgv_bx : clamp(param("blur_y"), 0.0, 400.0);
+  let bgv_sig = bgv_by * 0.5;
+  let bgv_r = 0.0;
+  let bgv_g = 0.0;
+  let bgv_b = 0.0;
+  let bgv_a = 0.0;
+  if (bgv_sig > 0.25) {
+    let bgv_ws = 0.0;
+    for (let bgv_i = -2.0; bgv_i <= 2.0; bgv_i += 1.0) {
+      let bgv_w = exp(-0.5 * bgv_i * bgv_i);
+      let bgv_oy = bgv_i * bgv_sig;
+      bgv_ws += bgv_w;
+      bgv_r += bgv_w * pass_r("bg_blur_h", 0.0, bgv_oy, 1.0, 0.0);
+      bgv_g += bgv_w * pass_g("bg_blur_h", 0.0, bgv_oy, 1.0, 0.0);
+      bgv_b += bgv_w * pass_b("bg_blur_h", 0.0, bgv_oy, 1.0, 0.0);
+      bgv_a += bgv_w * pass_a("bg_blur_h", 0.0, bgv_oy, 1.0, 0.0);
+    }
+    bgv_r = bgv_r / bgv_ws;
+    bgv_g = bgv_g / bgv_ws;
+    bgv_b = bgv_b / bgv_ws;
+    bgv_a = bgv_a / bgv_ws;
+  } else {
+    bgv_r = pass_r("bg_blur_h", 0.0, 0.0, 0.0, 0.0);
+    bgv_g = pass_g("bg_blur_h", 0.0, 0.0, 0.0, 0.0);
+    bgv_b = pass_b("bg_blur_h", 0.0, 0.0, 0.0, 0.0);
+    bgv_a = pass_a("bg_blur_h", 0.0, 0.0, 0.0, 0.0);
+  }
+  r = bgv_r;
+  g = bgv_g;
+  b = bgv_b;
+  a = bgv_a;
+}
+
+shader {
+  let bgs_inva = (a > 0.00001) ? (1.0 / a) : 0.0;
+  let bgs_sa = clamp(a, 0.0, 1.0);
+  let bgs_sr = clamp(r * bgs_inva, 0.0, 1.0);
+  let bgs_sg = clamp(g * bgs_inva, 0.0, 1.0);
+  let bgs_sb = clamp(b * bgs_inva, 0.0, 1.0);
+  let bgs_pr = max(pass_r("bg_blur_v", 0.0, 0.0, 0.0, 0.0), 0.0);
+  let bgs_pg = max(pass_g("bg_blur_v", 0.0, 0.0, 0.0, 0.0), 0.0);
+  let bgs_pb = max(pass_b("bg_blur_v", 0.0, 0.0, 0.0, 0.0), 0.0);
+  let bgs_pm = clamp(pass_a("bg_blur_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+
+  if (param_enum_is("view", "Matte")) {
+    r = bgs_pm * bgs_sa;
+    g = bgs_pm * bgs_sa;
+    b = bgs_pm * bgs_sa;
+    a = bgs_sa;
+  } else {
+    // Color Correct Group on the blurred glow: hue rotation around the gray axis.
+    let bgs_hr = radians(clamp(param("hue"), -180.0, 180.0));
+    let bgs_hc = cos(bgs_hr);
+    let bgs_hs = sin(bgs_hr);
+    let bgs_k = 0.57735027;
+    let bgs_sum = bgs_pr + bgs_pg + bgs_pb;
+    let bgs_ccr = bgs_pr * bgs_hc + bgs_k * (bgs_pb - bgs_pg) * bgs_hs + (1.0 - bgs_hc) * bgs_sum / 3.0;
+    let bgs_ccg = bgs_pg * bgs_hc + bgs_k * (bgs_pr - bgs_pb) * bgs_hs + (1.0 - bgs_hc) * bgs_sum / 3.0;
+    let bgs_ccb = bgs_pb * bgs_hc + bgs_k * (bgs_pg - bgs_pr) * bgs_hs + (1.0 - bgs_hc) * bgs_sum / 3.0;
+
+    // Saturation (-100..100 -> scale 0..2).
+    let bgs_sat = 1.0 + clamp(param("saturation"), -100.0, 100.0) / 100.0;
+    let bgs_ly = bg_luma(bgs_ccr, bgs_ccg, bgs_ccb);
+    let bgs_dr = bgs_ly + (bgs_ccr - bgs_ly) * bgs_sat;
+    let bgs_dg = bgs_ly + (bgs_ccg - bgs_ly) * bgs_sat;
+    let bgs_db = bgs_ly + (bgs_ccb - bgs_ly) * bgs_sat;
+
+    // Contrast (-100..100 -> gain 0..2 around 0.5).
+    let bgs_con = 1.0 + clamp(param("contrast"), -100.0, 100.0) / 100.0;
+    let bgs_cr2 = (bgs_dr - 0.5) * bgs_con + 0.5;
+    let bgs_cg2 = (bgs_dg - 0.5) * bgs_con + 0.5;
+    let bgs_cb2 = (bgs_db - 0.5) * bgs_con + 0.5;
+
+    // Brightness (-100..100 -> additive -0.5..+0.5).
+    let bgs_bri = clamp(param("brightness"), -100.0, 100.0) / 200.0;
+    // Temperature: right (+) cooler/bluer, left (-) warmer/redder.
+    let bgs_tmp = clamp(param("temperature"), -100.0, 100.0) / 100.0;
+    // Cyan/Magenta: right (+) magenta, left (-) cyan.
+    let bgs_cm = clamp(param("cyan_magenta"), -100.0, 100.0) / 100.0;
+    // Channel offsets.
+    let bgs_ro = clamp(param("red"), -100.0, 100.0) / 300.0;
+    let bgs_go = clamp(param("green"), -100.0, 100.0) / 300.0;
+    let bgs_bo = clamp(param("blue"), -100.0, 100.0) / 300.0;
+    let bgs_ar = bgs_cr2 + bgs_bri - 0.15 * bgs_tmp + 0.12 * bgs_cm + bgs_ro;
+    let bgs_ag = bgs_cg2 + bgs_bri - 0.12 * bgs_cm + bgs_go;
+    let bgs_ab = bgs_cb2 + bgs_bri + 0.15 * bgs_tmp + 0.12 * bgs_cm + bgs_bo;
+
+    // Gamma (-100..+100 -> exponent 4..0.25; positive lightens midtones).
+    let bgs_gam = exp2(-clamp(param("gamma"), -100.0, 100.0) / 50.0);
+    let bgs_gr0 = pow(clamp(bgs_ar, 0.0, 1.0), bgs_gam);
+    let bgs_gg0 = pow(clamp(bgs_ag, 0.0, 1.0), bgs_gam);
+    let bgs_gb0 = pow(clamp(bgs_ab, 0.0, 1.0), bgs_gam);
+
+    // Glow group: Brightness (intensity), Color, then split into over-source and under-source parts.
+    let bgs_gb = clamp(param("glow_brightness"), 0.0, 400.0) / 100.0;
+    let bgs_gr = bgs_gr0 * clamp(param_r("glow_color"), 0.0, 1.0) * bgs_gb;
+    let bgs_gg = bgs_gg0 * clamp(param_g("glow_color"), 0.0, 1.0) * bgs_gb;
+    let bgs_gb2 = bgs_gb0 * clamp(param_b("glow_color"), 0.0, 1.0) * bgs_gb;
+    let bgs_u = clamp(param("glow_under_source"), 0.0, 1.0);
+    let bgs_top = 1.0 - bgs_u;
+    let bgs_tr = bgs_gr * bgs_top;
+    let bgs_tg = bgs_gg * bgs_top;
+    let bgs_tb = bgs_gb2 * bgs_top;
+    let bgs_ur = bgs_gr * bgs_u;
+    let bgs_ug = bgs_gg * bgs_u;
+    let bgs_ub = bgs_gb2 * bgs_u;
+
+    // Blend: Screen (default) or Add of the over-source glow with the straight source color.
+    let bgs_mr = 0.0;
+    let bgs_mg = 0.0;
+    let bgs_mb = 0.0;
+    if (param_enum_is("blend", "Add")) {
+      bgs_mr = bgs_sr + bgs_tr;
+      bgs_mg = bgs_sg + bgs_tg;
+      bgs_mb = bgs_sb + bgs_tb;
+    } else {
+      bgs_mr = bgs_sr + bgs_tr - bgs_sr * bgs_tr;
+      bgs_mg = bgs_sg + bgs_tg - bgs_sg * bgs_tg;
+      bgs_mb = bgs_sb + bgs_tb - bgs_sb * bgs_tb;
+    }
+
+    // Under-source glow is visible where the source is dark/transparent.
+    let bgs_or = clamp(bgs_mr + bgs_ur * (1.0 - bgs_sr), 0.0, 1.0);
+    let bgs_og = clamp(bgs_mg + bgs_ug * (1.0 - bgs_sg), 0.0, 1.0);
+    let bgs_ob = clamp(bgs_mb + bgs_ub * (1.0 - bgs_sb), 0.0, 1.0);
+
+    // Alpha: source alpha plus under-source glow in transparent areas.
+    let bgs_ga = clamp(max(bgs_gr, max(bgs_gg, bgs_gb2)), 0.0, 1.0);
+    let bgs_oa = clamp(bgs_sa + bgs_ga * bgs_u * (1.0 - bgs_sa), 0.0, 1.0);
+    let bgs_fr = clamp(bgs_or * bgs_sa + bgs_ur * (1.0 - bgs_sa), 0.0, bgs_oa);
+    let bgs_fg = clamp(bgs_og * bgs_sa + bgs_ug * (1.0 - bgs_sa), 0.0, bgs_oa);
+    let bgs_fb = clamp(bgs_ob * bgs_sa + bgs_ub * (1.0 - bgs_sa), 0.0, bgs_oa);
+
+    // Mix with Original: 0 = full glow, 100 = original source.
+    let bgs_mx = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+    r = clamp(mix(bgs_fr, r, bgs_mx), 0.0, 1.0);
+    g = clamp(mix(bgs_fg, g, bgs_mx), 0.0, 1.0);
+    b = clamp(mix(bgs_fb, b, bgs_mx), 0.0, 1.0);
+    a = clamp(mix(bgs_oa, a, bgs_mx), 0.0, 1.0);
+  }
+}

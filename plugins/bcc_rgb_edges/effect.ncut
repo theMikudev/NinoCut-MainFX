@@ -1,0 +1,224 @@
+// BCC RGB Edges - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 documentation of the controls.
+// Compact fuel-friendly kernels: one edge pass (6 or 12 nearest source taps) + compositing shader
+// (single 5-tap cross per channel only when Post Blur > 0, 3-tap vertical deflicker only when enabled).
+output rgba8;
+
+// Blend one channel: s = backdrop (source), t = top (edge image), mode = Apply Mode option index.
+fn blend_chan(s, t, mode) =
+  mode < 0.5 ? t :
+  (mode < 1.5 ? clamp(s + t, 0.0, 1.0) :
+  (mode < 2.5 ? s * t :
+  (mode < 3.5 ? 1.0 - (1.0 - s) * (1.0 - t) :
+  (mode < 4.5 ? (s < 0.5 ? 2.0 * s * t : 1.0 - 2.0 * (1.0 - s) * (1.0 - t)) :
+  (mode < 5.5 ? (t < 0.5 ? s - (1.0 - 2.0 * t) * s * (1.0 - s) : s + (2.0 * t - 1.0) * (sqrt(s) - s)) :
+  (mode < 6.5 ? (t < 0.5 ? 2.0 * s * t : 1.0 - 2.0 * (1.0 - s) * (1.0 - t)) :
+  (mode < 7.5 ? min(s, t) :
+  (mode < 8.5 ? max(s, t) : abs(s - t)))))))));
+
+// Edge response for the 4-neighbour central-difference gradient (gx, gy), used when Light Elevation > 0.
+// emode: 0 = Highlight, 1 = Shadow, 2 = Both; wd = directional weight, wi = isotropic weight.
+fn edge_resp(gx, gy, lx, ly, wd, wi, emode) =
+  emode < 0.5 ? (wd * max(gx * lx + gy * ly, 0.0) + wi * hypot(gx, gy)) :
+  (emode < 1.5 ? (wd * max(-(gx * lx + gy * ly), 0.0) + wi * hypot(gx, gy)) :
+  (wd * abs(gx * lx + gy * ly) + wi * hypot(gx, gy)));
+
+// Pass 1: per-channel edge detection, threshold, gain, floor and invert.
+pass edges_raw : rgba32f {
+  let drad = clamp(param("light_direction"), -360.0, 360.0) * 0.0174532925;
+  let lx = sin(drad);
+  let ly = -cos(drad);
+  let elev = clamp(param("light_elevation"), 0.0, 100.0) / 100.0;
+  let stp = 1.0 + clamp(param("pre_blur"), 0.0, 16.0);
+  let emode = param("enhance");
+  let er = 0.0;
+  let eg = 0.0;
+  let eb = 0.0;
+
+  if (elev <= 0.001) {
+    // Default directional path: two-point difference along the light axis (6 nearest source taps).
+    let ox = lx * stp;
+    let oy = ly * stp;
+    let dr = sample_r(ox, oy) - sample_r(-ox, -oy);
+    let dg = sample_g(ox, oy) - sample_g(-ox, -oy);
+    let db = sample_b(ox, oy) - sample_b(-ox, -oy);
+    if (emode < 0.5) {
+      er = max(dr, 0.0);
+      eg = max(dg, 0.0);
+      eb = max(db, 0.0);
+    } else if (emode < 1.5) {
+      er = max(-dr, 0.0);
+      eg = max(-dg, 0.0);
+      eb = max(-db, 0.0);
+    } else {
+      er = abs(dr);
+      eg = abs(dg);
+      eb = abs(db);
+    }
+  } else {
+    // Elevated light: four-neighbour central differences (12 nearest source taps).
+    let wd = 1.0 - elev;
+    let wi = elev;
+    let l_r = sample_r(-stp, 0.0);
+    let r_r = sample_r(stp, 0.0);
+    let u_r = sample_r(0.0, -stp);
+    let d_r = sample_r(0.0, stp);
+    let l_g = sample_g(-stp, 0.0);
+    let r_g = sample_g(stp, 0.0);
+    let u_g = sample_g(0.0, -stp);
+    let d_g = sample_g(0.0, stp);
+    let l_b = sample_b(-stp, 0.0);
+    let r_b = sample_b(stp, 0.0);
+    let u_b = sample_b(0.0, -stp);
+    let d_b = sample_b(0.0, stp);
+    let gxr = (r_r - l_r) * 0.5;
+    let gyr = (d_r - u_r) * 0.5;
+    let gxg = (r_g - l_g) * 0.5;
+    let gyg = (d_g - u_g) * 0.5;
+    let gxb = (r_b - l_b) * 0.5;
+    let gyb = (d_b - u_b) * 0.5;
+    er = 2.0 * edge_resp(gxr, gyr, lx, ly, wd, wi, emode);
+    eg = 2.0 * edge_resp(gxg, gyg, lx, ly, wd, wi, emode);
+    eb = 2.0 * edge_resp(gxb, gyb, lx, ly, wd, wi, emode);
+  }
+
+  // Lock Intensity / Lock Threshold resolution.
+  let ri = clamp(param("red_intensity"), 0.0, 4.0);
+  let gi = ri;
+  let bi = ri;
+  if (!param_bool("lock_intensity")) {
+    gi = clamp(param("green_intensity"), 0.0, 4.0);
+    bi = clamp(param("blue_intensity"), 0.0, 4.0);
+  }
+  let rt = clamp(param("red_threshold"), 0.0, 100.0) / 100.0;
+  let gt = rt;
+  let bt = rt;
+  if (!param_bool("lock_threshold")) {
+    gt = clamp(param("green_threshold"), 0.0, 100.0) / 100.0;
+    bt = clamp(param("blue_threshold"), 0.0, 100.0) / 100.0;
+  }
+  let flr = clamp(param("edge_floor"), 0.0, 100.0) / 100.0;
+  let inv = param_bool("invert_rgb");
+
+  let er2 = clamp((er - rt) * ri, 0.0, 1.0);
+  if (er2 < flr) { er2 = 0.0; }
+  if (inv) { er2 = 1.0 - er2; }
+  let eg2 = clamp((eg - gt) * gi, 0.0, 1.0);
+  if (eg2 < flr) { eg2 = 0.0; }
+  if (inv) { eg2 = 1.0 - eg2; }
+  let eb2 = clamp((eb - bt) * bi, 0.0, 1.0);
+  if (eb2 < flr) { eb2 = 0.0; }
+  if (inv) { eb2 = 1.0 - eb2; }
+
+  r = er2;
+  g = eg2;
+  b = eb2;
+  a = 1.0;
+}
+
+shader {
+  // Reduce Flicker weights (Off -> center only).
+  let fq = param("reduce_flicker");
+  let fwc = 1.0;
+  let fwv = 0.0;
+  if (fq > 0.5 && fq < 1.5) { fwc = 0.5; fwv = 0.25; }
+  else if (fq > 1.5 && fq < 2.5) { fwc = 0.42857143; fwv = 0.28571429; }
+  else if (fq > 2.5) { fwc = 0.33333334; fwv = 0.33333334; }
+
+  // Post Blur: single 5-tap cross per channel; Post Blur Quality selects the center weight.
+  let q = param("post_blur_quality");
+  let wcq = 0.44;
+  if (q < 0.5) { wcq = 0.33333334; }
+  else if (q < 1.5) { wcq = 0.28; }
+  else if (q < 2.5) { wcq = 0.36; }
+  else if (q < 3.5) { wcq = 0.44; }
+  else if (q < 4.5) { wcq = 0.52; }
+  else if (q < 5.5) { wcq = 0.6; }
+  else { wcq = 0.68; }
+  let waq = (1.0 - wcq) * 0.25;
+  let pb = clamp(param("post_blur"), 0.0, 32.0);
+  let rr = pb;
+  let rg = pb;
+  let rb = pb;
+  if (!param_bool("lock_post_blur")) {
+    rr = clamp(param("red_post_blur"), 0.0, 32.0);
+    rg = clamp(param("green_post_blur"), 0.0, 32.0);
+    rb = clamp(param("blue_post_blur"), 0.0, 32.0);
+  }
+
+  // Red channel: flicker-weighted center (+ vertical neighbours), then optional post-blur cross.
+  let er = fwc * pass_r("edges_raw", 0.0, 0.0, 0.0, 0.0);
+  if (fwv > 0.0) {
+    er += fwv * (pass_r("edges_raw", 0.0, -1.0, 0.0, 0.0) + pass_r("edges_raw", 0.0, 1.0, 0.0, 0.0));
+  }
+  if (rr > 0.5) {
+    let cr = max(1.0, round(rr));
+    er = wcq * er + waq * (pass_r("edges_raw", cr, 0.0, 0.0, 0.0) + pass_r("edges_raw", -cr, 0.0, 0.0, 0.0)
+                          + pass_r("edges_raw", 0.0, cr, 0.0, 0.0) + pass_r("edges_raw", 0.0, -cr, 0.0, 0.0));
+  }
+  // Green channel.
+  let eg = fwc * pass_g("edges_raw", 0.0, 0.0, 0.0, 0.0);
+  if (fwv > 0.0) {
+    eg += fwv * (pass_g("edges_raw", 0.0, -1.0, 0.0, 0.0) + pass_g("edges_raw", 0.0, 1.0, 0.0, 0.0));
+  }
+  if (rg > 0.5) {
+    let cg = max(1.0, round(rg));
+    eg = wcq * eg + waq * (pass_g("edges_raw", cg, 0.0, 0.0, 0.0) + pass_g("edges_raw", -cg, 0.0, 0.0, 0.0)
+                          + pass_g("edges_raw", 0.0, cg, 0.0, 0.0) + pass_g("edges_raw", 0.0, -cg, 0.0, 0.0));
+  }
+  // Blue channel.
+  let eb = fwc * pass_b("edges_raw", 0.0, 0.0, 0.0, 0.0);
+  if (fwv > 0.0) {
+    eb += fwv * (pass_b("edges_raw", 0.0, -1.0, 0.0, 0.0) + pass_b("edges_raw", 0.0, 1.0, 0.0, 0.0));
+  }
+  if (rb > 0.5) {
+    let cb = max(1.0, round(rb));
+    eb = wcq * eb + waq * (pass_b("edges_raw", cb, 0.0, 0.0, 0.0) + pass_b("edges_raw", -cb, 0.0, 0.0, 0.0)
+                          + pass_b("edges_raw", 0.0, cb, 0.0, 0.0) + pass_b("edges_raw", 0.0, -cb, 0.0, 0.0));
+  }
+
+  er = clamp(er, 0.0, 1.0);
+  eg = clamp(eg, 0.0, 1.0);
+  eb = clamp(eb, 0.0, 1.0);
+
+  // Source straight RGB and alpha.
+  let sa = clamp(a, 0.0, 1.0);
+  let invs = (sa > 0.0001) ? 1.0 / sa : 0.0;
+  let sr = clamp(r * invs, 0.0, 1.0);
+  let sg = clamp(g * invs, 0.0, 1.0);
+  let sb = clamp(b * invs, 0.0, 1.0);
+
+  // Edge image alpha: 1 (opaque) or sum of edge RGB when Make Alpha From Edges is on.
+  let makea = param_bool("make_alpha_from_edges");
+  let ea = makea ? clamp(er + eg + eb, 0.0, 1.0) : 1.0;
+
+  // Normal apply: edge RGB over source using edge alpha.
+  let nr = er * ea + sr * (1.0 - ea);
+  let ng = eg * ea + sg * (1.0 - ea);
+  let nb = eb * ea + sb * (1.0 - ea);
+
+  // Apply Mode blended against Normal by Apply Mix; early-out for Normal.
+  let md = param("apply_mode");
+  let fr = nr;
+  let fg = ng;
+  let fb = nb;
+  if (md > 0.5) {
+    let am = clamp(param("apply_mix"), 0.0, 100.0) / 100.0;
+    fr = mix(nr, blend_chan(sr, er, md), am);
+    fg = mix(ng, blend_chan(sg, eg, md), am);
+    fb = mix(nb, blend_chan(sb, eb, md), am);
+  }
+
+  // Output alpha: source alpha preserved, or edge alpha over source alpha.
+  let oa = makea ? clamp(ea + sa * (1.0 - ea), 0.0, 1.0) : sa;
+  let pr = clamp(fr, 0.0, 1.0) * oa;
+  let pg = clamp(fg, 0.0, 1.0) * oa;
+  let pb2 = clamp(fb, 0.0, 1.0) * oa;
+
+  // Mix with Original: 0 = full effect, 100 = original source.
+  let mx = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  r = clamp(mix(pr, clamp(r, 0.0, 1.0), mx), 0.0, 1.0);
+  g = clamp(mix(pg, clamp(g, 0.0, 1.0), mx), 0.0, 1.0);
+  b = clamp(mix(pb2, clamp(b, 0.0, 1.0), mx), 0.0, 1.0);
+  a = clamp(mix(oa, sa, mx), 0.0, 1.0);
+}

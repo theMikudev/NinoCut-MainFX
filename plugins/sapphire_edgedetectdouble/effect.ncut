@@ -1,0 +1,202 @@
+// EdgeDetectDouble - NinoCut MainFX (v3)
+// Clean-room remake from public Boris FX Sapphire 2027 documentation (EdgeDetectDouble, Edge Effects).
+// Two chained four-tap diagonal edge detections (per-channel RGB) -> double-stranded edges,
+// Brightness1/Threshold1, then second detect + Brightness2/Saturation/Threshold2.
+// Output is premultiplied RGBA8.
+output rgba8;
+
+fn edd_sr(px, py, ft) = input_r("source", px, py, ft, 0.0);
+fn edd_sg(px, py, ft) = input_g("source", px, py, ft, 0.0);
+fn edd_sb(px, py, ft) = input_b("source", px, py, ft, 0.0);
+
+fn edd_mluma(px, py, ft) =
+  input_r("mask", px, py, ft, 0.0) * 0.2126 +
+  input_g("mask", px, py, ft, 0.0) * 0.7152 +
+  input_b("mask", px, py, ft, 0.0) * 0.0722;
+
+// Pass 1: first edge-detect on straight (or stored, per Opacity) source RGB.
+pass edd_first : rgba32f {
+  let edd_d1 = max(1.0, 1.0 + max(param("edge_smooth1"), 0.0) * min(width, height));
+  if (!param_bool("subpixel_smooth")) {
+    edd_d1 = max(1.0, round(edd_d1));
+  }
+  let edd_f1 = param_bool("subpixel_smooth") ? 1.0 : 0.0;
+  let edd_stored = param_enum_is("opacity", "All Opaque") || param_enum_is("opacity", "As Premult");
+
+  let edd_nw_r = edd_sr(x - edd_d1, y - edd_d1, edd_f1);
+  let edd_nw_g = edd_sg(x - edd_d1, y - edd_d1, edd_f1);
+  let edd_nw_b = edd_sb(x - edd_d1, y - edd_d1, edd_f1);
+  let edd_ne_r = edd_sr(x + edd_d1, y - edd_d1, edd_f1);
+  let edd_ne_g = edd_sg(x + edd_d1, y - edd_d1, edd_f1);
+  let edd_ne_b = edd_sb(x + edd_d1, y - edd_d1, edd_f1);
+  let edd_sw_r = edd_sr(x - edd_d1, y + edd_d1, edd_f1);
+  let edd_sw_g = edd_sg(x - edd_d1, y + edd_d1, edd_f1);
+  let edd_sw_b = edd_sb(x - edd_d1, y + edd_d1, edd_f1);
+  let edd_se_r = edd_sr(x + edd_d1, y + edd_d1, edd_f1);
+  let edd_se_g = edd_sg(x + edd_d1, y + edd_d1, edd_f1);
+  let edd_se_b = edd_sb(x + edd_d1, y + edd_d1, edd_f1);
+  if (!edd_stored) {
+    let edd_a_nw = clamp(input_a("source", x - edd_d1, y - edd_d1, edd_f1, 0.0), 0.0, 1.0);
+    let edd_a_ne = clamp(input_a("source", x + edd_d1, y - edd_d1, edd_f1, 0.0), 0.0, 1.0);
+    let edd_a_sw = clamp(input_a("source", x - edd_d1, y + edd_d1, edd_f1, 0.0), 0.0, 1.0);
+    let edd_a_se = clamp(input_a("source", x + edd_d1, y + edd_d1, edd_f1, 0.0), 0.0, 1.0);
+    let edd_i_nw = (edd_a_nw > 0.00001) ? (1.0 / edd_a_nw) : 0.0;
+    let edd_i_ne = (edd_a_ne > 0.00001) ? (1.0 / edd_a_ne) : 0.0;
+    let edd_i_sw = (edd_a_sw > 0.00001) ? (1.0 / edd_a_sw) : 0.0;
+    let edd_i_se = (edd_a_se > 0.00001) ? (1.0 / edd_a_se) : 0.0;
+    edd_nw_r = edd_nw_r * edd_i_nw;
+    edd_nw_g = edd_nw_g * edd_i_nw;
+    edd_nw_b = edd_nw_b * edd_i_nw;
+    edd_ne_r = edd_ne_r * edd_i_ne;
+    edd_ne_g = edd_ne_g * edd_i_ne;
+    edd_ne_b = edd_ne_b * edd_i_ne;
+    edd_sw_r = edd_sw_r * edd_i_sw;
+    edd_sw_g = edd_sw_g * edd_i_sw;
+    edd_sw_b = edd_sw_b * edd_i_sw;
+    edd_se_r = edd_se_r * edd_i_se;
+    edd_se_g = edd_se_g * edd_i_se;
+    edd_se_b = edd_se_b * edd_i_se;
+  }
+
+  let edd_gxr = 0.25 * ((edd_ne_r + edd_se_r) - (edd_nw_r + edd_sw_r));
+  let edd_gyr = 0.25 * ((edd_sw_r + edd_se_r) - (edd_nw_r + edd_ne_r));
+  let edd_gxg = 0.25 * ((edd_ne_g + edd_se_g) - (edd_nw_g + edd_sw_g));
+  let edd_gyg = 0.25 * ((edd_sw_g + edd_se_g) - (edd_nw_g + edd_ne_g));
+  let edd_gxb = 0.25 * ((edd_ne_b + edd_se_b) - (edd_nw_b + edd_sw_b));
+  let edd_gyb = 0.25 * ((edd_sw_b + edd_se_b) - (edd_nw_b + edd_ne_b));
+
+  let edd_b1 = max(param("brightness1"), 0.0);
+  let edd_t1 = max(param("threshold1"), 0.0);
+  r = clamp(hypot(edd_gxr, edd_gyr) * 2.0 * edd_b1 - edd_t1, 0.0, 1.0);
+  g = clamp(hypot(edd_gxg, edd_gyg) * 2.0 * edd_b1 - edd_t1, 0.0, 1.0);
+  b = clamp(hypot(edd_gxb, edd_gyb) * 2.0 * edd_b1 - edd_t1, 0.0, 1.0);
+  a = 0.0;
+}
+
+// Pass 2: second edge-detect on the first-pass RGB edge field. Skipped when Show = Edges1 Only.
+pass edd_second : rgba32f {
+  if (param_enum_is("show", "Edges1 Only")) {
+    r = 0.0;
+    g = 0.0;
+    b = 0.0;
+    a = 0.0;
+  } else {
+    let edd_d2 = max(1.0, 1.0 + max(param("edge_smooth2"), 0.0) * min(width, height));
+    if (!param_bool("subpixel_smooth")) {
+      edd_d2 = max(1.0, round(edd_d2));
+    }
+    let edd_f2 = param_bool("subpixel_smooth") ? 1.0 : 0.0;
+
+    let edd2_nw_r = pass_r("edd_first", -edd_d2, -edd_d2, edd_f2, 0.0);
+    let edd2_nw_g = pass_g("edd_first", -edd_d2, -edd_d2, edd_f2, 0.0);
+    let edd2_nw_b = pass_b("edd_first", -edd_d2, -edd_d2, edd_f2, 0.0);
+    let edd2_ne_r = pass_r("edd_first", edd_d2, -edd_d2, edd_f2, 0.0);
+    let edd2_ne_g = pass_g("edd_first", edd_d2, -edd_d2, edd_f2, 0.0);
+    let edd2_ne_b = pass_b("edd_first", edd_d2, -edd_d2, edd_f2, 0.0);
+    let edd2_sw_r = pass_r("edd_first", -edd_d2, edd_d2, edd_f2, 0.0);
+    let edd2_sw_g = pass_g("edd_first", -edd_d2, edd_d2, edd_f2, 0.0);
+    let edd2_sw_b = pass_b("edd_first", -edd_d2, edd_d2, edd_f2, 0.0);
+    let edd2_se_r = pass_r("edd_first", edd_d2, edd_d2, edd_f2, 0.0);
+    let edd2_se_g = pass_g("edd_first", edd_d2, edd_d2, edd_f2, 0.0);
+    let edd2_se_b = pass_b("edd_first", edd_d2, edd_d2, edd_f2, 0.0);
+
+    let edd2_gxr = 0.25 * ((edd2_ne_r + edd2_se_r) - (edd2_nw_r + edd2_sw_r));
+    let edd2_gyr = 0.25 * ((edd2_sw_r + edd2_se_r) - (edd2_nw_r + edd2_ne_r));
+    let edd2_gxg = 0.25 * ((edd2_ne_g + edd2_se_g) - (edd2_nw_g + edd2_sw_g));
+    let edd2_gyg = 0.25 * ((edd2_sw_g + edd2_se_g) - (edd2_nw_g + edd2_ne_g));
+    let edd2_gxb = 0.25 * ((edd2_ne_b + edd2_se_b) - (edd2_nw_b + edd2_sw_b));
+    let edd2_gyb = 0.25 * ((edd2_sw_b + edd2_se_b) - (edd2_nw_b + edd2_ne_b));
+
+    let edd2_b2 = max(param("brightness2"), 0.0);
+    let edd2_mr = hypot(edd2_gxr, edd2_gyr) * 2.0 * edd2_b2;
+    let edd2_mg = hypot(edd2_gxg, edd2_gyg) * 2.0 * edd2_b2;
+    let edd2_mb = hypot(edd2_gxb, edd2_gyb) * 2.0 * edd2_b2;
+    let edd2_l = 0.2126 * edd2_mr + 0.7152 * edd2_mg + 0.0722 * edd2_mb;
+    let edd2_sat = clamp(param("saturation"), 0.0, 10.0);
+    let edd2_t2 = max(param("threshold2"), 0.0);
+    r = clamp(edd2_l + (edd2_mr - edd2_l) * edd2_sat - edd2_t2, 0.0, 1.0);
+    g = clamp(edd2_l + (edd2_mg - edd2_l) * edd2_sat - edd2_t2, 0.0, 1.0);
+    b = clamp(edd2_l + (edd2_mb - edd2_l) * edd2_sat - edd2_t2, 0.0, 1.0);
+    a = 0.0;
+  }
+}
+
+shader {
+  // First-pass (straight edge) vs second-pass result.
+  let edd_is1 = param_enum_is("show", "Edges1 Only");
+  let edd_er = pass_r("edd_second", 0.0, 0.0, 0.0, 0.0);
+  let edd_eg = pass_g("edd_second", 0.0, 0.0, 0.0, 0.0);
+  let edd_eb = pass_b("edd_second", 0.0, 0.0, 0.0, 0.0);
+  if (edd_is1) {
+    edd_er = pass_r("edd_first", 0.0, 0.0, 0.0, 0.0);
+    edd_eg = pass_g("edd_first", 0.0, 0.0, 0.0, 0.0);
+    edd_eb = pass_b("edd_first", 0.0, 0.0, 0.0, 0.0);
+  }
+
+  // Opacity handling.
+  let edd_all = param_enum_is("opacity", "All Opaque");
+  let edd_as = param_enum_is("opacity", "As Premult");
+  let edd_src_a = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+  let edd_out_a = edd_all ? 1.0 : edd_src_a;
+  let edd_rr = edd_er;
+  let edd_rg = edd_eg;
+  let edd_rb = edd_eb;
+  if (edd_as) {
+    edd_rr = min(edd_er, edd_out_a);
+    edd_rg = min(edd_eg, edd_out_a);
+    edd_rb = min(edd_eb, edd_out_a);
+  } else if (!edd_all) {
+    edd_rr = edd_er * edd_out_a;
+    edd_rg = edd_eg * edd_out_a;
+    edd_rb = edd_eb * edd_out_a;
+  }
+
+  // Optional mask: 5-tap cross blur at Blur Mask * min(W,H), Luma or Alpha, optional invert.
+  let edd_m = 1.0;
+  if (param_bool("use_mask")) {
+    let edd_msig = max(param("blur_mask"), 0.0) * min(width, height);
+    let edd_mv = 0.0;
+    if (edd_msig <= 0.0001) {
+      if (param_enum_is("mask_use", "Alpha")) {
+        edd_mv = input_a("mask", x, y, 0.0, 0.0);
+      } else {
+        edd_mv = edd_mluma(x, y, 0.0);
+      }
+    } else {
+      let edd_w1 = exp(-0.5);
+      let edd_ws = 1.0 + 4.0 * edd_w1;
+      let edd_mc = 0.0;
+      let edd_ml = 0.0;
+      let edd_mr = 0.0;
+      let edd_mu = 0.0;
+      let edd_md = 0.0;
+      if (param_enum_is("mask_use", "Alpha")) {
+        edd_mc = input_a("mask", x, y, 1.0, 0.0);
+        edd_ml = input_a("mask", x - edd_msig, y, 1.0, 0.0);
+        edd_mr = input_a("mask", x + edd_msig, y, 1.0, 0.0);
+        edd_mu = input_a("mask", x, y - edd_msig, 1.0, 0.0);
+        edd_md = input_a("mask", x, y + edd_msig, 1.0, 0.0);
+      } else {
+        edd_mc = edd_mluma(x, y, 1.0);
+        edd_ml = edd_mluma(x - edd_msig, y, 1.0);
+        edd_mr = edd_mluma(x + edd_msig, y, 1.0);
+        edd_mu = edd_mluma(x, y - edd_msig, 1.0);
+        edd_md = edd_mluma(x, y + edd_msig, 1.0);
+      }
+      edd_mv = (edd_mc + edd_w1 * (edd_ml + edd_mr + edd_mu + edd_md)) / edd_ws;
+    }
+    edd_mv = clamp(edd_mv, 0.0, 1.0);
+    if (param_bool("invert_mask")) {
+      edd_mv = 1.0 - edd_mv;
+    }
+    edd_m = clamp(edd_mv, 0.0, 1.0);
+  }
+
+  let edd_orig_r = clamp(sample_r(0.0, 0.0), 0.0, 1.0);
+  let edd_orig_g = clamp(sample_g(0.0, 0.0), 0.0, 1.0);
+  let edd_orig_b = clamp(sample_b(0.0, 0.0), 0.0, 1.0);
+  r = clamp(mix(edd_orig_r, edd_rr, edd_m), 0.0, 1.0);
+  g = clamp(mix(edd_orig_g, edd_rg, edd_m), 0.0, 1.0);
+  b = clamp(mix(edd_orig_b, edd_rb, edd_m), 0.0, 1.0);
+  a = clamp(edd_out_a, 0.0, 1.0);
+}

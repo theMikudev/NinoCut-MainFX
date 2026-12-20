@@ -1,0 +1,191 @@
+// WipeMoire - NinoCut MainFX (v3)
+// Clean-room remake of the documented Boris FX Sapphire 2027 WipeMoire (S_WipeMoire) transition.
+// Direct single-pass shader: two concentric ring families around A/B centers interfere into a moire field.
+output rgba8;
+
+shader {
+  let mr_prog = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let mr_tot = duration * fps;
+    mr_prog = (mr_tot > 1.000001) ? clamp(frame / (mr_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let mr_pe = mr_prog;
+  if (param_enum_is("transition_dir", "Wipe On from Bg")) {
+    mr_pe = 1.0 - mr_prog;
+  }
+
+  if (mr_pe <= 0.000001) {
+    r = r;
+    g = g;
+    b = b;
+    a = a;
+  } else if (mr_pe >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    let mr_w = max(width, 1.0);
+    let mr_tau = 6.28318530718;
+    let mr_freq = clamp(param("frequency"), 0.5, 50.0);
+    let mr_ph = param("phase_start") + mr_pe * param("phase_speed");
+    let mr_mp = param("moire_phase") + mr_pe * param("moire_speed");
+    // Relative ring phase = moire phase: A shifts out (+half), B shifts in (-half).
+    let mr_pa = mod(mr_ph + 0.5 * mr_mp, 1.0);
+    let mr_pb = mod(mr_ph - 0.5 * mr_mp, 1.0);
+
+    // Ring pattern A centered at a_center (frame-width normalized offset from frame center).
+    let mr_acx = (width - 1.0) * 0.5 + param_x("a_center") * mr_w;
+    let mr_acy = (height - 1.0) * 0.5 + param_y("a_center") * mr_w;
+    let mr_adx = x - mr_acx;
+    let mr_ady = y - mr_acy;
+    let mr_arot = radians(param("a_rotate"));
+    let mr_aca = cos(mr_arot);
+    let mr_asa = sin(mr_arot);
+    let mr_aw = clamp(param("a_rel_width"), 0.2, 10.0);
+    let mr_au = (mr_adx * mr_aca + mr_ady * mr_asa) / mr_aw;
+    let mr_av = -mr_adx * mr_asa + mr_ady * mr_aca;
+    let mr_ra = hypot(mr_au, mr_av) / mr_w;
+    let mr_arga = mr_freq * clamp(param("a_rel_freq"), 0.1, 10.0) * mr_ra - mr_pa;
+
+    // Ring pattern B centered at b_center.
+    let mr_bcx = (width - 1.0) * 0.5 + param_x("b_center") * mr_w;
+    let mr_bcy = (height - 1.0) * 0.5 + param_y("b_center") * mr_w;
+    let mr_bdx = x - mr_bcx;
+    let mr_bdy = y - mr_bcy;
+    let mr_brot = radians(param("b_rotate"));
+    let mr_bca = cos(mr_brot);
+    let mr_bsa = sin(mr_brot);
+    let mr_bw = clamp(param("b_rel_width"), 0.2, 10.0);
+    let mr_bu = (mr_bdx * mr_bca + mr_bdy * mr_bsa) / mr_bw;
+    let mr_bv = -mr_bdx * mr_bsa + mr_bdy * mr_bca;
+    let mr_rb = hypot(mr_bu, mr_bv) / mr_w;
+    let mr_argb = mr_freq * clamp(param("b_rel_freq"), 0.1, 10.0) * mr_rb - mr_pb;
+
+    // Interference of both concentric ring families -> moire field in [0, 1].
+    let mr_v = 0.5 + 0.25 * (cos(mr_tau * mr_arga) + cos(mr_tau * mr_argb));
+
+    // Optional signed timing gradient across the frame along grad_angle.
+    let mr_ga = clamp(param("grad_add"), -10.0, 10.0);
+    let mr_g = 0.0;
+    if (abs(mr_ga) > 0.000001) {
+      let mr_gang = radians(param("grad_angle"));
+      let mr_gdx = cos(mr_gang);
+      let mr_gdy = sin(mr_gang);
+      let mr_gxmax = width - 1.0;
+      let mr_gymax = height - 1.0;
+      let mr_gmin = min(0.0, mr_gxmax * mr_gdx) + min(0.0, mr_gymax * mr_gdy);
+      let mr_gmax = max(0.0, mr_gxmax * mr_gdx) + max(0.0, mr_gymax * mr_gdy);
+      let mr_gspan = max(mr_gmax - mr_gmin, 0.0001);
+      let mr_gt = clamp((x * mr_gdx + y * mr_gdy - mr_gmin) / mr_gspan, 0.0, 1.0);
+      mr_g = mr_ga * (mr_gt - 0.5);
+    }
+
+    let mr_gabs = abs(mr_ga) * 0.5;
+    let mr_q = mr_v + mr_g;
+    let mr_th = mix(0.0 - mr_gabs, 1.0 + mr_gabs, mr_pe);
+    // Signed edge distance in frame-width units: negative = wiped (shows to), positive = source side.
+    let wm_s = (mr_q - mr_th) / max(mr_freq * 2.0, 0.5);
+
+    // Shared Sapphire-style border, glow, noise and opacity compositing (clean-room).
+    let wm_half = 0.5 * clamp(param("edge_softness"), 0.0, 1.0);
+    let wm_m = 0.0;
+    if (wm_half <= 0.000001) {
+      wm_m = (wm_s <= 0.0) ? 1.0 : 0.0;
+    } else {
+      wm_m = 1.0 - smoothstep(-wm_half, wm_half, wm_s);
+    }
+
+    let wm_bw = clamp(param("border_width"), 0.0, 1.0);
+    let wm_bshift = clamp(param("border_shift"), -1.0, 1.0);
+    let wm_q = abs(wm_s - wm_bshift);
+    let wm_bhalf = 0.5 * wm_bw;
+    let wm_bmask = 0.0;
+    if (wm_bw > 0.000001) {
+      let wm_bs = clamp(param("border_softness"), 0.0, 1.0);
+      if (wm_bs <= 0.000001) {
+        wm_bmask = (wm_q <= wm_bhalf) ? 1.0 : 0.0;
+      } else {
+        let wm_bhalfsoft = 0.5 * wm_bs;
+        wm_bmask = 1.0 - smoothstep(wm_bhalf - wm_bhalfsoft, wm_bhalf + wm_bhalfsoft, wm_q);
+      }
+    }
+    let wm_ba = clamp(wm_bmask * clamp(param("border_opacity"), 0.0, 1.0), 0.0, 1.0);
+
+    let wm_glow = clamp(param("border_glow"), 0.0, 4.0);
+    let wm_ar = 0.0;
+    let wm_ag = 0.0;
+    let wm_ab = 0.0;
+    if (wm_glow > 0.000001) {
+      let wm_gdist = max(wm_q - wm_bhalf, 0.0);
+      let wm_gw = clamp(param("glow_width"), 0.0, 1.0);
+      let wm_wr = wm_gw * clamp(param("width_red"), 0.0, 4.0);
+      let wm_wg = wm_gw * clamp(param("width_green"), 0.0, 4.0);
+      let wm_wbl = wm_gw * clamp(param("width_blue"), 0.0, 4.0);
+      let wm_fr = (wm_wr > 0.000001) ? exp(-3.0 * (wm_gdist / wm_wr) * (wm_gdist / wm_wr)) : ((wm_gdist <= 0.000001) ? 1.0 : 0.0);
+      let wm_fg = (wm_wg > 0.000001) ? exp(-3.0 * (wm_gdist / wm_wg) * (wm_gdist / wm_wg)) : ((wm_gdist <= 0.000001) ? 1.0 : 0.0);
+      let wm_fb = (wm_wbl > 0.000001) ? exp(-3.0 * (wm_gdist / wm_wbl) * (wm_gdist / wm_wbl)) : ((wm_gdist <= 0.000001) ? 1.0 : 0.0);
+      let wm_nmod = 1.0;
+      let wm_namp = clamp(param("noise_amp"), 0.0, 4.0);
+      if (wm_namp > 0.000001) {
+        let wm_nf = clamp(param("noise_freq"), 0.1, 20.0);
+        let wm_nspeed = clamp(param("noise_speed"), -20.0, 20.0);
+        let wm_nz = noise3((x / mr_w) * wm_nf, (y / mr_w) * wm_nf, time * wm_nspeed + 17.3, 4.2);
+        wm_nmod = clamp(1.0 + wm_namp * (wm_nz - 0.5), 0.0, 2.0);
+      }
+      wm_ar = wm_glow * wm_fr * wm_nmod * param_r("glow_color");
+      wm_ag = wm_glow * wm_fg * wm_nmod * param_g("glow_color");
+      wm_ab = wm_glow * wm_fb * wm_nmod * param_b("glow_color");
+    }
+
+    let wm_bcolr = param_r("border_color");
+    let wm_bcolg = param_g("border_color");
+    let wm_bcolb = param_b("border_color");
+    let wm_all = param_enum_is("opacity", "All Opaque");
+    let wm_sa = clamp(a, 0.0, 1.0);
+    let wm_ta = clamp(input_a("to", x, y, 0.0, 0.0), 0.0, 1.0);
+    let wm_tpr = input_r("to", x, y, 0.0, 0.0);
+    let wm_tpg = input_g("to", x, y, 0.0, 0.0);
+    let wm_tpb = input_b("to", x, y, 0.0, 0.0);
+
+    if (wm_all) {
+      // All Opaque: unpremultiply both clips, ignore alpha, output alpha 1.
+      let wm_is = (wm_sa > 0.00001) ? (1.0 / wm_sa) : 0.0;
+      let wm_it = (wm_ta > 0.00001) ? (1.0 / wm_ta) : 0.0;
+      let wm_ssr = clamp(r * wm_is, 0.0, 1.0);
+      let wm_ssg = clamp(g * wm_is, 0.0, 1.0);
+      let wm_ssb = clamp(b * wm_is, 0.0, 1.0);
+      let wm_tsr = clamp(wm_tpr * wm_it, 0.0, 1.0);
+      let wm_tsg = clamp(wm_tpg * wm_it, 0.0, 1.0);
+      let wm_tsb = clamp(wm_tpb * wm_it, 0.0, 1.0);
+      let wm_mr = mix(wm_ssr, wm_tsr, wm_m);
+      let wm_mg = mix(wm_ssg, wm_tsg, wm_m);
+      let wm_mb = mix(wm_ssb, wm_tsb, wm_m);
+      let wm_or = mix(wm_mr, wm_bcolr, wm_ba) + wm_ar;
+      let wm_og = mix(wm_mg, wm_bcolg, wm_ba) + wm_ag;
+      let wm_ob = mix(wm_mb, wm_bcolb, wm_ba) + wm_ab;
+      r = clamp(wm_or, 0.0, 1.0);
+      g = clamp(wm_og, 0.0, 1.0);
+      b = clamp(wm_ob, 0.0, 1.0);
+      a = 1.0;
+    } else {
+      // Normal / As Premult: premultiplied wipe, border overlay, additive glow, alpha raised to cover emission.
+      let wm_mr2 = mix(r, wm_tpr, wm_m);
+      let wm_mg2 = mix(g, wm_tpg, wm_m);
+      let wm_mb2 = mix(b, wm_tpb, wm_m);
+      let wm_ma = mix(wm_sa, wm_ta, wm_m);
+      let wm_or2 = wm_mr2 * (1.0 - wm_ba) + wm_bcolr * wm_ba + wm_ar;
+      let wm_og2 = wm_mg2 * (1.0 - wm_ba) + wm_bcolg * wm_ba + wm_ag;
+      let wm_ob2 = wm_mb2 * (1.0 - wm_ba) + wm_bcolb * wm_ba + wm_ab;
+      let wm_oa = wm_ma * (1.0 - wm_ba) + wm_ba;
+      let wm_fr2 = clamp(wm_or2, 0.0, 1.0);
+      let wm_fg2 = clamp(wm_og2, 0.0, 1.0);
+      let wm_fb2 = clamp(wm_ob2, 0.0, 1.0);
+      let wm_fa = clamp(max(wm_oa, max(wm_fr2, max(wm_fg2, wm_fb2))), 0.0, 1.0);
+      r = clamp(wm_fr2, 0.0, wm_fa);
+      g = clamp(wm_fg2, 0.0, wm_fa);
+      b = clamp(wm_fb2, 0.0, wm_fa);
+      a = wm_fa;
+    }
+  }
+}

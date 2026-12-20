@@ -1,0 +1,41 @@
+// Universe Fisheye Fixer - NinoCut MainFX (v3)
+// Clean-room implementation from public Maxon/Red Giant Universe documentation of the controls.
+// Single-sample radial warp (nearest source lookup, clamped edges) for flat-frame lens correction.
+output rgba8;
+
+shader {
+  let ff_prof = param_enum("lens_angle");
+  let ff_k0 = 0.42;
+  if (ff_prof < 0.5) {
+    ff_k0 = 0.15;
+  } else if (ff_prof < 1.5) {
+    ff_k0 = 0.28;
+  } else if (ff_prof < 2.5) {
+    ff_k0 = 0.42;
+  } else {
+    ff_k0 = 0.62;
+  }
+
+  let ff_ft = clamp(param("fine_tune"), -100.0, 100.0) / 100.0;
+  let ff_k = clamp(max(ff_k0 * (1.0 + ff_ft), 0.0), 0.0, 0.95);
+
+  if (ff_k > 0.0001) {
+    // Centered, aspect-correct radius normalized to 1 at the frame corners.
+    let ff_cx = (width - 1.0) * 0.5;
+    let ff_cy = (height - 1.0) * 0.5;
+    let ff_rad = max(hypot(max(width, 1.0) * 0.5, max(height, 1.0) * 0.5), 0.0001);
+    let ff_dx = (x - ff_cx) / ff_rad;
+    let ff_dy = (y - ff_cy) / ff_rad;
+    let ff_r2 = ff_dx * ff_dx + ff_dy * ff_dy;
+    // Output/undistorted radius maps inward to a smaller source radius: corrects barrel distortion.
+    let ff_fac = max(1.0 - ff_k * ff_r2, 0.05);
+    let ff_sx = ff_cx + ff_dx * ff_fac * ff_rad;
+    let ff_sy = ff_cy + ff_dy * ff_fac * ff_rad;
+
+    // One nearest lookup per channel, clamped edges (single sample lookup total).
+    r = clamp(input_r("source", ff_sx, ff_sy, 0.0, 0.0), 0.0, 1.0);
+    g = clamp(input_g("source", ff_sx, ff_sy, 0.0, 0.0), 0.0, 1.0);
+    b = clamp(input_b("source", ff_sx, ff_sy, 0.0, 0.0), 0.0, 1.0);
+    a = clamp(input_a("source", ff_sx, ff_sy, 0.0, 0.0), 0.0, 1.0);
+  }
+}

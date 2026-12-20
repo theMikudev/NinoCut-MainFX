@@ -1,0 +1,233 @@
+// RomanTile - NinoCut MainFX (v3)
+// Clean-room remake of the documented Boris FX Sapphire 2027 RomanTile controls.
+// Procedural Roman-style tile/mosaic shader: jittered square or hexagonal tile grid,
+// per-tile source color palette, bevel point-light shading, bumpy tile/grout texture,
+// cracks along source edges, grout, background, matte and opacity handling.
+output rgba8;
+
+shader {
+  let rt_alpha = clamp(a, 0.0, 1.0);
+  let rt_op = param_enum("opacity");
+  let rt_allop = param_enum_is("opacity", "All Opaque");
+  let rt_asprem = param_enum_is("opacity", "As Premult");
+  let rt_isprem = (rt_op > 1.5);
+  let rt_unp = (rt_alpha > 0.00001) ? (1.0 / rt_alpha) : 0.0;
+
+  // Working source RGB: straight for All Opaque / Normal, premultiplied for As Premult.
+  let rt_sr = 0.0;
+  let rt_sg = 0.0;
+  let rt_sb = 0.0;
+  if (rt_allop) {
+    rt_sr = clamp(r, 0.0, 1.0);
+    rt_sg = clamp(g, 0.0, 1.0);
+    rt_sb = clamp(b, 0.0, 1.0);
+  } else if (rt_asprem) {
+    rt_sr = clamp(r, 0.0, 1.0);
+    rt_sg = clamp(g, 0.0, 1.0);
+    rt_sb = clamp(b, 0.0, 1.0);
+  } else {
+    rt_sr = clamp(r * rt_unp, 0.0, 1.0);
+    rt_sg = clamp(g * rt_unp, 0.0, 1.0);
+    rt_sb = clamp(b * rt_unp, 0.0, 1.0);
+  }
+  let rt_srca = rt_allop ? 1.0 : rt_alpha;
+
+  // Source luma at this pixel and bilinear right/bottom neighbours -> edge strength + attract warp.
+  let rt_l0 = 0.2126 * rt_sr + 0.7152 * rt_sg + 0.0722 * rt_sb;
+  let rt_rx = clamp(x + 1.0, 0.0, width - 1.0);
+  let rt_by = clamp(y + 1.0, 0.0, height - 1.0);
+  let rt_rra = clamp(input_a("source", rt_rx, y, 1.0, 0.0), 0.0, 1.0);
+  let rt_rri = (rt_rra > 0.00001) ? (1.0 / rt_rra) : 0.0;
+  let rt_rl = 0.2126 * clamp(input_r("source", rt_rx, y, 1.0, 0.0) * rt_rri, 0.0, 1.0) + 0.7152 * clamp(input_g("source", rt_rx, y, 1.0, 0.0) * rt_rri, 0.0, 1.0) + 0.0722 * clamp(input_b("source", rt_rx, y, 1.0, 0.0) * rt_rri, 0.0, 1.0);
+  let rt_bba = clamp(input_a("source", x, rt_by, 1.0, 0.0), 0.0, 1.0);
+  let rt_bbi = (rt_bba > 0.00001) ? (1.0 / rt_bba) : 0.0;
+  let rt_bl = 0.2126 * clamp(input_r("source", x, rt_by, 1.0, 0.0) * rt_bbi, 0.0, 1.0) + 0.7152 * clamp(input_g("source", x, rt_by, 1.0, 0.0) * rt_bbi, 0.0, 1.0) + 0.0722 * clamp(input_b("source", x, rt_by, 1.0, 0.0) * rt_bbi, 0.0, 1.0);
+  let rt_gx = rt_rl - rt_l0;
+  let rt_gy = rt_bl - rt_l0;
+  let rt_edge = clamp((abs(rt_gx) + abs(rt_gy)) * 3.0, 0.0, 1.0);
+
+  // Tile grid geometry.
+  let rt_tw = max(param("tile_size"), 0.01) * max(width, 1.0);
+  let rt_hex = param_enum_is("tile_shape", "Hexagon");
+  let rt_th = rt_hex ? (rt_tw * 0.8660254) : rt_tw;
+  let rt_shx = param_x("tile_shift");
+  let rt_shy = param_y("tile_shift");
+  let rt_vary = clamp(param("vary_shape"), 0.0, 1.0);
+  let rt_ea = clamp(param("edge_attract"), 0.0, 1.0);
+  let rt_seed = param("seed") * 0.371 + 1.73;
+
+  // Edge Attract warps the grid lookup along the source luminance gradient.
+  let rt_wx = x + rt_gx * rt_ea * rt_tw * 0.35;
+  let rt_wy = y + rt_gy * rt_ea * rt_th * 0.35;
+  let rt_qx = rt_wx - rt_shx;
+  let rt_qy = rt_wy - rt_shy;
+
+  // Cell lookup: square grid, or staggered (brick-like) rows with a hexagonal edge metric.
+  let rt_iy = floor(rt_qy / rt_th);
+  let rt_roff = rt_hex ? (mod(rt_iy, 2.0) * 0.5) : 0.0;
+  let rt_gxf = rt_qx / rt_tw - rt_roff;
+  let rt_ix = floor(rt_gxf);
+  let rt_fx = fract(rt_gxf);
+  let rt_fy = fract(rt_qy / rt_th);
+
+  // Per-tile deterministic hashes.
+  let rt_h1 = hash3(rt_ix, rt_iy, rt_seed);
+  let rt_h2 = hash3(rt_ix, rt_iy, rt_seed + 5.1);
+  let rt_h3 = hash3(rt_ix, rt_iy, rt_seed + 11.3);
+  let rt_h4 = hash3(rt_ix, rt_iy, rt_seed + 17.9);
+  let rt_h5 = hash3(rt_ix, rt_iy, rt_seed + 23.7);
+
+  // Vary Shape: jitter the tile center inside the cell.
+  let rt_jx = (rt_h1 - 0.5) * rt_vary * 0.65;
+  let rt_jy = (rt_h2 - 0.5) * rt_vary * 0.65;
+  let rt_u = (rt_fx - 0.5 - rt_jx) * 2.0;
+  let rt_v = (rt_fy - 0.5 - rt_jy) * 2.0;
+  let rt_d = rt_hex ? max(abs(rt_v), abs(rt_u) * 0.8660254 + abs(rt_v) * 0.5) : max(abs(rt_u), abs(rt_v));
+
+  // Tile center in source pixel coordinates (bilinear palette sample).
+  let rt_ccx = rt_shx + (rt_ix + rt_roff + 0.5 + rt_jx) * rt_tw;
+  let rt_ccy = rt_shy + (rt_iy + 0.5 + rt_jy) * rt_th;
+  let rt_tca = clamp(input_a("source", rt_ccx, rt_ccy, 1.0, 0.0), 0.0, 1.0);
+  let rt_tci = (rt_tca > 0.00001) ? (1.0 / rt_tca) : 0.0;
+  let rt_tr = clamp(input_r("source", rt_ccx, rt_ccy, 1.0, 0.0) * rt_tci, 0.0, 1.0);
+  let rt_tg = clamp(input_g("source", rt_ccx, rt_ccy, 1.0, 0.0) * rt_tci, 0.0, 1.0);
+  let rt_tb = clamp(input_b("source", rt_ccx, rt_ccy, 1.0, 0.0) * rt_tci, 0.0, 1.0);
+
+  // Smooth Colors: quantize/swim the palette variation of each tile.
+  let rt_sm = max(param("smooth_colors"), 0.0);
+  if (rt_sm > 0.0001) {
+    let rt_lv = 1.0 + rt_sm * 7.0;
+    let rt_qr = round(rt_tr * rt_lv) / rt_lv;
+    let rt_qg = round(rt_tg * rt_lv) / rt_lv;
+    let rt_qb = round(rt_tb * rt_lv) / rt_lv;
+    let rt_smw = clamp(rt_sm, 0.0, 1.0);
+    rt_tr = mix(rt_tr, rt_qr, rt_smw);
+    rt_tg = mix(rt_tg, rt_qg, rt_smw);
+    rt_tb = mix(rt_tb, rt_qb, rt_smw);
+  }
+  if (rt_isprem) {
+    rt_tr *= rt_tca;
+    rt_tg *= rt_tca;
+    rt_tb *= rt_tca;
+  }
+
+  // Grout mask from tile edge distance (d = 1 at the nominal tile boundary).
+  let rt_gw = clamp(param("grout_width"), 0.0, 1.0) * 0.5;
+  let rt_aa = max(1.5 / rt_tw, 0.004);
+  let rt_gm = smoothstep(1.0 - rt_gw - rt_aa, 1.0 - rt_gw + rt_aa, rt_d);
+  rt_gm = max(rt_gm, smoothstep(1.0 - rt_aa, 1.0 + rt_aa, rt_d));
+
+  // Cracked Tiles: tiles with deterministic random ids crack along strong source edges.
+  let rt_crack = clamp(param("cracked_tiles"), 0.0, 1.0);
+  let rt_cm = 0.0;
+  if (rt_crack > 0.0001) {
+    if (rt_h3 < rt_crack * rt_edge * 1.6) {
+      let rt_cang = rt_h4 * 3.141592653589793;
+      let rt_cq = rt_u * cos(rt_cang) + rt_v * sin(rt_cang) - (rt_h5 - 0.5) * 0.7;
+      let rt_cw = 0.05 + 0.05 * rt_crack;
+      rt_cm = 1.0 - smoothstep(rt_cw, rt_cw + 0.05, abs(rt_cq));
+    }
+  }
+  rt_gm = max(rt_gm, rt_cm);
+
+  // 3D bevel lighting: tile surface normal tilts outward near the edge.
+  let rt_sharp = clamp(param("tile_edge_sharpness"), 0.0, 1.0);
+  let rt_ew = max(0.08, 1.0 - 0.85 * rt_sharp);
+  let rt_rim = smoothstep(1.0 - rt_ew, 1.0, min(rt_d, 1.0));
+  let rt_nx = rt_u * rt_rim * 1.6;
+  let rt_ny = rt_v * rt_rim * 1.6;
+  let rt_nl = max(sqrt(rt_nx * rt_nx + rt_ny * rt_ny + 1.0), 0.0001);
+  let rt_ldx = param_x("light_position") * width / rt_tw - x / rt_tw;
+  let rt_ldy = param_y("light_position") * height / rt_th - y / rt_th;
+  let rt_ldz = max(param("light_z"), 1.0);
+  let rt_ll = max(sqrt(rt_ldx * rt_ldx + rt_ldy * rt_ldy + rt_ldz * rt_ldz), 0.0001);
+  let rt_dif = max((rt_nx * rt_ldx + rt_ny * rt_ldy + rt_ldz) / (rt_nl * rt_ll), 0.0);
+  let rt_lb = max(param("light_brightness"), 0.0);
+  let rt_tht = max(param("tile_height"), 0.0);
+  let rt_lcr = param_r("light_color");
+  let rt_lcg = param_g("light_color");
+  let rt_lcb = param_b("light_color");
+
+  // Bumpy tile texture noise and shading.
+  let rt_tf = max(param("tile_texture_freq"), 0.0);
+  let rt_tn = noise2(x * rt_tf / max(width, 1.0), y * rt_tf / max(width, 1.0), rt_seed + 3.1);
+  let rt_rough = clamp(param("tile_roughness"), 0.0, 1.0);
+  let rt_tbump = 1.0 + (rt_tn - 0.5) * rt_rough * (0.6 + 0.8 * rt_tht) * (0.3 + 0.7 * rt_lb);
+  let rt_tlit = 1.0 + rt_tht * (rt_dif - 0.45) * 1.4 * rt_lb;
+  let rt_tadd = max(rt_dif - 0.35, 0.0) * rt_lb * rt_tht * 0.35;
+  let rt_fr = (rt_tr * rt_tlit * rt_tbump + rt_lcr * rt_tadd);
+  let rt_fg = (rt_tg * rt_tlit * rt_tbump + rt_lcg * rt_tadd);
+  let rt_fb = (rt_tb * rt_tlit * rt_tbump + rt_lcb * rt_tadd);
+
+  // Grout layer: grout color with bumpy grout texture and light.
+  let rt_gf = max(param("grout_texture_freq"), 0.0);
+  let rt_gn = noise2(x * rt_gf / max(width, 1.0), y * rt_gf / max(width, 1.0), rt_seed + 9.7);
+  let rt_grough = clamp(param("grout_roughness"), 0.0, 1.0);
+  let rt_gbump = 1.0 + (rt_gn - 0.5) * rt_grough * (0.6 + 0.4 * rt_lb);
+  let rt_gshade = 0.55 + 0.45 * max(rt_dif, 0.0) * (0.3 + 0.7 * rt_lb) + 0.45 * (1.0 - min(rt_lb, 1.0));
+  let rt_gr = param_r("grout_color") * rt_gbump * rt_gshade + rt_lcr * rt_lb * 0.12;
+  let rt_gg = param_g("grout_color") * rt_gbump * rt_gshade + rt_lcg * rt_lb * 0.12;
+  let rt_gb = param_b("grout_color") * rt_gbump * rt_gshade + rt_lcb * rt_lb * 0.12;
+
+  // Matte: optional input defining the tiled area (Luma or Alpha, optionally inverted).
+  let rt_mv = 1.0;
+  if (input_available("matte")) {
+    if (param_enum_is("matte_use", "Alpha")) {
+      rt_mv = clamp(input_a("matte", x, y, 1.0, 0.0), 0.0, 1.0);
+    } else {
+      let rt_ml = clamp(input_a("matte", x, y, 1.0, 0.0), 0.0, 1.0);
+      let rt_mi = (rt_ml > 0.00001) ? (1.0 / rt_ml) : 0.0;
+      let rt_mr = clamp(input_r("matte", x, y, 1.0, 0.0) * rt_mi, 0.0, 1.0);
+      let rt_mg = clamp(input_g("matte", x, y, 1.0, 0.0) * rt_mi, 0.0, 1.0);
+      let rt_mb = clamp(input_b("matte", x, y, 1.0, 0.0) * rt_mi, 0.0, 1.0);
+      rt_mv = clamp(0.2126 * rt_mr + 0.7152 * rt_mg + 0.0722 * rt_mb, 0.0, 1.0);
+    }
+    if (param_bool("invert_matte")) { rt_mv = 1.0 - rt_mv; }
+  }
+
+  // Background (source scaled by Bg Brightness), tile + grout composition, Crop To Alpha.
+  let rt_bg = max(param("bg_brightness"), 0.0);
+  let rt_br = rt_sr * rt_bg;
+  let rt_bgg = rt_sg * rt_bg;
+  let rt_bb = rt_sb * rt_bg;
+  let rt_top = clamp(param("tile_opacity"), 0.0, 1.0);
+  let rt_gop = clamp(param("grout_opacity"), 0.0, 1.0);
+  let rt_cr = rt_br;
+  let rt_cg = rt_bgg;
+  let rt_cb = rt_bb;
+  if (rt_mv > 0.0001) {
+    let rt_crop = param_bool("crop_to_alpha") ? rt_srca : 1.0;
+    let rt_mw = rt_mv * rt_crop;
+    // Grout over background, then tiles over that, weighted by their opacities.
+    let rt_sr0 = mix(rt_br, rt_gr, rt_gop);
+    let rt_sg0 = mix(rt_bgg, rt_gg, rt_gop);
+    let rt_sb0 = mix(rt_bb, rt_gb, rt_gop);
+    let rt_tr0 = mix(rt_br, rt_fr, rt_top);
+    let rt_tg0 = mix(rt_bgg, rt_fg, rt_top);
+    let rt_tb0 = mix(rt_bb, rt_fb, rt_top);
+    let rt_lr = mix(rt_tr0, rt_sr0, rt_gm);
+    let rt_lg = mix(rt_tg0, rt_sg0, rt_gm);
+    let rt_lb2 = mix(rt_tb0, rt_sb0, rt_gm);
+    rt_cr = mix(rt_br, rt_lr, rt_mw);
+    rt_cg = mix(rt_bgg, rt_lg, rt_mw);
+    rt_cb = mix(rt_bb, rt_lb2, rt_mw);
+  }
+
+  // Opacity modes: Normal re-premultiplies and keeps source alpha; All Opaque outputs alpha 1.
+  if (rt_allop) {
+    r = clamp(rt_cr, 0.0, 1.0);
+    g = clamp(rt_cg, 0.0, 1.0);
+    b = clamp(rt_cb, 0.0, 1.0);
+    a = 1.0;
+  } else if (rt_asprem) {
+    r = clamp(rt_cr, 0.0, 1.0);
+    g = clamp(rt_cg, 0.0, 1.0);
+    b = clamp(rt_cb, 0.0, 1.0);
+    a = rt_alpha;
+  } else {
+    r = clamp(rt_cr, 0.0, 1.0) * rt_alpha;
+    g = clamp(rt_cg, 0.0, 1.0) * rt_alpha;
+    b = clamp(rt_cb, 0.0, 1.0) * rt_alpha;
+    a = rt_alpha;
+  }
+}

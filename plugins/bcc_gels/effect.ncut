@@ -1,0 +1,129 @@
+// BCC+ Gels - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 documentation.
+// Coloured lighting-gel filter, full frame or limited by an optional gradient.
+output rgba8;
+
+shader {
+  let gl_sa = clamp(a, 0.0, 1.0);
+  let gl_inva = (gl_sa > 0.000001) ? 1.0 / gl_sa : 0.0;
+  let gl_sr = clamp(r * gl_inva, 0.0, 1.0);
+  let gl_sg = clamp(g * gl_inva, 0.0, 1.0);
+  let gl_sb = clamp(b * gl_inva, 0.0, 1.0);
+
+  let gl_cr = clamp(param_r("color"), 0.0, 1.0);
+  let gl_cg = clamp(param_g("color"), 0.0, 1.0);
+  let gl_cb = clamp(param_b("color"), 0.0, 1.0);
+  let gl_opac = clamp(param("opacity"), 0.0, 100.0) / 100.0;
+  let gl_ph = clamp(param("preserve_highlights"), 0.0, 100.0) / 100.0;
+  let gl_ev = exp2(clamp(param("exposure_compensation"), -4.0, 4.0));
+  let gl_nd = exp2(-clamp(param("nd_brightness"), 0.0, 4.0));
+  let gl_mix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  let gl_sizf = clamp(param("size"), 0.0, 100.0) / 100.0;
+  let gl_useg = param_bool("use_gradient");
+
+  // Neutral early-out for Output: zero opacity, full mix, or gradient mode with zero size.
+  let gl_neutral = (gl_opac <= 0.000001) || (gl_mix >= 0.999999) || (gl_useg && (gl_sizf <= 0.000001));
+  if (param_enum_is("view", "Output") && gl_neutral) {
+    r = clamp(r, 0.0, 1.0);
+    g = clamp(g, 0.0, 1.0);
+    b = clamp(b, 0.0, 1.0);
+    a = gl_sa;
+  } else {
+    // Gradient mask: 1 over the whole frame unless Use Gradient limits the gel.
+    let gl_gm = 1.0;
+    if (gl_useg) {
+      // Normalised pixel centre in layer coordinates (0..1, y down).
+      let gl_pu = (x + 0.5) / max(width, 1.0);
+      let gl_pv = (y + 0.5) / max(height, 1.0);
+
+      // Corner pin: inverse bilinear map layer -> gradient quad space; identity skips the solve.
+      let gl_ulu = param_x("upper_left");
+      let gl_ulv = param_y("upper_left");
+      let gl_uru = param_x("upper_right");
+      let gl_urv = param_y("upper_right");
+      let gl_lru = param_x("lower_right");
+      let gl_lrv = param_y("lower_right");
+      let gl_llu = param_x("lower_left");
+      let gl_llv = param_y("lower_left");
+      let gl_pind = abs(gl_ulu) + abs(gl_ulv) + abs(gl_uru - 1.0) + abs(gl_urv) + abs(gl_lru - 1.0) + abs(gl_lrv - 1.0) + abs(gl_llu) + abs(gl_llv - 1.0);
+      let gl_lu = gl_pu;
+      let gl_lv = gl_pv;
+      if (gl_pind > 0.00001) {
+        let gl_ax = gl_uru - gl_ulu;
+        let gl_ay = gl_urv - gl_ulv;
+        let gl_bx = gl_llu - gl_ulu;
+        let gl_by = gl_llv - gl_ulv;
+        let gl_cx = gl_lru - gl_uru - gl_llu + gl_ulu;
+        let gl_cy = gl_lrv - gl_urv - gl_llv + gl_ulv;
+        let gl_gs = gl_pu;
+        let gl_gt = gl_pv;
+        for (let gl_it = 0.0; gl_it < 3.0; gl_it += 1.0) {
+          let gl_fx = gl_ulu + gl_gs * gl_ax + gl_gt * gl_bx + gl_gs * gl_gt * gl_cx - gl_pu;
+          let gl_fy = gl_ulv + gl_gs * gl_ay + gl_gt * gl_by + gl_gs * gl_gt * gl_cy - gl_pv;
+          let gl_j00 = gl_ax + gl_gt * gl_cx;
+          let gl_j01 = gl_bx + gl_gs * gl_cx;
+          let gl_j10 = gl_ay + gl_gt * gl_cy;
+          let gl_j11 = gl_by + gl_gs * gl_cy;
+          let gl_det = gl_j00 * gl_j11 - gl_j01 * gl_j10;
+          if (abs(gl_det) > 0.000001) {
+            gl_gs -= (gl_fx * gl_j11 - gl_fy * gl_j01) / gl_det;
+            gl_gt -= (gl_fy * gl_j00 - gl_fx * gl_j10) / gl_det;
+          }
+        }
+        gl_lu = gl_gs;
+        gl_lv = gl_gt;
+      }
+
+      // Base direction vector and optional symmetric strip flag.
+      let gl_basex = 0.0;
+      let gl_basey = 1.0;
+      let gl_strip = 0.0;
+      if (param_enum_is("type", "Bottom-to-top")) { gl_basex = 0.0; gl_basey = -1.0; }
+      if (param_enum_is("type", "Left-to-right")) { gl_basex = 1.0; gl_basey = 0.0; }
+      if (param_enum_is("type", "Right-to-left")) { gl_basex = -1.0; gl_basey = 0.0; }
+      if (param_enum_is("type", "Horizontal Strip")) { gl_basex = 0.0; gl_basey = 1.0; gl_strip = 1.0; }
+      if (param_enum_is("type", "Vertical Strip")) { gl_basex = 1.0; gl_basey = 0.0; gl_strip = 1.0; }
+      let gl_ang = radians(clamp(param("angle"), -180.0, 180.0));
+      let gl_ca = cos(gl_ang);
+      let gl_sn = sin(gl_ang);
+      let gl_dirx = gl_basex * gl_ca - gl_basey * gl_sn;
+      let gl_diry = gl_basex * gl_sn + gl_basey * gl_ca;
+      let gl_ext = 0.5 * (abs(gl_dirx) + abs(gl_diry));
+      let gl_proj = (gl_lu - 0.5) * gl_dirx + (gl_lv - 0.5) * gl_diry;
+      let gl_coord = clamp(0.5 + gl_proj / max(2.0 * gl_ext, 0.0001), 0.0, 1.0);
+      if (gl_strip > 0.5) {
+        gl_coord = clamp(abs(gl_proj) / max(gl_ext, 0.0001), 0.0, 1.0);
+      }
+
+      // Smooth graduated mask: 1 at the coloured edge/centre line, fading to 0 at Size.
+      gl_gm = 0.0;
+      if (gl_sizf > 0.000001) {
+        gl_gm = 1.0 - smoothstep(0.0, gl_sizf, gl_coord);
+      }
+    }
+
+    // Highlight protection reduces gel weight smoothly on bright straight-RGB luma 0.5..1.0.
+    let gl_luma = clamp(0.2126 * gl_sr + 0.7152 * gl_sg + 0.0722 * gl_sb, 0.0, 1.0);
+    let gl_hp = 1.0 - gl_ph * smoothstep(0.5, 1.0, gl_luma);
+    let gl_gain = gl_nd * gl_ev;
+    let gl_wf = gl_gm * gl_opac * gl_hp;
+
+    if (param_enum_is("view", "Grad")) {
+      // Diagnostic gel layer over black, premultiplied by source alpha.
+      r = clamp(gl_cr * gl_gain, 0.0, 1.0) * gl_wf * gl_sa;
+      g = clamp(gl_cg * gl_gain, 0.0, 1.0) * gl_wf * gl_sa;
+      b = clamp(gl_cb * gl_gain, 0.0, 1.0) * gl_wf * gl_sa;
+      a = gl_sa;
+    } else {
+      // Photographic gel filter: source * gel colour * exposure gain, blended by opacity/highlight protection/mix.
+      let gl_w = gl_wf * (1.0 - gl_mix);
+      let gl_tr = clamp(gl_sr * gl_cr * gl_gain, 0.0, 1.0);
+      let gl_tg = clamp(gl_sg * gl_cg * gl_gain, 0.0, 1.0);
+      let gl_tb = clamp(gl_sb * gl_cb * gl_gain, 0.0, 1.0);
+      r = clamp(mix(gl_sr, gl_tr, gl_w), 0.0, 1.0) * gl_sa;
+      g = clamp(mix(gl_sg, gl_tg, gl_w), 0.0, 1.0) * gl_sa;
+      b = clamp(mix(gl_sb, gl_tb, gl_w), 0.0, 1.0) * gl_sa;
+      a = gl_sa;
+    }
+  }
+}

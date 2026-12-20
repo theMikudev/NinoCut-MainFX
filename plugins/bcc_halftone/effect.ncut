@@ -1,0 +1,279 @@
+// BCC Halftone - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 documentation of the controls.
+// Single-pass rotated-grid halftone screening: Shape (Square/Round/Line), Paper mode (Automatic/
+// Color/Transparent/Original Image), Color Scheme (B&W/RGB/CMY/CMYK), B&W channel, HT Scale/Aspect/
+// Smoothing, Low/High Limit, Brightness/Contrast, X/Y Point, per-ink colors and angles, compact
+// 2-tap Pre Blur, Preserve Alpha, Premultiply and Mix with Original.
+output rgba8;
+
+// Dot coverage mask for one ink in cell-local coordinates fu, fv in [-0.5, 0.5].
+// shape: 0 = Square, 1 = Round, 2 = Line. eff = dot coverage 0..1; aa = anti-alias half-width.
+fn ht_dot(fu, fv, shape, eff, aa) =
+  (eff <= 0.0005) ? 0.0 :
+  ((shape < 0.5)
+    ? (1.0 - smoothstep(sqrt(eff) * (1.0 + aa) - aa, sqrt(eff) * (1.0 + aa) + aa, max(abs(fu), abs(fv)) * 2.0))
+    : ((shape < 1.5)
+      ? (1.0 - smoothstep(sqrt(eff) * (1.0 + aa) - aa, sqrt(eff) * (1.0 + aa) + aa, hypot(fu, fv) * 1.41421356))
+      : (1.0 - smoothstep(eff * (1.0 + aa) - aa, eff * (1.0 + aa) + aa, abs(fv) * 2.0))));
+
+// Rotated screen cell coordinate for one ink and the resulting dot mask.
+fn ht_ink(px, py, invpa, invp, ca, sa, shape, eff, aa) =
+  ht_dot(fract((px * ca + py * sa) * invpa) - 0.5, fract((py * ca - px * sa) * invp) - 0.5, shape, eff, aa);
+
+shader {
+  let ht_keep = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  let ht_sa = clamp(a, 0.0, 1.0);
+  let ht_inva = (ht_sa > 0.0) ? 1.0 / ht_sa : 0.0;
+  let ht_sr0 = clamp(r * ht_inva, 0.0, 1.0);
+  let ht_sg0 = clamp(g * ht_inva, 0.0, 1.0);
+  let ht_sb0 = clamp(b * ht_inva, 0.0, 1.0);
+
+  // Premultiply: when on, low-opacity pixels are treated as darker (premultiplied RGB is screened).
+  let ht_pm = param_bool("premultiply");
+  let ht_ir = ht_pm ? clamp(r, 0.0, 1.0) : ht_sr0;
+  let ht_ig = ht_pm ? clamp(g, 0.0, 1.0) : ht_sg0;
+  let ht_ib = ht_pm ? clamp(b, 0.0, 1.0) : ht_sb0;
+
+  // Pre Blur: compact 2-tap horizontal average (center + right neighbour, clamped edges).
+  let ht_pre = clamp(param("pre_blur"), 0.0, 100.0) / 100.0;
+  if (ht_pre > 0.0001) {
+    let ht_pna = sample_a(1.0, 0.0);
+    let ht_pni = (ht_pna > 0.0) ? 1.0 / ht_pna : 0.0;
+    let ht_pnr = clamp(sample_r(1.0, 0.0) * (ht_pm ? ht_pna : ht_pni), 0.0, 1.0);
+    let ht_png = clamp(sample_g(1.0, 0.0) * (ht_pm ? ht_pna : ht_pni), 0.0, 1.0);
+    let ht_pnb = clamp(sample_b(1.0, 0.0) * (ht_pm ? ht_pna : ht_pni), 0.0, 1.0);
+    ht_ir = mix(ht_ir, 0.5 * (ht_ir + ht_pnr), ht_pre);
+    ht_ig = mix(ht_ig, 0.5 * (ht_ig + ht_png), ht_pre);
+    ht_ib = mix(ht_ib, 0.5 * (ht_ib + ht_pnb), ht_pre);
+  }
+
+  // Brightness / Contrast on the screened source channels.
+  let ht_gain = 1.0 + clamp(param("contrast"), -100.0, 100.0) / 100.0;
+  let ht_off = clamp(param("brightness"), -100.0, 100.0) / 100.0 * 0.5;
+  let ht_r = clamp((ht_ir - 0.5) * ht_gain + 0.5 + ht_off, 0.0, 1.0);
+  let ht_g = clamp((ht_ig - 0.5) * ht_gain + 0.5 + ht_off, 0.0, 1.0);
+  let ht_b = clamp((ht_ib - 0.5) * ht_gain + 0.5 + ht_off, 0.0, 1.0);
+
+  // Screening grid parameters.
+  let ht_pitch = max(param("ht_scale"), 0.5);
+  let ht_asp = clamp(param("ht_aspect"), 0.1, 10.0);
+  let ht_shp = clamp(param("ht_smoothing"), 0.0, 100.0) / 100.0;
+  let ht_aa = 0.002 + ht_shp * 0.35;
+  let ht_low = clamp(param("low_limit"), 0.0, 100.0) / 100.0;
+  let ht_high = clamp(param("high_limit"), 0.0, 100.0) / 100.0;
+  let ht_span = ht_high - ht_low;
+  let ht_shape = param_enum_is("shape", "Square") ? 0.0 : (param_enum_is("shape", "Line") ? 2.0 : 1.0);
+  let ht_gx = x + 0.5 - clamp(param("x_point"), 0.0, 1.0) * width;
+  let ht_gy = y + 0.5 - clamp(param("y_point"), 0.0, 1.0) * height;
+  let ht_invpa = 1.0 / (ht_pitch * ht_asp);
+  let ht_invp = 1.0 / ht_pitch;
+
+  let ht_scheme_bw = param_enum_is("color_scheme", "B&W");
+  let ht_scheme_rgb = param_enum_is("color_scheme", "RGB");
+  let ht_scheme_cmy = param_enum_is("color_scheme", "CMY");
+  let ht_scheme_cmyk = param_enum_is("color_scheme", "CMYK");
+
+  // Paper color. Automatic = black in RGB mode, white otherwise. Transparent starts empty.
+  let ht_pr = 1.0;
+  let ht_pg = 1.0;
+  let ht_pb = 1.0;
+  if (ht_scheme_rgb && param_enum_is("paper_mode", "Automatic")) {
+    ht_pr = 0.0;
+    ht_pg = 0.0;
+    ht_pb = 0.0;
+  }
+  if (param_enum_is("paper_mode", "Color")) {
+    ht_pr = clamp(param_r("paper_color"), 0.0, 1.0);
+    ht_pg = clamp(param_g("paper_color"), 0.0, 1.0);
+    ht_pb = clamp(param_b("paper_color"), 0.0, 1.0);
+  }
+  if (param_enum_is("paper_mode", "Original Image")) {
+    ht_pr = ht_sr0;
+    ht_pg = ht_sg0;
+    ht_pb = ht_sb0;
+  }
+  let ht_trans = param_enum_is("paper_mode", "Transparent");
+  if (ht_trans) {
+    ht_pr = 0.0;
+    ht_pg = 0.0;
+    ht_pb = 0.0;
+  }
+
+  let ht_or = ht_pr;
+  let ht_og = ht_pg;
+  let ht_ob = ht_pb;
+  let ht_oa = ht_trans ? 0.0 : 1.0;
+
+  // ---------------- B&W scheme: single black ink on paper ----------------
+  if (ht_scheme_bw) {
+    let ht_bw_c = 0.2126 * ht_r + 0.7152 * ht_g + 0.0722 * ht_b;
+    if (param_enum_is("channel_bw", "Red")) { ht_bw_c = ht_r; }
+    if (param_enum_is("channel_bw", "Green")) { ht_bw_c = ht_g; }
+    if (param_enum_is("channel_bw", "Blue")) { ht_bw_c = ht_b; }
+    let ht_bw_eff = clamp(ht_low + ht_span * (1.0 - ht_bw_c), 0.0, 1.0);
+    let ht_bw_ang = radians(clamp(param("black_angle"), 0.0, 360.0));
+    let ht_bw_m = ht_ink(ht_gx, ht_gy, ht_invpa, ht_invp, cos(ht_bw_ang), sin(ht_bw_ang), ht_shape, ht_bw_eff, ht_aa);
+    let ht_bw_kr = clamp(param_r("black_color"), 0.0, 1.0);
+    let ht_bw_kg = clamp(param_g("black_color"), 0.0, 1.0);
+    let ht_bw_kb = clamp(param_b("black_color"), 0.0, 1.0);
+    if (ht_trans) {
+      ht_or = ht_bw_kr * ht_bw_m;
+      ht_og = ht_bw_kg * ht_bw_m;
+      ht_ob = ht_bw_kb * ht_bw_m;
+      ht_oa = ht_bw_m;
+    } else {
+      ht_or = ht_pr * (1.0 - ht_bw_m * (1.0 - ht_bw_kr));
+      ht_og = ht_pg * (1.0 - ht_bw_m * (1.0 - ht_bw_kg));
+      ht_ob = ht_pb * (1.0 - ht_bw_m * (1.0 - ht_bw_kb));
+    }
+  }
+
+  // ---------------- RGB scheme: additive red/green/blue light dots ----------------
+  if (ht_scheme_rgb) {
+    let ht_rg_er = clamp(ht_low + ht_span * ht_r, 0.0, 1.0);
+    let ht_rg_ar = radians(clamp(param("red_angle"), 0.0, 360.0));
+    let ht_rg_mr = ht_ink(ht_gx, ht_gy, ht_invpa, ht_invp, cos(ht_rg_ar), sin(ht_rg_ar), ht_shape, ht_rg_er, ht_aa);
+    let ht_rg_eg = clamp(ht_low + ht_span * ht_g, 0.0, 1.0);
+    let ht_rg_ag = radians(clamp(param("green_angle"), 0.0, 360.0));
+    let ht_rg_mg = ht_ink(ht_gx, ht_gy, ht_invpa, ht_invp, cos(ht_rg_ag), sin(ht_rg_ag), ht_shape, ht_rg_eg, ht_aa);
+    let ht_rg_eb = clamp(ht_low + ht_span * ht_b, 0.0, 1.0);
+    let ht_rg_ab = radians(clamp(param("blue_angle"), 0.0, 360.0));
+    let ht_rg_mb = ht_ink(ht_gx, ht_gy, ht_invpa, ht_invp, cos(ht_rg_ab), sin(ht_rg_ab), ht_shape, ht_rg_eb, ht_aa);
+    let ht_rg_cr = clamp(param_r("red_color"), 0.0, 1.0);
+    let ht_rg_cg = clamp(param_g("red_color"), 0.0, 1.0);
+    let ht_rg_cb = clamp(param_b("red_color"), 0.0, 1.0);
+    let ht_rg_dr = clamp(param_r("green_color"), 0.0, 1.0);
+    let ht_rg_dg = clamp(param_g("green_color"), 0.0, 1.0);
+    let ht_rg_db = clamp(param_b("green_color"), 0.0, 1.0);
+    let ht_rg_fr = clamp(param_r("blue_color"), 0.0, 1.0);
+    let ht_rg_fg = clamp(param_g("blue_color"), 0.0, 1.0);
+    let ht_rg_fb = clamp(param_b("blue_color"), 0.0, 1.0);
+    if (ht_trans) {
+      let ht_rg_lr = ht_rg_cr * ht_rg_mr;
+      let ht_rg_lg = ht_rg_cg * ht_rg_mr;
+      let ht_rg_lb = ht_rg_cb * ht_rg_mr;
+      let ht_rg_la = ht_rg_mr;
+      ht_rg_lr = ht_rg_lr * (1.0 - ht_rg_mg) + ht_rg_dr * ht_rg_mg;
+      ht_rg_lg = ht_rg_lg * (1.0 - ht_rg_mg) + ht_rg_dg * ht_rg_mg;
+      ht_rg_lb = ht_rg_lb * (1.0 - ht_rg_mg) + ht_rg_db * ht_rg_mg;
+      ht_rg_la = ht_rg_la * (1.0 - ht_rg_mg) + ht_rg_mg;
+      ht_rg_lr = ht_rg_lr * (1.0 - ht_rg_mb) + ht_rg_fr * ht_rg_mb;
+      ht_rg_lg = ht_rg_lg * (1.0 - ht_rg_mb) + ht_rg_fg * ht_rg_mb;
+      ht_rg_lb = ht_rg_lb * (1.0 - ht_rg_mb) + ht_rg_fb * ht_rg_mb;
+      ht_rg_la = ht_rg_la * (1.0 - ht_rg_mb) + ht_rg_mb;
+      ht_or = ht_rg_lr;
+      ht_og = ht_rg_lg;
+      ht_ob = ht_rg_lb;
+      ht_oa = ht_rg_la;
+    } else {
+      ht_or = clamp(ht_pr + ht_rg_cr * ht_rg_mr + ht_rg_dr * ht_rg_mg + ht_rg_fr * ht_rg_mb, 0.0, 1.0);
+      ht_og = clamp(ht_pg + ht_rg_cg * ht_rg_mr + ht_rg_dg * ht_rg_mg + ht_rg_fg * ht_rg_mb, 0.0, 1.0);
+      ht_ob = clamp(ht_pb + ht_rg_cb * ht_rg_mr + ht_rg_db * ht_rg_mg + ht_rg_fb * ht_rg_mb, 0.0, 1.0);
+    }
+  }
+
+  // ---------------- CMY scheme: subtractive cyan/magenta/yellow inks ----------------
+  if (ht_scheme_cmy) {
+    let ht_cm_e1 = clamp(ht_low + ht_span * (1.0 - ht_r), 0.0, 1.0);
+    let ht_cm_a1 = radians(clamp(param("cyan_angle"), 0.0, 360.0));
+    let ht_cm_mc = ht_ink(ht_gx, ht_gy, ht_invpa, ht_invp, cos(ht_cm_a1), sin(ht_cm_a1), ht_shape, ht_cm_e1, ht_aa);
+    let ht_cm_e2 = clamp(ht_low + ht_span * (1.0 - ht_g), 0.0, 1.0);
+    let ht_cm_a2 = radians(clamp(param("magenta_angle"), 0.0, 360.0));
+    let ht_cm_mm = ht_ink(ht_gx, ht_gy, ht_invpa, ht_invp, cos(ht_cm_a2), sin(ht_cm_a2), ht_shape, ht_cm_e2, ht_aa);
+    let ht_cm_e3 = clamp(ht_low + ht_span * (1.0 - ht_b), 0.0, 1.0);
+    let ht_cm_a3 = radians(clamp(param("yellow_angle"), 0.0, 360.0));
+    let ht_cm_my = ht_ink(ht_gx, ht_gy, ht_invpa, ht_invp, cos(ht_cm_a3), sin(ht_cm_a3), ht_shape, ht_cm_e3, ht_aa);
+    let ht_cm_cr = clamp(param_r("cyan_color"), 0.0, 1.0);
+    let ht_cm_cg = clamp(param_g("cyan_color"), 0.0, 1.0);
+    let ht_cm_cb = clamp(param_b("cyan_color"), 0.0, 1.0);
+    let ht_cm_mr = clamp(param_r("magenta_color"), 0.0, 1.0);
+    let ht_cm_mg = clamp(param_g("magenta_color"), 0.0, 1.0);
+    let ht_cm_mb = clamp(param_b("magenta_color"), 0.0, 1.0);
+    let ht_cm_yr = clamp(param_r("yellow_color"), 0.0, 1.0);
+    let ht_cm_yg = clamp(param_g("yellow_color"), 0.0, 1.0);
+    let ht_cm_yb = clamp(param_b("yellow_color"), 0.0, 1.0);
+    if (ht_trans) {
+      ht_or = ht_or * (1.0 - ht_cm_my) + ht_cm_yr * ht_cm_my;
+      ht_og = ht_og * (1.0 - ht_cm_my) + ht_cm_yg * ht_cm_my;
+      ht_ob = ht_ob * (1.0 - ht_cm_my) + ht_cm_yb * ht_cm_my;
+      ht_oa = ht_oa * (1.0 - ht_cm_my) + ht_cm_my;
+      ht_or = ht_or * (1.0 - ht_cm_mm) + ht_cm_mr * ht_cm_mm;
+      ht_og = ht_og * (1.0 - ht_cm_mm) + ht_cm_mg * ht_cm_mm;
+      ht_ob = ht_ob * (1.0 - ht_cm_mm) + ht_cm_mb * ht_cm_mm;
+      ht_oa = ht_oa * (1.0 - ht_cm_mm) + ht_cm_mm;
+      ht_or = ht_or * (1.0 - ht_cm_mc) + ht_cm_cr * ht_cm_mc;
+      ht_og = ht_og * (1.0 - ht_cm_mc) + ht_cm_cg * ht_cm_mc;
+      ht_ob = ht_ob * (1.0 - ht_cm_mc) + ht_cm_cb * ht_cm_mc;
+      ht_oa = ht_oa * (1.0 - ht_cm_mc) + ht_cm_mc;
+    } else {
+      ht_or = ht_pr * (1.0 - ht_cm_mc * (1.0 - ht_cm_cr)) * (1.0 - ht_cm_mm * (1.0 - ht_cm_mr)) * (1.0 - ht_cm_my * (1.0 - ht_cm_yr));
+      ht_og = ht_pg * (1.0 - ht_cm_mc * (1.0 - ht_cm_cg)) * (1.0 - ht_cm_mm * (1.0 - ht_cm_mg)) * (1.0 - ht_cm_my * (1.0 - ht_cm_yg));
+      ht_ob = ht_pb * (1.0 - ht_cm_mc * (1.0 - ht_cm_cb)) * (1.0 - ht_cm_mm * (1.0 - ht_cm_mb)) * (1.0 - ht_cm_my * (1.0 - ht_cm_yb));
+    }
+  }
+
+  // ---------------- CMYK scheme: cyan/magenta/yellow/black inks ----------------
+  if (ht_scheme_cmyk) {
+    let ht_ck_kmax = max(ht_r, max(ht_g, ht_b));
+    let ht_ck_inv = (ht_ck_kmax > 0.0001) ? 1.0 / ht_ck_kmax : 0.0;
+    let ht_ck_ec = clamp(ht_low + ht_span * (ht_ck_kmax - ht_r) * ht_ck_inv, 0.0, 1.0);
+    let ht_ck_ac = radians(clamp(param("cyan_angle"), 0.0, 360.0));
+    let ht_ck_mc = ht_ink(ht_gx, ht_gy, ht_invpa, ht_invp, cos(ht_ck_ac), sin(ht_ck_ac), ht_shape, ht_ck_ec, ht_aa);
+    let ht_ck_em = clamp(ht_low + ht_span * (ht_ck_kmax - ht_g) * ht_ck_inv, 0.0, 1.0);
+    let ht_ck_am = radians(clamp(param("magenta_angle"), 0.0, 360.0));
+    let ht_ck_mm = ht_ink(ht_gx, ht_gy, ht_invpa, ht_invp, cos(ht_ck_am), sin(ht_ck_am), ht_shape, ht_ck_em, ht_aa);
+    let ht_ck_ey = clamp(ht_low + ht_span * (ht_ck_kmax - ht_b) * ht_ck_inv, 0.0, 1.0);
+    let ht_ck_ay = radians(clamp(param("yellow_angle"), 0.0, 360.0));
+    let ht_ck_my = ht_ink(ht_gx, ht_gy, ht_invpa, ht_invp, cos(ht_ck_ay), sin(ht_ck_ay), ht_shape, ht_ck_ey, ht_aa);
+    let ht_ck_ek = clamp(ht_low + ht_span * (1.0 - ht_ck_kmax), 0.0, 1.0);
+    let ht_ck_ak = radians(clamp(param("black_angle"), 0.0, 360.0));
+    let ht_ck_mk = ht_ink(ht_gx, ht_gy, ht_invpa, ht_invp, cos(ht_ck_ak), sin(ht_ck_ak), ht_shape, ht_ck_ek, ht_aa);
+    let ht_ck_cr = clamp(param_r("cyan_color"), 0.0, 1.0);
+    let ht_ck_cg = clamp(param_g("cyan_color"), 0.0, 1.0);
+    let ht_ck_cb = clamp(param_b("cyan_color"), 0.0, 1.0);
+    let ht_ck_mr = clamp(param_r("magenta_color"), 0.0, 1.0);
+    let ht_ck_mg = clamp(param_g("magenta_color"), 0.0, 1.0);
+    let ht_ck_mb = clamp(param_b("magenta_color"), 0.0, 1.0);
+    let ht_ck_yr = clamp(param_r("yellow_color"), 0.0, 1.0);
+    let ht_ck_yg = clamp(param_g("yellow_color"), 0.0, 1.0);
+    let ht_ck_yb = clamp(param_b("yellow_color"), 0.0, 1.0);
+    let ht_ck_kr = clamp(param_r("black_color"), 0.0, 1.0);
+    let ht_ck_kg = clamp(param_g("black_color"), 0.0, 1.0);
+    let ht_ck_kb = clamp(param_b("black_color"), 0.0, 1.0);
+    if (ht_trans) {
+      ht_or = ht_or * (1.0 - ht_ck_mk) + ht_ck_kr * ht_ck_mk;
+      ht_og = ht_og * (1.0 - ht_ck_mk) + ht_ck_kg * ht_ck_mk;
+      ht_ob = ht_ob * (1.0 - ht_ck_mk) + ht_ck_kb * ht_ck_mk;
+      ht_oa = ht_oa * (1.0 - ht_ck_mk) + ht_ck_mk;
+      ht_or = ht_or * (1.0 - ht_ck_my) + ht_ck_yr * ht_ck_my;
+      ht_og = ht_og * (1.0 - ht_ck_my) + ht_ck_yg * ht_ck_my;
+      ht_ob = ht_ob * (1.0 - ht_ck_my) + ht_ck_yb * ht_ck_my;
+      ht_oa = ht_oa * (1.0 - ht_ck_my) + ht_ck_my;
+      ht_or = ht_or * (1.0 - ht_ck_mm) + ht_ck_mr * ht_ck_mm;
+      ht_og = ht_og * (1.0 - ht_ck_mm) + ht_ck_mg * ht_ck_mm;
+      ht_ob = ht_ob * (1.0 - ht_ck_mm) + ht_ck_mb * ht_ck_mm;
+      ht_oa = ht_oa * (1.0 - ht_ck_mm) + ht_ck_mm;
+      ht_or = ht_or * (1.0 - ht_ck_mc) + ht_ck_cr * ht_ck_mc;
+      ht_og = ht_og * (1.0 - ht_ck_mc) + ht_ck_cg * ht_ck_mc;
+      ht_ob = ht_ob * (1.0 - ht_ck_mc) + ht_ck_cb * ht_ck_mc;
+      ht_oa = ht_oa * (1.0 - ht_ck_mc) + ht_ck_mc;
+    } else {
+      ht_or = ht_pr * (1.0 - ht_ck_mk * (1.0 - ht_ck_kr)) * (1.0 - ht_ck_mc * (1.0 - ht_ck_cr)) * (1.0 - ht_ck_mm * (1.0 - ht_ck_mr)) * (1.0 - ht_ck_my * (1.0 - ht_ck_yr));
+      ht_og = ht_pg * (1.0 - ht_ck_mk * (1.0 - ht_ck_kg)) * (1.0 - ht_ck_mc * (1.0 - ht_ck_cg)) * (1.0 - ht_ck_mm * (1.0 - ht_ck_mg)) * (1.0 - ht_ck_my * (1.0 - ht_ck_yg));
+      ht_ob = ht_pb * (1.0 - ht_ck_mk * (1.0 - ht_ck_kb)) * (1.0 - ht_ck_mc * (1.0 - ht_ck_cb)) * (1.0 - ht_ck_mm * (1.0 - ht_ck_mb)) * (1.0 - ht_ck_my * (1.0 - ht_ck_yb));
+    }
+  }
+
+  // Alpha policy: Preserve Alpha keeps source alpha; otherwise opaque paper is alpha 1 and
+  // Transparent paper uses the built-up ink coverage.
+  let ht_outa = param_bool("preserve_alpha") ? ht_sa : (ht_trans ? clamp(ht_oa, 0.0, 1.0) : 1.0);
+
+  // Premultiplied result, then Mix with Original.
+  let ht_rr = clamp(ht_or, 0.0, 1.0) * ht_outa;
+  let ht_rg = clamp(ht_og, 0.0, 1.0) * ht_outa;
+  let ht_rb = clamp(ht_ob, 0.0, 1.0) * ht_outa;
+  r = clamp(mix(ht_rr, r, ht_keep), 0.0, 1.0);
+  g = clamp(mix(ht_rg, g, ht_keep), 0.0, 1.0);
+  b = clamp(mix(ht_rb, b, ht_keep), 0.0, 1.0);
+  a = clamp(mix(ht_outa, a, ht_keep), 0.0, 1.0);
+}

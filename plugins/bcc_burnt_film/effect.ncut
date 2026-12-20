@@ -1,0 +1,94 @@
+// BCC Burnt Film - NinoCut MainFX (v3, clean-room)
+// Procedural burn holes reveal the required "to" input with char, burn and flare bands.
+output rgba8;
+
+shader {
+  let bf_raw = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  if (param_enum_is("animation", "Auto")) {
+    let bf_tot = duration * fps;
+    bf_raw = (bf_tot > 1.000001) ? clamp(frame / (bf_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let bf_ein = clamp(param("ease_in"), 0.0, 100.0) / 100.0;
+  let bf_eout = clamp(param("ease_out"), 0.0, 100.0) / 100.0;
+  let bf_c = bf_raw;
+  if (bf_ein > 0.000001) { bf_c = pow(bf_c, 1.0 + 2.0 * bf_ein); }
+  if (bf_eout > 0.000001) { bf_c = 1.0 - pow(1.0 - bf_c, 1.0 + 2.0 * bf_eout); }
+  if (param_bool("reverse")) { bf_c = 1.0 - bf_c; }
+
+  if (bf_c <= 0.000001) {
+    r = r;
+    g = g;
+    b = b;
+    a = a;
+  } else if (bf_c >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    let bf_sx = clamp(param("scale_x"), 0.1, 5.0);
+    let bf_sy = param_bool("lock_scale_x") ? bf_sx : clamp(param("scale_y"), 0.1, 5.0);
+    let bf_pos = clamp(param("position"), -10.0, 10.0);
+    let bf_u = (x / max(width, 1.0)) * 5.0 * bf_sx + bf_pos * 0.31 + 13.7;
+    let bf_v = (y / max(height, 1.0)) * 5.0 * bf_sy - bf_pos * 0.17 + 7.1;
+    let bf_seed = param("seed") + 1.0;
+    let bf_f = clamp(fbm2(bf_u, bf_v, bf_seed, 4.0), 0.0, 1.0);
+
+    if (param_enum_is("shape", "Ripple")) {
+      let bf_rn0 = hypot(x - (width - 1.0) * 0.5, y - (height - 1.0) * 0.5) / max(min(width, height), 1.0);
+      bf_f = clamp(mix(bf_f, 0.5 + 0.5 * sin(bf_rn0 * 24.0 + bf_f * 6.2831853), 0.6), 0.0, 1.0);
+    } else if (param_enum_is("shape", "Bands")) {
+      bf_f = clamp(0.5 + 0.5 * sin((bf_u * 0.9 + bf_v * 0.55 + bf_f * 2.4) * 6.2831853), 0.0, 1.0);
+    }
+
+    let bf_rip = clamp(param("ripple"), 0.0, 100.0) / 100.0;
+    if (bf_rip > 0.000001) {
+      let bf_rn1 = hypot(x - (width - 1.0) * 0.5, y - (height - 1.0) * 0.5) / max(min(width, height), 1.0);
+      bf_f = clamp(bf_f + bf_rip * 0.16 * sin(bf_rn1 * 30.0 + bf_f * 18.0 + bf_pos), 0.0, 1.0);
+    }
+
+    let bf_th = mix(1.12, -0.12, bf_c);
+    let bf_d = bf_f - bf_th;
+    let bf_cw = max(0.004, 0.11 * clamp(param("char_amount"), 0.0, 200.0) / 100.0);
+    let bf_fw = max(0.002, 0.055 * clamp(param("flare_amount"), 0.0, 200.0) / 100.0);
+    let bf_bw = max(0.001, 0.032 * clamp(param("burn_amount"), 0.0, 200.0) / 100.0);
+
+    let bf_m = smoothstep(-0.012, 0.012, bf_d);
+    let bf_char = (bf_d < 0.0) ? (1.0 - smoothstep(0.0, bf_cw, -bf_d)) : 0.0;
+    let bf_burn = (bf_d < 0.0) ? (1.0 - smoothstep(0.0, bf_bw, -bf_d)) : 0.0;
+    let bf_flare = (bf_d >= 0.0) ? (1.0 - smoothstep(0.0, bf_fw, bf_d)) : 0.0;
+
+    let bf_tr = input_r("to", x, y, 0.0, 0.0);
+    let bf_tg = input_g("to", x, y, 0.0, 0.0);
+    let bf_tb = input_b("to", x, y, 0.0, 0.0);
+    let bf_ta = input_a("to", x, y, 0.0, 0.0);
+    let bf_or = mix(r, bf_tr, bf_m);
+    let bf_og = mix(g, bf_tg, bf_m);
+    let bf_ob = mix(b, bf_tb, bf_m);
+    let bf_oa = mix(a, bf_ta, bf_m);
+
+    // Charred outside band, hot burn ring, then translucent flare inside the hole.
+    let bf_ca = clamp(bf_char * param_a("char_color"), 0.0, 1.0);
+    bf_or = param_r("char_color") * bf_ca + bf_or * (1.0 - bf_ca);
+    bf_og = param_g("char_color") * bf_ca + bf_og * (1.0 - bf_ca);
+    bf_ob = param_b("char_color") * bf_ca + bf_ob * (1.0 - bf_ca);
+    bf_oa = bf_ca + bf_oa * (1.0 - bf_ca);
+
+    let bf_ba = clamp(bf_burn * param_a("burn_color"), 0.0, 1.0);
+    bf_or = param_r("burn_color") * bf_ba + bf_or * (1.0 - bf_ba);
+    bf_og = param_g("burn_color") * bf_ba + bf_og * (1.0 - bf_ba);
+    bf_ob = param_b("burn_color") * bf_ba + bf_ob * (1.0 - bf_ba);
+    bf_oa = bf_ba + bf_oa * (1.0 - bf_ba);
+
+    let bf_fa = clamp(bf_flare * 0.82 * param_a("flare_color"), 0.0, 1.0);
+    bf_or = param_r("flare_color") * bf_fa + bf_or * (1.0 - bf_fa);
+    bf_og = param_g("flare_color") * bf_fa + bf_og * (1.0 - bf_fa);
+    bf_ob = param_b("flare_color") * bf_fa + bf_ob * (1.0 - bf_fa);
+    bf_oa = bf_fa + bf_oa * (1.0 - bf_fa);
+
+    r = clamp(bf_or, 0.0, 1.0);
+    g = clamp(bf_og, 0.0, 1.0);
+    b = clamp(bf_ob, 0.0, 1.0);
+    a = clamp(bf_oa, 0.0, 1.0);
+  }
+}

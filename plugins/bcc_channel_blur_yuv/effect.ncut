@@ -1,0 +1,209 @@
+// BCC+ Channel Blur YUV - NinoCut MainFX (v3, clean-room)
+// Vendor reference: Boris FX Continuum 2027, BCC Blur category.
+// Three passes: yuv (RGB -> BT.709 full-range Y,U,V + A), blur_h, blur_v.
+// Each of Y, U, V and A is blurred independently with sigma = Blur * axis * channel.
+// The final shader converts YUV back to RGB, mixes with the original and applies
+// the optional matte. See README.md for formulas and approximations.
+output rgba8;
+
+pass yuv : rgba32f {
+  let y_r = input_r("source", x, y, 0.0, 0.0);
+  let y_g = input_g("source", x, y, 0.0, 0.0);
+  let y_b = input_b("source", x, y, 0.0, 0.0);
+  let y_a = input_a("source", x, y, 0.0, 0.0);
+  let y_l = 0.2126 * y_r + 0.7152 * y_g + 0.0722 * y_b;
+  r = y_l;
+  g = (y_b - y_l) / 1.8556;
+  b = (y_r - y_l) / 1.5748;
+  a = y_a;
+}
+
+pass blur_h : rgba32f {
+  let h_is_box = param_enum_is("blur_quality", "Box");
+  let h_is_pyr = param_enum_is("blur_quality", "Pyramid");
+  let h_is_smo = param_enum_is("blur_quality", "Pyramid Smoother");
+  let h_is_gau = param_enum_is("blur_quality", "Gaussian");
+  let h_is_two = h_is_box || h_is_pyr;
+  let h_is_tran = param_enum_is("edge_mode", "Transparent");
+  let h_is_refl = param_enum_is("edge_mode", "Reflect");
+  let h_wrp = h_is_refl ? 2.0 : 0.0;
+  let h_base = clamp(param("blur"), 0.0, 60.0) * clamp(param("blur_x"), 0.0, 2.0);
+  let h_sy = min(h_base * clamp(param("blur_luma_y"), 0.0, 2.0), 240.0);
+  let h_su = min(h_base * clamp(param("blur_u"), 0.0, 2.0), 240.0);
+  let h_sv = min(h_base * clamp(param("blur_v"), 0.0, 2.0), 240.0);
+  let h_sa = min(h_base * clamp(param("blur_alpha"), 0.0, 2.0), 240.0);
+  let h_on_y = h_sy > 0.001;
+  let h_on_u = h_su > 0.001;
+  let h_on_v = h_sv > 0.001;
+  let h_on_a = h_sa > 0.001;
+  let h_acc_y = 0.0;
+  let h_acc_u = 0.0;
+  let h_acc_v = 0.0;
+  let h_acc_a = 0.0;
+  let h_wm1 = width - 1.0;
+
+  for (let hk = -2.0; hk <= 2.0; hk += 1.0) {
+    let hak = abs(hk);
+    if (!(h_is_two && hak > 1.5)) {
+      let h_wv = 0.33333334;
+      let h_fac = 1.2247449;
+      if (h_is_pyr) {
+        h_wv = (hak < 0.5) ? 0.5 : 0.25;
+        h_fac = 1.4142136;
+      }
+      if (h_is_smo) {
+        h_wv = (hak < 0.5) ? 0.375 : ((hak < 1.5) ? 0.25 : 0.0625);
+        h_fac = 1.0;
+      }
+      if (h_is_gau) {
+        h_wv = (hak < 0.5) ? 0.4026199 : ((hak < 1.5) ? 0.2442013 : 0.0544887);
+        h_fac = 1.040138;
+      }
+      if (h_on_y) {
+        let h_ox_y = hk * h_fac * h_sy;
+        if (!h_is_tran || (((x + h_ox_y) >= 0.0) && ((x + h_ox_y) <= h_wm1))) {
+          h_acc_y += h_wv * pass_r("yuv", h_ox_y, 0.0, 1.0, h_wrp);
+        }
+      }
+      if (h_on_u) {
+        let h_ox_u = hk * h_fac * h_su;
+        if (!h_is_tran || (((x + h_ox_u) >= 0.0) && ((x + h_ox_u) <= h_wm1))) {
+          h_acc_u += h_wv * pass_g("yuv", h_ox_u, 0.0, 1.0, h_wrp);
+        }
+      }
+      if (h_on_v) {
+        let h_ox_v = hk * h_fac * h_sv;
+        if (!h_is_tran || (((x + h_ox_v) >= 0.0) && ((x + h_ox_v) <= h_wm1))) {
+          h_acc_v += h_wv * pass_b("yuv", h_ox_v, 0.0, 1.0, h_wrp);
+        }
+      }
+      if (h_on_a) {
+        let h_ox_a = hk * h_fac * h_sa;
+        if (!h_is_tran || (((x + h_ox_a) >= 0.0) && ((x + h_ox_a) <= h_wm1))) {
+          h_acc_a += h_wv * pass_a("yuv", h_ox_a, 0.0, 1.0, h_wrp);
+        }
+      }
+    }
+  }
+
+  if (h_on_y) { r = h_acc_y; } else { r = pass_r("yuv", 0.0, 0.0, 0.0, 0.0); }
+  if (h_on_u) { g = h_acc_u; } else { g = pass_g("yuv", 0.0, 0.0, 0.0, 0.0); }
+  if (h_on_v) { b = h_acc_v; } else { b = pass_b("yuv", 0.0, 0.0, 0.0, 0.0); }
+  if (h_on_a) { a = h_acc_a; } else { a = pass_a("yuv", 0.0, 0.0, 0.0, 0.0); }
+}
+
+pass blur_v : rgba32f {
+  let v_is_box = param_enum_is("blur_quality", "Box");
+  let v_is_pyr = param_enum_is("blur_quality", "Pyramid");
+  let v_is_smo = param_enum_is("blur_quality", "Pyramid Smoother");
+  let v_is_gau = param_enum_is("blur_quality", "Gaussian");
+  let v_is_two = v_is_box || v_is_pyr;
+  let v_is_tran = param_enum_is("edge_mode", "Transparent");
+  let v_is_refl = param_enum_is("edge_mode", "Reflect");
+  let v_wrp = v_is_refl ? 2.0 : 0.0;
+  let v_base = clamp(param("blur"), 0.0, 60.0) * clamp(param("blur_y"), 0.0, 2.0);
+  let v_sy = min(v_base * clamp(param("blur_luma_y"), 0.0, 2.0), 240.0);
+  let v_su = min(v_base * clamp(param("blur_u"), 0.0, 2.0), 240.0);
+  let v_sv = min(v_base * clamp(param("blur_v"), 0.0, 2.0), 240.0);
+  let v_sa = min(v_base * clamp(param("blur_alpha"), 0.0, 2.0), 240.0);
+  let v_on_y = v_sy > 0.001;
+  let v_on_u = v_su > 0.001;
+  let v_on_v = v_sv > 0.001;
+  let v_on_a = v_sa > 0.001;
+  let v_acc_y = 0.0;
+  let v_acc_u = 0.0;
+  let v_acc_v = 0.0;
+  let v_acc_a = 0.0;
+  let v_hm1 = height - 1.0;
+
+  for (let vk = -2.0; vk <= 2.0; vk += 1.0) {
+    let vak = abs(vk);
+    if (!(v_is_two && vak > 1.5)) {
+      let v_wv = 0.33333334;
+      let v_fac = 1.2247449;
+      if (v_is_pyr) {
+        v_wv = (vak < 0.5) ? 0.5 : 0.25;
+        v_fac = 1.4142136;
+      }
+      if (v_is_smo) {
+        v_wv = (vak < 0.5) ? 0.375 : ((vak < 1.5) ? 0.25 : 0.0625);
+        v_fac = 1.0;
+      }
+      if (v_is_gau) {
+        v_wv = (vak < 0.5) ? 0.4026199 : ((vak < 1.5) ? 0.2442013 : 0.0544887);
+        v_fac = 1.040138;
+      }
+      if (v_on_y) {
+        let v_oy_y = vk * v_fac * v_sy;
+        if (!v_is_tran || (((y + v_oy_y) >= 0.0) && ((y + v_oy_y) <= v_hm1))) {
+          v_acc_y += v_wv * pass_r("blur_h", 0.0, v_oy_y, 1.0, v_wrp);
+        }
+      }
+      if (v_on_u) {
+        let v_oy_u = vk * v_fac * v_su;
+        if (!v_is_tran || (((y + v_oy_u) >= 0.0) && ((y + v_oy_u) <= v_hm1))) {
+          v_acc_u += v_wv * pass_g("blur_h", 0.0, v_oy_u, 1.0, v_wrp);
+        }
+      }
+      if (v_on_v) {
+        let v_oy_v = vk * v_fac * v_sv;
+        if (!v_is_tran || (((y + v_oy_v) >= 0.0) && ((y + v_oy_v) <= v_hm1))) {
+          v_acc_v += v_wv * pass_b("blur_h", 0.0, v_oy_v, 1.0, v_wrp);
+        }
+      }
+      if (v_on_a) {
+        let v_oy_a = vk * v_fac * v_sa;
+        if (!v_is_tran || (((y + v_oy_a) >= 0.0) && ((y + v_oy_a) <= v_hm1))) {
+          v_acc_a += v_wv * pass_a("blur_h", 0.0, v_oy_a, 1.0, v_wrp);
+        }
+      }
+    }
+  }
+
+  if (v_on_y) { r = v_acc_y; } else { r = pass_r("blur_h", 0.0, 0.0, 0.0, 0.0); }
+  if (v_on_u) { g = v_acc_u; } else { g = pass_g("blur_h", 0.0, 0.0, 0.0, 0.0); }
+  if (v_on_v) { b = v_acc_v; } else { b = pass_b("blur_h", 0.0, 0.0, 0.0, 0.0); }
+  if (v_on_a) { a = v_acc_a; } else { a = pass_a("blur_h", 0.0, 0.0, 0.0, 0.0); }
+}
+
+shader {
+  let sc_mix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  let sc_y = pass_r("blur_v", 0.0, 0.0, 0.0, 0.0);
+  let sc_u = pass_g("blur_v", 0.0, 0.0, 0.0, 0.0);
+  let sc_v = pass_b("blur_v", 0.0, 0.0, 0.0, 0.0);
+  let sc_a = clamp(pass_a("blur_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+
+  // BT.709 full-range YUV -> RGB, clamped to premultiplied validity [0, alpha].
+  let sc_fr = clamp(sc_y + 1.5748 * sc_v, 0.0, sc_a);
+  let sc_fg = clamp(sc_y - 0.187324 * sc_u - 0.468124 * sc_v, 0.0, sc_a);
+  let sc_fb = clamp(sc_y + 1.8556 * sc_u, 0.0, sc_a);
+
+  let sc_sr = sample_r(0.0, 0.0);
+  let sc_sg = sample_g(0.0, 0.0);
+  let sc_sb = sample_b(0.0, 0.0);
+  let sc_sa = sample_a(0.0, 0.0);
+  let sc_er = mix(sc_fr, sc_sr, sc_mix);
+  let sc_eg = mix(sc_fg, sc_sg, sc_mix);
+  let sc_eb = mix(sc_fb, sc_sb, sc_mix);
+  let sc_ea = mix(sc_a, sc_sa, sc_mix);
+
+  // Optional matte restriction (simplified Pixel Chooser stand-in).
+  if (param_bool("use_matte")) {
+    let sc_ma = clamp(input_a("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+    let sc_minv = (sc_ma > 0.0) ? 1.0 / sc_ma : 0.0;
+    let sc_mr = clamp(input_r("matte", x, y, 0.0, 0.0) * sc_minv, 0.0, 1.0);
+    let sc_mg = clamp(input_g("matte", x, y, 0.0, 0.0) * sc_minv, 0.0, 1.0);
+    let sc_mb = clamp(input_b("matte", x, y, 0.0, 0.0) * sc_minv, 0.0, 1.0);
+    let sc_ml = 0.2126 * sc_mr + 0.7152 * sc_mg + 0.0722 * sc_mb;
+    let sc_mask = clamp(sc_ml * sc_ma, 0.0, 1.0);
+    sc_er = mix(sc_sr, sc_er, sc_mask);
+    sc_eg = mix(sc_sg, sc_eg, sc_mask);
+    sc_eb = mix(sc_sb, sc_eb, sc_mask);
+    sc_ea = mix(sc_sa, sc_ea, sc_mask);
+  }
+
+  r = clamp(sc_er, 0.0, 1.0);
+  g = clamp(sc_eg, 0.0, 1.0);
+  b = clamp(sc_eb, 0.0, 1.0);
+  a = clamp(sc_ea, 0.0, 1.0);
+}

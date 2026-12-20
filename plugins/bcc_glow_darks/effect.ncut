@@ -1,0 +1,169 @@
+// BCC+ Glow Darks - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 documentation of the controls.
+// Inverted (dark-region) threshold matte -> lifted glow emission -> separable 5-tap Gaussian blur ->
+// Color Correct -> Amount -> Screen composite -> Mix with Original.
+output rgba8;
+
+fn gd_luma(rr, gg, bb) = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
+
+// Pass 1: dark-region glow emission. rgb = lifted emission * darkness matte, a = darkness matte.
+pass gd_prep : rgba32f {
+  let gdp_inva = (a > 0.00001) ? (1.0 / a) : 0.0;
+  let gdp_sr = clamp(r * gdp_inva, 0.0, 1.0);
+  let gdp_sg = clamp(g * gdp_inva, 0.0, 1.0);
+  let gdp_sb = clamp(b * gdp_inva, 0.0, 1.0);
+  let gdp_l = gd_luma(gdp_sr, gdp_sg, gdp_sb);
+  let gdp_pos = clamp(param("matte_position"), 0.0, 100.0) / 100.0;
+  let gdp_rng = clamp(param("matte_range"), 0.0, 100.0) / 100.0;
+  let gdp_soft = clamp(param("matte_blur"), 0.0, 100.0) / 200.0;
+  let gdp_lo = max(0.0, gdp_pos - gdp_rng - gdp_soft);
+  let gdp_hi = min(1.0, gdp_pos + gdp_rng + gdp_soft);
+  // Darkness matte: 1 below the ramp, 0 above it.
+  let gdp_d = 1.0 - smoothstep(gdp_lo, max(gdp_hi, gdp_lo + 0.001), gdp_l);
+  r = (0.3 + 0.7 * gdp_sr) * gdp_d;
+  g = (0.3 + 0.7 * gdp_sg) * gdp_d;
+  b = (0.3 + 0.7 * gdp_sb) * gdp_d;
+  a = gdp_d;
+}
+
+// Pass 2: horizontal 5-tap Gaussian blur (sigma = Blur X / 2).
+pass gd_blur_h : rgba32f {
+  let gdh_sig = clamp(param("blur_x"), 0.0, 400.0) * 0.5;
+  let gdh_r = 0.0;
+  let gdh_g = 0.0;
+  let gdh_b = 0.0;
+  let gdh_a = 0.0;
+  if (gdh_sig > 0.25) {
+    let gdh_ws = 0.0;
+    for (let gdh_i = -2.0; gdh_i <= 2.0; gdh_i += 1.0) {
+      let gdh_w = exp(-0.5 * gdh_i * gdh_i);
+      let gdh_ox = gdh_i * gdh_sig;
+      gdh_ws += gdh_w;
+      gdh_r += gdh_w * pass_r("gd_prep", gdh_ox, 0.0, 1.0, 0.0);
+      gdh_g += gdh_w * pass_g("gd_prep", gdh_ox, 0.0, 1.0, 0.0);
+      gdh_b += gdh_w * pass_b("gd_prep", gdh_ox, 0.0, 1.0, 0.0);
+      gdh_a += gdh_w * pass_a("gd_prep", gdh_ox, 0.0, 1.0, 0.0);
+    }
+    gdh_r = gdh_r / gdh_ws;
+    gdh_g = gdh_g / gdh_ws;
+    gdh_b = gdh_b / gdh_ws;
+    gdh_a = gdh_a / gdh_ws;
+  } else {
+    gdh_r = pass_r("gd_prep", 0.0, 0.0, 0.0, 0.0);
+    gdh_g = pass_g("gd_prep", 0.0, 0.0, 0.0, 0.0);
+    gdh_b = pass_b("gd_prep", 0.0, 0.0, 0.0, 0.0);
+    gdh_a = pass_a("gd_prep", 0.0, 0.0, 0.0, 0.0);
+  }
+  r = gdh_r;
+  g = gdh_g;
+  b = gdh_b;
+  a = gdh_a;
+}
+
+// Pass 3: vertical 5-tap Gaussian blur (Blur Y, or Blur X when Blur Gang is on).
+pass gd_blur_v : rgba32f {
+  let gdv_bx = clamp(param("blur_x"), 0.0, 400.0);
+  let gdv_by = param_bool("blur_gang") ? gdv_bx : clamp(param("blur_y"), 0.0, 400.0);
+  let gdv_sig = gdv_by * 0.5;
+  let gdv_r = 0.0;
+  let gdv_g = 0.0;
+  let gdv_b = 0.0;
+  let gdv_a = 0.0;
+  if (gdv_sig > 0.25) {
+    let gdv_ws = 0.0;
+    for (let gdv_i = -2.0; gdv_i <= 2.0; gdv_i += 1.0) {
+      let gdv_w = exp(-0.5 * gdv_i * gdv_i);
+      let gdv_oy = gdv_i * gdv_sig;
+      gdv_ws += gdv_w;
+      gdv_r += gdv_w * pass_r("gd_blur_h", 0.0, gdv_oy, 1.0, 0.0);
+      gdv_g += gdv_w * pass_g("gd_blur_h", 0.0, gdv_oy, 1.0, 0.0);
+      gdv_b += gdv_w * pass_b("gd_blur_h", 0.0, gdv_oy, 1.0, 0.0);
+      gdv_a += gdv_w * pass_a("gd_blur_h", 0.0, gdv_oy, 1.0, 0.0);
+    }
+    gdv_r = gdv_r / gdv_ws;
+    gdv_g = gdv_g / gdv_ws;
+    gdv_b = gdv_b / gdv_ws;
+    gdv_a = gdv_a / gdv_ws;
+  } else {
+    gdv_r = pass_r("gd_blur_h", 0.0, 0.0, 0.0, 0.0);
+    gdv_g = pass_g("gd_blur_h", 0.0, 0.0, 0.0, 0.0);
+    gdv_b = pass_b("gd_blur_h", 0.0, 0.0, 0.0, 0.0);
+    gdv_a = pass_a("gd_blur_h", 0.0, 0.0, 0.0, 0.0);
+  }
+  r = gdv_r;
+  g = gdv_g;
+  b = gdv_b;
+  a = gdv_a;
+}
+
+shader {
+  let gds_inva = (a > 0.00001) ? (1.0 / a) : 0.0;
+  let gds_sa = clamp(a, 0.0, 1.0);
+  let gds_sr = clamp(r * gds_inva, 0.0, 1.0);
+  let gds_sg = clamp(g * gds_inva, 0.0, 1.0);
+  let gds_sb = clamp(b * gds_inva, 0.0, 1.0);
+  let gds_pr = max(pass_r("gd_blur_v", 0.0, 0.0, 0.0, 0.0), 0.0);
+  let gds_pg = max(pass_g("gd_blur_v", 0.0, 0.0, 0.0, 0.0), 0.0);
+  let gds_pb = max(pass_b("gd_blur_v", 0.0, 0.0, 0.0, 0.0), 0.0);
+  let gds_pm = clamp(pass_a("gd_blur_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+
+  if (param_enum_is("view", "Matte")) {
+    r = gds_pm * gds_sa;
+    g = gds_pm * gds_sa;
+    b = gds_pm * gds_sa;
+    a = gds_sa;
+  } else {
+    // Color Correct Group on the blurred dark glow.
+    let gds_hr = radians(clamp(param("hue"), -180.0, 180.0));
+    let gds_hc = cos(gds_hr);
+    let gds_hs = sin(gds_hr);
+    let gds_k = 0.57735027;
+    let gds_sum = gds_pr + gds_pg + gds_pb;
+    let gds_ccr = gds_pr * gds_hc + gds_k * (gds_pb - gds_pg) * gds_hs + (1.0 - gds_hc) * gds_sum / 3.0;
+    let gds_ccg = gds_pg * gds_hc + gds_k * (gds_pr - gds_pb) * gds_hs + (1.0 - gds_hc) * gds_sum / 3.0;
+    let gds_ccb = gds_pb * gds_hc + gds_k * (gds_pg - gds_pr) * gds_hs + (1.0 - gds_hc) * gds_sum / 3.0;
+
+    let gds_sat = 1.0 + clamp(param("saturation"), -100.0, 100.0) / 100.0;
+    let gds_ly = gd_luma(gds_ccr, gds_ccg, gds_ccb);
+    let gds_dr = gds_ly + (gds_ccr - gds_ly) * gds_sat;
+    let gds_dg = gds_ly + (gds_ccg - gds_ly) * gds_sat;
+    let gds_db = gds_ly + (gds_ccb - gds_ly) * gds_sat;
+
+    let gds_con = 1.0 + clamp(param("contrast"), -100.0, 100.0) / 100.0;
+    let gds_cr2 = (gds_dr - 0.5) * gds_con + 0.5;
+    let gds_cg2 = (gds_dg - 0.5) * gds_con + 0.5;
+    let gds_cb2 = (gds_db - 0.5) * gds_con + 0.5;
+
+    let gds_bri = clamp(param("brightness"), -100.0, 100.0) / 200.0;
+    let gds_tmp = clamp(param("temperature"), -100.0, 100.0) / 100.0;
+    let gds_cm = clamp(param("cyan_magenta"), -100.0, 100.0) / 100.0;
+    let gds_ro = clamp(param("red"), -100.0, 100.0) / 300.0;
+    let gds_go = clamp(param("green"), -100.0, 100.0) / 300.0;
+    let gds_bo = clamp(param("blue"), -100.0, 100.0) / 300.0;
+    let gds_ar = gds_cr2 + gds_bri - 0.15 * gds_tmp + 0.12 * gds_cm + gds_ro;
+    let gds_ag = gds_cg2 + gds_bri - 0.12 * gds_cm + gds_go;
+    let gds_ab = gds_cb2 + gds_bri + 0.15 * gds_tmp + 0.12 * gds_cm + gds_bo;
+
+    let gds_gam = exp2(-clamp(param("gamma"), -100.0, 100.0) / 50.0);
+    let gds_gr0 = pow(clamp(gds_ar, 0.0, 1.0), gds_gam);
+    let gds_gg0 = pow(clamp(gds_ag, 0.0, 1.0), gds_gam);
+    let gds_gb0 = pow(clamp(gds_ab, 0.0, 1.0), gds_gam);
+
+    // Glow amount: 100 = nominal dark glow intensity.
+    let gds_amt = clamp(param("amount"), 0.0, 400.0) / 100.0;
+    let gds_glr = clamp(gds_gr0 * gds_amt, 0.0, 1.0);
+    let gds_glg = clamp(gds_gg0 * gds_amt, 0.0, 1.0);
+    let gds_glb = clamp(gds_gb0 * gds_amt, 0.0, 1.0);
+
+    // Screen composite of the dark-region glow over the source.
+    let gds_or = clamp(gds_sr + gds_glr - gds_sr * gds_glr, 0.0, 1.0);
+    let gds_og = clamp(gds_sg + gds_glg - gds_sg * gds_glg, 0.0, 1.0);
+    let gds_ob = clamp(gds_sb + gds_glb - gds_sb * gds_glb, 0.0, 1.0);
+
+    let gds_mx = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+    r = clamp(mix(gds_or, gds_sr, gds_mx), 0.0, 1.0) * gds_sa;
+    g = clamp(mix(gds_og, gds_sg, gds_mx), 0.0, 1.0) * gds_sa;
+    b = clamp(mix(gds_ob, gds_sb, gds_mx), 0.0, 1.0) * gds_sa;
+    a = gds_sa;
+  }
+}

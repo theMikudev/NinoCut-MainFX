@@ -1,0 +1,78 @@
+// WipePixelate - NinoCut MainFX (v3)
+// Clean-room remake of the documented Boris FX Sapphire 2027 WipePixelate (S_WipePixelate) transition.
+// Direct single-pass shader: a grid of pixel blocks (Pixel Frequency / Pixel Rel Width) switches from source to `to`
+// in a semi-random order clustered by Chunky, scattered across an Edge Width band around the wipe front along Angle.
+// Block colours are nearest samples of the chosen clip at the block center.
+output rgba8;
+
+shader {
+  let px_prog = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let px_tot = duration * fps;
+    px_prog = (px_tot > 1.000001) ? clamp(frame / (px_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let px_pe = px_prog;
+  if (param_enum_is("transition_dir", "Wipe On from Bg")) {
+    px_pe = 1.0 - px_prog;
+  }
+
+  if (px_pe <= 0.000001) {
+    r = r;
+    g = g;
+    b = b;
+    a = a;
+  } else if (px_pe >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    let px_w = max(width, 1.0);
+    let px_h = max(height, 1.0);
+    let px_freq = clamp(param("pixel_frequency"), 0.1, 100.0);
+    let px_relw = clamp(param("pixel_rel_width"), 0.01, 100.0);
+    let px_cw = max(px_w * px_relw / px_freq, 1.0);
+    let px_ch = max(px_w / px_freq, 1.0);
+    let px_col = floor(x / px_cw);
+    let px_row = floor(y / px_ch);
+    let px_bx = clamp((px_col + 0.5) * px_cw, 0.0, px_w - 1.0);
+    let px_by = clamp((px_row + 0.5) * px_ch, 0.0, px_h - 1.0);
+
+    // Wipe direction projection at the block center, normalized to the frame corner span.
+    let px_ang = radians(param("angle"));
+    let px_dirx = cos(px_ang);
+    let px_diry = sin(px_ang);
+    let px_xmax = px_w - 1.0;
+    let px_ymax = px_h - 1.0;
+    let px_pmin = min(0.0, px_xmax * px_dirx) + min(0.0, px_ymax * px_diry);
+    let px_pmax = max(0.0, px_xmax * px_dirx) + max(0.0, px_ymax * px_diry);
+    let px_span = max(px_pmax - px_pmin, 0.0001);
+    let px_t = clamp((px_bx * px_dirx + px_by * px_diry - px_pmin) / px_span, 0.0, 1.0);
+
+    // Per-block and clustered random ordering (Chunky raises cluster size / cluster weight).
+    let px_seed = max(param("seed"), 0.0) * 97.31 + 3.7;
+    let px_hf = hash3(px_col + 0.5, px_row + 0.5, px_seed);
+    let px_chunky = clamp(param("chunky"), 0.0, 10.0);
+    let px_ks = 1.0 + px_chunky * 1.5;
+    let px_hc = hash3(floor((px_col + 0.5) / px_ks) + 11.5, floor((px_row + 0.5) / px_ks) - 7.5, px_seed + 41.0);
+    let px_kmix = clamp(px_chunky * 0.22, 0.0, 0.85);
+    let px_q = mix(px_hf, px_hc * 0.75 + px_hf * 0.25, px_kmix);
+
+    // Edge Width e: blocks switch within +/- 0.25*e (normalized span) of the wipe front.
+    let px_ew = clamp(param("edge_width"), 0.0138, 4.0);
+    let px_jit = 0.25 * px_ew;
+    let px_order = px_t + (px_q - 0.5) * 2.0 * px_jit;
+
+    if (px_order <= px_pe) {
+      r = input_r("to", px_bx, px_by, 0.0, 0.0);
+      g = input_g("to", px_bx, px_by, 0.0, 0.0);
+      b = input_b("to", px_bx, px_by, 0.0, 0.0);
+      a = input_a("to", px_bx, px_by, 0.0, 0.0);
+    } else {
+      r = sample_r(px_bx - x, px_by - y);
+      g = sample_g(px_bx - x, px_by - y);
+      b = sample_b(px_bx - x, px_by - y);
+      a = sample_a(px_bx - x, px_by - y);
+    }
+  }
+}

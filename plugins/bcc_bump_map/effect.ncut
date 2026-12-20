@@ -1,0 +1,204 @@
+// BCC Bump Map - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 documentation of the controls.
+// Single-pass bump mapping: height field from luminance (or texture color), 3-tap forward-
+// difference normals, Offset XY / Rotation / Scale / Tiling Style placement, Point / Distance /
+// Spot lighting (Light XY/Z/Intensity/Color, Spot XY/Angle/Falloff, Use Texture Color, White in
+// Specular, Ambient/Diffuse/Specular Intensity, Shininess), Apply Mode/Apply Mix, Source Alpha
+// mask, Opacity and Mix with Original.
+output rgba8;
+
+fn bm_luma(pr, pg, pb) = clamp(0.2126 * pr + 0.7152 * pg + 0.0722 * pb, 0.0, 1.0);
+
+fn bm_blend(b, s, m) =
+  (m < 0.5) ? b :
+  (m < 1.5) ? b * s :
+  (m < 2.5) ? b + s - b * s :
+  (m < 3.5) ? ((b < 0.5) ? (2.0 * b * s) : (1.0 - 2.0 * (1.0 - b) * (1.0 - s))) :
+  (m < 4.5) ? min(1.0, b + s) :
+  (s < 0.5) ? (b - (1.0 - 2.0 * s) * b * (1.0 - b)) : (b + (2.0 * s - 1.0) * (sqrt(max(b, 0.0)) - b));
+
+shader {
+  let bm_keep = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  let bm_sa = clamp(a, 0.0, 1.0);
+  let bm_mask = param_bool("source_alpha") ? bm_sa : 1.0;
+
+  // Source Alpha / Use Alpha: when masked and fully transparent, channels stay at the source pixel.
+  if (bm_mask > 0.0001) {
+    let bm_inva = (bm_sa > 0.0) ? 1.0 / bm_sa : 0.0;
+    let bm_sr = clamp(r * bm_inva, 0.0, 1.0);
+    let bm_sg = clamp(g * bm_inva, 0.0, 1.0);
+    let bm_sb = clamp(b * bm_inva, 0.0, 1.0);
+
+    // Affine texture placement: Offset XY (fraction of frame), Rotation (deg), Scale X/Y (percent).
+    let bm_ox = param_x("offset_xy") * width;
+    let bm_oy = param_y("offset_xy") * height;
+    let bm_ang = radians(clamp(param("rotation"), -180.0, 180.0));
+    let bm_ca = cos(bm_ang);
+    let bm_sinr = sin(bm_ang);
+    let bm_sx = max(clamp(param("scale_x"), 1.0, 1000.0), 1.0) / 100.0;
+    let bm_sy_raw = clamp(param("scale_y"), 1.0, 1000.0) / 100.0;
+    let bm_sy = param_bool("lock_to_scale_x") ? bm_sx : max(bm_sy_raw, 0.01);
+    let bm_cx = width * 0.5;
+    let bm_cy = height * 0.5;
+    let bm_dx = (x + 0.5 - bm_ox) - bm_cx;
+    let bm_dy = (y + 0.5 - bm_oy) - bm_cy;
+    let bm_tx = bm_cx + (bm_dx * bm_ca + bm_dy * bm_sinr) / bm_sx;
+    let bm_ty = bm_cy + (-bm_dx * bm_sinr + bm_dy * bm_ca) / bm_sy;
+
+    // Tiling Style: Repeating = periodic repeat (wrap 1), Symmetric = mirror tiling (wrap 2).
+    let bm_wrap = param_enum_is("tiling_style", "Repeating") ? 1.0 : 2.0;
+
+    // Bump Smoothness widens the forward-difference baseline 1..4 px (no extra taps).
+    let bm_step = 1.0 + clamp(param("bump_smoothness"), 0.0, 100.0) / 100.0 * 3.0;
+
+    // Height field: 3 nearest luma taps (center, +step X, +step Y). Samples read premultiplied
+    // RGB directly (alpha-weighted luma) to keep the tap count low; identical on opaque footage.
+    let bm_cr = input_r("source", bm_tx, bm_ty, 0.0, bm_wrap);
+    let bm_cg = input_g("source", bm_tx, bm_ty, 0.0, bm_wrap);
+    let bm_cb = input_b("source", bm_tx, bm_ty, 0.0, bm_wrap);
+    let bm_hc = bm_luma(bm_cr, bm_cg, bm_cb);
+    let bm_hr = bm_luma(
+      input_r("source", bm_tx + bm_step, bm_ty, 0.0, bm_wrap),
+      input_g("source", bm_tx + bm_step, bm_ty, 0.0, bm_wrap),
+      input_b("source", bm_tx + bm_step, bm_ty, 0.0, bm_wrap));
+    let bm_hd = bm_luma(
+      input_r("source", bm_tx, bm_ty + bm_step, 0.0, bm_wrap),
+      input_g("source", bm_tx, bm_ty + bm_step, 0.0, bm_wrap),
+      input_b("source", bm_tx, bm_ty + bm_step, 0.0, bm_wrap));
+
+    // Bump height -> surface normal from forward differences: N = normalize(-dH/dx, -dH/dy, 1).
+    let bm_hgt = clamp(param("bump_height"), 0.0, 100.0) / 100.0 * 6.0;
+    let bm_invs = 1.0 / bm_step;
+    let bm_nx = -(bm_hr - bm_hc) * bm_invs * bm_hgt;
+    let bm_ny = -(bm_hd - bm_hc) * bm_invs * bm_hgt;
+    let bm_nlen = sqrt(bm_nx * bm_nx + bm_ny * bm_ny + 1.0);
+    let bm_nnx = bm_nx / bm_nlen;
+    let bm_nny = bm_ny / bm_nlen;
+    let bm_nnz = 1.0 / bm_nlen;
+
+    // Surface base colour: texture colour (un-premultiplied center) or luminance gray.
+    let bm_br = bm_hc;
+    let bm_bg = bm_hc;
+    let bm_bb = bm_hc;
+    if (param_bool("use_texture_color")) {
+      let bm_cta = input_a("source", bm_tx, bm_ty, 0.0, bm_wrap);
+      let bm_cti = (bm_cta > 0.0001) ? 1.0 / bm_cta : 0.0;
+      bm_br = clamp(bm_cr * bm_cti, 0.0, 1.0);
+      bm_bg = clamp(bm_cg * bm_cti, 0.0, 1.0);
+      bm_bb = clamp(bm_cb * bm_cti, 0.0, 1.0);
+    }
+
+    // Lighting in image-height units: plane z = 0, viewer at z = 1.2 above the image centre.
+    let bm_aspect = width / max(height, 1.0);
+    let bm_px = (x + 0.5) / max(height, 1.0);
+    let bm_py = (y + 0.5) / max(height, 1.0);
+    let bm_lx = clamp(param_x("light_xy"), -2.0, 3.0) * bm_aspect;
+    let bm_ly = clamp(param_y("light_xy"), -2.0, 3.0);
+    let bm_lz = max(clamp(param("light_z"), 0.001, 50.0), 0.001);
+    let bm_dirx = 0.0;
+    let bm_diry = 0.0;
+    let bm_dirz = 1.0;
+    let bm_atten = 1.0;
+    let bm_lt = param_enum_is("light_type", "Distance") ? 1.0 : (param_enum_is("light_type", "Spot") ? 2.0 : 0.0);
+    if (bm_lt > 0.5 && bm_lt < 1.5) {
+      // Distance: constant directional light from the image centre toward Light XY/Z.
+      let bm_dcx = 0.5 * bm_aspect - bm_lx;
+      let bm_dcy = 0.5 - bm_ly;
+      let bm_dlen = sqrt(bm_dcx * bm_dcx + bm_dcy * bm_dcy + bm_lz * bm_lz);
+      let bm_dinv = 1.0 / max(bm_dlen, 0.0001);
+      bm_dirx = bm_dcx * bm_dinv;
+      bm_diry = bm_dcy * bm_dinv;
+      bm_dirz = bm_lz * bm_dinv;
+      bm_atten = 1.0;
+    } else {
+      // Point or Spot: positional light at (Light XY, Light Z) with distance falloff.
+      let bm_vx = bm_lx - bm_px;
+      let bm_vy = bm_ly - bm_py;
+      let bm_dist = sqrt(bm_vx * bm_vx + bm_vy * bm_vy + bm_lz * bm_lz);
+      let bm_invd = 1.0 / max(bm_dist, 0.0001);
+      bm_dirx = bm_vx * bm_invd;
+      bm_diry = bm_vy * bm_invd;
+      bm_dirz = bm_lz * bm_invd;
+      bm_atten = 1.0 / (1.0 + 0.15 * bm_dist * bm_dist);
+      if (bm_lt > 1.5) {
+        // Spot cone aimed from the light position at Spot XY (image plane z = 0).
+        let bm_ax = clamp(param_x("spot_xy"), -2.0, 3.0) * bm_aspect - bm_lx;
+        let bm_ay = clamp(param_y("spot_xy"), -2.0, 3.0) - bm_ly;
+        let bm_az = -bm_lz;
+        let bm_alen = sqrt(bm_ax * bm_ax + bm_ay * bm_ay + bm_az * bm_az);
+        let bm_cosang = -(bm_dirx * bm_ax + bm_diry * bm_ay + bm_dirz * bm_az) / max(bm_alen, 0.0001);
+        let bm_outer = radians(clamp(param("spotlight_angle"), 1.0, 89.0));
+        let bm_fo = clamp(param("spotlight_falloff"), 0.0, 100.0) / 100.0;
+        if (bm_fo > 0.001) {
+          let bm_spot = smoothstep(cos(bm_outer), cos(bm_outer * (1.0 - bm_fo)), bm_cosang);
+          bm_atten = bm_atten * bm_spot;
+        } else {
+          bm_atten = bm_atten * step(cos(bm_outer), bm_cosang);
+        }
+      }
+    }
+
+    let bm_li = clamp(param("light_intensity"), 0.0, 400.0) / 100.0;
+    let bm_lcr = clamp(param_r("light_color"), 0.0, 1.0);
+    let bm_lcg = clamp(param_g("light_color"), 0.0, 1.0);
+    let bm_lcb = clamp(param_b("light_color"), 0.0, 1.0);
+    let bm_amb = clamp(param("ambient_intensity"), 0.0, 100.0) / 100.0;
+    let bm_dif = clamp(param("diffuse_intensity"), 0.0, 100.0) / 100.0;
+    let bm_spc = clamp(param("specular_intensity"), 0.0, 100.0) / 100.0;
+    let bm_shi = max(clamp(param("shininess"), 1.0, 200.0), 1.0);
+    let bm_liw = clamp(param("white_in_specular"), 0.0, 100.0) / 100.0;
+
+    // Diffuse term.
+    let bm_ndl = max(bm_nnx * bm_dirx + bm_nny * bm_diry + bm_nnz * bm_dirz, 0.0);
+    let bm_dterm = bm_ndl * bm_dif * bm_atten * bm_li;
+
+    // Specular term (Blinn-Phong half vector with the viewer above the image centre).
+    let bm_wvx = 0.5 * bm_aspect - bm_px;
+    let bm_wvy = 0.5 - bm_py;
+    let bm_wvz = 1.2;
+    let bm_wvlen = sqrt(bm_wvx * bm_wvx + bm_wvy * bm_wvy + bm_wvz * bm_wvz);
+    let bm_vx2 = bm_wvx / bm_wvlen;
+    let bm_vy2 = bm_wvy / bm_wvlen;
+    let bm_vz2 = bm_wvz / bm_wvlen;
+    let bm_hvx = bm_dirx + bm_vx2;
+    let bm_hvy = bm_diry + bm_vy2;
+    let bm_hvz = bm_dirz + bm_vz2;
+    let bm_hlen = sqrt(bm_hvx * bm_hvx + bm_hvy * bm_hvy + bm_hvz * bm_hvz);
+    let bm_hin = 1.0 / max(bm_hlen, 0.0001);
+    let bm_ndh = max(bm_nnx * bm_hvx * bm_hin + bm_nny * bm_hvy * bm_hin + bm_nnz * bm_hvz * bm_hin, 0.0);
+    let bm_spec = pow(bm_ndh, bm_shi) * bm_spc * bm_atten * bm_li;
+
+    // Ambient + diffuse * Light Color * base + specular mixed toward white by White in Specular.
+    let bm_er = bm_br * bm_amb + bm_br * bm_dterm * bm_lcr + mix(bm_lcr, 1.0, bm_liw) * bm_spec;
+    let bm_eg = bm_bg * bm_amb + bm_bg * bm_dterm * bm_lcg + mix(bm_lcg, 1.0, bm_liw) * bm_spec;
+    let bm_eb = bm_bb * bm_amb + bm_bb * bm_dterm * bm_lcb + mix(bm_lcb, 1.0, bm_liw) * bm_spec;
+    let bm_rr = clamp(bm_er, 0.0, 1.0);
+    let bm_rg = clamp(bm_eg, 0.0, 1.0);
+    let bm_rb = clamp(bm_eb, 0.0, 1.0);
+
+    // Apply Mode: blend of the lit bump result (b) with the source pixel (s), mixed by Apply Mix.
+    let bm_am = param_enum_is("apply_mode", "Multiply") ? 1.0 :
+      (param_enum_is("apply_mode", "Screen") ? 2.0 :
+      (param_enum_is("apply_mode", "Overlay") ? 3.0 :
+      (param_enum_is("apply_mode", "Add") ? 4.0 :
+      (param_enum_is("apply_mode", "Soft Light") ? 5.0 : 0.0))));
+    let bm_amix = clamp(param("apply_mix"), 0.0, 100.0) / 100.0;
+    let bm_bmr = mix(bm_rr, bm_blend(bm_rr, bm_sr, bm_am), bm_amix);
+    let bm_bmg = mix(bm_rg, bm_blend(bm_rg, bm_sg, bm_am), bm_amix);
+    let bm_bmb = mix(bm_rb, bm_blend(bm_rb, bm_sb, bm_am), bm_amix);
+
+    // Opacity, Source Alpha mask and Mix with Original.
+    let bm_ef = clamp(param("opacity"), 0.0, 100.0) / 100.0 * bm_mask;
+    let bm_fr = mix(bm_sr, bm_bmr, bm_ef);
+    let bm_fg = mix(bm_sg, bm_bmg, bm_ef);
+    let bm_fb = mix(bm_sb, bm_bmb, bm_ef);
+    let bm_finr = clamp(mix(bm_fr, bm_sr, bm_keep), 0.0, 1.0);
+    let bm_fing = clamp(mix(bm_fg, bm_sg, bm_keep), 0.0, 1.0);
+    let bm_finb = clamp(mix(bm_fb, bm_sb, bm_keep), 0.0, 1.0);
+
+    r = bm_finr * bm_sa;
+    g = bm_fing * bm_sa;
+    b = bm_finb * bm_sa;
+    a = bm_sa;
+  }
+}

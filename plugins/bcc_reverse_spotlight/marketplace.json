@@ -1,0 +1,455 @@
+{
+  "schema": "ninocut.plugin/v3",
+  "id": "com.themikudev.mainfx.bcc_reverse_spotlight",
+  "name": "BCC Reverse Spotlight",
+  "type": "effect",
+  "description": "Clean-room BCC Reverse Spotlight: derives Light Source, Target and Cone Width from a specified region between Near Corner and Far Corner, shaped by Light Elevation and Light Squeeze, with Center/Edge Falloff, Ambient Light/Follow, edge lighting, optional Gel-Matte input, Apply Mode/Mix and Shadow Transparent.",
+  "author": "theMikudev",
+  "license": "MIT",
+  "skills": [
+    "SKILL.md"
+  ],
+  "effect": {
+    "name": "BCC Reverse Spotlight",
+    "description": "Three-pass edge pipeline plus a closed-form shader: the lit region between Near Corner and Far Corner defines a 3D cone rig (source behind Near Corner for Light Squeeze < 100, elevation-controlled height), producing an ellipse/circle/ring spotlight; edge light from Luma/Alpha/RGB is gated by the region geometry, optionally shaped by a Gel-Matte input and composited with Apply Mode/Mix, Ambient Light, Ambient Follow, Shadow Transparent and Mix with Original. Output premultiplied RGBA8.",
+    "params": [
+      {
+        "name": "near_corner",
+        "type": "vec2",
+        "default": [
+          0.42,
+          0.32
+        ],
+        "label": "Near Corner",
+        "group": "Region",
+        "animatable": true,
+        "description": "Point in the lit region closest to the light source, in normalized image coordinates; defines the near end of the region from which the spotlight rig is derived."
+      },
+      {
+        "name": "far_corner",
+        "type": "vec2",
+        "default": [
+          0.58,
+          0.72
+        ],
+        "label": "Far Corner",
+        "group": "Region",
+        "animatable": true,
+        "description": "Point in the lit region farthest from the light source, in normalized image coordinates; with Near Corner it sets the region diameter, light distance and cone angle."
+      },
+      {
+        "name": "displace_light",
+        "type": "vec2",
+        "default": [
+          0,
+          0
+        ],
+        "label": "Displace Light",
+        "group": "Region",
+        "animatable": true,
+        "description": "Displaces the derived light source and target point by the same normalized offset."
+      },
+      {
+        "name": "light_elevation",
+        "type": "float",
+        "default": 50,
+        "min": 0,
+        "max": 100,
+        "label": "Light Elevation",
+        "group": "Region",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Height of the light above the image plane. Low values stretch the lit region into an ellipse; high values make it more circular."
+      },
+      {
+        "name": "light_squeeze",
+        "type": "float",
+        "default": 100,
+        "min": 0,
+        "max": 100,
+        "label": "Light Squeeze",
+        "group": "Region",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Shape of the lit region. 100 puts the source directly above the center (circular pool); lower values move the source away behind Near Corner, narrowing the ellipse and weakening the light."
+      },
+      {
+        "name": "intensity",
+        "type": "float",
+        "default": 120,
+        "min": 0,
+        "max": 400,
+        "label": "Intensity",
+        "group": "Light",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Sets the intensity of the light; also attenuated by inverse-square when Light Squeeze moves the source farther away."
+      },
+      {
+        "name": "light_color",
+        "type": "color",
+        "default": "#ffffff",
+        "label": "Light Color",
+        "group": "Light",
+        "animatable": true,
+        "description": "Color of the applied light."
+      },
+      {
+        "name": "ambient_light",
+        "type": "float",
+        "default": 100,
+        "min": 0,
+        "max": 200,
+        "label": "Ambient Light",
+        "group": "Light",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Diffuse light on the whole image, applied evenly to the source before the derived spotlight is added. 100 leaves the source unchanged; lower values darken it before lighting."
+      },
+      {
+        "name": "ambient_follow",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 100,
+        "label": "Ambient Follow",
+        "group": "Light",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Lets ambient light fall off in regions lit by the applied light; at 100 the light color fully replaces the ambient light inside the lit region."
+      },
+      {
+        "name": "center_falloff",
+        "type": "float",
+        "default": 0,
+        "min": -100,
+        "max": 100,
+        "label": "Center Falloff",
+        "group": "Light",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Falloff in the center of the lit region. Positive values brighten the center relative to the edges; negative values produce a ring-shaped spotlight."
+      },
+      {
+        "name": "edge_falloff",
+        "type": "float",
+        "default": 35,
+        "min": 0,
+        "max": 100,
+        "label": "Edge Falloff",
+        "group": "Light",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Softness of the edge of the lit region: 0 is crisp, higher values widen the smooth penumbra inward."
+      },
+      {
+        "name": "edges_from",
+        "type": "enum",
+        "default": "Luma",
+        "options": [
+          "Luma",
+          "Alpha",
+          "Red",
+          "Green",
+          "Blue"
+        ],
+        "label": "Edges From",
+        "group": "Edges",
+        "animatable": true,
+        "description": "Channel used to compute edge light: Luma, Alpha (light text/cutouts), Red, Green or Blue."
+      },
+      {
+        "name": "edge_intensity",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 300,
+        "label": "Edge Intensity",
+        "group": "Edges",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Intensity of the directional edge light; edge points get additional light scaled by the geometric controls. 0 disables edge lighting."
+      },
+      {
+        "name": "edge_threshold",
+        "type": "float",
+        "default": 10,
+        "min": 0,
+        "max": 100,
+        "label": "Edge Threshold",
+        "group": "Edges",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Sensitivity to pixel differences when finding edges."
+      },
+      {
+        "name": "edge_pre_blur",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 20,
+        "label": "Edge Pre Blur",
+        "group": "Edges",
+        "unit": "px",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Softens the image edges before detection and reduces their intensity."
+      },
+      {
+        "name": "edge_post_blur",
+        "type": "float",
+        "default": 2,
+        "min": 0,
+        "max": 64,
+        "label": "Edge Post Blur",
+        "group": "Edges",
+        "unit": "px",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Softens the edge light after the edges are computed with a separable 5-tap Gaussian."
+      },
+      {
+        "name": "post_blur_quality",
+        "type": "enum",
+        "default": "Gaussian Medium",
+        "options": [
+          "Pyramid",
+          "Pyramid Smoother",
+          "Gaussian Low",
+          "Gaussian Medium",
+          "Gaussian High",
+          "Gaussian Higher",
+          "Gaussian Highest"
+        ],
+        "label": "Post Blur Quality",
+        "group": "Edges",
+        "animatable": false,
+        "description": "Parity-only blur quality selector; NinoCut always uses the same 5-tap Gaussian."
+      },
+      {
+        "name": "view_edges_only",
+        "type": "bool",
+        "default": false,
+        "label": "View Edges Only",
+        "group": "Edges",
+        "animatable": true,
+        "description": "Displays the edge map in black and white (premultiplied by source alpha) instead of the spotlight composite."
+      },
+      {
+        "name": "edge_color",
+        "type": "color",
+        "default": "#ffffff",
+        "label": "Edge Color",
+        "group": "Edges",
+        "animatable": true,
+        "description": "Color of the edge light, interacting with Light Color through Edge Color Mode."
+      },
+      {
+        "name": "edge_color_mode",
+        "type": "enum",
+        "default": "Mix",
+        "options": [
+          "Ignore",
+          "Mix",
+          "Prefer"
+        ],
+        "label": "Edge Color Mode",
+        "group": "Edges",
+        "animatable": true,
+        "description": "Ignore: Light Color overrides Edge Color. Mix: edge light color is mixed with Light Color. Prefer: Light Color fades away where Edge Color is intense."
+      },
+      {
+        "name": "apply_mode",
+        "type": "enum",
+        "default": "Normal",
+        "options": [
+          "Normal",
+          "Multiply",
+          "Screen",
+          "Overlay",
+          "Add",
+          "Soft Light"
+        ],
+        "label": "Apply Mode",
+        "group": "Common",
+        "animatable": true,
+        "description": "How the lit result F = base + light is composited with the ambient base: Normal, Multiply, Screen, Overlay, Add or Soft Light."
+      },
+      {
+        "name": "apply_mix",
+        "type": "float",
+        "default": 100,
+        "min": 0,
+        "max": 100,
+        "label": "Apply Mix",
+        "group": "Common",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Blends the chosen Apply Mode with Normal; 0 ignores Apply Mode, 100 uses it fully."
+      },
+      {
+        "name": "shadow_transparent",
+        "type": "bool",
+        "default": false,
+        "label": "Shadow Transparent",
+        "group": "Common",
+        "animatable": true,
+        "description": "When enabled, unlit regions of the image are transparent: output alpha = source alpha * light level."
+      },
+      {
+        "name": "gel_matte",
+        "type": "enum",
+        "default": "None",
+        "options": [
+          "None",
+          "Gel",
+          "Matte",
+          "Luma Gel",
+          "Luma Matte"
+        ],
+        "label": "Gel-Matte",
+        "group": "Common",
+        "animatable": true,
+        "description": "Uses the optional gel_matte input as gel or matte: Gel (RGB color), Matte (alpha), Luma Gel (luminance), Luma Matte (luminance * alpha), None."
+      },
+      {
+        "name": "best_quality_gel",
+        "type": "bool",
+        "default": true,
+        "label": "Best Quality Gel",
+        "group": "Common",
+        "animatable": false,
+        "description": "Parity-only Continuum gel quality switch; NinoCut samples the gel matte identically in both states."
+      },
+      {
+        "name": "mix_with_original",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 100,
+        "label": "Mix With Original",
+        "group": "Common",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Blends the source and filtered images (0 = full effect, 100 = original source color)."
+      },
+      {
+        "name": "gpu_rendering",
+        "type": "enum",
+        "default": "Default",
+        "options": [
+          "Default",
+          "16 Bit Float",
+          "32 Bit Float",
+          "Disabled"
+        ],
+        "label": "GPU Rendering",
+        "group": "Common",
+        "animatable": false,
+        "description": "Parity-only Continuum GPU rendering selector; NinoCut always runs the deterministic WASM path."
+      }
+    ],
+    "inputs": [
+      {
+        "name": "gel_matte",
+        "role": "matte",
+        "required": false,
+        "description": "Optional Gel-Matte layer sampled at the current pixel; used by gel_matte modes Gel (RGB), Matte (alpha), Luma Gel (luminance) and Luma Matte (luminance * alpha). When omitted all modes are identity."
+      }
+    ],
+    "output": {
+      "formats": [
+        "rgba8"
+      ],
+      "dimensions": "same"
+    },
+    "presets": [
+      {
+        "name": "classic_region",
+        "description": "Default rig: region from [0.42, 0.32] to [0.58, 0.72], circular squeeze, 120% intensity.",
+        "params": {
+          "intensity": 120,
+          "edge_falloff": 35
+        }
+      },
+      {
+        "name": "soft_ellipse",
+        "description": "Low elevation and reduced squeeze for a soft stretched elliptical pool.",
+        "params": {
+          "light_elevation": 25,
+          "light_squeeze": 75,
+          "edge_falloff": 80
+        }
+      },
+      {
+        "name": "circle_pool",
+        "description": "High elevation at full squeeze for a round, evenly lit pool.",
+        "params": {
+          "light_elevation": 80,
+          "light_squeeze": 100,
+          "edge_falloff": 45
+        }
+      },
+      {
+        "name": "ring_region",
+        "description": "Ring-shaped lit region with a dark center and warm rim.",
+        "params": {
+          "center_falloff": -75,
+          "edge_falloff": 30,
+          "intensity": 160,
+          "light_color": "#ffd9a8"
+        }
+      },
+      {
+        "name": "warm_region",
+        "description": "Warm tungsten light over slightly reduced ambient.",
+        "params": {
+          "light_color": "#ffc27a",
+          "ambient_light": 85,
+          "intensity": 135
+        }
+      },
+      {
+        "name": "cool_edge_text",
+        "description": "Cool light with additive edge lighting from source alpha for titles and cutouts.",
+        "params": {
+          "edge_intensity": 170,
+          "edge_color": "#cfe8ff",
+          "edges_from": "Alpha",
+          "edge_color_mode": "Prefer",
+          "light_squeeze": 70
+        }
+      },
+      {
+        "name": "transparent_region",
+        "description": "Transparent shadow outside the lit region with Ambient Follow replacing source light.",
+        "params": {
+          "shadow_transparent": true,
+          "ambient_light": 25,
+          "ambient_follow": 50,
+          "edge_falloff": 60
+        }
+      },
+      {
+        "name": "luma_gel_region",
+        "description": "Lit region shaped by the luminance of the optional gel_matte input.",
+        "params": {
+          "gel_matte": "Luma Gel",
+          "edge_falloff": 50,
+          "intensity": 150
+        }
+      }
+    ]
+  }
+}

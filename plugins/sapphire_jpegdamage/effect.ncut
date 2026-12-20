@@ -1,0 +1,212 @@
+// JpegDamage - NinoCut MainFX (v3)
+// Clean-room remake of the documented Boris FX Sapphire 2027 JpegDamage controls.
+// Procedural block-DCT-inspired JPEG artifact model (no real DCT/codec): block averaging,
+// band quantization, frequency scaling, deterministic per-block decompression errors, grade.
+output rgba8;
+
+// Quantize a band value to a step (round to nearest multiple of step).
+fn jd_quant(v, step) = round(v / max(step, 0.0001)) * max(step, 0.0001);
+
+pass jd_mask_h : rgba32f {
+  let mh_sig = max(param("blur_mask"), 0.0);
+  let mh_alpha = param_enum_is("mask_use", "Alpha");
+  r = 0.0;
+  g = 0.0;
+  b = 0.0;
+  a = 1.0;
+  if (input_available("mask")) {
+    if (mh_sig > 0.0001) {
+      for (let mh_i = -1.0; mh_i <= 1.0; mh_i += 1.0) {
+        let mh_w = exp(-0.5 * mh_i * mh_i) / 2.2130613;
+        let mh_px = clamp(x + mh_i * mh_sig, 0.0, width - 1.0);
+        let mh_r = input_r("mask", mh_px, y, 1.0, 0.0);
+        let mh_g = input_g("mask", mh_px, y, 1.0, 0.0);
+        let mh_b = input_b("mask", mh_px, y, 1.0, 0.0);
+        let mh_a = input_a("mask", mh_px, y, 1.0, 0.0);
+        let mh_inv = (mh_a > 0.00001) ? (1.0 / mh_a) : 0.0;
+        let mh_lum = 0.2126 * clamp(mh_r * mh_inv, 0.0, 1.0) + 0.7152 * clamp(mh_g * mh_inv, 0.0, 1.0) + 0.0722 * clamp(mh_b * mh_inv, 0.0, 1.0);
+        let mh_val = mh_alpha ? clamp(mh_a, 0.0, 1.0) : mh_lum;
+        r += mh_val * mh_w;
+        g += max(max(mh_r, mh_g), max(mh_b, mh_a)) * mh_w;
+      }
+    } else {
+      let mh_er = input_r("mask", x, y, 0.0, 0.0);
+      let mh_eg = input_g("mask", x, y, 0.0, 0.0);
+      let mh_eb = input_b("mask", x, y, 0.0, 0.0);
+      let mh_ea = input_a("mask", x, y, 0.0, 0.0);
+      let mh_einv = (mh_ea > 0.00001) ? (1.0 / mh_ea) : 0.0;
+      let mh_elum = 0.2126 * clamp(mh_er * mh_einv, 0.0, 1.0) + 0.7152 * clamp(mh_eg * mh_einv, 0.0, 1.0) + 0.0722 * clamp(mh_eb * mh_einv, 0.0, 1.0);
+      r = mh_alpha ? clamp(mh_ea, 0.0, 1.0) : mh_elum;
+      g = max(max(mh_er, mh_eg), max(mh_eb, mh_ea));
+    }
+  }
+}
+
+pass jd_mask_v : rgba32f {
+  let mv_sig = max(param("blur_mask"), 0.0);
+  r = 0.0;
+  g = 0.0;
+  b = 0.0;
+  a = 1.0;
+  if (input_available("mask")) {
+    if (mv_sig > 0.0001) {
+      for (let mv_i = -1.0; mv_i <= 1.0; mv_i += 1.0) {
+        let mv_w = exp(-0.5 * mv_i * mv_i) / 2.2130613;
+        let mv_py = clamp(y + mv_i * mv_sig, 0.0, height - 1.0) - y;
+        r += pass_r("jd_mask_h", 0.0, mv_py, 1.0, 0.0) * mv_w;
+        g += pass_g("jd_mask_h", 0.0, mv_py, 1.0, 0.0) * mv_w;
+      }
+    } else {
+      r = pass_r("jd_mask_h", 0.0, 0.0, 0.0, 0.0);
+      g = pass_g("jd_mask_h", 0.0, 0.0, 0.0, 0.0);
+    }
+  }
+}
+
+shader {
+  let jd_alpha = clamp(a, 0.0, 1.0);
+  let jd_unp = (jd_alpha > 0.00001) ? (1.0 / jd_alpha) : 0.0;
+  let jd_pr = clamp(r * jd_unp, 0.0, 1.0);
+  let jd_pg = clamp(g * jd_unp, 0.0, 1.0);
+  let jd_pb = clamp(b * jd_unp, 0.0, 1.0);
+
+  // Block grid: 8 * Res Factor pixels high, 8 * Res Factor * Res Rel X pixels wide.
+  let jd_rf = max(floor(param("res_factor") + 0.5), 1.0);
+  let jd_relx = max(param("res_rel_x"), 0.01);
+  let jd_bw = max(8.0 * jd_rf * jd_relx, 1.0);
+  let jd_bh = max(8.0 * jd_rf, 1.0);
+  let jd_bx = floor(x / jd_bw);
+  let jd_by = floor(y / jd_bh);
+  let jd_x0 = jd_bx * jd_bw;
+  let jd_y0 = jd_by * jd_bh;
+  let jd_cx = jd_x0 + 0.5 * jd_bw;
+  let jd_cy = jd_y0 + 0.5 * jd_bh;
+
+  // Unquantized block DC: 4 bilinear taps at quadrant centers (straight RGB).
+  let jd_dcr = 0.0;
+  let jd_dcg = 0.0;
+  let jd_dcb = 0.0;
+  for (let jd_qi = 0.0; jd_qi <= 3.0; jd_qi += 1.0) {
+    let jd_qx = jd_x0 + ((mod(jd_qi, 2.0) < 0.5) ? 0.25 : 0.75) * jd_bw;
+    let jd_qy = jd_y0 + ((jd_qi < 1.5) ? 0.25 : 0.75) * jd_bh;
+    let jd_qra = clamp(input_a("source", jd_qx, jd_qy, 1.0, 0.0), 0.0, 1.0);
+    let jd_qin = (jd_qra > 0.00001) ? (1.0 / jd_qra) : 0.0;
+    jd_dcr += clamp(input_r("source", jd_qx, jd_qy, 1.0, 0.0) * jd_qin, 0.0, 1.0) * 0.25;
+    jd_dcg += clamp(input_g("source", jd_qx, jd_qy, 1.0, 0.0) * jd_qin, 0.0, 1.0) * 0.25;
+    jd_dcb += clamp(input_b("source", jd_qx, jd_qy, 1.0, 0.0) * jd_qin, 0.0, 1.0) * 0.25;
+  }
+
+  // Block center sample (mid-frequency reference) and pixel residual (high frequencies).
+  let jd_ca = clamp(input_a("source", jd_cx, jd_cy, 1.0, 0.0), 0.0, 1.0);
+  let jd_cin = (jd_ca > 0.00001) ? (1.0 / jd_ca) : 0.0;
+  let jd_ctr = clamp(input_r("source", jd_cx, jd_cy, 1.0, 0.0) * jd_cin, 0.0, 1.0);
+  let jd_ctg = clamp(input_g("source", jd_cx, jd_cy, 1.0, 0.0) * jd_cin, 0.0, 1.0);
+  let jd_ctb = clamp(input_b("source", jd_cx, jd_cy, 1.0, 0.0) * jd_cin, 0.0, 1.0);
+
+  // Quality -> quantization steps (lower quality = coarser steps).
+  let jd_q = clamp(param("quality"), 0.01, 1.0);
+  let jd_dq = 1.0 - jd_q;
+  let jd_step = 0.03 + 1.15 * pow(jd_dq, 2.2);
+  let jd_dcstep = jd_step * 1.6;
+  let jd_midstep = jd_step;
+  let jd_histep = jd_step * 0.8;
+
+  // Frequency scaling keys.
+  let jd_allk = max(param("all_freq_scale"), 0.0);
+  let jd_xyk = sqrt(max(param("x_freq_scale"), 0.0) * max(param("y_freq_scale"), 0.0));
+  let jd_lowk = jd_allk * max(param("low_freq_scale"), 0.0);
+  let jd_midk = jd_allk * max(param("mid_freq_scale"), 0.0) * jd_xyk;
+  let jd_highk = jd_allk * max(param("high_freq_scale"), 0.0) * jd_xyk;
+  let jd_al = max(param("affect_luma"), 0.0);
+  let jd_ac = max(param("affect_chroma"), 0.0);
+
+  // Band 1 (low): quantization error of the block DC. Weight channels by luma/chroma affect.
+  let jd_lr = jd_quant(jd_dcr, jd_dcstep) - jd_dcr;
+  let jd_lg = jd_quant(jd_dcg, jd_dcstep) - jd_dcg;
+  let jd_lb = jd_quant(jd_dcb, jd_dcstep) - jd_dcb;
+  let jd_ly = 0.2126 * jd_lr + 0.7152 * jd_lg + 0.0722 * jd_lb;
+  let jd_lky = max(0.0, 1.0 + (jd_lowk - 1.0) * jd_al);
+  let jd_lkc = max(0.0, 1.0 + (jd_lowk - 1.0) * jd_ac);
+  let jd_or = jd_dcr + jd_ly * jd_lky + (jd_lr - jd_ly) * jd_lkc;
+  let jd_og = jd_dcg + jd_ly * jd_lky + (jd_lg - jd_ly) * jd_lkc;
+  let jd_ob = jd_dcb + jd_ly * jd_lky + (jd_lb - jd_ly) * jd_lkc;
+
+  // Band 2 (mid): block center minus block DC, quantized.
+  let jd_mr = jd_quant(jd_ctr - jd_dcr, jd_midstep);
+  let jd_mg = jd_quant(jd_ctg - jd_dcg, jd_midstep);
+  let jd_mb = jd_quant(jd_ctb - jd_dcb, jd_midstep);
+  let jd_my = 0.2126 * jd_mr + 0.7152 * jd_mg + 0.0722 * jd_mb;
+  let jd_mky = max(0.0, 1.0 + (jd_midk - 1.0) * jd_al);
+  let jd_mkc = max(0.0, 1.0 + (jd_midk - 1.0) * jd_ac);
+  jd_or += jd_my * jd_mky + (jd_mr - jd_my) * jd_mkc;
+  jd_og += jd_my * jd_mky + (jd_mg - jd_my) * jd_mkc;
+  jd_ob += jd_my * jd_mky + (jd_mb - jd_my) * jd_mkc;
+
+  // Band 3 (high): pixel minus block center, quantized.
+  let jd_hr = jd_quant(jd_pr - jd_ctr, jd_histep);
+  let jd_hg = jd_quant(jd_pg - jd_ctg, jd_histep);
+  let jd_hb = jd_quant(jd_pb - jd_ctb, jd_histep);
+  let jd_hy = 0.2126 * jd_hr + 0.7152 * jd_hg + 0.0722 * jd_hb;
+  let jd_hky = max(0.0, 1.0 + (jd_highk - 1.0) * jd_al);
+  let jd_hkc = max(0.0, 1.0 + (jd_highk - 1.0) * jd_ac);
+  jd_or += jd_hy * jd_hky + (jd_hr - jd_hy) * jd_hkc;
+  jd_og += jd_hy * jd_hky + (jd_hg - jd_hy) * jd_hkc;
+  jd_ob += jd_hy * jd_hky + (jd_hb - jd_hy) * jd_hkc;
+
+  // Random decompression errors: clustered per-block corruptions gated by density/rate.
+  let jd_erate = max(param("error_rate"), 0.0);
+  if (jd_erate > 0.0001) {
+    let jd_dens = clamp(param("err_block_density"), 0.0, 1.0);
+    let jd_eamp = max(param("error_amp"), 0.0);
+    let jd_coh = max(param("error_coherence"), 0.0);
+    let jd_jit = max(floor(param("jitter_frames") + 0.5), 0.0);
+    let jd_fk = (jd_jit > 0.0001) ? floor(frame / jd_jit) : 0.0;
+    let jd_seed = param("rand_seed") * 0.617 + jd_fk * 13.7 + 0.31;
+    let jd_flip = param_bool("flip_noise_vertically") ? -1.0 : 1.0;
+    let jd_ey = jd_flip * jd_by;
+    let jd_prob = clamp(jd_dens * (1.0 - exp(-jd_erate * 0.45)), 0.0, 1.0);
+    let jd_cell = 1.0 + jd_coh * 6.0;
+    let jd_gr = hash3(floor(jd_bx / jd_cell), floor(jd_ey / jd_cell), jd_seed + 3.3);
+    let jd_br = hash3(jd_bx, jd_ey, jd_seed + 7.7);
+    let jd_cw = clamp(jd_coh / (1.0 + jd_coh), 0.0, 0.85);
+    let jd_er = mix(jd_br, jd_gr, jd_cw);
+    if (jd_er < jd_prob) {
+      let jd_ba = jd_eamp * (0.25 + 0.35 * min(jd_erate, 2.0)) * 0.7;
+      let jd_erx = (hash3(jd_bx, jd_ey, jd_seed + 11.1) - 0.5) * 2.0;
+      let jd_ery = (hash3(jd_bx, jd_ey, jd_seed + 17.3) - 0.5) * 2.0;
+      let jd_erz = (hash3(jd_bx, jd_ey, jd_seed + 23.9) - 0.5) * 2.0;
+      let jd_gn = (hash3(x, y, jd_seed + 41.3) - 0.5) * 2.0 * jd_ba * 0.14;
+      jd_or += jd_erx * jd_ba + jd_gn;
+      jd_og += jd_ery * jd_ba - jd_gn * 0.7;
+      jd_ob += jd_erz * jd_ba + jd_gn * 0.4;
+    }
+  }
+
+  // Grade: Scale Lights, Offset Darks (darker regions), Saturation around luma.
+  let jd_sl = max(param("scale_lights"), 0.0);
+  let jd_off = param("offset_darks");
+  let jd_gr = jd_or * jd_sl;
+  let jd_gg = jd_og * jd_sl;
+  let jd_gb = jd_ob * jd_sl;
+  let jd_gl = 0.2126 * jd_gr + 0.7152 * jd_gg + 0.0722 * jd_gb;
+  let jd_doff = jd_off * (1.0 - clamp(jd_gl, 0.0, 1.0));
+  jd_gr += jd_doff;
+  jd_gg += jd_doff;
+  jd_gb += jd_doff;
+  let jd_gl2 = 0.2126 * jd_gr + 0.7152 * jd_gg + 0.0722 * jd_gb;
+  let jd_sat = param("saturation");
+  jd_gr = clamp(jd_gl2 + (jd_gr - jd_gl2) * jd_sat, 0.0, 1.0) * jd_alpha;
+  jd_gg = clamp(jd_gl2 + (jd_gg - jd_gl2) * jd_sat, 0.0, 1.0) * jd_alpha;
+  jd_gb = clamp(jd_gl2 + (jd_gb - jd_gl2) * jd_sat, 0.0, 1.0) * jd_alpha;
+
+  // Optional mask: white = effect, black = source; absent mask = full effect.
+  let jd_mp = pass_g("jd_mask_v", 0.0, 0.0, 0.0, 0.0);
+  let jd_mv = clamp(pass_r("jd_mask_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+  if (param_bool("invert_mask")) { jd_mv = 1.0 - jd_mv; }
+  if (jd_mp <= 0.001) { jd_mv = 1.0; }
+
+  r = clamp(mix(r, jd_gr, jd_mv), 0.0, 1.0);
+  g = clamp(mix(g, jd_gg, jd_mv), 0.0, 1.0);
+  b = clamp(mix(b, jd_gb, jd_mv), 0.0, 1.0);
+  a = jd_alpha;
+}

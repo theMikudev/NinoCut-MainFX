@@ -1,0 +1,85 @@
+// BCC Glow Alpha Edges - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 documentation of the controls.
+// Compact fuel-friendly kernels: two separable 3-tap nearest alpha-blur passes + compositing shader.
+output rgba8;
+
+// Pass 1: horizontal 3-tap alpha blur [0.25, 0.5, 0.25]; radius R = Width/2 + Smoothness/2 px.
+pass edge_h : rgba32f {
+  let rad = clamp(param("width"), 0.0, 100.0) * 0.5 + clamp(param("smoothness"), 0.0, 32.0) * 0.5;
+  let acc = 0.0;
+  if (rad < 0.5) {
+    acc = sample_a(0.0, 0.0);
+  } else {
+    acc = 0.5 * sample_a(0.0, 0.0) + 0.25 * sample_a(-rad, 0.0) + 0.25 * sample_a(rad, 0.0);
+  }
+  r = acc;
+  g = acc;
+  b = acc;
+  a = acc;
+}
+
+// Pass 2: vertical 3-tap alpha blur, then alpha contour band 4*A*(1-A) shaped by Softness/Smoothness.
+pass edge_v : rgba32f {
+  let rad = clamp(param("width"), 0.0, 100.0) * 0.5 + clamp(param("smoothness"), 0.0, 32.0) * 0.5;
+  let acc = 0.0;
+  if (rad < 0.5) {
+    acc = pass_r("edge_h", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    acc = 0.5 * pass_r("edge_h", 0.0, 0.0, 0.0, 0.0)
+        + 0.25 * pass_r("edge_h", 0.0, -rad, 0.0, 0.0)
+        + 0.25 * pass_r("edge_h", 0.0, rad, 0.0, 0.0);
+  }
+  let ab = clamp(acc, 0.0, 1.0);
+  let band = clamp(4.0 * ab * (1.0 - ab), 0.0, 1.0);
+  let soft = clamp(param("softness"), 0.0, 100.0) / 100.0;
+  let smx = clamp(param("smoothness"), 0.0, 32.0) / 32.0;
+  let expo = 1.0 / (1.0 + 3.0 * soft + 2.0 * smx);
+  let val = (soft > 0.001 || smx > 0.001) ? pow(band, expo) : band;
+  r = val;
+  g = val;
+  b = val;
+  a = val;
+}
+
+shader {
+  let ga = clamp(pass_r("edge_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0) * clamp(param_a("color"), 0.0, 1.0);
+  let cr = clamp(param_r("color"), 0.0, 1.0);
+  let cg = clamp(param_g("color"), 0.0, 1.0);
+  let cb = clamp(param_b("color"), 0.0, 1.0);
+  let glr = cr * ga;
+  let glg = cg * ga;
+  let glb = cb * ga;
+
+  let sa = clamp(a, 0.0, 1.0);
+  let sr = clamp(r, 0.0, 1.0);
+  let sg = clamp(g, 0.0, 1.0);
+  let sb = clamp(b, 0.0, 1.0);
+
+  let rr = 0.0;
+  let rg = 0.0;
+  let rb = 0.0;
+  let ra = 0.0;
+  if (param_enum_is("apply_mode", "None")) {
+    rr = glr;
+    rg = glg;
+    rb = glb;
+    ra = ga;
+  } else if (param_enum_is("apply_mode", "Over")) {
+    rr = glr + sr * (1.0 - ga);
+    rg = glg + sg * (1.0 - ga);
+    rb = glb + sb * (1.0 - ga);
+    ra = ga + sa * (1.0 - ga);
+  } else {
+    rr = sr + glr * (1.0 - sa);
+    rg = sg + glg * (1.0 - sa);
+    rb = sb + glb * (1.0 - sa);
+    ra = sa + ga * (1.0 - sa);
+  }
+
+  // Mix with Original: 0 = full glow effect, 100 = original source.
+  let mx = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  r = clamp(mix(rr, sr, mx), 0.0, 1.0);
+  g = clamp(mix(rg, sg, mx), 0.0, 1.0);
+  b = clamp(mix(rb, sb, mx), 0.0, 1.0);
+  a = clamp(mix(ra, sa, mx), 0.0, 1.0);
+}

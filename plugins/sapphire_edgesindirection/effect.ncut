@@ -1,0 +1,163 @@
+// EdgesInDirection - NinoCut MainFX (v3)
+// Clean-room remake from public Boris FX Sapphire 2027 documentation (EdgesInDirection, Edge Effects).
+// Four-tap diagonal RGB gradient stencil at reach d = max(1, 1 + Edge Smooth * min(W,H)),
+// projection onto Direction, optional absolute (Bidirectional), brightness, saturation,
+// additive Offset Color, opacity modes and optional 5-tap cross-blurred mask.
+output rgba8;
+
+fn eid_sr(px, py, ft) = input_r("source", px, py, ft, 0.0);
+fn eid_sg(px, py, ft) = input_g("source", px, py, ft, 0.0);
+fn eid_sb(px, py, ft) = input_b("source", px, py, ft, 0.0);
+
+fn eid_mluma(px, py, ft) =
+  input_r("mask", px, py, ft, 0.0) * 0.2126 +
+  input_g("mask", px, py, ft, 0.0) * 0.7152 +
+  input_b("mask", px, py, ft, 0.0) * 0.0722;
+
+shader {
+  let eid_d = max(1.0, 1.0 + max(param("edge_smooth"), 0.0) * min(width, height));
+  if (!param_bool("subpixel_smooth")) {
+    eid_d = max(1.0, round(eid_d));
+  }
+  let eid_filt = param_bool("subpixel_smooth") ? 1.0 : 0.0;
+
+  let eid_all = param_enum_is("opacity", "All Opaque");
+  let eid_as = param_enum_is("opacity", "As Premult");
+  let eid_stored = eid_all || eid_as;
+
+  // Four diagonal RGB taps (NW, NE, SW, SE); straight values in Normal mode.
+  let eid_nw_r = eid_sr(x - eid_d, y - eid_d, eid_filt);
+  let eid_nw_g = eid_sg(x - eid_d, y - eid_d, eid_filt);
+  let eid_nw_b = eid_sb(x - eid_d, y - eid_d, eid_filt);
+  let eid_ne_r = eid_sr(x + eid_d, y - eid_d, eid_filt);
+  let eid_ne_g = eid_sg(x + eid_d, y - eid_d, eid_filt);
+  let eid_ne_b = eid_sb(x + eid_d, y - eid_d, eid_filt);
+  let eid_sw_r = eid_sr(x - eid_d, y + eid_d, eid_filt);
+  let eid_sw_g = eid_sg(x - eid_d, y + eid_d, eid_filt);
+  let eid_sw_b = eid_sb(x - eid_d, y + eid_d, eid_filt);
+  let eid_se_r = eid_sr(x + eid_d, y + eid_d, eid_filt);
+  let eid_se_g = eid_sg(x + eid_d, y + eid_d, eid_filt);
+  let eid_se_b = eid_sb(x + eid_d, y + eid_d, eid_filt);
+  if (!eid_stored) {
+    let eid_a_nw = clamp(input_a("source", x - eid_d, y - eid_d, eid_filt, 0.0), 0.0, 1.0);
+    let eid_a_ne = clamp(input_a("source", x + eid_d, y - eid_d, eid_filt, 0.0), 0.0, 1.0);
+    let eid_a_sw = clamp(input_a("source", x - eid_d, y + eid_d, eid_filt, 0.0), 0.0, 1.0);
+    let eid_a_se = clamp(input_a("source", x + eid_d, y + eid_d, eid_filt, 0.0), 0.0, 1.0);
+    let eid_i_nw = (eid_a_nw > 0.00001) ? (1.0 / eid_a_nw) : 0.0;
+    let eid_i_ne = (eid_a_ne > 0.00001) ? (1.0 / eid_a_ne) : 0.0;
+    let eid_i_sw = (eid_a_sw > 0.00001) ? (1.0 / eid_a_sw) : 0.0;
+    let eid_i_se = (eid_a_se > 0.00001) ? (1.0 / eid_a_se) : 0.0;
+    eid_nw_r = eid_nw_r * eid_i_nw;
+    eid_nw_g = eid_nw_g * eid_i_nw;
+    eid_nw_b = eid_nw_b * eid_i_nw;
+    eid_ne_r = eid_ne_r * eid_i_ne;
+    eid_ne_g = eid_ne_g * eid_i_ne;
+    eid_ne_b = eid_ne_b * eid_i_ne;
+    eid_sw_r = eid_sw_r * eid_i_sw;
+    eid_sw_g = eid_sw_g * eid_i_sw;
+    eid_sw_b = eid_sw_b * eid_i_sw;
+    eid_se_r = eid_se_r * eid_i_se;
+    eid_se_g = eid_se_g * eid_i_se;
+    eid_se_b = eid_se_b * eid_i_se;
+  }
+
+  // Per-channel image gradients.
+  let eid_gxr = 0.25 * ((eid_ne_r + eid_se_r) - (eid_nw_r + eid_sw_r));
+  let eid_gyr = 0.25 * ((eid_sw_r + eid_se_r) - (eid_nw_r + eid_ne_r));
+  let eid_gxg = 0.25 * ((eid_ne_g + eid_se_g) - (eid_nw_g + eid_sw_g));
+  let eid_gyg = 0.25 * ((eid_sw_g + eid_se_g) - (eid_nw_g + eid_ne_g));
+  let eid_gxb = 0.25 * ((eid_ne_b + eid_se_b) - (eid_nw_b + eid_sw_b));
+  let eid_gyb = 0.25 * ((eid_sw_b + eid_se_b) - (eid_nw_b + eid_ne_b));
+
+  // Normalized Direction vector; zero vector gives zero projection (Offset Color only).
+  let eid_dx = param_x("direction");
+  let eid_dy = param_y("direction");
+  let eid_dlen = hypot(eid_dx, eid_dy);
+  let eid_ux = (eid_dlen > 0.000001) ? (eid_dx / eid_dlen) : 0.0;
+  let eid_uy = (eid_dlen > 0.000001) ? (eid_dy / eid_dlen) : 0.0;
+  let eid_bidir = param_bool("bidirectional");
+
+  // Directional projection per channel, signed or absolute.
+  let eid_pr = eid_gxr * eid_ux + eid_gyr * eid_uy;
+  let eid_pg = eid_gxg * eid_ux + eid_gyg * eid_uy;
+  let eid_pb = eid_gxb * eid_ux + eid_gyb * eid_uy;
+  let eid_er = eid_bidir ? abs(eid_pr) : max(eid_pr, 0.0);
+  let eid_eg = eid_bidir ? abs(eid_pg) : max(eid_pg, 0.0);
+  let eid_eb = eid_bidir ? abs(eid_pb) : max(eid_pb, 0.0);
+
+  // Brightness -> Saturation around Rec.709 luminance -> additive Offset Color.
+  let eid_brt = clamp(param("brightness"), 0.0, 10.0);
+  let eid_mr = eid_er * 2.0 * eid_brt;
+  let eid_mg = eid_eg * 2.0 * eid_brt;
+  let eid_mb = eid_eb * 2.0 * eid_brt;
+  let eid_l = 0.2126 * eid_mr + 0.7152 * eid_mg + 0.0722 * eid_mb;
+  let eid_sat = clamp(param("saturation"), -2.0, 10.0);
+  let eid_fr = clamp(eid_l + (eid_mr - eid_l) * eid_sat + param_r("offset_color"), 0.0, 1.0);
+  let eid_fg = clamp(eid_l + (eid_mg - eid_l) * eid_sat + param_g("offset_color"), 0.0, 1.0);
+  let eid_fb = clamp(eid_l + (eid_mb - eid_l) * eid_sat + param_b("offset_color"), 0.0, 1.0);
+
+  // Opacity handling.
+  let eid_src_a = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+  let eid_out_a = eid_all ? 1.0 : eid_src_a;
+  let eid_rr = eid_fr;
+  let eid_rg = eid_fg;
+  let eid_rb = eid_fb;
+  if (eid_as) {
+    eid_rr = min(eid_fr, eid_out_a);
+    eid_rg = min(eid_fg, eid_out_a);
+    eid_rb = min(eid_fb, eid_out_a);
+  } else if (!eid_all) {
+    eid_rr = eid_fr * eid_out_a;
+    eid_rg = eid_fg * eid_out_a;
+    eid_rb = eid_fb * eid_out_a;
+  }
+
+  // Optional mask: 5-tap cross blur at Blur Mask * min(W,H), Luma or Alpha, optional invert.
+  let eid_m = 1.0;
+  if (param_bool("use_mask")) {
+    let eid_msig = max(param("blur_mask"), 0.0) * min(width, height);
+    let eid_mv = 0.0;
+    if (eid_msig <= 0.0001) {
+      if (param_enum_is("mask_use", "Alpha")) {
+        eid_mv = input_a("mask", x, y, 0.0, 0.0);
+      } else {
+        eid_mv = eid_mluma(x, y, 0.0);
+      }
+    } else {
+      let eid_w1 = exp(-0.5);
+      let eid_ws = 1.0 + 4.0 * eid_w1;
+      let eid_mc = 0.0;
+      let eid_ml = 0.0;
+      let eid_mr = 0.0;
+      let eid_mu = 0.0;
+      let eid_md = 0.0;
+      if (param_enum_is("mask_use", "Alpha")) {
+        eid_mc = input_a("mask", x, y, 1.0, 0.0);
+        eid_ml = input_a("mask", x - eid_msig, y, 1.0, 0.0);
+        eid_mr = input_a("mask", x + eid_msig, y, 1.0, 0.0);
+        eid_mu = input_a("mask", x, y - eid_msig, 1.0, 0.0);
+        eid_md = input_a("mask", x, y + eid_msig, 1.0, 0.0);
+      } else {
+        eid_mc = eid_mluma(x, y, 1.0);
+        eid_ml = eid_mluma(x - eid_msig, y, 1.0);
+        eid_mr = eid_mluma(x + eid_msig, y, 1.0);
+        eid_mu = eid_mluma(x, y - eid_msig, 1.0);
+        eid_md = eid_mluma(x, y + eid_msig, 1.0);
+      }
+      eid_mv = (eid_mc + eid_w1 * (eid_ml + eid_mr + eid_mu + eid_md)) / eid_ws;
+    }
+    eid_mv = clamp(eid_mv, 0.0, 1.0);
+    if (param_bool("invert_mask")) {
+      eid_mv = 1.0 - eid_mv;
+    }
+    eid_m = clamp(eid_mv, 0.0, 1.0);
+  }
+
+  let eid_orig_r = clamp(sample_r(0.0, 0.0), 0.0, 1.0);
+  let eid_orig_g = clamp(sample_g(0.0, 0.0), 0.0, 1.0);
+  let eid_orig_b = clamp(sample_b(0.0, 0.0), 0.0, 1.0);
+  r = clamp(mix(eid_orig_r, eid_rr, eid_m), 0.0, 1.0);
+  g = clamp(mix(eid_orig_g, eid_rg, eid_m), 0.0, 1.0);
+  b = clamp(mix(eid_orig_b, eid_rb, eid_m), 0.0, 1.0);
+  a = clamp(eid_out_a, 0.0, 1.0);
+}

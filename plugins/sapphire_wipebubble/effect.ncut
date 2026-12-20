@@ -1,0 +1,124 @@
+// WipeBubble - NinoCut MainFX (v3)
+// Clean-room remake of the documented Boris FX Sapphire 2027 WipeBubble (S_WipeBubble) transition.
+// Direct single-pass shader: angular wipe band whose interior is refracted by a two-field fractal noise "bubble" warp.
+output rgba8;
+
+// Wrap helper: mode 0 = No (v unchanged), 1 = Tile, 2 = Reflect (mirrored fold into [lo, hi]).
+fn wbf_fold(v, lo, hi, mode) = ((hi - lo) <= 0.000001) ? ((lo + hi) * 0.5) : (((mode > 1.5) ? (lo + (hi - lo) * (1.0 - abs(1.0 - mod((v - lo) / (hi - lo), 2.0)))) : ((mode > 0.5) ? (lo + (hi - lo) * mod((v - lo) / (hi - lo), 1.0)) : v)));
+
+shader {
+  let bb_prog = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let bb_tot = duration * fps;
+    bb_prog = (bb_tot > 1.000001) ? clamp(frame / (bb_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let bb_pe = bb_prog;
+  if (param_enum_is("transition_dir", "Wipe On from Bg")) {
+    bb_pe = 1.0 - bb_prog;
+  }
+
+  if (bb_pe <= 0.000001) {
+    r = r;
+    g = g;
+    b = b;
+    a = a;
+  } else if (bb_pe >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    let bb_w = max(width, 1.0);
+    let bb_ew = clamp(param("edge_width"), 0.0138, 4.0);
+    let bb_half = 0.5 * bb_ew;
+    let bb_ang = radians(param("angle"));
+    let bb_dx = cos(bb_ang);
+    let bb_dy = sin(bb_ang);
+    let bb_xmax = width - 1.0;
+    let bb_ymax = height - 1.0;
+    let bb_pmin = min(0.0, bb_xmax * bb_dx) + min(0.0, bb_ymax * bb_dy);
+    let bb_pmax = max(0.0, bb_xmax * bb_dx) + max(0.0, bb_ymax * bb_dy);
+    let bb_span = max(bb_pmax - bb_pmin, 0.0001) / bb_w;
+    // Band center travels from just before the frame (-half) to just past it (span + half).
+    let bb_c = mix(0.0 - bb_half, bb_span + bb_half, bb_pe);
+    let bb_s = (x * bb_dx + y * bb_dy - bb_pmin) / bb_w - bb_c;
+    // Behind the band (bb_s < 0) is wiped to; ahead (bb_s > 0) is source.
+    let bb_m = 1.0 - smoothstep(-bb_half, bb_half, bb_s);
+    let bb_b = clamp(0.5 + bb_s / bb_ew, 0.0, 1.0);
+    // Zero displacement at both band edges (sin bump) so the warp joins the untouched clips seamlessly.
+    let bb_bump = sin(3.14159265359 * bb_b);
+
+    // Two decorrelated fractal value-noise fields drive the bubble refraction vector.
+    let bb_fr = clamp(param("frequency"), 0.1, 50.0);
+    let bb_frx = clamp(param("frequency_rel_x"), 0.01, 100.0);
+    let bb_oct = clamp(param("octaves"), 1.0, 10.0);
+    let bb_seed = max(param("seed"), 0.0) * 131.7 + 9.3;
+    let bb_nx0 = (x / bb_w) * bb_fr * bb_frx;
+    let bb_ny0 = (y / bb_w) * bb_fr;
+    let bb_s1 = 0.0;
+    let bb_s2 = 0.0;
+    let bb_amp = 1.0;
+    let bb_fq = 1.0;
+    let bb_nrm = 0.0;
+    for (let bb_i = 0.0; bb_i < bb_oct; bb_i += 1.0) {
+      bb_s1 += bb_amp * noise2(bb_nx0 * bb_fq + 3.1, bb_ny0 * bb_fq + 7.7, bb_seed + bb_i * 17.3);
+      bb_s2 += bb_amp * noise2(bb_nx0 * bb_fq + 31.7, bb_ny0 * bb_fq + 12.9, bb_seed + 53.1 + bb_i * 17.3);
+      bb_nrm += bb_amp;
+      bb_amp *= 0.5;
+      bb_fq *= 2.0;
+    }
+    let bb_nzv = bb_s1 / max(bb_nrm, 0.000001);
+    let bb_nzw = bb_s2 / max(bb_nrm, 0.000001);
+    let bb_amt = max(param("bubble_amount"), 0.0) * 0.12 * bb_w;
+    let bb_offx = (bb_nzv - 0.5) * 2.0 * bb_amt * bb_bump;
+    let bb_offy = (bb_nzw - 0.5) * 2.0 * bb_amt * bb_bump;
+    let bb_sxr = x + bb_offx;
+    let bb_syr = y + bb_offy;
+
+    // Active crop rectangle in pixel coordinates (fractions of frame width/height).
+    let bb_x0 = clamp(param("crop_left"), 0.0, 0.49) * width;
+    let bb_x1 = (1.0 - clamp(param("crop_right"), 0.0, 0.49)) * width - 1.0;
+    let bb_y0 = clamp(param("crop_top"), 0.0, 0.49) * height;
+    let bb_y1 = (1.0 - clamp(param("crop_bottom"), 0.0, 0.49)) * height - 1.0;
+    let bb_mx = param_enum("wrap_x");
+    let bb_my = param_enum("wrap_y");
+    let bb_sx = clamp(wbf_fold(bb_sxr, bb_x0, bb_x1, bb_mx), bb_x0, bb_x1);
+    let bb_sy = clamp(wbf_fold(bb_syr, bb_y0, bb_y1, bb_my), bb_y0, bb_y1);
+    let bb_inx = (bb_mx > 0.5) ? 1.0 : (((bb_sxr >= bb_x0) && (bb_sxr <= bb_x1)) ? 1.0 : 0.0);
+    let bb_iny = (bb_my > 0.5) ? 1.0 : (((bb_syr >= bb_y0) && (bb_syr <= bb_y1)) ? 1.0 : 0.0);
+    let bb_in = bb_inx * bb_iny;
+
+    // Bilinear samples from both clips at bubbled coordinates inside the wrapped crop rect.
+    let bb_sr = input_r("source", bb_sx, bb_sy, 1.0, 0.0) * bb_in;
+    let bb_sg = input_g("source", bb_sx, bb_sy, 1.0, 0.0) * bb_in;
+    let bb_sb = input_b("source", bb_sx, bb_sy, 1.0, 0.0) * bb_in;
+    let bb_sa = input_a("source", bb_sx, bb_sy, 1.0, 0.0) * bb_in;
+    let bb_tr = input_r("to", bb_sx, bb_sy, 1.0, 0.0) * bb_in;
+    let bb_tg = input_g("to", bb_sx, bb_sy, 1.0, 0.0) * bb_in;
+    let bb_tb = input_b("to", bb_sx, bb_sy, 1.0, 0.0) * bb_in;
+    let bb_ta = input_a("to", bb_sx, bb_sy, 1.0, 0.0) * bb_in;
+
+    let bb_all = param_enum_is("opacity", "All Opaque");
+    if (bb_all) {
+      // All Opaque: unpremultiply both warped clips, ignore alpha, output alpha 1.
+      let bb_is = (bb_sa > 0.00001) ? (1.0 / bb_sa) : 0.0;
+      let bb_it = (bb_ta > 0.00001) ? (1.0 / bb_ta) : 0.0;
+      let bb_ssr = clamp(bb_sr * bb_is, 0.0, 1.0);
+      let bb_ssg = clamp(bb_sg * bb_is, 0.0, 1.0);
+      let bb_ssb = clamp(bb_sb * bb_is, 0.0, 1.0);
+      let bb_tsr = clamp(bb_tr * bb_it, 0.0, 1.0);
+      let bb_tsg = clamp(bb_tg * bb_it, 0.0, 1.0);
+      let bb_tsb = clamp(bb_tb * bb_it, 0.0, 1.0);
+      r = clamp(mix(bb_ssr, bb_tsr, bb_m), 0.0, 1.0);
+      g = clamp(mix(bb_ssg, bb_tsg, bb_m), 0.0, 1.0);
+      b = clamp(mix(bb_ssb, bb_tsb, bb_m), 0.0, 1.0);
+      a = 1.0;
+    } else {
+      // Normal / As Premult: premultiplied RGBA crossfade of the warped clips.
+      r = mix(bb_sr, bb_tr, bb_m);
+      g = mix(bb_sg, bb_tg, bb_m);
+      b = mix(bb_sb, bb_tb, bb_m);
+      a = mix(bb_sa, bb_ta, bb_m);
+    }
+  }
+}

@@ -1,0 +1,137 @@
+// Hotspots - NinoCut MainFX (v3)
+// Clean-room implementation of Boris FX Sapphire 2027 Hotspots documented controls.
+// Single direct shader (no passes): optional 5-tap source prefilter, optional 3x3 Gaussian mask.
+output rgba8;
+
+shader {
+  // Opacity mode: Normal unpremultiplies, All Opaque ignores alpha, As Premult works on stored RGB.
+  let hs_pre = param_enum_is("opacity", "As Premult");
+  let hs_all = param_enum_is("opacity", "All Opaque");
+  let hs_sa = hs_all ? 1.0 : clamp(a, 0.0, 1.0);
+
+  let hs_sr = clamp(r, 0.0, 1.0);
+  let hs_sg = clamp(g, 0.0, 1.0);
+  let hs_sb = clamp(b, 0.0, 1.0);
+  if (!hs_pre && !hs_all) {
+    let hs_inva = (hs_sa > 0.00001) ? 1.0 / hs_sa : 0.0;
+    hs_sr = clamp(r * hs_inva, 0.0, 1.0);
+    hs_sg = clamp(g * hs_inva, 0.0, 1.0);
+    hs_sb = clamp(b * hs_inva, 0.0, 1.0);
+  }
+
+  // Blur Input: 5-tap Gaussian cross prefilter (sigma = Blur Input px, capped at 16) used only to decide hotspots.
+  let hs_bi = clamp(param("blur_input"), 0.0, 16.0);
+  let hs_br = hs_sr;
+  let hs_bg = hs_sg;
+  let hs_bb = hs_sb;
+  if (hs_bi > 0.001) {
+    let hs_step = clamp(hs_bi * 0.7, 1.0, 12.0);
+    let hs_w1 = exp(-0.5 * (hs_step * hs_step) / max(hs_bi * hs_bi, 0.000001));
+    let hs_accr = hs_sr;
+    let hs_accg = hs_sg;
+    let hs_accb = hs_sb;
+    let hs_wsum = 1.0;
+    for (let hs_k = 1.0; hs_k <= 4.0; hs_k += 1.0) {
+      let hs_ox = (hs_k == 1.0) ? hs_step : ((hs_k == 2.0) ? -hs_step : 0.0);
+      let hs_oy = (hs_k == 3.0) ? hs_step : ((hs_k == 4.0) ? -hs_step : 0.0);
+      let hs_px = clamp(x + hs_ox, 0.0, width - 1.0);
+      let hs_py = clamp(y + hs_oy, 0.0, height - 1.0);
+      let hs_tr = clamp(input_r("source", hs_px, hs_py, 1.0, 0.0), 0.0, 1.0);
+      let hs_tg = clamp(input_g("source", hs_px, hs_py, 1.0, 0.0), 0.0, 1.0);
+      let hs_tb = clamp(input_b("source", hs_px, hs_py, 1.0, 0.0), 0.0, 1.0);
+      if (!hs_pre && !hs_all) {
+        let hs_ta = clamp(input_a("source", hs_px, hs_py, 1.0, 0.0), 0.0, 1.0);
+        let hs_tinv = (hs_ta > 0.00001) ? 1.0 / hs_ta : 0.0;
+        hs_tr = clamp(hs_tr * hs_tinv, 0.0, 1.0);
+        hs_tg = clamp(hs_tg * hs_tinv, 0.0, 1.0);
+        hs_tb = clamp(hs_tb * hs_tinv, 0.0, 1.0);
+      }
+      hs_accr += hs_w1 * hs_tr;
+      hs_accg += hs_w1 * hs_tg;
+      hs_accb += hs_w1 * hs_tb;
+      hs_wsum += hs_w1;
+    }
+    hs_br = hs_accr / hs_wsum;
+    hs_bg = hs_accg / hs_wsum;
+    hs_bb = hs_accb / hs_wsum;
+  }
+
+  // Hotspot selection: Rec.709 brightness of the (optionally prefiltured) working RGB vs Threshold + Threshold Add Color.
+  let hs_y = 0.2126 * hs_br + 0.7152 * hs_bg + 0.0722 * hs_bb;
+  let hs_thr = max(param("threshold"), 0.0)
+    + param_r("threshold_add_color") * hs_br
+    + param_g("threshold_add_color") * hs_bg
+    + param_b("threshold_add_color") * hs_bb;
+  hs_thr = max(hs_thr, 0.0);
+  // Soft-edged hotspot membership: linear ramp of width 0.04 in brightness centered on the effective threshold.
+  let hs_m = clamp((hs_y - hs_thr) / 0.04 + 0.5, 0.0, 1.0);
+
+  // Hotspot pixels keep original source colors; non-hotspot pixels go black. Saturation and Brightness grade the result.
+  let hs_sat = clamp(param("saturation"), -4.0, 4.0);
+  let hs_luma = 0.2126 * hs_sr + 0.7152 * hs_sg + 0.0722 * hs_sb;
+  let hs_baseh = hs_m * hs_luma;
+  let hs_er = hs_baseh + hs_sat * (hs_m * hs_sr - hs_baseh);
+  let hs_eg = hs_baseh + hs_sat * (hs_m * hs_sg - hs_baseh);
+  let hs_eb = hs_baseh + hs_sat * (hs_m * hs_sb - hs_baseh);
+  let hs_bri = clamp(param("brightness"), 0.0, 10.0);
+  hs_er = clamp(hs_er * hs_bri, 0.0, 1.0);
+  hs_eg = clamp(hs_eg * hs_bri, 0.0, 1.0);
+  hs_eb = clamp(hs_eb * hs_bri, 0.0, 1.0);
+
+  // Optional mask input (Luma/Alpha, 3x3 Gaussian grid, sigma px = Blur Mask * 8; default Blur Mask 0.05).
+  let hs_mw = 1.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    let hs_malpha = param_enum_is("mask_use", "Alpha");
+    let hs_msig = clamp(param("blur_mask"), 0.0, 4.0) * 8.0;
+    if (hs_msig < 0.05) {
+      if (hs_malpha) {
+        hs_mw = input_a("mask", x, y, 1.0, 0.0);
+      } else {
+        hs_mw = 0.2126 * input_r("mask", x, y, 1.0, 0.0) + 0.7152 * input_g("mask", x, y, 1.0, 0.0) + 0.0722 * input_b("mask", x, y, 1.0, 0.0);
+      }
+    } else {
+      let hs_mstep = clamp(hs_msig * 0.7, 1.0, 12.0);
+      let hs_mk = 1.0 / max(2.0 * hs_msig * hs_msig, 0.000001);
+      let hs_macc = 0.0;
+      let hs_mwsum = 0.0;
+      for (let hs_iy = -1.0; hs_iy <= 1.0; hs_iy += 1.0) {
+        for (let hs_ix = -1.0; hs_ix <= 1.0; hs_ix += 1.0) {
+          let hs_mox = hs_ix * hs_mstep;
+          let hs_moy = hs_iy * hs_mstep;
+          let hs_me = -(hs_mox * hs_mox + hs_moy * hs_moy) * hs_mk;
+          let hs_mwt = (hs_me > -60.0) ? exp(hs_me) : 0.0;
+          let hs_mv = 0.0;
+          if (hs_malpha) {
+            hs_mv = input_a("mask", x + hs_mox, y + hs_moy, 1.0, 0.0);
+          } else {
+            hs_mv = 0.2126 * input_r("mask", x + hs_mox, y + hs_moy, 1.0, 0.0) + 0.7152 * input_g("mask", x + hs_mox, y + hs_moy, 1.0, 0.0) + 0.0722 * input_b("mask", x + hs_mox, y + hs_moy, 1.0, 0.0);
+          }
+          hs_macc += hs_mv * hs_mwt;
+          hs_mwsum += hs_mwt;
+        }
+      }
+      hs_mw = hs_macc / max(hs_mwsum, 0.000001);
+    }
+    hs_mw = clamp(hs_mw, 0.0, 1.0);
+    if (param_bool("invert_mask")) {
+      hs_mw = 1.0 - hs_mw;
+    }
+  }
+
+  // Mask blend (white = hotspot result, black = source), then Opacity output conversion.
+  let hs_fr = clamp(mix(hs_sr, hs_er, hs_mw), 0.0, 1.0);
+  let hs_fg = clamp(mix(hs_sg, hs_eg, hs_mw), 0.0, 1.0);
+  let hs_fb = clamp(mix(hs_sb, hs_eb, hs_mw), 0.0, 1.0);
+  if (hs_pre) {
+    r = clamp(hs_fr, 0.0, hs_sa);
+    g = clamp(hs_fg, 0.0, hs_sa);
+    b = clamp(hs_fb, 0.0, hs_sa);
+    a = hs_sa;
+  } else {
+    let hs_oa = hs_all ? 1.0 : hs_sa;
+    r = clamp(hs_fr * hs_oa, 0.0, 1.0);
+    g = clamp(hs_fg * hs_oa, 0.0, 1.0);
+    b = clamp(hs_fb * hs_oa, 0.0, 1.0);
+    a = hs_oa;
+  }
+}

@@ -1,0 +1,102 @@
+// WipeClouds - NinoCut MainFX (v3)
+// Clean-room remake of the documented Boris FX Sapphire 2027 WipeClouds (S_WipeClouds) transition.
+// Direct single-pass shader: drifting fractal cloud texture (explicit octave loop) thresholded by progress.
+output rgba8;
+
+shader {
+  let cl_prog = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let cl_tot = duration * fps;
+    cl_prog = (cl_tot > 1.000001) ? clamp(frame / (cl_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let cl_pe = cl_prog;
+  if (param_enum_is("transition_dir", "Wipe On from Bg")) {
+    cl_pe = 1.0 - cl_prog;
+  }
+
+  if (cl_pe <= 0.000001) {
+    r = r;
+    g = g;
+    b = b;
+    a = a;
+  } else if (cl_pe >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    let cl_w = max(width, 1.0);
+    let cl_freq = clamp(param("frequency"), 0.1, 50.0);
+    let cl_frx = clamp(param("frequency_rel_x"), 0.01, 100.0);
+    let cl_oct = clamp(param("octaves"), 1.0, 10.0);
+    let cl_seed = max(param("seed"), 0.0) * 97.31 + 5.1;
+    // Procedural texture translation: start offset + speed * time.
+    let cl_shx = param_x("shift_start") + param_x("shift_speed") * time;
+    let cl_shy = param_y("shift_start") + param_y("shift_speed") * time;
+
+    let cl_sum = 0.0;
+    let cl_norm = 0.0;
+    let cl_amp = 1.0;
+    let cl_frq = 1.0;
+    for (let cl_oc = 0.0; cl_oc < cl_oct; cl_oc += 1.0) {
+      let cl_nx = ((x / cl_w) * cl_freq * cl_frx + cl_shx) * cl_frq;
+      let cl_ny = ((y / cl_w) * cl_freq + cl_shy) * cl_frq;
+      cl_sum += cl_amp * noise2(cl_nx, cl_ny, cl_seed + cl_oc * 11.3);
+      cl_norm += cl_amp;
+      cl_amp *= 0.5;
+      cl_frq *= 2.0;
+    }
+    let cl_v = cl_sum / max(cl_norm, 0.000001);
+
+    // Optional signed timing gradient across the frame along grad_angle.
+    let cl_ga = clamp(param("grad_add"), -10.0, 10.0);
+    let cl_g = 0.0;
+    if (abs(cl_ga) > 0.000001) {
+      let cl_gang = radians(param("grad_angle"));
+      let cl_gdx = cos(cl_gang);
+      let cl_gdy = sin(cl_gang);
+      let cl_gxmax = width - 1.0;
+      let cl_gymax = height - 1.0;
+      let cl_gmin = min(0.0, cl_gxmax * cl_gdx) + min(0.0, cl_gymax * cl_gdy);
+      let cl_gmax = max(0.0, cl_gxmax * cl_gdx) + max(0.0, cl_gymax * cl_gdy);
+      let cl_gspan = max(cl_gmax - cl_gmin, 0.0001);
+      let cl_gt = clamp((x * cl_gdx + y * cl_gdy - cl_gmin) / cl_gspan, 0.0, 1.0);
+      cl_g = cl_ga * (cl_gt - 0.5);
+    }
+
+    let cl_gabs = abs(cl_ga) * 0.5;
+    let cl_q = cl_v + cl_g;
+    let cl_th = mix(0.0 - cl_gabs, 1.0 + cl_gabs, cl_pe);
+    // Cloud pixels at or below the threshold reveal to; a tiny 0.006 value feather avoids hard aliasing.
+    let cl_m = 1.0 - smoothstep(-0.003, 0.003, cl_q - cl_th);
+
+    let cl_all = param_enum_is("opacity", "All Opaque");
+    let cl_sa = clamp(a, 0.0, 1.0);
+    let cl_ta = clamp(input_a("to", x, y, 0.0, 0.0), 0.0, 1.0);
+    let cl_tpr = input_r("to", x, y, 0.0, 0.0);
+    let cl_tpg = input_g("to", x, y, 0.0, 0.0);
+    let cl_tpb = input_b("to", x, y, 0.0, 0.0);
+
+    if (cl_all) {
+      // All Opaque: unpremultiply both clips, ignore alpha, output alpha 1.
+      let cl_is = (cl_sa > 0.00001) ? (1.0 / cl_sa) : 0.0;
+      let cl_it = (cl_ta > 0.00001) ? (1.0 / cl_ta) : 0.0;
+      let cl_ssr = clamp(r * cl_is, 0.0, 1.0);
+      let cl_ssg = clamp(g * cl_is, 0.0, 1.0);
+      let cl_ssb = clamp(b * cl_is, 0.0, 1.0);
+      let cl_tsr = clamp(cl_tpr * cl_it, 0.0, 1.0);
+      let cl_tsg = clamp(cl_tpg * cl_it, 0.0, 1.0);
+      let cl_tsb = clamp(cl_tpb * cl_it, 0.0, 1.0);
+      r = clamp(mix(cl_ssr, cl_tsr, cl_m), 0.0, 1.0);
+      g = clamp(mix(cl_ssg, cl_tsg, cl_m), 0.0, 1.0);
+      b = clamp(mix(cl_ssb, cl_tsb, cl_m), 0.0, 1.0);
+      a = 1.0;
+    } else {
+      // Normal / As Premult: premultiplied RGBA crossfade.
+      r = mix(r, cl_tpr, cl_m);
+      g = mix(g, cl_tpg, cl_m);
+      b = mix(b, cl_tpb, cl_m);
+      a = mix(cl_sa, cl_ta, cl_m);
+    }
+  }
+}

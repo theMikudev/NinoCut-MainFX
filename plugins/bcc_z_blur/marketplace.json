@@ -1,0 +1,272 @@
+{
+  "schema": "ninocut.plugin/v3",
+  "id": "com.themikudev.mainfx.bcc_z_blur",
+  "name": "BCC Z-blur",
+  "type": "effect",
+  "description": "Clean-room BCC Z-blur: depth-map driven rack-focus blur with optional Z Map input, Z Channel selection, Max Blur, Blur Aspect Ratio, Focal Point, Depth of Field, Invert/Smooth Z, Z Gamma, View modes and Mix With Original.",
+  "author": "theMikudev",
+  "license": "MIT",
+  "skills": [
+    "SKILL.md"
+  ],
+  "effect": {
+    "name": "BCC Z-blur",
+    "description": "Extracts a depth value (0..1) from an optional z_map input or the source clip, optionally smooths, inverts and gamma-corrects it, computes a defocus weight from Focal Point and Depth of Field on a 0..10 Z scale, and blurs each pixel with a bounded 5-tap (Faster) or 9-tap (Smoother) kernel whose Gaussian-equivalent sigma is Max Blur * weight, scaled by Blur Aspect Ratio. View can show the render, the in-focus zone, or the final Z map.",
+    "params": [
+      {
+        "name": "view",
+        "type": "enum",
+        "default": "Normal",
+        "options": [
+          "Normal",
+          "In-Focus Zone",
+          "Z Map"
+        ],
+        "label": "View",
+        "group": "Effect controls",
+        "animatable": false,
+        "description": "Display mode: Normal renders the blurred result; In-Focus Zone shows only pixels whose defocus weight is zero (others become transparent black); Z Map shows the final depth value as grayscale, with the 0-level (no blur) colored dark blue (0, 0, 0.25) and opaque alpha."
+      },
+      {
+        "name": "blur_type",
+        "type": "enum",
+        "default": "Faster",
+        "options": [
+          "Faster",
+          "Smoother"
+        ],
+        "label": "Blur Type",
+        "group": "Effect controls",
+        "animatable": false,
+        "description": "Faster uses a 5-tap cross kernel (center 0.4, four axial taps 0.15 at +/-1.8257*sigma, equivalent to 20 bilinear channel fetches); Smoother uses a 9-tap 3x3 binomial kernel (0.25/0.125/0.0625 at +/-1.4142*sigma, 36 fetches) for a rounder bokeh."
+      },
+      {
+        "name": "z_layer",
+        "type": "enum",
+        "default": "Z Map",
+        "options": [
+          "Z Map",
+          "Source"
+        ],
+        "label": "Z Layer",
+        "group": "Effect controls",
+        "animatable": false,
+        "description": "Depth-map source: Z Map uses the optional z_map input when connected (falls back to Source if absent); Source extracts the depth channel from the source clip itself."
+      },
+      {
+        "name": "z_channel",
+        "type": "enum",
+        "default": "Luminance",
+        "options": [
+          "Alpha",
+          "Red",
+          "Green",
+          "Blue",
+          "Luminance",
+          "Lightness",
+          "Brightness"
+        ],
+        "label": "Z Channel",
+        "group": "Effect controls",
+        "animatable": false,
+        "description": "Channel extracted as depth: Red, Green, Blue, Alpha (stored premultiplied value); Luminance = Rec.709 luma 0.2126 R + 0.7152 G + 0.0722 B; Lightness = (max(R,G,B) + min(R,G,B)) / 2; Brightness = max(R,G,B)."
+      },
+      {
+        "name": "max_blur",
+        "type": "float",
+        "default": 12,
+        "min": 0,
+        "max": 80,
+        "unit": "px",
+        "label": "Max Blur",
+        "group": "Effect controls",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Maximum blur at full defocus, expressed as Gaussian-equivalent sigma in pixels (mapped onto the Faster/Smoother taps). 0 applies no blur. Clean-room default 12 px; vendor defaults are not documented."
+      },
+      {
+        "name": "blur_aspect_ratio",
+        "type": "float",
+        "default": 0,
+        "min": -1,
+        "max": 1,
+        "unit": "x",
+        "label": "Blur Aspect Ratio",
+        "group": "Effect controls",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Anisotropy of the blur: 0 = isotropic (rx = ry = sigma); positive values stretch the blur horizontally (rx = sigma * (1 + aspect), ry = sigma); negative values stretch it vertically (ry = sigma * (1 - aspect), rx = sigma). Clean-room default 0."
+      },
+      {
+        "name": "focal_point",
+        "type": "float",
+        "default": 5,
+        "min": 0,
+        "max": 10,
+        "unit": "Z",
+        "label": "Focal Point",
+        "group": "Effect controls",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Center of focus on the 0..10 depth scale (Z value * 10 is compared against Focal Point). Animate to rack focus between foreground and background. Clean-room default 5."
+      },
+      {
+        "name": "depth_of_field",
+        "type": "float",
+        "default": 5,
+        "min": 0,
+        "max": 10,
+        "unit": "Z",
+        "label": "Depth of Field",
+        "group": "Effect controls",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Width of the in-focus zone around Focal Point, as a fraction of the maximum reachable depth distance (doF/10). 0 = razor-thin focal plane (blur ramps up from Focal Point); 10 = the entire depth range is in focus (no blur). Clean-room default 5."
+      },
+      {
+        "name": "invert_z_channel",
+        "type": "bool",
+        "default": false,
+        "label": "Invert Z Channel",
+        "group": "Effect controls",
+        "animatable": true,
+        "description": "Inverts the extracted depth value (z = 1 - z) before gamma."
+      },
+      {
+        "name": "smooth_z_channel",
+        "type": "bool",
+        "default": false,
+        "label": "Smooth Z Channel",
+        "group": "Effect controls",
+        "animatable": true,
+        "description": "Blurs the depth channel before use with a 3x3 binomial [1 2 1] x [1 2 1] / 16 filter (9 nearest Z taps per pixel) to reduce depth-map noise and hard steps."
+      },
+      {
+        "name": "z_channel_gamma",
+        "type": "float",
+        "default": 1,
+        "min": 0.1,
+        "max": 4,
+        "unit": "x",
+        "label": "Z Channel Gamma",
+        "group": "Effect controls",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Gamma applied to the extracted depth after inversion: z = clamp(z, 0, 1) ^ z_channel_gamma. Values above 1 push depth toward 0 (darken), below 1 push it toward 1. Default 1 (neutral)."
+      },
+      {
+        "name": "mix_with_original",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 100,
+        "unit": "percent",
+        "label": "Mix With Original",
+        "group": "Effect controls",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Blends the filtered result with the original source in Normal view: 0 = fully filtered, 100 = original source. Ignored by the two diagnostic View modes."
+      }
+    ],
+    "inputs": [
+      {
+        "name": "z_map",
+        "role": "map",
+        "required": false,
+        "description": "Optional depth/Z-map image sampled nearest at source pixel coordinates (expected to match the source size). Used when z_layer is Z Map; if omitted, the source clip supplies the depth channel."
+      }
+    ],
+    "output": {
+      "formats": [
+        "rgba8"
+      ],
+      "dimensions": "same"
+    },
+    "presets": [
+      {
+        "name": "shallow_near",
+        "description": "Focus on the near foreground (Focal Point 2.5) with a narrow depth of field and smooth 20 px blur.",
+        "params": {
+          "focal_point": 2.5,
+          "depth_of_field": 2,
+          "max_blur": 20,
+          "blur_type": "Smoother"
+        }
+      },
+      {
+        "name": "shallow_far",
+        "description": "Focus on the background (Focal Point 7.5) with a narrow depth of field.",
+        "params": {
+          "focal_point": 7.5,
+          "depth_of_field": 2,
+          "max_blur": 20,
+          "blur_type": "Smoother"
+        }
+      },
+      {
+        "name": "smooth_rack",
+        "description": "Wide in-focus zone with smoothed Z channel for clean rack-focus pulls.",
+        "params": {
+          "focal_point": 4,
+          "depth_of_field": 6,
+          "max_blur": 14,
+          "blur_type": "Smoother",
+          "smooth_z_channel": true
+        }
+      },
+      {
+        "name": "horizontal_bokeh",
+        "description": "Horizontal anamorphic-style blur stretched 1.6x along X.",
+        "params": {
+          "blur_aspect_ratio": 0.6,
+          "max_blur": 24,
+          "focal_point": 5,
+          "depth_of_field": 4
+        }
+      },
+      {
+        "name": "vertical_bokeh",
+        "description": "Vertical blur stretched 1.6x along Y.",
+        "params": {
+          "blur_aspect_ratio": -0.6,
+          "max_blur": 24,
+          "focal_point": 5,
+          "depth_of_field": 4
+        }
+      },
+      {
+        "name": "z_map_view",
+        "description": "Diagnostic view of the final Z map (in-focus 0-level dark blue).",
+        "params": {
+          "view": "Z Map"
+        }
+      },
+      {
+        "name": "in_focus_view",
+        "description": "Diagnostic view showing only the in-focus zone.",
+        "params": {
+          "view": "In-Focus Zone"
+        }
+      },
+      {
+        "name": "invert_focus",
+        "description": "Inverted depth channel with a tighter focus band.",
+        "params": {
+          "invert_z_channel": true,
+          "focal_point": 5,
+          "depth_of_field": 3,
+          "max_blur": 16,
+          "blur_type": "Smoother"
+        }
+      },
+      {
+        "name": "half_mix",
+        "description": "Moderate blur mixed 50% with the original.",
+        "params": {
+          "mix_with_original": 50,
+          "max_blur": 16
+        }
+      }
+    ]
+  }
+}

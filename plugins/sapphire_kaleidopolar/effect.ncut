@@ -1,0 +1,96 @@
+// KaleidoPolar - NinoCut MainFX (v3) - clean-room Sapphire 2027 S_KaleidoPolar
+// Single-shader, single-nearest-sample polar disk warp with radially reflected wedge copies.
+output rgba8;
+
+fn kp_luma(cr, cg, cb) = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
+
+shader {
+  let kp_use_m = param_bool("use_mask");
+  let kp_mask = 1.0;
+  if (kp_use_m) {
+    let kp_alpha_mode = param_enum_is("mask_use", "Alpha");
+    let kp_blur = clamp(param("blur_mask"), 0.0, 8.0);
+    let kp_sig = kp_blur * 0.5 * min(width, height);
+    if (kp_sig < 0.001) {
+      if (kp_alpha_mode) {
+        kp_mask = clamp(input_a("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+      } else {
+        let kp_lr = clamp(input_r("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        let kp_lg = clamp(input_g("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        let kp_lb = clamp(input_b("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        kp_mask = kp_luma(kp_lr, kp_lg, kp_lb);
+      }
+    } else {
+      let kp_mw1 = exp(-0.5);
+      let kp_msum = 0.0;
+      let kp_mwsum = 0.0;
+      for (let kp_mi = 0.0; kp_mi < 5.0; kp_mi += 1.0) {
+        let kp_mox = 0.0;
+        let kp_moy = 0.0;
+        if (kp_mi == 1.0) { kp_mox = kp_sig; }
+        else if (kp_mi == 2.0) { kp_mox = -kp_sig; }
+        else if (kp_mi == 3.0) { kp_moy = kp_sig; }
+        else if (kp_mi == 4.0) { kp_moy = -kp_sig; }
+        let kp_mw = (kp_mi == 0.0) ? 1.0 : kp_mw1;
+        let kp_mv = 0.0;
+        if (kp_alpha_mode) {
+          kp_mv = clamp(input_a("matte", x + kp_mox, y + kp_moy, 0.0, 0.0), 0.0, 1.0);
+        } else {
+          let kp_mr = clamp(input_r("matte", x + kp_mox, y + kp_moy, 0.0, 0.0), 0.0, 1.0);
+          let kp_mg = clamp(input_g("matte", x + kp_mox, y + kp_moy, 0.0, 0.0), 0.0, 1.0);
+          let kp_mb = clamp(input_b("matte", x + kp_mox, y + kp_moy, 0.0, 0.0), 0.0, 1.0);
+          kp_mv = kp_luma(kp_mr, kp_mg, kp_mb);
+        }
+        kp_msum += kp_mv * kp_mw;
+        kp_mwsum += kp_mw;
+      }
+      kp_mask = kp_msum / kp_mwsum;
+    }
+    if (param_bool("invert_mask")) { kp_mask = 1.0 - kp_mask; }
+    kp_mask = clamp(kp_mask, 0.0, 1.0);
+  }
+  let kp_amt = clamp(param("kaleido_amount"), 0.0, 1.0);
+  // For Polar/Radial the matte scales warping amplitude by interpolating the sample coordinate itself.
+  let kp_w = kp_amt * kp_mask;
+  if (kp_w > 0.00001) {
+    let kp_cx = (width - 1.0) * 0.5 + param_x("center") * max(width, 1.0);
+    let kp_cy = (height - 1.0) * 0.5 + param_y("center") * max(width, 1.0);
+    let kp_zd = clamp(param("z_dist"), 0.001, 64.0);
+    let kp_stx = clamp(param_x("stretch"), 0.1, 64.0);
+    let kp_sty = clamp(param_y("stretch"), 0.1, 64.0);
+    // Complete-result transform: inverse Stretch, Z Dist (larger = zoom out), inverse Rotate (positive = clockwise).
+    let kp_qx = (x - kp_cx) * kp_zd / kp_stx;
+    let kp_qy = (y - kp_cy) * kp_zd / kp_sty;
+    let kp_ra = radians(param("rotate"));
+    let kp_rca = cos(kp_ra);
+    let kp_rsa = sin(kp_ra);
+    let kp_rx = kp_qx * kp_rca + kp_qy * kp_rsa;
+    let kp_ry = -kp_qx * kp_rsa + kp_qy * kp_rca;
+    let kp_rad = hypot(kp_rx, kp_ry);
+    let kp_th = atan2(kp_ry, kp_rx);
+    // Disk radius R = 0.5*min(W,H); radial triangle wave mirrors the source disk into concentric rings.
+    let kp_base = max(0.5 * min(width, height), 0.0001);
+    let kp_rn = kp_rad / kp_base;
+    let kp_rf = 1.0 - abs(mod(kp_rn, 2.0) - 1.0);
+    // Angle Repeats N angular wedges, each mirror-symmetric about its center and continuous at its boundaries.
+    let kp_n = clamp(param("angle_repeats"), 0.01, 64.0);
+    let kp_wedge = 6.28318530718 / kp_n;
+    let kp_half = 0.5 * kp_wedge;
+    let kp_ap = mod(kp_th + kp_half, kp_wedge) - kp_half;
+    let kp_phi = abs(kp_ap);
+    let kp_t = kp_phi / max(kp_half, 0.0001);
+    let kp_scx = (width - 1.0) * 0.5;
+    let kp_scy = (height - 1.0) * 0.5;
+    // Polar-to-source map: wedge angle across full source width, folded radius top-to-bottom across source height.
+    let kp_u = kp_scx + (kp_t * 2.0 - 1.0) * 0.5 * max(width, 1.0);
+    let kp_v = kp_scy + param("inside_shift_y") * max(height, 1.0) + (kp_rf * 2.0 - 1.0) * 0.5 * max(height, 1.0);
+    let kp_fx = x + (kp_u - x) * kp_w;
+    let kp_fy = y + (kp_v - y) * kp_w;
+    // Single nearest source sample (filter 0). Polar has no Wrap control: borders use fixed mirror wrap (2).
+    r = clamp(input_r("source", kp_fx, kp_fy, 0.0, 2.0), 0.0, 1.0);
+    g = clamp(input_g("source", kp_fx, kp_fy, 0.0, 2.0), 0.0, 1.0);
+    b = clamp(input_b("source", kp_fx, kp_fy, 0.0, 2.0), 0.0, 1.0);
+    a = clamp(input_a("source", kp_fx, kp_fy, 0.0, 2.0), 0.0, 1.0);
+  }
+  if (param_enum("opacity") < 0.5) { a = 1.0; }
+}

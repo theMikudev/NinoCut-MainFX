@@ -1,0 +1,82 @@
+// BCC Checker Wipe - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 control descriptions.
+// Rotated checker grid; even cells reveal from their center outward, odd cells from their border inward.
+output rgba8;
+
+shader {
+  let ck_c = clamp(param("completion"), 0.0, 100.0) / 100.0;
+
+  if (ck_c <= 0.000001) {
+    r = r; g = g; b = b; a = a;
+  } else if (ck_c >= 0.999999) {
+    r = input_r("to", x, y, 1.0, 0.0);
+    g = input_g("to", x, y, 1.0, 0.0);
+    b = input_b("to", x, y, 1.0, 0.0);
+    a = input_a("to", x, y, 1.0, 0.0);
+  } else {
+    let ck_keep = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+    let ck_cx = param_x("center") * width;
+    let ck_cy = param_y("center") * height;
+    let ck_dx = x - ck_cx;
+    let ck_dy = y - ck_cy;
+    let ck_rot = radians(param("rotation"));
+    let ck_rc = cos(ck_rot);
+    let ck_rs = sin(ck_rot);
+    let ck_rx = ck_dx * ck_rc + ck_dy * ck_rs;
+    let ck_ry = -ck_dx * ck_rs + ck_dy * ck_rc;
+
+    let ck_nt = clamp(floor(param("tiles") + 0.5), 2.0, 64.0);
+    let ck_tile = max(width, height) / ck_nt;
+    let ck_gx = ck_rx / max(ck_tile, 0.0001) + 0.5;
+    let ck_gy = ck_ry / max(ck_tile, 0.0001) + 0.5;
+    let ck_ix = floor(ck_gx);
+    let ck_iy = floor(ck_gy);
+    let ck_fx = (ck_gx - ck_ix) * 2.0 - 1.0;
+    let ck_fy = (ck_gy - ck_iy) * 2.0 - 1.0;
+
+    // Chebyshev radius inside each cell: 0 at cell center, 1 at cell border.
+    let ck_d = max(abs(ck_fx), abs(ck_fy));
+    let ck_par = abs(mod(ck_ix + ck_iy, 2.0));
+    let ck_stag = clamp(param("stagger"), 0.0, 100.0) / 100.0;
+
+    // Even cells: threshold (1-s)*d -> open center outward. Odd cells: s + (1-s)*(1-d) -> open border inward.
+    let ck_th = ck_d * (1.0 - ck_stag);
+    if (ck_par > 0.5) {
+      ck_th = ck_stag + (1.0 - ck_stag) * (1.0 - ck_d);
+    }
+
+    if (param_bool("gradient_on")) {
+      let ck_ga = clamp(param("gradient_amount"), 0.0, 100.0) / 100.0;
+      if (ck_ga > 0.0001) {
+        let ck_gang = radians(param("gradient_angle"));
+        let ck_gdx = cos(ck_gang);
+        let ck_gdy = sin(ck_gang);
+        let ck_gmin = min(0.0, (width - 1.0) * ck_gdx) + min(0.0, (height - 1.0) * ck_gdy);
+        let ck_gmax = max(0.0, (width - 1.0) * ck_gdx) + max(0.0, (height - 1.0) * ck_gdy);
+        let ck_g01 = clamp((x * ck_gdx + y * ck_gdy - ck_gmin) / max(ck_gmax - ck_gmin, 0.0001), 0.0, 1.0);
+        ck_th = ck_th - ck_ga * 0.5 * (ck_g01 - 0.5);
+      }
+    }
+
+    let ck_soft = clamp(param("softness"), 0.0, 100.0) / 100.0 * 0.25;
+    let ck_m = 0.0;
+    if (ck_soft <= 0.0001) {
+      ck_m = (ck_c >= ck_th) ? 1.0 : 0.0;
+    } else {
+      ck_m = smoothstep(ck_th - ck_soft, ck_th + ck_soft, ck_c);
+    }
+    ck_m = ck_m * (1.0 - ck_keep);
+
+    if (ck_m >= 0.999999) {
+      r = input_r("to", x, y, 1.0, 0.0);
+      g = input_g("to", x, y, 1.0, 0.0);
+      b = input_b("to", x, y, 1.0, 0.0);
+      a = input_a("to", x, y, 1.0, 0.0);
+    } else if (ck_m > 0.000001) {
+      r = mix(r, input_r("to", x, y, 1.0, 0.0), ck_m);
+      g = mix(g, input_g("to", x, y, 1.0, 0.0), ck_m);
+      b = mix(b, input_b("to", x, y, 1.0, 0.0), ck_m);
+      a = mix(a, input_a("to", x, y, 1.0, 0.0), ck_m);
+    }
+  }
+}

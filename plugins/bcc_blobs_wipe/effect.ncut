@@ -1,0 +1,112 @@
+// BCC Blobs Wipe - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 control descriptions.
+// Evolving fbm2 blob field thresholded by completion, optional fine grain, gradient bias and field-space contour border.
+output rgba8;
+
+shader {
+  let bl_c = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  if (bl_c <= 0.000001) {
+    r = r; g = g; b = b; a = a;
+  } else if (bl_c >= 0.999999) {
+    r = input_r("to", x, y, 1.0, 0.0);
+    g = input_g("to", x, y, 1.0, 0.0);
+    b = input_b("to", x, y, 1.0, 0.0);
+    a = input_a("to", x, y, 1.0, 0.0);
+  } else {
+    let bl_keep = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+    let bl_seed = clamp(floor(param("seed") + 0.5), 0.0, 9999.0);
+    let bl_fr = clamp(param("flow_rate"), 0.0, 10.0);
+    let bl_mr = clamp(param("morph_rate"), 0.0, 10.0);
+    let bl_da = 0.0;
+    if (param_enum_is("flow_direction", "Left")) {
+      bl_da = 3.14159265359;
+    } else if (param_enum_is("flow_direction", "Up")) {
+      bl_da = -1.57079632679;
+    } else if (param_enum_is("flow_direction", "Down")) {
+      bl_da = 1.57079632679;
+    }
+
+    // Aspect-correct pattern coordinates normalized by width; pattern drifts and morphs with time.
+    let bl_px = (x / max(width, 1.0)) * 4.0;
+    let bl_py = (y / max(width, 1.0)) * 4.0;
+    let bl_t = time;
+    let bl_ph = bl_t * bl_mr * 0.9;
+    let bl_rot = bl_ph * 0.7;
+    let bl_rc = cos(bl_rot);
+    let bl_rs = sin(bl_rot);
+    let bl_rx = (bl_px - 2.0) * bl_rc - (bl_py - 2.0) * bl_rs + 2.0 + 0.22 * bl_ph;
+    let bl_ry = (bl_px - 2.0) * bl_rs + (bl_py - 2.0) * bl_rc + 2.0 - 0.17 * bl_ph;
+    let bl_flow = bl_t * bl_fr * 0.35;
+    let bl_fx = cos(bl_da) * bl_flow;
+    let bl_fy = sin(bl_da) * bl_flow;
+    let bl_field = fbm2(bl_rx + bl_fx + 11.3, bl_ry + bl_fy + 5.9, bl_seed + bl_ph * 0.31, 4.0);
+
+    let bl_ni = clamp(param("noise_intensity"), 0.0, 100.0) / 100.0;
+    let bl_nmr = clamp(param("noise_morph_rate"), 0.0, 10.0);
+    if (bl_ni > 0.0001) {
+      let bl_grain = noise2(bl_px * 7.3 + 19.1, bl_py * 7.3 + 3.7, bl_seed * 0.37 + 23.0 + bl_t * bl_nmr * 1.7);
+      bl_field = clamp(bl_field + (bl_grain - 0.5) * 0.5 * bl_ni, 0.0, 1.0);
+    }
+
+    // Threshold sweeps downward from 1 to 0 as completion rises; optional gradient lowers it earlier along its direction.
+    let bl_thr = 1.0 - bl_c;
+    let bl_ga = clamp(param("gradient_amount"), 0.0, 100.0) / 100.0;
+    if (param_bool("gradient_on") && bl_ga > 0.0001) {
+      let bl_gang = radians(param("gradient_angle"));
+      let bl_gdx = cos(bl_gang);
+      let bl_gdy = sin(bl_gang);
+      let bl_gmin = min(0.0, (width - 1.0) * bl_gdx) + min(0.0, (height - 1.0) * bl_gdy);
+      let bl_gmax = max(0.0, (width - 1.0) * bl_gdx) + max(0.0, (height - 1.0) * bl_gdy);
+      let bl_g01 = clamp((x * bl_gdx + y * bl_gdy - bl_gmin) / max(bl_gmax - bl_gmin, 0.0001), 0.0, 1.0);
+      bl_thr = bl_thr - bl_ga * (bl_g01 - 0.5);
+    }
+
+    let bl_soft = clamp(param("noise_softness"), 0.0, 100.0) / 100.0 * 0.25;
+    let bl_m = 0.0;
+    if (bl_soft <= 0.0001) {
+      bl_m = (bl_field >= bl_thr) ? 1.0 : 0.0;
+    } else {
+      bl_m = smoothstep(bl_thr - bl_soft, bl_thr + bl_soft, bl_field);
+    }
+    bl_m = bl_m * (1.0 - bl_keep);
+
+    let bl_bth = clamp(param("border_thickness"), 0.0, 100.0) / 100.0 * 0.25;
+    let bl_bop = clamp(param("border_opacity"), 0.0, 100.0) / 100.0;
+    let bl_brd = 0.0;
+    if (param_bool("border_on") && bl_bth > 0.0001 && bl_bop > 0.0001) {
+      let bl_bsoft = clamp(param("border_softness"), 0.0, 100.0) / 100.0 * max(bl_bth, 0.02) + 0.008;
+      let bl_bhalf = max(bl_soft, 0.004) + bl_bth;
+      let bl_bdist = abs(bl_field - bl_thr);
+      let bl_bm = 1.0 - smoothstep(max(bl_bhalf - bl_bsoft, 0.0), bl_bhalf + bl_bsoft, bl_bdist);
+      bl_brd = bl_bm * bl_bop * (1.0 - bl_keep);
+    }
+
+    let bl_rr = r;
+    let bl_rg = g;
+    let bl_rb = b;
+    let bl_ra = a;
+    if (bl_m > 0.000001) {
+      let bl_tr = input_r("to", x, y, 1.0, 0.0);
+      let bl_tg = input_g("to", x, y, 1.0, 0.0);
+      let bl_tb = input_b("to", x, y, 1.0, 0.0);
+      let bl_ta = input_a("to", x, y, 1.0, 0.0);
+      bl_rr = mix(bl_rr, bl_tr, bl_m);
+      bl_rg = mix(bl_rg, bl_tg, bl_m);
+      bl_rb = mix(bl_rb, bl_tb, bl_m);
+      bl_ra = mix(bl_ra, bl_ta, bl_m);
+    }
+    if (bl_brd > 0.000001) {
+      let bl_bcr = param_r("border_color");
+      let bl_bcg = param_g("border_color");
+      let bl_bcb = param_b("border_color");
+      bl_rr = bl_rr * (1.0 - bl_brd) + bl_bcr * bl_brd;
+      bl_rg = bl_rg * (1.0 - bl_brd) + bl_bcg * bl_brd;
+      bl_rb = bl_rb * (1.0 - bl_brd) + bl_bcb * bl_brd;
+      bl_ra = bl_ra * (1.0 - bl_brd) + bl_brd;
+    }
+    r = bl_rr;
+    g = bl_rg;
+    b = bl_rb;
+    a = bl_ra;
+  }
+}

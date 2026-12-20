@@ -1,0 +1,151 @@
+// WarpDrops - NinoCut MainFX (v3) - clean-room Sapphire 2027 S_WarpDrops
+// Single shader: optional Centers clip is probed on a fixed 4x4 anchor lattice; one nearest source tap per pixel.
+output rgba8;
+
+fn wd_wrap(v, size, mode) =
+  (mode < 0.5) ? clamp(v, 0.0, size - 1.0) :
+  ((mode < 1.5) ? clamp(mod(v + 0.5, size) - 0.5, 0.0, size - 1.0) :
+  clamp((((mod(v + 0.5, 2.0 * size) < size) ? mod(v + 0.5, 2.0 * size) : 2.0 * size - mod(v + 0.5, 2.0 * size)) - 0.5), 0.0, size - 1.0));
+
+shader {
+  let wd_use_m = param_bool("use_mask");
+  let wd_mask = 1.0;
+  if (wd_use_m) {
+    let wd_am = param_enum_is("mask_use", "Alpha");
+    let wd_sig = clamp(param("blur_mask"), 0.0, 8.0) * 0.5 * min(width, height);
+    if (wd_sig < 0.001) {
+      if (wd_am) {
+        wd_mask = clamp(input_a("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+      } else {
+        let wd_lr = clamp(input_r("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        let wd_lg = clamp(input_g("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        let wd_lb = clamp(input_b("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        wd_mask = 0.2126 * wd_lr + 0.7152 * wd_lg + 0.0722 * wd_lb;
+      }
+    } else {
+      let wd_mw1 = exp(-0.5);
+      let wd_msum = 0.0;
+      let wd_mwsum = 0.0;
+      for (let wd_mi = 0.0; wd_mi < 5.0; wd_mi += 1.0) {
+        let wd_mox = 0.0;
+        let wd_moy = 0.0;
+        if (wd_mi == 1.0) { wd_mox = wd_sig; }
+        else if (wd_mi == 2.0) { wd_mox = -wd_sig; }
+        else if (wd_mi == 3.0) { wd_moy = wd_sig; }
+        else if (wd_mi == 4.0) { wd_moy = -wd_sig; }
+        let wd_mw = (wd_mi == 0.0) ? 1.0 : wd_mw1;
+        let wd_mv = 0.0;
+        if (wd_am) {
+          wd_mv = clamp(input_a("matte", x + wd_mox, y + wd_moy, 0.0, 0.0), 0.0, 1.0);
+        } else {
+          let wd_mr = clamp(input_r("matte", x + wd_mox, y + wd_moy, 0.0, 0.0), 0.0, 1.0);
+          let wd_mg = clamp(input_g("matte", x + wd_mox, y + wd_moy, 0.0, 0.0), 0.0, 1.0);
+          let wd_mb = clamp(input_b("matte", x + wd_mox, y + wd_moy, 0.0, 0.0), 0.0, 1.0);
+          wd_mv = 0.2126 * wd_mr + 0.7152 * wd_mg + 0.0722 * wd_mb;
+        }
+        wd_msum += wd_mv * wd_mw;
+        wd_mwsum += wd_mw;
+      }
+      wd_mask = wd_msum / wd_mwsum;
+    }
+    if (param_bool("invert_mask")) { wd_mask = 1.0 - wd_mask; }
+    wd_mask = clamp(wd_mask, 0.0, 1.0);
+  }
+  if (wd_use_m && (wd_mask < 0.00001)) {
+    r = clamp(input_r("source", x, y, 0.0, 0.0), 0.0, 1.0);
+    g = clamp(input_g("source", x, y, 0.0, 0.0), 0.0, 1.0);
+    b = clamp(input_b("source", x, y, 0.0, 0.0), 0.0, 1.0);
+    a = clamp(input_a("source", x, y, 0.0, 0.0), 0.0, 1.0);
+  } else {
+    let wd_cx = (width - 1.0) * 0.5;
+    let wd_cy = (height - 1.0) * 0.5;
+    let wd_rad = max(0.5 * min(width, height), 0.001);
+    let wd_zd = clamp(param("z_dist"), 0.001, 64.0);
+    let wd_fx = wd_cx + (x - wd_cx) * wd_zd;
+    let wd_fy = wd_cy + (y - wd_cy) * wd_zd;
+    let wd_amp = clamp(param("amplitude"), -4.0, 4.0);
+    if ((abs(wd_amp) > 0.00001) && input_available("centers")) {
+      let wd_fr = clamp(param("frequency"), 0.01, 64.0);
+      let wd_rh = clamp(param("rel_height"), 0.01, 16.0);
+      let wd_rot = radians(clamp(param("rotate_rel_h"), -3600.0, 3600.0));
+      let wd_cr = cos(wd_rot);
+      let wd_sr = sin(wd_rot);
+      let wd_ir = clamp(param("inner_radius"), -8.0, 8.0);
+      let wd_is = max(clamp(param("inner_softness"), 0.0028, 8.0), 0.0001);
+      let wd_or = clamp(param("outer_radius"), 0.0, 8.0);
+      let wd_os = max(clamp(param("outer_softness"), 0.0056, 8.0), 0.0001);
+      let wd_thr = clamp(param("threshold_cntrs"), 0.0, 4.0);
+      let wd_ps = clamp(param("phase_start"), -1000.0, 1000.0);
+      let wd_pv = clamp(param("phase_speed"), -1000.0, 1000.0);
+      let wd_mc = clamp(floor(param("max_centers")), 1.0, 16.0);
+      let wd_tx = 0.0;
+      let wd_ty = 0.0;
+      for (let wd_k = 0.0; wd_k < 16.0; wd_k += 1.0) {
+        if (wd_k < wd_mc) {
+          let wd_col = mod(wd_k, 4.0);
+          let wd_row = floor(wd_k / 4.0);
+          let wd_apx = ((wd_col + 0.5) * 0.25) * (width - 1.0);
+          let wd_apy = ((wd_row + 0.5) * 0.25) * (height - 1.0);
+          let wd_lum = clamp(input_r("centers", wd_apx, wd_apy, 0.0, 0.0), 0.0, 1.0);
+          if (wd_lum > wd_thr) {
+            let wd_dx = (x - wd_apx) / wd_rad;
+            let wd_dy = (y - wd_apy) / wd_rad;
+            let wd_qx = wd_dx * wd_cr + wd_dy * wd_sr;
+            let wd_qy = (-wd_dx * wd_sr + wd_dy * wd_cr) / wd_rh;
+            let wd_rho = hypot(wd_qx, wd_qy);
+            if (wd_rho > 0.000001) {
+              let wd_ein = 1.0;
+              if (wd_rho <= wd_ir) { wd_ein = 0.0; }
+              else if (wd_rho < wd_ir + wd_is) {
+                let wd_ti = (wd_rho - wd_ir) / wd_is;
+                wd_ein = wd_ti * wd_ti * (3.0 - 2.0 * wd_ti);
+              }
+              let wd_eout = 1.0;
+              if (wd_rho >= wd_or) { wd_eout = 0.0; }
+              else if (wd_rho > wd_or - wd_os) {
+                let wd_to = (wd_or - wd_rho) / wd_os;
+                wd_eout = wd_to * wd_to * (3.0 - 2.0 * wd_to);
+              }
+              let wd_env = wd_ein * wd_eout;
+              if (wd_env > 0.00001) {
+                let wd_ph = 6.283185307179586 * (wd_rho * wd_fr + wd_ps + wd_pv * time);
+                let wd_wv = wd_amp * 0.15 * wd_lum * wd_env * sin(wd_ph);
+                let wd_gx = (wd_qx * wd_cr - wd_qy * wd_sr / wd_rh) / wd_rho;
+                let wd_gy = (wd_qx * wd_sr + wd_qy * wd_cr / wd_rh) / wd_rho;
+                wd_tx += wd_wv * wd_gx;
+                wd_ty += wd_wv * wd_gy;
+              }
+            }
+          }
+        }
+      }
+      wd_fx = wd_fx - wd_tx * wd_rad;
+      wd_fy = wd_fy - wd_ty * wd_rad;
+    }
+    let wd_qx2 = x + (wd_fx - x) * wd_mask;
+    let wd_qy2 = y + (wd_fy - y) * wd_mask;
+    let wd_wx = param("wrap_x");
+    let wd_wy = param("wrap_y");
+    let wd_oob = (0.0 > 1.0);
+    if (wd_wx < 0.5) {
+      if ((wd_qx2 < -0.5) || (wd_qx2 > width - 0.5)) { wd_oob = (1.0 > 0.0); }
+    }
+    if (wd_wy < 0.5) {
+      if ((wd_qy2 < -0.5) || (wd_qy2 > height - 0.5)) { wd_oob = (1.0 > 0.0); }
+    }
+    if (wd_oob) {
+      r = 0.0;
+      g = 0.0;
+      b = 0.0;
+      a = 0.0;
+    } else {
+      let wd_ax = wd_wrap(wd_qx2, width, wd_wx);
+      let wd_ay = wd_wrap(wd_qy2, height, wd_wy);
+      r = clamp(input_r("source", wd_ax, wd_ay, 0.0, 0.0), 0.0, 1.0);
+      g = clamp(input_g("source", wd_ax, wd_ay, 0.0, 0.0), 0.0, 1.0);
+      b = clamp(input_b("source", wd_ax, wd_ay, 0.0, 0.0), 0.0, 1.0);
+      a = clamp(input_a("source", wd_ax, wd_ay, 0.0, 0.0), 0.0, 1.0);
+    }
+  }
+  if (param_enum_is("opacity", "All Opaque")) { a = 1.0; }
+}

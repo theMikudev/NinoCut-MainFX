@@ -1,0 +1,166 @@
+// InfiniteZoom - NinoCut MainFX (v3) - clean-room remake of Boris FX Sapphire 2027 S_InfiniteZoom
+// Single-shader, single nearest source sample per accepted level; transparency fallback loops are capped.
+output rgba8;
+
+fn iz_luma(cr, cg, cb) = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
+
+shader {
+  let iz_cx0 = (width - 1.0) * 0.5;
+  let iz_cy0 = (height - 1.0) * 0.5;
+  let iz_zx = iz_cx0 + clamp(param_x("zoom_center"), -8.0, 8.0) * width;
+  let iz_zy = iz_cy0 + clamp(param_y("zoom_center"), -8.0, 8.0) * width;
+  let iz_rot = radians(clamp(param("rotate"), -3600.0, 3600.0));
+  let iz_cr = cos(iz_rot);
+  let iz_sr = sin(iz_rot);
+  let iz_dx0 = x - iz_zx;
+  let iz_dy0 = y - iz_zy;
+  let iz_ux = iz_dx0 * iz_cr + iz_dy0 * iz_sr;
+  let iz_uy = -iz_dx0 * iz_sr + iz_dy0 * iz_cr;
+  let iz_shx = clamp(param_x("shift"), -8.0, 8.0) * width;
+  let iz_shy = clamp(param_y("shift"), -8.0, 8.0) * width;
+  let iz_r = clamp(param("shrink_per_level"), 0.001, 0.9);
+  let iz_zoom = clamp(param("zoom"), 0.001, 64.0);
+  let iz_twist = clamp(param("twist"), -5.0, 100.0) * 0.5235987755982988;
+  let iz_spiral = param_enum("spiral_strands");
+  let iz_dir = (((iz_spiral > 0.5) && (iz_spiral < 1.5)) || ((iz_spiral > 2.5) && (iz_spiral < 3.5))) ? 1.0 : -1.0;
+  let iz_strands = (iz_spiral > 2.5) ? 2.0 : 1.0;
+  let iz_area_in = param_enum_is("transparent_area", "Inside");
+  let iz_wrap = param_enum("wrap");
+  let iz_mat_on = input_available("matte");
+  let iz_mat_alpha = param_enum_is("matte_use", "Alpha");
+  let iz_mat_inv = param_bool("invert_matte");
+  let iz_found = (1 == 0);
+  let iz_or = 0.0;
+  let iz_og = 0.0;
+  let iz_ob = 0.0;
+  let iz_oa = 0.0;
+  let iz_rho = hypot(iz_ux, iz_uy);
+
+  if (iz_spiral < 0.5) {
+    // No Spiral: direct nested copies. Outside starts at the smallest covering copy; Inside starts at the original.
+    let iz_lnr = log(iz_r);
+    let iz_rsrc = 0.5 * hypot(width, height);
+    let iz_kcf = log(max(iz_rho, 0.000001) / (iz_zoom * max(iz_rsrc, 1.0))) / iz_lnr;
+    let iz_kc = floor(iz_kcf);
+    let iz_lo = 0.0;
+    let iz_cnt = 0.0;
+    if (iz_area_in) {
+      iz_lo = 0.0;
+      iz_cnt = 12.0;
+    } else {
+      if (iz_kc < 0.0) {
+        iz_lo = 0.0;
+        iz_cnt = (iz_wrap > 0.5) ? 1.0 : 0.0;
+      } else {
+        iz_lo = min(iz_kc, 20.0);
+        iz_cnt = 8.0;
+      }
+    }
+    let iz_i = 0.0;
+    while ((!iz_found) && (iz_i < iz_cnt)) {
+      let iz_k = iz_area_in ? (iz_i) : (iz_lo - iz_i);
+      if (iz_k >= 0.0) {
+        let iz_sc = iz_zoom * pow(iz_r, iz_k);
+        let iz_ang = iz_k * iz_twist;
+        let iz_ca = cos(iz_ang);
+        let iz_sa = sin(iz_ang);
+        let iz_rx = iz_ux * iz_ca + iz_uy * iz_sa;
+        let iz_ry = -iz_ux * iz_sa + iz_uy * iz_ca;
+        let iz_qx = iz_cx0 + iz_rx / iz_sc - iz_shx;
+        let iz_qy = iz_cy0 + iz_ry / iz_sc - iz_shy;
+        let iz_ok = ((iz_wrap > 0.5) || ((iz_qx >= -0.0001) && (iz_qx <= width - 1.0 + 0.0001) && (iz_qy >= -0.0001) && (iz_qy <= height - 1.0 + 0.0001))) ? 1.0 : 0.0;
+        if (iz_ok > 0.5) {
+          let iz_sr0 = clamp(input_r("source", iz_qx, iz_qy, 0.0, iz_wrap), 0.0, 1.0);
+          let iz_sg0 = clamp(input_g("source", iz_qx, iz_qy, 0.0, iz_wrap), 0.0, 1.0);
+          let iz_sb0 = clamp(input_b("source", iz_qx, iz_qy, 0.0, iz_wrap), 0.0, 1.0);
+          let iz_sa0 = clamp(input_a("source", iz_qx, iz_qy, 0.0, iz_wrap), 0.0, 1.0);
+          let iz_m0 = 1.0;
+          if (iz_mat_on) {
+            if (iz_mat_alpha) {
+              iz_m0 = clamp(input_a("matte", iz_qx, iz_qy, 0.0, iz_wrap), 0.0, 1.0);
+            } else {
+              let iz_mlr = clamp(input_r("matte", iz_qx, iz_qy, 0.0, iz_wrap), 0.0, 1.0);
+              let iz_mlg = clamp(input_g("matte", iz_qx, iz_qy, 0.0, iz_wrap), 0.0, 1.0);
+              let iz_mlb = clamp(input_b("matte", iz_qx, iz_qy, 0.0, iz_wrap), 0.0, 1.0);
+              iz_m0 = iz_luma(iz_mlr, iz_mlg, iz_mlb);
+            }
+            if (iz_mat_inv) { iz_m0 = 1.0 - iz_m0; }
+            iz_m0 = clamp(iz_m0, 0.0, 1.0);
+          }
+          let iz_ea = iz_sa0 * iz_m0;
+          if (iz_ea > 0.0015) {
+            iz_or = iz_sr0 * iz_m0;
+            iz_og = iz_sg0 * iz_m0;
+            iz_ob = iz_sb0 * iz_m0;
+            iz_oa = iz_ea;
+            iz_found = (1 == 1);
+          }
+        }
+      }
+      iz_i = iz_i + 1.0;
+    }
+  } else {
+    // Spiral strands: log-polar fold inside the inscribed source circle; deeper levels shrink by r and twist.
+    let iz_rmax_n = 0.5 * min(width, height) / max(width, 1.0);
+    let iz_rmax_px = 0.5 * min(width, height);
+    let iz_rho_n = max(iz_rho / max(width, 1.0), 0.00001);
+    let iz_lnr2 = log(iz_r);
+    let iz_tb = iz_strands * log(iz_rho_n / (iz_zoom * max(iz_rmax_n, 0.00001))) / iz_lnr2;
+    let iz_tb2 = clamp(iz_tb, -512.0, 512.0);
+    let iz_bang = atan2(iz_uy, iz_ux);
+    let iz_j = 0.0;
+    while ((!iz_found) && (iz_j < 8.0)) {
+      let iz_t = iz_tb2 + iz_j;
+      let iz_f = mod(iz_t, 1.0);
+      let iz_rs = pow(iz_r, iz_f) * iz_rmax_px;
+      let iz_sang = iz_bang - iz_dir * iz_twist * (iz_t / iz_strands);
+      let iz_qx2 = iz_cx0 + iz_rs * cos(iz_sang) - iz_shx;
+      let iz_qy2 = iz_cy0 + iz_rs * sin(iz_sang) - iz_shy;
+      let iz_ok2 = ((iz_wrap > 0.5) || ((iz_qx2 >= -0.0001) && (iz_qx2 <= width - 1.0 + 0.0001) && (iz_qy2 >= -0.0001) && (iz_qy2 <= height - 1.0 + 0.0001))) ? 1.0 : 0.0;
+      if (iz_ok2 > 0.5) {
+        let iz_sr1 = clamp(input_r("source", iz_qx2, iz_qy2, 0.0, iz_wrap), 0.0, 1.0);
+        let iz_sg1 = clamp(input_g("source", iz_qx2, iz_qy2, 0.0, iz_wrap), 0.0, 1.0);
+        let iz_sb1 = clamp(input_b("source", iz_qx2, iz_qy2, 0.0, iz_wrap), 0.0, 1.0);
+        let iz_sa1 = clamp(input_a("source", iz_qx2, iz_qy2, 0.0, iz_wrap), 0.0, 1.0);
+        let iz_m1 = 1.0;
+        if (iz_mat_on) {
+          if (iz_mat_alpha) {
+            iz_m1 = clamp(input_a("matte", iz_qx2, iz_qy2, 0.0, iz_wrap), 0.0, 1.0);
+          } else {
+            let iz_m2r = clamp(input_r("matte", iz_qx2, iz_qy2, 0.0, iz_wrap), 0.0, 1.0);
+            let iz_m2g = clamp(input_g("matte", iz_qx2, iz_qy2, 0.0, iz_wrap), 0.0, 1.0);
+            let iz_m2b = clamp(input_b("matte", iz_qx2, iz_qy2, 0.0, iz_wrap), 0.0, 1.0);
+            iz_m1 = iz_luma(iz_m2r, iz_m2g, iz_m2b);
+          }
+          if (iz_mat_inv) { iz_m1 = 1.0 - iz_m1; }
+          iz_m1 = clamp(iz_m1, 0.0, 1.0);
+        }
+        let iz_ea1 = iz_sa1 * iz_m1;
+        if (iz_ea1 > 0.0015) {
+          iz_or = iz_sr1 * iz_m1;
+          iz_og = iz_sg1 * iz_m1;
+          iz_ob = iz_sb1 * iz_m1;
+          iz_oa = iz_ea1;
+          iz_found = (1 == 1);
+        }
+      }
+      iz_j = iz_j + 1.0;
+    }
+  }
+
+  if (!iz_found) {
+    iz_or = 0.0;
+    iz_og = 0.0;
+    iz_ob = 0.0;
+    iz_oa = 0.0;
+  }
+  // Opacity: All Opaque forces alpha 1; Normal and As Premult process stored premultiplied RGBA alike.
+  if (param_enum("opacity") < 0.5) {
+    iz_oa = 1.0;
+  }
+  let iz_ol = clamp(iz_oa, 0.0, 1.0);
+  r = clamp(iz_or, 0.0, iz_ol);
+  g = clamp(iz_og, 0.0, iz_ol);
+  b = clamp(iz_ob, 0.0, iz_ol);
+  a = iz_ol;
+}

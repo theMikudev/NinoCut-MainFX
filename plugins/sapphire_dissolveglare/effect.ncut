@@ -1,0 +1,280 @@
+// DissolveGlare - NinoCut MainFX (v3)
+// Clean-room remake of the documented Boris FX Sapphire 2027 DissolveGlare (S_DissolveGlare) transition.
+// Passes: highlight extraction (hi) -> optional 5-tap threshold blur (bright) -> halo + rays glare accumulation (glare) -> base dissolve combine.
+output rgba8;
+
+fn dg_speed_p(p, speed) = clamp((p - 0.5) * speed + 0.5, 0.0, 1.0);
+fn dg_valid(px, py, ww, hh, expf) =
+  (expf < 0.5) ? 1.0 : (((px >= 0.0) && (px <= ww - 1.0) && (py >= 0.0) && (py <= hh - 1.0)) ? 1.0 : 0.0);
+fn dg_hw(style) =
+  (style < 0.5) ? 1.0 : ((style < 1.5) ? 0.35 : ((style < 2.5) ? 0.5 : ((style < 3.5) ? 0.3 : ((style < 4.5) ? 1.3 : 0.3))));
+fn dg_iw(style) =
+  (style < 0.5) ? 0.55 : ((style < 1.5) ? 0.15 : ((style < 2.5) ? 0.0 : ((style < 3.5) ? 0.1 : ((style < 4.5) ? -0.6 : 0.1))));
+fn dg_rayw(style, k, rn, th) =
+  ((th <= 0.0 || rn <= 0.0) ? 0.0 :
+   ((((style < 0.5) ? 0.22 :
+     ((style < 1.5) ? 1.0 :
+     ((style < 2.5) ? ((mod(k, 2.0) < 0.5) ? 1.5 : 0.15) :
+     ((style < 3.5) ? 1.0 : ((style < 4.5) ? 0.15 : 0.75)))))
+     * rn * (0.65 + 0.35 * mod(k * 1.73 + 0.4, 1.0))
+     * (0.5 * min(th, 2.0) + 0.5 * min(th, 1.0)))));
+
+// ----- Pass 1: highlight extraction from the dissolving clips -----
+pass hi : rgba32f {
+  r = 0.0; g = 0.0; b = 0.0; a = 0.0;
+  let dg_h_raw = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let dg_h_tot = duration * fps;
+    dg_h_raw = (dg_h_tot > 1.000001) ? clamp(frame / (dg_h_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let dg_h_p = dg_h_raw;
+  if (param_enum_is("transition_dir", "Dissolve On from Bg")) { dg_h_p = 1.0 - dg_h_p; }
+  if (dg_h_p > 0.0 && dg_h_p < 1.0 && clamp(param("brightness"), 0.0, 20.0) > 0.00001 && clamp(param("size"), 0.0, 12.0) > 0.00001) {
+    let dg_h_pd = dg_speed_p(dg_h_p, clamp(param("dissolve_speed"), 1.0, 10.0));
+    // Straight RGB workspace for highlight extraction.
+    let dg_h_sa = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+    let dg_h_ta = clamp(input_a("to", x, y, 0.0, 0.0), 0.0, 1.0);
+    let dg_h_su = (dg_h_sa > 0.00001) ? (1.0 / dg_h_sa) : 0.0;
+    let dg_h_tu = (dg_h_ta > 0.00001) ? (1.0 / dg_h_ta) : 0.0;
+    let dg_h_cr = clamp(mix(clamp(sample_r(0.0, 0.0) * dg_h_su, 0.0, 1.0), clamp(input_r("to", x, y, 0.0, 0.0) * dg_h_tu, 0.0, 1.0), dg_h_pd), 0.0, 1.0);
+    let dg_h_cg = clamp(mix(clamp(sample_g(0.0, 0.0) * dg_h_su, 0.0, 1.0), clamp(input_g("to", x, y, 0.0, 0.0) * dg_h_tu, 0.0, 1.0), dg_h_pd), 0.0, 1.0);
+    let dg_h_cb = clamp(mix(clamp(sample_b(0.0, 0.0) * dg_h_su, 0.0, 1.0), clamp(input_b("to", x, y, 0.0, 0.0) * dg_h_tu, 0.0, 1.0), dg_h_pd), 0.0, 1.0);
+    let dg_h_ca = clamp(mix(dg_h_sa, dg_h_ta, dg_h_pd), 0.0, 1.0);
+    let dg_h_thr = max(param("threshold"), 0.0);
+    let dg_h_soft = clamp(param("threshold_blur"), 0.0, 1.0);
+    let dg_h_den = max(1.0 - dg_h_thr, 0.05) + dg_h_soft * 2.0;
+    let dg_h_ar = param_r("threshold_add_color");
+    let dg_h_ag = param_g("threshold_add_color");
+    let dg_h_ab = param_b("threshold_add_color");
+    let dg_h_ir = dg_h_cr * clamp((dg_h_cr - dg_h_thr - dg_h_ar) / dg_h_den, 0.0, 1.0);
+    let dg_h_ig = dg_h_cg * clamp((dg_h_cg - dg_h_thr - dg_h_ag) / dg_h_den, 0.0, 1.0);
+    let dg_h_ib = dg_h_cb * clamp((dg_h_cb - dg_h_thr - dg_h_ab) / dg_h_den, 0.0, 1.0);
+    let dg_h_ia = clamp((dg_h_ca - dg_h_thr) / dg_h_den, 0.0, 1.0) * dg_h_ca;
+    let dg_h_rfa = clamp(param("glare_from_alpha"), 0.0, 1.0);
+    r = max(mix(dg_h_ir, dg_h_ia, dg_h_rfa), 0.0);
+    g = max(mix(dg_h_ig, dg_h_ia, dg_h_rfa), 0.0);
+    b = max(mix(dg_h_ib, dg_h_ia, dg_h_rfa), 0.0);
+    a = max(r, max(g, b));
+  }
+}
+
+// ----- Pass 2: optional bounded 5-tap threshold smoothing of the highlight buffer -----
+pass bright : rgba32f {
+  let dg_b_soft = clamp(param("threshold_blur"), 0.0, 1.0);
+  if (dg_b_soft > 0.0001) {
+    let dg_b_rad = dg_b_soft * 6.0 * (max(min(width, height), 1.0) / 540.0);
+    r = pass_r("hi", 0.0, 0.0, 0.0, 0.0) * 0.4
+      + (pass_r("hi", -dg_b_rad, 0.0, 0.0, 0.0) + pass_r("hi", dg_b_rad, 0.0, 0.0, 0.0)
+       + pass_r("hi", 0.0, -dg_b_rad, 0.0, 0.0) + pass_r("hi", 0.0, dg_b_rad, 0.0, 0.0)) * 0.15;
+    g = pass_g("hi", 0.0, 0.0, 0.0, 0.0) * 0.4
+      + (pass_g("hi", -dg_b_rad, 0.0, 0.0, 0.0) + pass_g("hi", dg_b_rad, 0.0, 0.0, 0.0)
+       + pass_g("hi", 0.0, -dg_b_rad, 0.0, 0.0) + pass_g("hi", 0.0, dg_b_rad, 0.0, 0.0)) * 0.15;
+    b = pass_b("hi", 0.0, 0.0, 0.0, 0.0) * 0.4
+      + (pass_b("hi", -dg_b_rad, 0.0, 0.0, 0.0) + pass_b("hi", dg_b_rad, 0.0, 0.0, 0.0)
+       + pass_b("hi", 0.0, -dg_b_rad, 0.0, 0.0) + pass_b("hi", 0.0, dg_b_rad, 0.0, 0.0)) * 0.15;
+    a = max(r, max(g, b));
+  } else {
+    r = pass_r("hi", 0.0, 0.0, 0.0, 0.0);
+    g = pass_g("hi", 0.0, 0.0, 0.0, 0.0);
+    b = pass_b("hi", 0.0, 0.0, 0.0, 0.0);
+    a = max(r, max(g, b));
+  }
+}
+
+// ----- Pass 3: animated glare accumulation (6 outer + 4 inner halo samples, 4 directions x 2 taps) -----
+pass glare : rgba32f {
+  r = 0.0; g = 0.0; b = 0.0; a = 0.0;
+  let dg_g_raw = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let dg_g_tot = duration * fps;
+    dg_g_raw = (dg_g_tot > 1.000001) ? clamp(frame / (dg_g_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let dg_g_p = dg_g_raw;
+  if (param_enum_is("transition_dir", "Dissolve On from Bg")) { dg_g_p = 1.0 - dg_g_p; }
+  let dg_g_bright = clamp(param("brightness"), 0.0, 20.0);
+  let dg_g_size = clamp(param("size"), 0.0, 12.0);
+  if (dg_g_p > 0.0 && dg_g_p < 1.0 && dg_g_bright > 0.00001 && dg_g_size > 0.00001) {
+    let dg_g_env = clamp(sin(3.14159265359 * dg_g_p), 0.0, 1.0);
+    let dg_g_minwh = max(min(width, height), 1.0);
+    let dg_g_R = max(dg_g_size * 0.05 * dg_g_minwh * (0.25 + 0.75 * dg_g_env), 0.5);
+    let dg_g_rh = clamp(param("rel_height"), 0.05, 8.0);
+    let dg_g_rot = radians(param("rotate"));
+    let dg_g_style = param_enum("glare_style");
+    let dg_g_exp = param_bool("expand_borders") ? 1.0 : 0.0;
+    let dg_g_rn = clamp(param("rays_num_scale"), 0.0, 4.0);
+    let dg_g_rl = clamp(param("rays_length"), 0.0, 4.0);
+    let dg_g_rt = clamp(param("rays_thickness"), 0.0, 4.0);
+    let dg_g_hw = dg_hw(dg_g_style);
+    let dg_g_iw = dg_iw(dg_g_style);
+    let dg_g_ar = 0.0; let dg_g_ag = 0.0; let dg_g_ab = 0.0;
+
+    // Halo ring: 6 samples on the outer ring, 4 samples on the inner ring.
+    for (let dg_g_k = 0.0; dg_g_k <= 5.0; dg_g_k += 1.0) {
+      let dg_g_ang = dg_g_rot + dg_g_k * 1.04719755;
+      let dg_g_ox = cos(dg_g_ang) * dg_g_R;
+      let dg_g_oy = sin(dg_g_ang) * dg_g_R * dg_g_rh;
+      let dg_g_m = dg_valid(x + dg_g_ox, y + dg_g_oy, width, height, dg_g_exp);
+      dg_g_ar += pass_r("bright", dg_g_ox, dg_g_oy, 0.0, 0.0) * dg_g_m * dg_g_hw;
+      dg_g_ag += pass_g("bright", dg_g_ox, dg_g_oy, 0.0, 0.0) * dg_g_m * dg_g_hw;
+      dg_g_ab += pass_b("bright", dg_g_ox, dg_g_oy, 0.0, 0.0) * dg_g_m * dg_g_hw;
+      if (dg_g_k < 3.5) {
+        let dg_g_ix = cos(dg_g_ang) * dg_g_R * 0.45;
+        let dg_g_iy = sin(dg_g_ang) * dg_g_R * 0.45 * dg_g_rh;
+        let dg_g_mi = dg_valid(x + dg_g_ix, y + dg_g_iy, width, height, dg_g_exp);
+        dg_g_ar += pass_r("bright", dg_g_ix, dg_g_iy, 0.0, 0.0) * dg_g_mi * dg_g_iw;
+        dg_g_ag += pass_g("bright", dg_g_ix, dg_g_iy, 0.0, 0.0) * dg_g_mi * dg_g_iw;
+        dg_g_ab += pass_b("bright", dg_g_ix, dg_g_iy, 0.0, 0.0) * dg_g_mi * dg_g_iw;
+      }
+    }
+    // Rays: 4 directions x 2 radial taps (0.35 and 0.85 of Rays Length * R).
+    if (dg_g_rn > 0.0001 && dg_g_rt > 0.0001 && dg_g_rl > 0.0001) {
+      for (let dg_g_j = 0.0; dg_g_j <= 3.0; dg_g_j += 1.0) {
+        let dg_g_ra = dg_g_rot + dg_g_j * 1.57079633;
+        let dg_g_rw = dg_rayw(dg_g_style, dg_g_j, dg_g_rn, dg_g_rt);
+        let dg_g_rd1 = dg_g_R * dg_g_rl * 0.35;
+        let dg_g_rd2 = dg_g_R * dg_g_rl * 0.85;
+        let dg_g_rx1 = cos(dg_g_ra) * dg_g_rd1;
+        let dg_g_ry1 = sin(dg_g_ra) * dg_g_rd1 * dg_g_rh;
+        let dg_g_rx2 = cos(dg_g_ra) * dg_g_rd2;
+        let dg_g_ry2 = sin(dg_g_ra) * dg_g_rd2 * dg_g_rh;
+        let dg_g_m1 = dg_valid(x + dg_g_rx1, y + dg_g_ry1, width, height, dg_g_exp);
+        let dg_g_m2 = dg_valid(x + dg_g_rx2, y + dg_g_ry2, width, height, dg_g_exp);
+        dg_g_ar += (pass_r("bright", dg_g_rx1, dg_g_ry1, 0.0, 0.0) * 0.7 * dg_g_m1
+                  + pass_r("bright", dg_g_rx2, dg_g_ry2, 0.0, 0.0) * 0.35 * dg_g_m2) * dg_g_rw;
+        dg_g_ag += (pass_g("bright", dg_g_rx1, dg_g_ry1, 0.0, 0.0) * 0.7 * dg_g_m1
+                  + pass_g("bright", dg_g_rx2, dg_g_ry2, 0.0, 0.0) * 0.35 * dg_g_m2) * dg_g_rw;
+        dg_g_ab += (pass_b("bright", dg_g_rx1, dg_g_ry1, 0.0, 0.0) * 0.7 * dg_g_m1
+                  + pass_b("bright", dg_g_rx2, dg_g_ry2, 0.0, 0.0) * 0.35 * dg_g_m2) * dg_g_rw;
+      }
+    }
+
+    // Apply envelope/brightness and Scale Colors.
+    let dg_g_sc = dg_g_env * dg_g_bright * 0.35;
+    let dg_g_cr = max(dg_g_ar, 0.0) * dg_g_sc * param_r("scale_colors");
+    let dg_g_cg = max(dg_g_ag, 0.0) * dg_g_sc * param_g("scale_colors");
+    let dg_g_cb = max(dg_g_ab, 0.0) * dg_g_sc * param_b("scale_colors");
+
+    // Saturation around Rec.709 luma.
+    let dg_g_lu = 0.2126 * dg_g_cr + 0.7152 * dg_g_cg + 0.0722 * dg_g_cb;
+    let dg_g_sat = clamp(param("saturation"), -2.0, 8.0);
+    dg_g_cr = dg_g_lu + (dg_g_cr - dg_g_lu) * dg_g_sat;
+    dg_g_cg = dg_g_lu + (dg_g_cg - dg_g_lu) * dg_g_sat;
+    dg_g_cb = dg_g_lu + (dg_g_cb - dg_g_lu) * dg_g_sat;
+
+    // Hue rotation about the neutral grey axis via Rodrigues rotation.
+    let dg_g_hs = param("hue_shift") * 6.28318530718;
+    let dg_g_hc = cos(dg_g_hs);
+    let dg_g_hsi = sin(dg_g_hs) * 0.57735026919;
+    let dg_g_hm = (dg_g_cr + dg_g_cg + dg_g_cb) / 3.0;
+    let dg_g_hr = dg_g_hm + (dg_g_cr - dg_g_hm) * dg_g_hc + (dg_g_cb - dg_g_cg) * dg_g_hsi;
+    let dg_g_hg = dg_g_hm + (dg_g_cg - dg_g_hm) * dg_g_hc + (dg_g_cr - dg_g_cb) * dg_g_hsi;
+    let dg_g_hb = dg_g_hm + (dg_g_cb - dg_g_hm) * dg_g_hc + (dg_g_cg - dg_g_cr) * dg_g_hsi;
+
+    r = clamp(dg_g_hr, 0.0, 64.0);
+    g = clamp(dg_g_hg, 0.0, 64.0);
+    b = clamp(dg_g_hb, 0.0, 64.0);
+    a = max(r, max(g, b));
+  }
+}
+
+// ----- Final combine: base dissolve + optionally blurred glare -----
+shader {
+  let dg_f_raw = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let dg_f_tot = duration * fps;
+    dg_f_raw = (dg_f_tot > 1.000001) ? clamp(frame / (dg_f_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let dg_f_p = dg_f_raw;
+  if (param_enum_is("transition_dir", "Dissolve On from Bg")) { dg_f_p = 1.0 - dg_f_p; }
+
+  if (dg_f_p <= 0.0) {
+    r = r;
+    g = g;
+    b = b;
+    a = a;
+  } else if (dg_f_p >= 1.0) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    let dg_f_pd = dg_speed_p(dg_f_p, clamp(param("dissolve_speed"), 1.0, 10.0));
+    let dg_f_all = param_enum_is("opacity", "All Opaque");
+    let dg_f_pre = param_enum_is("opacity", "As Premult");
+
+    // Base dissolve in the chosen opacity workspace.
+    let dg_f_sa0 = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+    let dg_f_ta0 = clamp(input_a("to", x, y, 0.0, 0.0), 0.0, 1.0);
+    let dg_f_ca = clamp(mix(dg_f_sa0, dg_f_ta0, dg_f_pd), 0.0, 1.0);
+    let dg_f_cr = mix(sample_r(0.0, 0.0), input_r("to", x, y, 0.0, 0.0), dg_f_pd);
+    let dg_f_cg = mix(sample_g(0.0, 0.0), input_g("to", x, y, 0.0, 0.0), dg_f_pd);
+    let dg_f_cb = mix(sample_b(0.0, 0.0), input_b("to", x, y, 0.0, 0.0), dg_f_pd);
+    if (!dg_f_pre) {
+      let dg_f_su = (dg_f_sa0 > 0.00001) ? (1.0 / dg_f_sa0) : 0.0;
+      let dg_f_tu = (dg_f_ta0 > 0.00001) ? (1.0 / dg_f_ta0) : 0.0;
+      let dg_f_bsr = clamp(sample_r(0.0, 0.0) * dg_f_su, 0.0, 1.0);
+      let dg_f_bsg = clamp(sample_g(0.0, 0.0) * dg_f_su, 0.0, 1.0);
+      let dg_f_bsb = clamp(sample_b(0.0, 0.0) * dg_f_su, 0.0, 1.0);
+      let dg_f_btr = clamp(input_r("to", x, y, 0.0, 0.0) * dg_f_tu, 0.0, 1.0);
+      let dg_f_btg = clamp(input_g("to", x, y, 0.0, 0.0) * dg_f_tu, 0.0, 1.0);
+      let dg_f_btb = clamp(input_b("to", x, y, 0.0, 0.0) * dg_f_tu, 0.0, 1.0);
+      dg_f_cr = mix(dg_f_bsr, dg_f_btr, dg_f_pd);
+      dg_f_cg = mix(dg_f_bsg, dg_f_btg, dg_f_pd);
+      dg_f_cb = mix(dg_f_bsb, dg_f_btb, dg_f_pd);
+      if (dg_f_all) { dg_f_ca = 1.0; }
+    }
+
+    // Glare sample with bounded 5-tap cross blur (Blur Glare + Glare Res smoothing approximation).
+    let dg_f_rsoft = param_enum_is("glare_res", "Quarter") ? 0.85 : (param_enum_is("glare_res", "Half") ? 0.4 : 0.0);
+    let dg_f_bl = clamp(param("blur_glare"), 0.0, 2.0) + dg_f_rsoft;
+    let dg_f_gr = 0.0; let dg_f_gg = 0.0; let dg_f_gb = 0.0;
+    if (dg_f_bl > 0.0001) {
+      let dg_f_rad = dg_f_bl * 3.0 * (max(min(width, height), 1.0) / 540.0);
+      dg_f_gr = pass_r("glare", 0.0, 0.0, 0.0, 0.0) * 0.4
+        + (pass_r("glare", -dg_f_rad, 0.0, 0.0, 0.0) + pass_r("glare", dg_f_rad, 0.0, 0.0, 0.0)
+         + pass_r("glare", 0.0, -dg_f_rad, 0.0, 0.0) + pass_r("glare", 0.0, dg_f_rad, 0.0, 0.0)) * 0.15;
+      dg_f_gg = pass_g("glare", 0.0, 0.0, 0.0, 0.0) * 0.4
+        + (pass_g("glare", -dg_f_rad, 0.0, 0.0, 0.0) + pass_g("glare", dg_f_rad, 0.0, 0.0, 0.0)
+         + pass_g("glare", 0.0, -dg_f_rad, 0.0, 0.0) + pass_g("glare", 0.0, dg_f_rad, 0.0, 0.0)) * 0.15;
+      dg_f_gb = pass_b("glare", 0.0, 0.0, 0.0, 0.0) * 0.4
+        + (pass_b("glare", -dg_f_rad, 0.0, 0.0, 0.0) + pass_b("glare", dg_f_rad, 0.0, 0.0, 0.0)
+         + pass_b("glare", 0.0, -dg_f_rad, 0.0, 0.0) + pass_b("glare", 0.0, dg_f_rad, 0.0, 0.0)) * 0.15;
+    } else {
+      dg_f_gr = pass_r("glare", 0.0, 0.0, 0.0, 0.0);
+      dg_f_gg = pass_g("glare", 0.0, 0.0, 0.0, 0.0);
+      dg_f_gb = pass_b("glare", 0.0, 0.0, 0.0, 0.0);
+    }
+    let dg_f_gmax = max(dg_f_gr, max(dg_f_gg, dg_f_gb));
+    let dg_f_ra = clamp(dg_f_gmax * clamp(param("affect_alpha"), 0.0, 4.0), 0.0, 1.0);
+
+    let dg_f_or = 0.0; let dg_f_og = 0.0; let dg_f_ob = 0.0;
+    if (param_bool("convolve")) {
+      dg_f_or = dg_f_cr + dg_f_gr * (1.0 - clamp(dg_f_cr, 0.0, 1.0));
+      dg_f_og = dg_f_cg + dg_f_gg * (1.0 - clamp(dg_f_cg, 0.0, 1.0));
+      dg_f_ob = dg_f_cb + dg_f_gb * (1.0 - clamp(dg_f_cb, 0.0, 1.0));
+    } else {
+      dg_f_or = dg_f_cr + dg_f_gr;
+      dg_f_og = dg_f_cg + dg_f_gg;
+      dg_f_ob = dg_f_cb + dg_f_gb;
+    }
+
+    if (dg_f_all) {
+      r = clamp(dg_f_or, 0.0, 1.0);
+      g = clamp(dg_f_og, 0.0, 1.0);
+      b = clamp(dg_f_ob, 0.0, 1.0);
+      a = 1.0;
+    } else if (dg_f_pre) {
+      let dg_f_ao = clamp(dg_f_ca + dg_f_ra, 0.0, 1.0);
+      r = clamp(dg_f_or, 0.0, dg_f_ao);
+      g = clamp(dg_f_og, 0.0, dg_f_ao);
+      b = clamp(dg_f_ob, 0.0, dg_f_ao);
+      a = dg_f_ao;
+    } else {
+      let dg_f_ao = clamp(dg_f_ca + dg_f_ra, 0.0, 1.0);
+      r = clamp(dg_f_or * dg_f_ao, 0.0, dg_f_ao);
+      g = clamp(dg_f_og * dg_f_ao, 0.0, dg_f_ao);
+      b = clamp(dg_f_ob * dg_f_ao, 0.0, dg_f_ao);
+      a = dg_f_ao;
+    }
+  }
+}

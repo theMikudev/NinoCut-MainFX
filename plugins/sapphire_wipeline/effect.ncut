@@ -1,0 +1,142 @@
+// WipeLine - NinoCut MainFX (v3)
+// Clean-room remake of the documented Boris FX Sapphire 2027 WipeLine (S_WipeLine) transition.
+// Direct single pass; no spatial sampling loops. Border/glow are evaluated in frame-width-normalized edge distance.
+output rgba8;
+
+shader {
+  let wl_prog = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let wl_tot = duration * fps;
+    wl_prog = (wl_tot > 1.000001) ? clamp(frame / (wl_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let wl_pe = wl_prog;
+  if (param_enum_is("transition_dir", "Wipe On from Bg")) {
+    wl_pe = 1.0 - wl_prog;
+  }
+
+  if (wl_pe <= 0.000001) {
+    r = r;
+    g = g;
+    b = b;
+    a = a;
+  } else if (wl_pe >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    let wl_w = max(width, 1.0);
+    let wl_ang = radians(param("angle"));
+    let wl_dx = cos(wl_ang);
+    let wl_dy = sin(wl_ang);
+    let wl_xmax = width - 1.0;
+    let wl_ymax = height - 1.0;
+    let wl_pmin = min(0.0, wl_xmax * wl_dx) + min(0.0, wl_ymax * wl_dy);
+    let wl_pmax = max(0.0, wl_xmax * wl_dx) + max(0.0, wl_ymax * wl_dy);
+    let wl_span = max(wl_pmax - wl_pmin, 0.0001);
+    let wl_proj = x * wl_dx + y * wl_dy;
+    let wl_t = clamp((wl_proj - wl_pmin) / wl_span, 0.0, 1.0);
+
+    // Signed edge distance in frame-width units: negative = wiped (to), positive = ahead of edge (source).
+    let wl_s = (wl_t - wl_pe) * wl_span / wl_w;
+    let wl_half = 0.5 * clamp(param("edge_softness"), 0.0, 1.0);
+    let wl_m = 0.0;
+    if (wl_half <= 0.000001) {
+      wl_m = (wl_s <= 0.0) ? 1.0 : 0.0;
+    } else {
+      wl_m = 1.0 - smoothstep(-wl_half, wl_half, wl_s);
+    }
+
+    let wl_bw = clamp(param("border_width"), 0.0, 1.0);
+    let wl_bshift = clamp(param("border_shift"), -1.0, 1.0);
+    let wl_q = abs(wl_s - wl_bshift);
+    let wl_bhalf = 0.5 * wl_bw;
+    let wl_bmask = 0.0;
+    if (wl_bw > 0.000001) {
+      let wl_bs = clamp(param("border_softness"), 0.0, 1.0);
+      if (wl_bs <= 0.000001) {
+        wl_bmask = (wl_q <= wl_bhalf) ? 1.0 : 0.0;
+      } else {
+        let wl_bhalfsoft = 0.5 * wl_bs;
+        wl_bmask = 1.0 - smoothstep(wl_bhalf - wl_bhalfsoft, wl_bhalf + wl_bhalfsoft, wl_q);
+      }
+    }
+    let wl_ba = clamp(wl_bmask * clamp(param("border_opacity"), 0.0, 1.0), 0.0, 1.0);
+
+    let wl_glow = clamp(param("border_glow"), 0.0, 4.0);
+    let wl_ar = 0.0;
+    let wl_ag = 0.0;
+    let wl_ab = 0.0;
+    if (wl_glow > 0.000001) {
+      let wl_gdist = max(wl_q - wl_bhalf, 0.0);
+      let wl_gw = clamp(param("glow_width"), 0.0, 1.0);
+      let wl_wr = wl_gw * clamp(param("width_red"), 0.0, 4.0);
+      let wl_wg = wl_gw * clamp(param("width_green"), 0.0, 4.0);
+      let wl_wb = wl_gw * clamp(param("width_blue"), 0.0, 4.0);
+      let wl_fr = (wl_wr > 0.000001) ? exp(-3.0 * (wl_gdist / wl_wr) * (wl_gdist / wl_wr)) : ((wl_gdist <= 0.000001) ? 1.0 : 0.0);
+      let wl_fg = (wl_wg > 0.000001) ? exp(-3.0 * (wl_gdist / wl_wg) * (wl_gdist / wl_wg)) : ((wl_gdist <= 0.000001) ? 1.0 : 0.0);
+      let wl_fb = (wl_wb > 0.000001) ? exp(-3.0 * (wl_gdist / wl_wb) * (wl_gdist / wl_wb)) : ((wl_gdist <= 0.000001) ? 1.0 : 0.0);
+      let wl_nmod = 1.0;
+      let wl_namp = clamp(param("noise_amp"), 0.0, 4.0);
+      if (wl_namp > 0.000001) {
+        let wl_nf = clamp(param("noise_freq"), 0.1, 20.0);
+        let wl_nspeed = clamp(param("noise_speed"), -20.0, 20.0);
+        let wl_nz = noise3((x / wl_w) * wl_nf, (y / wl_w) * wl_nf, time * wl_nspeed + 17.3, 4.2);
+        wl_nmod = clamp(1.0 + wl_namp * (wl_nz - 0.5), 0.0, 2.0);
+      }
+      wl_ar = wl_glow * wl_fr * wl_nmod * param_r("glow_color");
+      wl_ag = wl_glow * wl_fg * wl_nmod * param_g("glow_color");
+      wl_ab = wl_glow * wl_fb * wl_nmod * param_b("glow_color");
+    }
+
+    let wl_bcolr = param_r("border_color");
+    let wl_bcolg = param_g("border_color");
+    let wl_bcolb = param_b("border_color");
+    let wl_all = param_enum_is("opacity", "All Opaque");
+    let wl_sa = clamp(a, 0.0, 1.0);
+    let wl_ta = clamp(input_a("to", x, y, 0.0, 0.0), 0.0, 1.0);
+    let wl_tpr = input_r("to", x, y, 0.0, 0.0);
+    let wl_tpg = input_g("to", x, y, 0.0, 0.0);
+    let wl_tpb = input_b("to", x, y, 0.0, 0.0);
+
+    if (wl_all) {
+      // All Opaque: unpremultiply both clips, ignore alpha, output alpha 1.
+      let wl_is = (wl_sa > 0.00001) ? (1.0 / wl_sa) : 0.0;
+      let wl_it = (wl_ta > 0.00001) ? (1.0 / wl_ta) : 0.0;
+      let wl_ssr = clamp(r * wl_is, 0.0, 1.0);
+      let wl_ssg = clamp(g * wl_is, 0.0, 1.0);
+      let wl_ssb = clamp(b * wl_is, 0.0, 1.0);
+      let wl_tsr = clamp(wl_tpr * wl_it, 0.0, 1.0);
+      let wl_tsg = clamp(wl_tpg * wl_it, 0.0, 1.0);
+      let wl_tsb = clamp(wl_tpb * wl_it, 0.0, 1.0);
+      let wl_mr = mix(wl_ssr, wl_tsr, wl_m);
+      let wl_mg = mix(wl_ssg, wl_tsg, wl_m);
+      let wl_mb = mix(wl_ssb, wl_tsb, wl_m);
+      let wl_or = mix(wl_mr, wl_bcolr, wl_ba) + wl_ar;
+      let wl_og = mix(wl_mg, wl_bcolg, wl_ba) + wl_ag;
+      let wl_ob = mix(wl_mb, wl_bcolb, wl_ba) + wl_ab;
+      r = clamp(wl_or, 0.0, 1.0);
+      g = clamp(wl_og, 0.0, 1.0);
+      b = clamp(wl_ob, 0.0, 1.0);
+      a = 1.0;
+    } else {
+      // Normal / As Premult: premultiplied wipe, border overlay, additive glow, alpha raised to cover emission.
+      let wl_mr2 = mix(r, wl_tpr, wl_m);
+      let wl_mg2 = mix(g, wl_tpg, wl_m);
+      let wl_mb2 = mix(b, wl_tpb, wl_m);
+      let wl_ma = mix(wl_sa, wl_ta, wl_m);
+      let wl_or2 = wl_mr2 * (1.0 - wl_ba) + wl_bcolr * wl_ba + wl_ar;
+      let wl_og2 = wl_mg2 * (1.0 - wl_ba) + wl_bcolg * wl_ba + wl_ag;
+      let wl_ob2 = wl_mb2 * (1.0 - wl_ba) + wl_bcolb * wl_ba + wl_ab;
+      let wl_oa = wl_ma * (1.0 - wl_ba) + wl_ba;
+      let wl_fr2 = clamp(wl_or2, 0.0, 1.0);
+      let wl_fg2 = clamp(wl_og2, 0.0, 1.0);
+      let wl_fb2 = clamp(wl_ob2, 0.0, 1.0);
+      let wl_fa = clamp(max(wl_oa, max(wl_fr2, max(wl_fg2, wl_fb2))), 0.0, 1.0);
+      r = clamp(wl_fr2, 0.0, wl_fa);
+      g = clamp(wl_fg2, 0.0, wl_fa);
+      b = clamp(wl_fb2, 0.0, wl_fa);
+      a = wl_fa;
+    }
+  }
+}

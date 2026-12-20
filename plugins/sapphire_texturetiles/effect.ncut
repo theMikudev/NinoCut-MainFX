@@ -1,0 +1,254 @@
+// TextureTiles - NinoCut MainFX (v3)
+// Clean-room remake of Boris FX Sapphire 2027 TextureTiles (S_TextureTiles) from public documentation.
+// Hex-lattice tile field: nearest-cell cube rounding of axial coordinates, polar radial shape functions for
+// hexagon -> triangle -> diamond -> star morphing (Morph Shapes/Speed, Morph Grad/Radial), Size with gradient/radial
+// controls, per-channel Edge Softness / Softness RGB, two-colour mapping with Invert, then combine and mask.
+output rgba8;
+
+// Polar boundary radii (in units of the hex-cell apothem) for the four tile families.
+fn tl_fhex(th) = 1.0 / max(cos(mod(th, 1.0471976) - 0.5235988), 0.2);
+fn tl_ftri(th) = 0.55 / max(cos(mod(th, 2.0943951) - 1.0471976), 0.2);
+fn tl_fdia(th) = 0.80 / max(abs(cos(th)) + abs(sin(th)), 0.2);
+fn tl_fstar(th) = 0.42 + 0.66 * pow(abs(cos(2.5 * th)), 1.2);
+
+// Continuous morph parameter m4 in [0,4): 0 hex, 1 triangle, 2 diamond, 3 star (wraps to hex at 4).
+fn tl_frad(m4, th) =
+  (floor(m4) < 0.5) ? mix(tl_fhex(th), tl_ftri(th), m4) :
+  (floor(m4) < 1.5) ? mix(tl_ftri(th), tl_fdia(th), m4 - 1.0) :
+  (floor(m4) < 2.5) ? mix(tl_fdia(th), tl_fstar(th), m4 - 2.0) :
+  mix(tl_fstar(th), tl_fhex(th), clamp(m4 - 3.0, 0.0, 1.0));
+
+// Pass 1-3: optional Mask input -> monochrome matte (Luma of straight RGB, or Alpha), 5-tap separable blur.
+pass tl_mask_prep : rgba32f {
+  let tl_mp = 0.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    let tl_mpa = clamp(input_a("mask", x, y, 0.0, 0.0), 0.0, 1.0);
+    if (param_enum_is("mask_use", "Alpha")) {
+      tl_mp = tl_mpa;
+    } else {
+      let tl_minv = (tl_mpa > 0.00001) ? (1.0 / tl_mpa) : 0.0;
+      let tl_mr = clamp(input_r("mask", x, y, 0.0, 0.0) * tl_minv, 0.0, 1.0);
+      let tl_mg = clamp(input_g("mask", x, y, 0.0, 0.0) * tl_minv, 0.0, 1.0);
+      let tl_mb = clamp(input_b("mask", x, y, 0.0, 0.0) * tl_minv, 0.0, 1.0);
+      tl_mp = clamp(0.2126 * tl_mr + 0.7152 * tl_mg + 0.0722 * tl_mb, 0.0, 1.0);
+    }
+  }
+  r = tl_mp;
+  g = tl_mp;
+  b = tl_mp;
+  a = 1.0;
+}
+
+pass tl_mask_h : rgba32f {
+  let tl_mhs = clamp(param("blur_mask"), 0.0, 100.0);
+  let tl_mha = 0.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    if (tl_mhs < 0.0001) {
+      tl_mha = pass_r("tl_mask_prep", 0.0, 0.0, 1.0, 0.0);
+    } else {
+      let tl_mhw = 0.0;
+      for (let tl_mhi = -2.0; tl_mhi <= 2.0; tl_mhi = tl_mhi + 1.0) {
+        let tl_mhwt = exp(-0.5 * tl_mhi * tl_mhi);
+        tl_mhw = tl_mhw + tl_mhwt;
+        tl_mha = tl_mha + tl_mhwt * pass_r("tl_mask_prep", tl_mhi * tl_mhs, 0.0, 1.0, 0.0);
+      }
+      tl_mha = tl_mha / max(tl_mhw, 0.000001);
+    }
+  }
+  r = clamp(tl_mha, 0.0, 1.0);
+  g = clamp(tl_mha, 0.0, 1.0);
+  b = clamp(tl_mha, 0.0, 1.0);
+  a = 1.0;
+}
+
+pass tl_mask_v : rgba32f {
+  let tl_mvs = clamp(param("blur_mask"), 0.0, 100.0);
+  let tl_mva = 0.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    if (tl_mvs < 0.0001) {
+      tl_mva = pass_r("tl_mask_h", 0.0, 0.0, 1.0, 0.0);
+    } else {
+      let tl_mvw = 0.0;
+      for (let tl_mvi = -2.0; tl_mvi <= 2.0; tl_mvi = tl_mvi + 1.0) {
+        let tl_mvwt = exp(-0.5 * tl_mvi * tl_mvi);
+        tl_mvw = tl_mvw + tl_mvwt;
+        tl_mva = tl_mva + tl_mvwt * pass_r("tl_mask_h", 0.0, tl_mvi * tl_mvs, 1.0, 0.0);
+      }
+      tl_mva = tl_mva / max(tl_mvw, 0.000001);
+    }
+  }
+  r = clamp(tl_mva, 0.0, 1.0);
+  g = clamp(tl_mva, 0.0, 1.0);
+  b = clamp(tl_mva, 0.0, 1.0);
+  a = 1.0;
+}
+
+shader {
+  let tl_w = max(width, 1.0);
+  let tl_h = max(height, 1.0);
+  let tl_min = min(tl_w, tl_h);
+  let tl_u = (x - (tl_w - 1.0) * 0.5) / tl_min;
+  let tl_v = (y - (tl_h - 1.0) * 0.5) / tl_min;
+  let tl_shx = clamp(param_x("shift"), -100.0, 100.0);
+  let tl_shy = clamp(param_y("shift"), -100.0, 100.0);
+  let tl_qx = tl_u - tl_shx;
+  let tl_qy = tl_v - tl_shy;
+  let tl_dist = hypot(tl_qx, tl_qy);
+
+  // Gradient directions (Morph Grad Angle, Size Grad Angle).
+  let tl_mga = radians(clamp(param("morph_grad_angle"), -3600.0, 3600.0));
+  let tl_sga = radians(clamp(param("size_grad_angle"), -3600.0, 3600.0));
+  let tl_mgd = tl_qx * cos(tl_mga) + tl_qy * sin(tl_mga);
+  let tl_sgd = tl_qx * cos(tl_sga) + tl_qy * sin(tl_sga);
+
+  // Rel Wid Pre Rot squash/stretch, rotation by Angle around the Shift center, then Rel Width.
+  let tl_prew = max(clamp(param("rel_wid_pre_rot"), 0.1, 100.0), 0.0001);
+  let tl_rw = max(clamp(param("rel_width"), 0.2, 100.0), 0.0001);
+  let tl_ang = radians(clamp(param("angle"), -3600.0, 3600.0));
+  let tl_rotc = cos(tl_ang);
+  let tl_rots = sin(tl_ang);
+  let tl_p0x = tl_qx / tl_prew;
+  let tl_p0y = tl_qy;
+  let tl_prx = tl_p0x * tl_rotc + tl_p0y * tl_rots;
+  let tl_pry = -tl_p0x * tl_rots + tl_p0y * tl_rotc;
+  let tl_freq = min(clamp(param("frequency"), 0.01, 100.0), 0.35 * tl_min);
+  let tl_px = (tl_prx / tl_rw) * tl_freq;
+  let tl_py = tl_pry * tl_freq;
+
+  // Nearest hex-lattice cell (cube rounding of axial coordinates).
+  let tl_hq = 0.6666667 * tl_px;
+  let tl_hr = -0.3333333 * tl_px + 0.5773503 * tl_py;
+  let tl_hx = tl_hq;
+  let tl_hz = tl_hr;
+  let tl_hy = -tl_hx - tl_hz;
+  let tl_rx = round(tl_hx);
+  let tl_ry = round(tl_hy);
+  let tl_rz = round(tl_hz);
+  let tl_dx = abs(tl_rx - tl_hx);
+  let tl_dy = abs(tl_ry - tl_hy);
+  let tl_dz = abs(tl_rz - tl_hz);
+  if ((tl_dx > tl_dy) && (tl_dx > tl_dz)) {
+    tl_rx = -tl_ry - tl_rz;
+  } else if (tl_dy > tl_dz) {
+    tl_ry = -tl_rx - tl_rz;
+  } else {
+    tl_rz = -tl_rx - tl_ry;
+  }
+  let tl_ccx = 1.5 * tl_rx;
+  let tl_ccy = 1.7320508 * (tl_rz + 0.5 * tl_rx);
+  let tl_lx = (tl_px - tl_ccx) / 0.8660254;
+  let tl_ly = (tl_py - tl_ccy) / 0.8660254;
+  let tl_rho = hypot(tl_lx, tl_ly);
+  let tl_th = atan2(tl_ly, tl_lx);
+
+  // Size field: Size + Size Grad Add (along Size Grad Angle) - Size Radial * distance from center.
+  let tl_size = clamp(param("size"), 0.0, 2.0) + clamp(param("size_grad_add"), -10.0, 10.0) * tl_sgd - clamp(param("size_radial"), -64.0, 64.0) * tl_dist * 0.5;
+  tl_size = clamp(tl_size, 0.0, 2.0);
+
+  // Morph field: Morph Shapes + Morph Speed * time + Morph Grad Add + Morph Radial; one unit = full 4-shape cycle.
+  let tl_morph = param("morph_shapes") + clamp(param("morph_speed"), -64.0, 64.0) * time + clamp(param("morph_grad_add"), -64.0, 64.0) * tl_mgd + clamp(param("morph_radial"), -64.0, 64.0) * tl_dist * 0.5;
+  let tl_m4 = fract(tl_morph) * 4.0;
+  let tl_rad = tl_frad(tl_m4, tl_th);
+  let tl_te = tl_rho - tl_size * tl_rad;
+
+  // Per-channel edge coverage: negative distance inside the shape; 0 softness gives a hard edge.
+  let tl_soft = clamp(param("edge_softness"), 0.0, 4.0);
+  let tl_wr = tl_soft * clamp(param("softness_red"), 0.0, 8.0) * 0.5;
+  let tl_wg = tl_soft * clamp(param("softness_green"), 0.0, 8.0) * 0.5;
+  let tl_wb = tl_soft * clamp(param("softness_blue"), 0.0, 8.0) * 0.5;
+  let tl_cvr = (tl_wr < 0.0005) ? ((tl_te < 0.0) ? 1.0 : 0.0) : (1.0 - smoothstep(-tl_wr, tl_wr, tl_te));
+  let tl_cvg = (tl_wg < 0.0005) ? ((tl_te < 0.0) ? 1.0 : 0.0) : (1.0 - smoothstep(-tl_wg, tl_wg, tl_te));
+  let tl_cvb = (tl_wb < 0.0005) ? ((tl_te < 0.0) ? 1.0 : 0.0) : (1.0 - smoothstep(-tl_wb, tl_wb, tl_te));
+  let tl_icr = param_bool("invert") ? (1.0 - tl_cvr) : tl_cvr;
+  let tl_icg = param_bool("invert") ? (1.0 - tl_cvg) : tl_cvg;
+  let tl_icb = param_bool("invert") ? (1.0 - tl_cvb) : tl_cvb;
+
+  // Two-colour mapping: Color0 + Offset0 (dark) and Color1 * Brightness1 (bright).
+  let tl_b1 = clamp(param("brightness1"), 0.0, 8.0);
+  let tl_off0 = clamp(param("offset0"), -4.0, 4.0);
+  let tl_c0r = clamp(param_r("color0") + tl_off0, 0.0, 1.0);
+  let tl_c0g = clamp(param_g("color0") + tl_off0, 0.0, 1.0);
+  let tl_c0b = clamp(param_b("color0") + tl_off0, 0.0, 1.0);
+  let tl_c1r = clamp(param_r("color1") * tl_b1, 0.0, 1.0);
+  let tl_c1g = clamp(param_g("color1") * tl_b1, 0.0, 1.0);
+  let tl_c1b = clamp(param_b("color1") * tl_b1, 0.0, 1.0);
+  let tl_cr = mix(tl_c0r, tl_c1r, tl_icr);
+  let tl_cg = mix(tl_c0g, tl_c1g, tl_icg);
+  let tl_cb = mix(tl_c0b, tl_c1b, tl_icb);
+
+  // Texture colour already graded (straight, clamped).
+  let tl_tr = clamp(tl_cr, 0.0, 1.0);
+  let tl_tg = clamp(tl_cg, 0.0, 1.0);
+  let tl_tb = clamp(tl_cb, 0.0, 1.0);
+
+  // Background layer: optional background input, else the implicit source.
+  let tl_bgon = input_available("background");
+  let tl_br0 = tl_bgon ? input_r("background", x, y, 0.0, 0.0) : r;
+  let tl_bg0 = tl_bgon ? input_g("background", x, y, 0.0, 0.0) : g;
+  let tl_bb0 = tl_bgon ? input_b("background", x, y, 0.0, 0.0) : b;
+  let tl_ba0 = tl_bgon ? clamp(input_a("background", x, y, 0.0, 0.0), 0.0, 1.0) : clamp(a, 0.0, 1.0);
+  let tl_sa = clamp(a, 0.0, 1.0);
+  let tl_in_all = param_enum_is("input_opacity", "All Opaque");
+  let tl_in_pre = param_enum_is("input_opacity", "As Premult");
+  let tl_bi = (tl_ba0 > 0.00001) ? (1.0 / tl_ba0) : 0.0;
+  let tl_bgr0 = (tl_in_all || tl_in_pre) ? clamp(tl_br0, 0.0, 1.0) : clamp(tl_br0 * tl_bi, 0.0, 1.0);
+  let tl_bgg0 = (tl_in_all || tl_in_pre) ? clamp(tl_bg0, 0.0, 1.0) : clamp(tl_bg0 * tl_bi, 0.0, 1.0);
+  let tl_bgb0 = (tl_in_all || tl_in_pre) ? clamp(tl_bb0, 0.0, 1.0) : clamp(tl_bb0 * tl_bi, 0.0, 1.0);
+  let tl_bgb = clamp(param("bg_brightness"), 0.0, 8.0);
+  let tl_bkr = clamp(tl_bgr0 * tl_bgb, 0.0, 1.0);
+  let tl_bkg = clamp(tl_bgg0 * tl_bgb, 0.0, 1.0);
+  let tl_bkb = clamp(tl_bgb0 * tl_bgb, 0.0, 1.0);
+
+  // Combine texture with Background (straight channels); mode 0 = Texture Only.
+  let tl_cmode = param_enum("combine");
+  let tl_or = tl_tr;
+  let tl_og = tl_tg;
+  let tl_ob = tl_tb;
+  if (tl_cmode == 1.0) {
+    tl_or = tl_tr * tl_bkr;
+    tl_og = tl_tg * tl_bkg;
+    tl_ob = tl_tb * tl_bkb;
+  } else if (tl_cmode == 2.0) {
+    tl_or = tl_tr + tl_bkr;
+    tl_og = tl_tg + tl_bkg;
+    tl_ob = tl_tb + tl_bkb;
+  } else if (tl_cmode == 3.0) {
+    tl_or = tl_tr + tl_bkr - tl_tr * tl_bkr;
+    tl_og = tl_tg + tl_bkg - tl_tg * tl_bkg;
+    tl_ob = tl_tb + tl_bkb - tl_tb * tl_bkb;
+  } else if (tl_cmode == 4.0) {
+    tl_or = abs(tl_tr - tl_bkr);
+    tl_og = abs(tl_tg - tl_bkg);
+    tl_ob = abs(tl_tb - tl_bkb);
+  } else if (tl_cmode == 5.0) {
+    tl_or = (tl_bkr < 0.5) ? (2.0 * tl_bkr * tl_tr) : (1.0 - 2.0 * (1.0 - tl_bkr) * (1.0 - tl_tr));
+    tl_og = (tl_bkg < 0.5) ? (2.0 * tl_bkg * tl_tg) : (1.0 - 2.0 * (1.0 - tl_bkg) * (1.0 - tl_tg));
+    tl_ob = (tl_bkb < 0.5) ? (2.0 * tl_bkb * tl_tb) : (1.0 - 2.0 * (1.0 - tl_bkb) * (1.0 - tl_tb));
+  }
+  tl_or = clamp(tl_or, 0.0, 1.0);
+  tl_og = clamp(tl_og, 0.0, 1.0);
+  tl_ob = clamp(tl_ob, 0.0, 1.0);
+
+  // Output opacity: All Opaque forces alpha 1; Copy From Input copies source alpha.
+  let tl_oa = (param_enum_is("output_opacity", "All Opaque") || tl_in_all) ? 1.0 : tl_sa;
+
+  // Mask blend: white uses the texture result, black keeps the Source clip.
+  let tl_use = param_bool("use_mask") && input_available("mask");
+  if (tl_use) {
+    let tl_sinv = (tl_sa > 0.00001) ? (1.0 / tl_sa) : 0.0;
+    let tl_ssr = (tl_in_all || tl_in_pre) ? clamp(r, 0.0, 1.0) : clamp(r * tl_sinv, 0.0, 1.0);
+    let tl_ssg = (tl_in_all || tl_in_pre) ? clamp(g, 0.0, 1.0) : clamp(g * tl_sinv, 0.0, 1.0);
+    let tl_ssb = (tl_in_all || tl_in_pre) ? clamp(b, 0.0, 1.0) : clamp(b * tl_sinv, 0.0, 1.0);
+    let tl_mv = clamp(pass_r("tl_mask_v", 0.0, 0.0, 1.0, 0.0), 0.0, 1.0);
+    let tl_mf = param_bool("invert_mask") ? (1.0 - tl_mv) : tl_mv;
+    tl_or = mix(tl_ssr, tl_or, tl_mf);
+    tl_og = mix(tl_ssg, tl_og, tl_mf);
+    tl_ob = mix(tl_ssb, tl_ob, tl_mf);
+  }
+
+  // Premultiplied RGBA8 output.
+  r = clamp(tl_or * tl_oa, 0.0, 1.0);
+  g = clamp(tl_og * tl_oa, 0.0, 1.0);
+  b = clamp(tl_ob * tl_oa, 0.0, 1.0);
+  a = clamp(tl_oa, 0.0, 1.0);
+}

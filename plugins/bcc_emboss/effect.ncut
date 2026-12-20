@@ -1,0 +1,107 @@
+// BCC Emboss - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 documentation of the controls.
+// Single compact shader: nearest-sample directional gradient (2-6 taps per vertical sample), no passes.
+output rgba8;
+
+// Blend one channel: s = backdrop (source), t = top (filtered), mode = Apply Mode option index.
+fn blend_chan(s, t, mode) =
+  mode < 0.5 ? t :
+  (mode < 1.5 ? clamp(s + t, 0.0, 1.0) :
+  (mode < 2.5 ? s * t :
+  (mode < 3.5 ? 1.0 - (1.0 - s) * (1.0 - t) :
+  (mode < 4.5 ? (s < 0.5 ? 2.0 * s * t : 1.0 - 2.0 * (1.0 - s) * (1.0 - t)) :
+  (mode < 5.5 ? (t < 0.5 ? s - (1.0 - 2.0 * t) * s * (1.0 - s) : s + (2.0 * t - 1.0) * (sqrt(s) - s)) :
+  (mode < 6.5 ? (t < 0.5 ? 2.0 * s * t : 1.0 - 2.0 * (1.0 - s) * (1.0 - t)) :
+  (mode < 7.5 ? min(s, t) :
+  (mode < 8.5 ? max(s, t) : abs(s - t)))))))));
+
+shader {
+  // Reduce Flicker: vertical deflicker of the lit emboss result (loop skips side samples when Off / weight 0).
+  let fq = param("reduce_flicker");
+  let fwc = 1.0;
+  let fwv = 0.0;
+  if (fq > 0.5 && fq < 1.5) { fwc = 0.5; fwv = 0.25; }
+  else if (fq > 1.5 && fq < 2.5) { fwc = 0.42857143; fwv = 0.28571429; }
+  else if (fq > 2.5) { fwc = 0.33333334; fwv = 0.33333334; }
+
+  let chm = param("emboss_channel");
+  let dr = clamp(param("direction"), -360.0, 360.0) * 0.0174532925;
+  let stp = 1.0 + clamp(param("pre_blur"), 0.0, 16.0);
+  let ox = sin(dr) * stp;
+  let oy = -cos(dr) * stp;
+  let j0 = (fwv > 0.0) ? -1.0 : 0.0;
+  let j1 = (fwv > 0.0) ? 1.0 : 0.0;
+  let inten = clamp(param("intensity"), 0.0, 4.0);
+  let bal = clamp(param("highlight_balance"), -100.0, 100.0) / 100.0;
+  let hc_r = clamp(param_r("highlight_color"), 0.0, 1.0);
+  let hc_g = clamp(param_g("highlight_color"), 0.0, 1.0);
+  let hc_b = clamp(param_b("highlight_color"), 0.0, 1.0);
+  let sc_r = clamp(param_r("shadow_color"), 0.0, 1.0);
+  let sc_g = clamp(param_g("shadow_color"), 0.0, 1.0);
+  let sc_b = clamp(param_b("shadow_color"), 0.0, 1.0);
+
+  // Accumulate lit emboss color over vertical offsets j = -1, 0, +1.
+  let er = 0.0;
+  let eg = 0.0;
+  let eb = 0.0;
+  for (let j = j0; j <= j1; j += 1.0) {
+    let wj = (abs(j) < 0.5) ? fwc : fwv;
+    if (wj > 0.0) {
+      let hp = 0.0;
+      let hm = 0.0;
+      if (chm < 0.5) {
+        hp = sample_a(ox, oy + j);
+        hm = sample_a(-ox, -oy + j);
+      } else if (chm < 1.5) {
+        hp = 0.2126 * sample_r(ox, oy + j) + 0.7152 * sample_g(ox, oy + j) + 0.0722 * sample_b(ox, oy + j);
+        hm = 0.2126 * sample_r(-ox, -oy + j) + 0.7152 * sample_g(-ox, -oy + j) + 0.0722 * sample_b(-ox, -oy + j);
+      } else if (chm < 2.5) {
+        hp = sample_r(ox, oy + j);
+        hm = sample_r(-ox, -oy + j);
+      } else if (chm < 3.5) {
+        hp = sample_g(ox, oy + j);
+        hm = sample_g(-ox, -oy + j);
+      } else {
+        hp = sample_b(ox, oy + j);
+        hm = sample_b(-ox, -oy + j);
+      }
+      let diff = clamp((hp - hm) * inten, -1.0, 1.0);
+      let wh = clamp(0.5 + 0.5 * diff + 0.5 * bal, 0.0, 1.0);
+      er += wj * mix(sc_r, hc_r, wh);
+      eg += wj * mix(sc_g, hc_g, wh);
+      eb += wj * mix(sc_b, hc_b, wh);
+    }
+  }
+  er = clamp(er, 0.0, 1.0);
+  eg = clamp(eg, 0.0, 1.0);
+  eb = clamp(eb, 0.0, 1.0);
+
+  // Straight source colors and source alpha (preserved).
+  let sa = clamp(a, 0.0, 1.0);
+  let invs = (sa > 0.0001) ? 1.0 / sa : 0.0;
+  let sr = clamp(r * invs, 0.0, 1.0);
+  let sg = clamp(g * invs, 0.0, 1.0);
+  let sb = clamp(b * invs, 0.0, 1.0);
+
+  // Apply Mode blended against Normal (emboss replaces RGB) by Apply Mix; early-out for Normal.
+  let md = param("apply_mode");
+  let out_sr = er;
+  let out_sg = eg;
+  let out_sb = eb;
+  if (md > 0.5) {
+    let am = clamp(param("apply_mix"), 0.0, 100.0) / 100.0;
+    out_sr = mix(er, blend_chan(sr, er, md), am);
+    out_sg = mix(eg, blend_chan(sg, eg, md), am);
+    out_sb = mix(eb, blend_chan(sb, eb, md), am);
+  }
+  let res_r = clamp(out_sr, 0.0, 1.0) * sa;
+  let res_g = clamp(out_sg, 0.0, 1.0) * sa;
+  let res_b = clamp(out_sb, 0.0, 1.0) * sa;
+
+  // Mix with Original: 0 = full effect, 100 = original source.
+  let mx = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  r = clamp(mix(res_r, clamp(r, 0.0, 1.0), mx), 0.0, 1.0);
+  g = clamp(mix(res_g, clamp(g, 0.0, 1.0), mx), 0.0, 1.0);
+  b = clamp(mix(res_b, clamp(b, 0.0, 1.0), mx), 0.0, 1.0);
+  a = clamp(sa, 0.0, 1.0);
+}

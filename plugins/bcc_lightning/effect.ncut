@@ -1,0 +1,273 @@
+// BCC Lightning - NinoCut MainFX (v3)
+// Clean-room procedural lightning from public Boris FX Continuum 2027 control descriptions.
+// A setup pass builds up to 62 jagged core/fork/twig segments in buffers; the final shader computes
+// normalized segment distance, inner/outer glow, obstacle attenuation, mix and apply-mode compositing.
+output rgba8;
+
+buffer BL_AX[80];
+buffer BL_AY[80];
+buffer BL_BX[80];
+buffer BL_BY[80];
+buffer BL_W[80];
+buffer BL_CNT[1];
+buffer BL_SX[4];
+buffer BL_SY[4];
+buffer BL_EX[4];
+buffer BL_EY[4];
+buffer BL_UX[4];
+buffer BL_UY[4];
+buffer BL_NX[4];
+buffer BL_NY[4];
+buffer BL_LEN[4];
+buffer BL_ARC[4];
+
+fn bl_ov(base, lay) = (base < 0.5) ? (2.0 * base * lay) : (1.0 - 2.0 * (1.0 - base) * (1.0 - lay));
+fn bl_apply(base, lay, cov, mode) =
+  (mode < 0.5) ? mix(base, lay, cov)
+  : ((mode < 1.5) ? clamp(base + lay * cov, 0.0, 1.0)
+  : ((mode < 2.5) ? clamp(base + lay * cov - base * lay * cov, 0.0, 1.0)
+  : ((mode < 3.5) ? mix(base, bl_ov(base, lay), cov)
+  : max(base, lay * cov))));
+
+// Setup pass: build main bolts (8 segments each, up to 4), secondary forks (3 segments, up to 6)
+// and tertiary twigs (2 segments, up to 6). When Strike On, only segments up to the strike front are stored.
+pass bl_build : rgba32f {
+  r = 0.0; g = 0.0; b = 0.0; a = 0.0;
+  if ((x < 0.5) && (y < 0.5)) {
+    let bb_w = max(width, 1.0);
+    let bb_h = max(height, 1.0);
+    let bb_min = min(bb_w, bb_h);
+    let bb_seed = clamp(param("seed"), 0.0, 10000.0);
+    let bb_nb = clamp(round(param("bolts")), 1.0, 4.0);
+    let bb_osc = clamp(param("oscillation"), 0.0, 100.0) / 100.0;
+    let bb_spd = clamp(param("speed"), 0.0, 20.0);
+    let bb_strike = param_bool("strike_on");
+    let bb_dur = max(clamp(param("duration"), 1.0, 1000.0), 1.0);
+    let bb_u = clamp(frame / bb_dur, 0.0, 1.0);
+    let bb_grow = bb_strike ? clamp(bb_u / 0.62, 0.0, 1.0) : 1.0;
+    let bb_sx0 = param_x("start") * bb_w;
+    let bb_sy0 = param_y("start") * bb_h;
+    let bb_ex0 = param_x("end") * bb_w;
+    let bb_ey0 = param_y("end") * bb_h;
+    let bb_amp = clamp(param("wiggliness"), 0.0, 100.0) / 100.0;
+    let bb_wamt = clamp(param("wiggly_amount"), 0.0, 100.0) / 100.0;
+    let bb_wig = (0.25 + 0.75 * bb_wamt) * bb_amp * bb_min * 0.13;
+    let bb_time = time * bb_spd * 2.1 + bb_seed * 0.37;
+    let bb_angmax = radians(clamp(param("max_angle"), 0.0, 180.0));
+    let bb_mlen = clamp(param("max_length"), 0.0, 100.0) / 100.0;
+    let bb_mwid = clamp(param("max_width"), 0.0, 100.0) / 100.0;
+    let bb_idx = 0.0;
+
+    // ---- Main bolts ----
+    for (let bb_b = 0.0; bb_b < bb_nb; bb_b += 1.0) {
+      let bb_jx = (bb_b < 0.5) ? 0.0 : (hash2(bb_b * 2.17 + 1.3, bb_seed * 0.71 + 2.3) - 0.5) * bb_w * 0.22;
+      let bb_jy = (bb_b < 0.5) ? 0.0 : (hash2(bb_b * 3.41 + 5.7, bb_seed * 0.33 + 8.1) - 0.5) * bb_h * 0.22;
+      let bb_sx = bb_sx0 + bb_jx;
+      let bb_sy = bb_sy0 + bb_jy;
+      let bb_ex = bb_ex0 + bb_jx * 0.7;
+      let bb_ey = bb_ey0 + bb_jy * 0.7;
+      let bb_vx = bb_ex - bb_sx;
+      let bb_vy = bb_ey - bb_sy;
+      let bb_plen = max(hypot(bb_vx, bb_vy), 0.001);
+      let bb_ux = bb_vx / bb_plen;
+      let bb_uy = bb_vy / bb_plen;
+      let bb_nx = -bb_uy;
+      let bb_ny = bb_ux;
+      let bb_wt = bb_time + bb_b * 1.7;
+      let bb_arc = bb_osc * 0.36 * bb_min * sin(bb_wt + 0.6);
+      BL_SX[bb_b] = bb_sx; BL_SY[bb_b] = bb_sy;
+      BL_EX[bb_b] = bb_ex; BL_EY[bb_b] = bb_ey;
+      BL_UX[bb_b] = bb_ux; BL_UY[bb_b] = bb_uy;
+      BL_NX[bb_b] = bb_nx; BL_NY[bb_b] = bb_ny;
+      BL_LEN[bb_b] = bb_plen; BL_ARC[bb_b] = bb_arc;
+      let bb_prevx = bb_sx;
+      let bb_prevy = bb_sy;
+      let bb_ns = 8.0;
+      let bb_req = clamp(floor(bb_grow * bb_ns + 0.0001), 0.0, bb_ns);
+      for (let bb_k = 0.0; bb_k < bb_ns; bb_k += 1.0) {
+        let bb_uu = (bb_k + 1.0) / bb_ns;
+        let bb_n1 = noise1(bb_uu * 7.3 + bb_wt, bb_seed + bb_b * 5.1) * 2.0 - 1.0;
+        let bb_n2 = noise1(bb_uu * 19.7 + bb_wt * 1.7, bb_seed + bb_b * 9.3) * 2.0 - 1.0;
+        let bb_env = sin(3.14159265 * bb_uu);
+        let bb_off = bb_arc * 4.0 * bb_uu * (1.0 - bb_uu) + bb_wig * bb_env * (0.65 * bb_n1 + 0.35 * bb_n2);
+        let bb_px = bb_sx + bb_vx * bb_uu + bb_nx * bb_off;
+        let bb_py = bb_sy + bb_vy * bb_uu + bb_ny * bb_off;
+        if ((bb_k < bb_req) && (bb_idx < 78.0)) {
+          BL_AX[bb_idx] = bb_prevx; BL_AY[bb_idx] = bb_prevy;
+          BL_BX[bb_idx] = bb_px; BL_BY[bb_idx] = bb_py;
+          BL_W[bb_idx] = 1.0;
+          bb_idx += 1.0;
+        }
+        bb_prevx = bb_px;
+        bb_prevy = bb_py;
+      }
+    }
+
+    // ---- Secondary forks (up to Max Level, capped at 6; 3 segments each) ----
+    let bb_nsec = clamp(round(param("max_level")), 0.0, 6.0);
+    for (let bb_j = 0.0; bb_j < bb_nsec; bb_j += 1.0) {
+      let bb_pb = mod(bb_j, bb_nb);
+      let bb_bt = 0.20 + 0.58 * hash2(bb_j * 3.7 + 2.1, bb_seed * 0.53 + 7.1);
+      if (bb_bt <= bb_grow) {
+        let bb_side = (mod(bb_j, 2.0) < 0.5) ? 1.0 : -1.0;
+        let bb_mainang = atan2(BL_UY[bb_pb], BL_UX[bb_pb]);
+        let bb_bang = bb_mainang + bb_side * bb_angmax * (0.42 + 0.58 * hash2(bb_j * 2.9 + 4.3, bb_seed * 0.61 + 3.3));
+        let bb_blen = bb_mlen * BL_LEN[bb_pb] * (0.32 + 0.52 * hash2(bb_j * 4.1 + 6.7, bb_seed * 0.27 + 12.1));
+        let bb_aoff = BL_ARC[bb_pb] * 4.0 * bb_bt * (1.0 - bb_bt);
+        let bb_asx = BL_SX[bb_pb] + (BL_EX[bb_pb] - BL_SX[bb_pb]) * bb_bt + BL_NX[bb_pb] * bb_aoff;
+        let bb_asy = BL_SY[bb_pb] + (BL_EY[bb_pb] - BL_SY[bb_pb]) * bb_bt + BL_NY[bb_pb] * bb_aoff;
+        let bb_bwx = -sin(bb_bang);
+        let bb_bwy = cos(bb_bang);
+        let bb_buf = clamp((0.30 + 0.55 * bb_mwid) * (0.62 + 0.25 * hash2(bb_j * 1.9 + 9.1, bb_seed + 4.7)), 0.08, 0.92);
+        let bb_bprevx = bb_asx;
+        let bb_bprevy = bb_asy;
+        for (let bb_k = 0.0; bb_k < 3.0; bb_k += 1.0) {
+          let bb_t = (bb_k + 1.0) / 3.0;
+          let bb_bn1 = noise1(bb_t * 4.7 + bb_j * 2.3 + bb_time + bb_pb * 1.7, bb_seed + bb_j * 3.1) * 2.0 - 1.0;
+          let bb_bn2 = noise1(bb_t * 13.1 + bb_j * 1.7, bb_seed + bb_j * 7.7) * 2.0 - 1.0;
+          let bb_bwamp = bb_wig * (0.35 + 0.65 * bb_wamt) * (0.45 + 0.55 * bb_mwid) * sin(3.14159265 * bb_t) * (0.65 * bb_bn1 + 0.35 * bb_bn2);
+          let bb_bpx = bb_asx + cos(bb_bang) * bb_blen * bb_t + bb_bwx * bb_bwamp;
+          let bb_bpy = bb_asy + sin(bb_bang) * bb_blen * bb_t + bb_bwy * bb_bwamp;
+          if (bb_idx < 78.0) {
+            BL_AX[bb_idx] = bb_bprevx; BL_AY[bb_idx] = bb_bprevy;
+            BL_BX[bb_idx] = bb_bpx; BL_BY[bb_idx] = bb_bpy;
+            BL_W[bb_idx] = bb_buf;
+            bb_idx += 1.0;
+          }
+          bb_bprevx = bb_bpx;
+          bb_bprevy = bb_bpy;
+        }
+      }
+    }
+
+    // ---- Tertiary twigs (scaled by Max Density, up to 6; 2 segments each) ----
+    let bb_ntw = clamp(round(clamp(param("max_density"), 0.0, 100.0) / 100.0 * 6.0), 0.0, 6.0);
+    for (let bb_q = 0.0; bb_q < bb_ntw; bb_q += 1.0) {
+      let bb_qb = mod(bb_q, bb_nb);
+      let bb_qt = 0.12 + 0.70 * hash2(bb_q * 4.3 + 1.7, bb_seed * 0.43 + 2.9);
+      if (bb_qt <= bb_grow) {
+        let bb_qside = (mod(bb_q, 2.0) < 0.5) ? 1.0 : -1.0;
+        let bb_qmain = atan2(BL_UY[bb_qb], BL_UX[bb_qb]);
+        let bb_qang = bb_qmain + bb_qside * bb_angmax * (0.55 + 0.45 * hash2(bb_q * 2.1 + 4.9, bb_seed + 6.1));
+        let bb_qlen = bb_mlen * BL_LEN[bb_qb] * (0.10 + 0.12 * hash2(bb_q * 3.3 + 8.3, bb_seed + 9.7));
+        let bb_qoff = BL_ARC[bb_qb] * 4.0 * bb_qt * (1.0 - bb_qt);
+        let bb_qsx = BL_SX[bb_qb] + (BL_EX[bb_qb] - BL_SX[bb_qb]) * bb_qt + BL_NX[bb_qb] * bb_qoff;
+        let bb_qsy = BL_SY[bb_qb] + (BL_EY[bb_qb] - BL_SY[bb_qb]) * bb_qt + BL_NY[bb_qb] * bb_qoff;
+        let bb_qwx = -sin(bb_qang);
+        let bb_qwy = cos(bb_qang);
+        let bb_qw = clamp(0.16 + 0.18 * bb_mwid, 0.06, 0.40);
+        let bb_qprevx = bb_qsx;
+        let bb_qprevy = bb_qsy;
+        for (let bb_k = 0.0; bb_k < 2.0; bb_k += 1.0) {
+          let bb_t = (bb_k + 1.0) / 2.0;
+          let bb_qn = noise1(bb_t * 5.9 + bb_q * 2.9 + bb_time + bb_qb * 1.7, bb_seed + bb_q * 5.3) * 2.0 - 1.0;
+          let bb_qwo = bb_wig * 0.55 * sin(3.14159265 * bb_t) * bb_qn;
+          let bb_qpx = bb_qsx + cos(bb_qang) * bb_qlen * bb_t + bb_qwx * bb_qwo;
+          let bb_qpy = bb_qsy + sin(bb_qang) * bb_qlen * bb_t + bb_qwy * bb_qwo;
+          if (bb_idx < 78.0) {
+            BL_AX[bb_idx] = bb_qprevx; BL_AY[bb_idx] = bb_qprevy;
+            BL_BX[bb_idx] = bb_qpx; BL_BY[bb_idx] = bb_qpy;
+            BL_W[bb_idx] = bb_qw;
+            bb_idx += 1.0;
+          }
+          bb_qprevx = bb_qpx;
+          bb_qprevy = bb_qpy;
+        }
+      }
+    }
+    BL_CNT[0] = bb_idx;
+  }
+}
+
+shader {
+  let bl_w = max(width, 1.0);
+  let bl_h = max(height, 1.0);
+  let bl_sa = clamp(a, 0.0, 1.0);
+  let bl_inv = (bl_sa > 0.00001) ? 1.0 / bl_sa : 0.0;
+  let bl_sr = clamp(r * bl_inv, 0.0, 1.0);
+  let bl_sg = clamp(g * bl_inv, 0.0, 1.0);
+  let bl_sb = clamp(b * bl_inv, 0.0, 1.0);
+  let bl_strike = param_bool("strike_on");
+  let bl_dur = max(clamp(param("duration"), 1.0, 1000.0), 1.0);
+  let bl_u = clamp(frame / bl_dur, 0.0, 1.0);
+  let bl_env = bl_strike ? (smoothstep(0.0, 0.12, bl_u) * (1.0 - smoothstep(0.62, 1.0, bl_u))) : 1.0;
+
+  // Normalized nearest-segment distance (branch width factor BL_W scales both thickness and brightness).
+  let bl_dmin = 1000000.0;
+  let bl_cnt = BL_CNT[0];
+  for (let bl_i = 0.0; bl_i < bl_cnt; bl_i += 1.0) {
+    let bl_vx = BL_BX[bl_i] - BL_AX[bl_i];
+    let bl_vy = BL_BY[bl_i] - BL_AY[bl_i];
+    let bl_wx = x + 0.5 - BL_AX[bl_i];
+    let bl_wy = y + 0.5 - BL_AY[bl_i];
+    let bl_tt = clamp((bl_wx * bl_vx + bl_wy * bl_vy) / max(bl_vx * bl_vx + bl_vy * bl_vy, 0.000001), 0.0, 1.0);
+    let bl_mx = bl_wx - bl_vx * bl_tt;
+    let bl_my = bl_wy - bl_vy * bl_tt;
+    let bl_dd = hypot(bl_mx, bl_my) / max(BL_W[bl_i], 0.02);
+    bl_dmin = min(bl_dmin, bl_dd);
+  }
+
+  // Obstacle attenuation: optional obstacle input, falling back to the source clip.
+  let bl_att = 1.0;
+  if (!param_enum_is("obstacle_type", "None")) {
+    let bl_obs = 0.0;
+    let bl_hasobs = input_available("obstacle");
+    if (param_enum_is("obstacle_type", "Alpha")) {
+      bl_obs = bl_hasobs ? clamp(input_a("obstacle", x, y, 1.0, 0.0), 0.0, 1.0) : bl_sa;
+    } else {
+      let bl_oraw = bl_hasobs ? input_r("obstacle", x, y, 1.0, 0.0) : bl_sr;
+      let bl_oag = bl_hasobs ? input_g("obstacle", x, y, 1.0, 0.0) : bl_sg;
+      let bl_oab = bl_hasobs ? input_b("obstacle", x, y, 1.0, 0.0) : bl_sb;
+      let bl_ooa = bl_hasobs ? input_a("obstacle", x, y, 1.0, 0.0) : bl_sa;
+      let bl_oinv = (bl_ooa > 0.00001) ? 1.0 / bl_ooa : 0.0;
+      bl_obs = 0.2126 * clamp(bl_oraw * bl_oinv, 0.0, 1.0) + 0.7152 * clamp(bl_oag * bl_oinv, 0.0, 1.0) + 0.0722 * clamp(bl_oab * bl_oinv, 0.0, 1.0);
+    }
+    let bl_thr = clamp(param("luma_threshold"), 0.0, 100.0) / 100.0;
+    let bl_omask = smoothstep(bl_thr - 0.12, bl_thr + 0.12, clamp(bl_obs, 0.0, 1.0));
+    bl_att = 1.0 - clamp(param("obstacle_amount"), 0.0, 100.0) / 100.0 * bl_omask;
+  }
+
+  let bl_iw = max(clamp(param("inner_width"), 0.05, 200.0), 0.05);
+  let bl_ow = max(clamp(param("outer_width"), 0.05, 400.0), 0.05);
+  let bl_core = 1.0 - smoothstep(bl_iw * 0.30, bl_iw * 0.80, bl_dmin);
+  let bl_ig = exp(-bl_dmin / max(bl_iw * 0.45, 0.4));
+  let bl_og = exp(-bl_dmin / max(bl_ow * 0.50, 0.5));
+  let bl_iop = clamp(param("inner_opacity"), 0.0, 100.0) / 100.0;
+  let bl_oop = clamp(param("outer_opacity"), 0.0, 100.0) / 100.0;
+  let bl_gi = clamp(bl_core * 1.15 + bl_ig * 0.60, 0.0, 1.0) * bl_iop * bl_env * bl_att;
+  let bl_go = bl_og * bl_oop * bl_env * bl_att;
+  let bl_lr = clamp(param_r("inner_color") * bl_gi + param_r("outer_color") * bl_go, 0.0, 1.0);
+  let bl_lg = clamp(param_g("inner_color") * bl_gi + param_g("outer_color") * bl_go, 0.0, 1.0);
+  let bl_lb = clamp(param_b("inner_color") * bl_gi + param_b("outer_color") * bl_go, 0.0, 1.0);
+  let bl_la = clamp(max(bl_gi, bl_go), 0.0, 1.0);
+
+  // Source Alpha restricts the lightning to the original clip alpha; otherwise layer alpha can extend output alpha.
+  let bl_sa_on = param_bool("source_alpha");
+  let bl_cov = bl_sa_on ? bl_sa : 1.0;
+  let bl_alr = bl_lr * bl_cov;
+  let bl_alg = bl_lg * bl_cov;
+  let bl_alb = bl_lb * bl_cov;
+  let bl_ala = bl_la * bl_cov;
+
+  // Apply Mode and Apply Mix (0 = normal, 100 = selected apply mode), then Mix with Original (0 = effect, 100 = source).
+  let bl_mode = param_enum("apply_mode");
+  let bl_amix = clamp(param("apply_mix"), 0.0, 100.0) / 100.0;
+  let bl_nor = mix(bl_sr, bl_alr, bl_ala);
+  let bl_nog = mix(bl_sg, bl_alg, bl_ala);
+  let bl_nob = mix(bl_sb, bl_alb, bl_ala);
+  let bl_apr = bl_apply(bl_sr, bl_alr, bl_ala, bl_mode);
+  let bl_apg = bl_apply(bl_sg, bl_alg, bl_ala, bl_mode);
+  let bl_apb = bl_apply(bl_sb, bl_alb, bl_ala, bl_mode);
+  let bl_or = mix(bl_nor, bl_apr, bl_amix);
+  let bl_og2 = mix(bl_nog, bl_apg, bl_amix);
+  let bl_ob = mix(bl_nob, bl_apb, bl_amix);
+  let bl_omix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  bl_or = mix(bl_or, bl_sr, bl_omix);
+  bl_og2 = mix(bl_og2, bl_sg, bl_omix);
+  bl_ob = mix(bl_ob, bl_sb, bl_omix);
+  let bl_oa = bl_sa_on ? bl_sa : max(bl_sa, clamp(bl_la * (1.0 - bl_omix), 0.0, 1.0));
+  r = clamp(bl_or, 0.0, 1.0) * bl_oa;
+  g = clamp(bl_og2, 0.0, 1.0) * bl_oa;
+  b = clamp(bl_ob, 0.0, 1.0) * bl_oa;
+  a = bl_oa;
+}

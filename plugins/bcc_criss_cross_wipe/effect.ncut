@@ -1,0 +1,113 @@
+// BCC Criss-Cross Wipe - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 control descriptions.
+// Two orthogonal stripe sets; each pixel's threshold is the earlier of the two stripe-set thresholds.
+output rgba8;
+
+shader {
+  let cc_c = clamp(param("completion"), 0.0, 100.0) / 100.0;
+
+  if (cc_c <= 0.000001) {
+    r = r; g = g; b = b; a = a;
+  } else if (cc_c >= 0.999999) {
+    r = input_r("to", x, y, 1.0, 0.0);
+    g = input_g("to", x, y, 1.0, 0.0);
+    b = input_b("to", x, y, 1.0, 0.0);
+    a = input_a("to", x, y, 1.0, 0.0);
+  } else {
+    let cc_keep = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+    let cc_count = clamp(floor(param("stripe_count") + 0.5), 1.0, 64.0);
+    let cc_period = max(width, height) / cc_count;
+    let cc_dx = x - 0.5 * width;
+    let cc_dy = y - 0.5 * height;
+    let cc_rot = radians(param("rotation"));
+    let cc_rc = cos(cc_rot);
+    let cc_rs = sin(cc_rot);
+    let cc_rx = cc_dx * cc_rc + cc_dy * cc_rs;
+    let cc_ry = -cc_dx * cc_rs + cc_dy * cc_rc;
+
+    let cc_off = clamp(param("stripe_offset"), -100.0, 100.0) / 100.0;
+    let cc_v = cc_ry / max(cc_period, 0.0001) + cc_off;
+    let cc_u = cc_rx / max(cc_period, 0.0001) + cc_off;
+
+    let cc_wf = clamp(param("stripe_width"), 0.0, 100.0) / 100.0;
+    cc_wf = cc_wf * (1.0 - clamp(param("manual_separation"), 0.0, 100.0) / 100.0);
+    cc_wf = clamp(cc_wf, 0.02, 0.98);
+
+    // Per-stripe deterministic randomization (non-coherent clean-room subset of documented modes).
+    let cc_ramt = clamp(param("random_amount"), 0.0, 100.0) / 100.0;
+    let cc_seed = clamp(floor(param("seed") + 0.5), 0.0, 9999.0);
+    let cc_mrate = clamp(param("morph_rate"), 0.0, 10.0);
+    let cc_rsalt = cc_seed + floor(time * cc_mrate * 4.0) * 3.17;
+    let cc_va = cc_v;
+    let cc_ub = cc_u;
+    let cc_wa = cc_wf;
+    let cc_wb = cc_wf;
+    if (!param_enum_is("randomize", "Off") && cc_ramt > 0.0001) {
+      let cc_do_pos = param_enum_is("randomize", "Position") || param_enum_is("randomize", "Position and Width");
+      let cc_do_wid = param_enum_is("randomize", "Width") || param_enum_is("randomize", "Position and Width");
+      let cc_ia = floor(cc_v);
+      let cc_ib = floor(cc_u);
+      let cc_hpa = hash2(cc_ia * 1.31 + 3.7, cc_rsalt + 0.13);
+      let cc_hpb = hash2(cc_ib * 1.73 + 9.1, cc_rsalt + 4.61);
+      let cc_hwa = hash2(cc_ia * 2.17 + 5.3, cc_rsalt + 8.29);
+      let cc_hwb = hash2(cc_ib * 2.63 + 7.9, cc_rsalt + 12.77);
+      if (cc_do_pos) {
+        cc_va = cc_va + cc_ramt * (cc_hpa - 0.5);
+        cc_ub = cc_ub + cc_ramt * (cc_hpb - 0.5);
+      }
+      if (cc_do_wid) {
+        cc_wa = clamp(cc_wf * (1.0 + cc_ramt * (cc_hwa * 2.0 - 1.0) * 0.75), 0.02, 0.98);
+        cc_wb = clamp(cc_wf * (1.0 + cc_ramt * (cc_hwb * 2.0 - 1.0) * 0.75), 0.02, 0.98);
+      }
+    }
+
+    // Local distance from each stripe's centerline: 0 at center, 1 at period boundary.
+    let cc_lv = abs(fract(cc_va) - 0.5) * 2.0;
+    let cc_lu = abs(fract(cc_ub) - 0.5) * 2.0;
+
+    // Threshold 0..0.5 inside the stripe (center first), 0.5..1 in the gap (edge inward). Continuous at l = width.
+    let cc_ta = 0.5 + 0.5 * (cc_lv - cc_wa) / max(1.0 - cc_wa, 0.0001);
+    if (cc_lv <= cc_wa) {
+      cc_ta = 0.5 * cc_lv / cc_wa;
+    }
+    let cc_tb = 0.5 + 0.5 * (cc_lu - cc_wb) / max(1.0 - cc_wb, 0.0001);
+    if (cc_lu <= cc_wb) {
+      cc_tb = 0.5 * cc_lu / cc_wb;
+    }
+    let cc_th = min(cc_ta, cc_tb);
+
+    if (param_bool("gradient_on")) {
+      let cc_ga = clamp(param("gradient_amount"), 0.0, 100.0) / 100.0;
+      if (cc_ga > 0.0001) {
+        let cc_gang = radians(param("gradient_angle"));
+        let cc_gdx = cos(cc_gang);
+        let cc_gdy = sin(cc_gang);
+        let cc_gmin = min(0.0, (width - 1.0) * cc_gdx) + min(0.0, (height - 1.0) * cc_gdy);
+        let cc_gmax = max(0.0, (width - 1.0) * cc_gdx) + max(0.0, (height - 1.0) * cc_gdy);
+        let cc_g01 = clamp((x * cc_gdx + y * cc_gdy - cc_gmin) / max(cc_gmax - cc_gmin, 0.0001), 0.0, 1.0);
+        cc_th = cc_th - cc_ga * 0.5 * (cc_g01 - 0.5);
+      }
+    }
+
+    let cc_sw = clamp(param("edge_softness"), 0.0, 100.0) / 100.0 * 0.15;
+    let cc_m = 0.0;
+    if (cc_sw <= 0.0001) {
+      cc_m = (cc_c >= cc_th) ? 1.0 : 0.0;
+    } else {
+      cc_m = smoothstep(cc_th - cc_sw, cc_th + cc_sw, cc_c);
+    }
+    cc_m = cc_m * (1.0 - cc_keep);
+
+    if (cc_m >= 0.999999) {
+      r = input_r("to", x, y, 1.0, 0.0);
+      g = input_g("to", x, y, 1.0, 0.0);
+      b = input_b("to", x, y, 1.0, 0.0);
+      a = input_a("to", x, y, 1.0, 0.0);
+    } else if (cc_m > 0.000001) {
+      r = mix(r, input_r("to", x, y, 1.0, 0.0), cc_m);
+      g = mix(g, input_g("to", x, y, 1.0, 0.0), cc_m);
+      b = mix(b, input_b("to", x, y, 1.0, 0.0), cc_m);
+      a = mix(a, input_a("to", x, y, 1.0, 0.0), cc_m);
+    }
+  }
+}

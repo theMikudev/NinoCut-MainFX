@@ -1,0 +1,276 @@
+// GlowRainbow - NinoCut MainFX (v3)
+// Clean-room implementation of the Boris FX Sapphire 2027 GlowRainbow documented controls; no vendor code or internals used.
+// Rainbow edge-distance glows: thresholded bright emission is spread by a compact 5-tap Gaussian; a phase/frequency-driven cosine spectrum colours the glow by its distance from the threshold edge.
+output rgba8;
+
+fn gr_comb(bv, gv, md) =
+  (md == 0.0) ? (bv * gv) :
+  (md == 1.0) ? (bv + gv) :
+  (md == 2.0) ? (bv + gv - bv * gv) :
+  (md == 3.0) ? abs(bv - gv) :
+  ((bv < 0.5) ? (2.0 * bv * gv) : (1.0 - 2.0 * (1.0 - bv) * (1.0 - gv)));
+
+// Pass gr_prep: thresholded glow-emission map. rgb = glow color * weight e; a = local threshold weight e (used for edge direction).
+// Opacity mode defines working colors; optional Matte (inverted by Invert Matte) scales glow colors before generation.
+// Threshold Add Color raises the local threshold for pixels containing that color; Glow From Alpha blends RGB thresholding/colors toward alpha.
+pass gr_prep : rgba32f {
+  let gr_all = param_enum_is("opacity", "All Opaque");
+  let gr_pre = param_enum_is("opacity", "As Premult");
+  let gr_sa0 = clamp(a, 0.0, 1.0);
+  let gr_sa = gr_all ? 1.0 : gr_sa0;
+  let gr_sinv = (gr_sa0 > 0.00001) ? (1.0 / gr_sa0) : 0.0;
+  let gr_sr = clamp(r, 0.0, 1.0);
+  let gr_sg = clamp(g, 0.0, 1.0);
+  let gr_sb = clamp(b, 0.0, 1.0);
+  if (!gr_all && !gr_pre) {
+    gr_sr = clamp(r * gr_sinv, 0.0, 1.0);
+    gr_sg = clamp(g * gr_sinv, 0.0, 1.0);
+    gr_sb = clamp(b * gr_sinv, 0.0, 1.0);
+  }
+
+  let gr_mr = 1.0;
+  let gr_mg = 1.0;
+  let gr_mb = 1.0;
+  if (input_available("matte")) {
+    let gr_m0r = clamp(input_r("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+    let gr_m0g = clamp(input_g("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+    let gr_m0b = clamp(input_b("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+    if (param_bool("invert_matte")) {
+      gr_mr = 1.0 - gr_m0r;
+      gr_mg = 1.0 - gr_m0g;
+      gr_mb = 1.0 - gr_m0b;
+    } else {
+      gr_mr = gr_m0r;
+      gr_mg = gr_m0g;
+      gr_mb = gr_m0b;
+    }
+  }
+  let gr_ml = 0.2126 * gr_mr + 0.7152 * gr_mg + 0.0722 * gr_mb;
+
+  let gr_thr = clamp(param("threshold"), 0.0, 4.0);
+  let gr_adr = max(param_r("threshold_add_color"), 0.0);
+  let gr_adg = max(param_g("threshold_add_color"), 0.0);
+  let gr_adb = max(param_b("threshold_add_color"), 0.0);
+  let gr_extra = max(0.0, gr_sr * gr_adr + gr_sg * gr_adg + gr_sb * gr_adb);
+  let gr_te = gr_thr + gr_extra;
+  let gr_den = max(1.0 - min(gr_te, 1.0), 0.001);
+  let gr_v = max(gr_sr, max(gr_sg, gr_sb));
+  let gr_er = clamp((gr_v - gr_te) / gr_den, 0.0, 1.0);
+  let gr_ea = clamp((gr_sa - gr_te) / gr_den, 0.0, 1.0);
+  let gr_gfa = clamp(param("glow_from_alpha"), 0.0, 1.0);
+  let gr_e = mix(gr_er, gr_ea, gr_gfa);
+  let gr_ae = gr_ea * gr_ml;
+
+  r = clamp(mix(gr_sr * gr_mr * gr_er, gr_ae, gr_gfa), 0.0, 1.0);
+  g = clamp(mix(gr_sg * gr_mg * gr_er, gr_ae, gr_gfa), 0.0, 1.0);
+  b = clamp(mix(gr_sb * gr_mb * gr_er, gr_ae, gr_gfa), 0.0, 1.0);
+  a = clamp(gr_e, 0.0, 1.0);
+}
+
+// Pass gr_h: horizontal 5-tap Gaussian glow spread of emission RGB and its weight (alpha); single tap spacing = 0.25 * Glow Width * max(w,h) px.
+pass gr_h : rgba32f {
+  let gr_sp = clamp(param("glow_width"), 0.0, 4.0) * 0.25 * max(width, height);
+  let gr_ar = 0.0;
+  let gr_ag = 0.0;
+  let gr_ab = 0.0;
+  let gr_aa = 0.0;
+  if (gr_sp > 0.01) {
+    for (let gr_k = -2.0; gr_k <= 2.0; gr_k += 1.0) {
+      let gr_w = exp(-0.5 * gr_k * gr_k) / 2.4837319;
+      gr_ar = gr_ar + gr_w * pass_r("gr_prep", gr_k * gr_sp, 0.0, 1.0, 0.0);
+      gr_ag = gr_ag + gr_w * pass_g("gr_prep", gr_k * gr_sp, 0.0, 1.0, 0.0);
+      gr_ab = gr_ab + gr_w * pass_b("gr_prep", gr_k * gr_sp, 0.0, 1.0, 0.0);
+      gr_aa = gr_aa + gr_w * pass_a("gr_prep", gr_k * gr_sp, 0.0, 1.0, 0.0);
+    }
+  } else {
+    gr_ar = pass_r("gr_prep", 0.0, 0.0, 1.0, 0.0);
+    gr_ag = pass_g("gr_prep", 0.0, 0.0, 1.0, 0.0);
+    gr_ab = pass_b("gr_prep", 0.0, 0.0, 1.0, 0.0);
+    gr_aa = pass_a("gr_prep", 0.0, 0.0, 1.0, 0.0);
+  }
+  r = gr_ar;
+  g = gr_ag;
+  b = gr_ab;
+  a = gr_aa;
+}
+
+// Pass gr_v: vertical 5-tap Gaussian glow spread of emission RGB and its weight (alpha); single tap spacing = 0.25 * Glow Width * max(w,h) px.
+pass gr_v : rgba32f {
+  let gr_sp = clamp(param("glow_width"), 0.0, 4.0) * 0.25 * max(width, height);
+  let gr_ar = 0.0;
+  let gr_ag = 0.0;
+  let gr_ab = 0.0;
+  let gr_aa = 0.0;
+  if (gr_sp > 0.01) {
+    for (let gr_k = -2.0; gr_k <= 2.0; gr_k += 1.0) {
+      let gr_w = exp(-0.5 * gr_k * gr_k) / 2.4837319;
+      gr_ar = gr_ar + gr_w * pass_r("gr_h", 0.0, gr_k * gr_sp, 1.0, 0.0);
+      gr_ag = gr_ag + gr_w * pass_g("gr_h", 0.0, gr_k * gr_sp, 1.0, 0.0);
+      gr_ab = gr_ab + gr_w * pass_b("gr_h", 0.0, gr_k * gr_sp, 1.0, 0.0);
+      gr_aa = gr_aa + gr_w * pass_a("gr_h", 0.0, gr_k * gr_sp, 1.0, 0.0);
+    }
+  } else {
+    gr_ar = pass_r("gr_h", 0.0, 0.0, 1.0, 0.0);
+    gr_ag = pass_g("gr_h", 0.0, 0.0, 1.0, 0.0);
+    gr_ab = pass_b("gr_h", 0.0, 0.0, 1.0, 0.0);
+    gr_aa = pass_a("gr_h", 0.0, 0.0, 1.0, 0.0);
+  }
+  r = gr_ar;
+  g = gr_ag;
+  b = gr_ab;
+  a = gr_aa;
+}
+
+shader {
+  if (param_enum_is("show", "Threshold")) {
+    r = clamp(pass_r("gr_prep", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    g = clamp(pass_g("gr_prep", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    b = clamp(pass_b("gr_prep", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    a = 1.0;
+  } else {
+    // Rainbow spectrum driven by the clean-room edge-distance proxy d = clamp(1 - 2 * blurred threshold weight, 0, 1): 0 at the threshold edge, 1 far into the darker side.
+    let gr_el = clamp(pass_a("gr_prep", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    let gr_dir = 1.0 - 0.75 * gr_el;
+    let gr_m = clamp(pass_a("gr_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.5);
+    let gr_mn = clamp(gr_m, 0.0, 1.0);
+    let gr_d = clamp(1.0 - 2.0 * gr_mn, 0.0, 1.0);
+    let gr_fr = clamp(param("frequency"), 0.0, 64.0);
+    let gr_sat = clamp(param("glow_saturation"), -2.0, 8.0);
+    let gr_bph = param("phase") + clamp(param("phase_speed"), -64.0, 64.0) * time;
+    let gr_phr = gr_bph + clamp(param("phase_red"), -8.0, 8.0) + gr_fr * clamp(param("frequency_red"), 0.0, 8.0) * gr_d;
+    let gr_phg = gr_bph + clamp(param("phase_green"), -8.0, 8.0) + gr_fr * clamp(param("frequency_green"), 0.0, 8.0) * gr_d;
+    let gr_phb = gr_bph + clamp(param("phase_blue"), -8.0, 8.0) + gr_fr * clamp(param("frequency_blue"), 0.0, 8.0) * gr_d;
+    let gr_rbr = 0.5 + 0.5 * cos(6.2831853 * gr_phr);
+    let gr_rbg = 0.5 + 0.5 * cos(6.2831853 * gr_phg);
+    let gr_rbb = 0.5 + 0.5 * cos(6.2831853 * gr_phb);
+    let gr_rl = 0.2126 * gr_rbr + 0.7152 * gr_rbg + 0.0722 * gr_rbb;
+    let gr_rsr = clamp(gr_rl + (gr_rbr - gr_rl) * gr_sat, 0.0, 1.0);
+    let gr_rsg = clamp(gr_rl + (gr_rbg - gr_rl) * gr_sat, 0.0, 1.0);
+    let gr_rsb = clamp(gr_rl + (gr_rbb - gr_rl) * gr_sat, 0.0, 1.0);
+    let gr_bri = clamp(param("brightness"), 0.0, 8.0) * gr_dir;
+    let gr_kr = gr_bri * max(param_r("color"), 0.0);
+    let gr_kg = gr_bri * max(param_g("color"), 0.0);
+    let gr_kb = gr_bri * max(param_b("color"), 0.0);
+    let gr_pr = max(pass_r("gr_v", 0.0, 0.0, 0.0, 0.0), 0.0) * gr_kr * gr_rsr;
+    let gr_pg = max(pass_g("gr_v", 0.0, 0.0, 0.0, 0.0), 0.0) * gr_kg * gr_rsg;
+    let gr_pb = max(pass_b("gr_v", 0.0, 0.0, 0.0, 0.0), 0.0) * gr_kb * gr_rsb;
+    let gr_gcr = clamp(gr_pr, 0.0, 1.0);
+    let gr_gcg = clamp(gr_pg, 0.0, 1.0);
+    let gr_gcb = clamp(gr_pb, 0.0, 1.0);
+    let gr_gmax = max(gr_pr, max(gr_pg, gr_pb));
+    let gr_aff = clamp(param("affect_alpha"), 0.0, 8.0);
+    let gr_ga = clamp(gr_gmax * gr_aff, 0.0, 1.0);
+
+    // Source layer: Opacity mode + Source Opacity.
+    let gr_all = param_enum_is("opacity", "All Opaque");
+    let gr_pre = param_enum_is("opacity", "As Premult");
+    let gr_sa0 = clamp(a, 0.0, 1.0);
+    let gr_sinv = (gr_sa0 > 0.00001) ? (1.0 / gr_sa0) : 0.0;
+    let gr_sr = clamp(r, 0.0, 1.0);
+    let gr_sg = clamp(g, 0.0, 1.0);
+    let gr_sb = clamp(b, 0.0, 1.0);
+    if (!gr_all && !gr_pre) {
+      gr_sr = clamp(r * gr_sinv, 0.0, 1.0);
+      gr_sg = clamp(g * gr_sinv, 0.0, 1.0);
+      gr_sb = clamp(b * gr_sinv, 0.0, 1.0);
+    }
+    let gr_sop = clamp(param("source_opacity"), 0.0, 1.0);
+    let gr_ta = clamp((gr_all ? 1.0 : gr_sa0) * gr_sop, 0.0, 1.0);
+    let gr_tr = gr_pre ? clamp(gr_sr * gr_sop, 0.0, 1.0) : clamp(gr_sr * gr_ta, 0.0, 1.0);
+    let gr_tg = gr_pre ? clamp(gr_sg * gr_sop, 0.0, 1.0) : clamp(gr_sg * gr_ta, 0.0, 1.0);
+    let gr_tb = gr_pre ? clamp(gr_sb * gr_sop, 0.0, 1.0) : clamp(gr_sb * gr_ta, 0.0, 1.0);
+
+    // Optional Background layer (absent = transparent black), scaled by Bg Brightness.
+    let gr_hasbg = input_available("background");
+    let gr_b0r = 0.0;
+    let gr_b0g = 0.0;
+    let gr_b0b = 0.0;
+    let gr_b0a = 0.0;
+    if (gr_hasbg) {
+      gr_b0r = clamp(input_r("background", x, y, 1.0, 0.0), 0.0, 1.0);
+      gr_b0g = clamp(input_g("background", x, y, 1.0, 0.0), 0.0, 1.0);
+      gr_b0b = clamp(input_b("background", x, y, 1.0, 0.0), 0.0, 1.0);
+      gr_b0a = clamp(input_a("background", x, y, 1.0, 0.0), 0.0, 1.0);
+    }
+    let gr_bain = clamp(gr_b0a, 0.0, 1.0);
+    let gr_binv = (gr_bain > 0.00001) ? (1.0 / gr_bain) : 0.0;
+    let gr_bsr = clamp(gr_b0r * gr_binv, 0.0, 1.0);
+    let gr_bsg = clamp(gr_b0g * gr_binv, 0.0, 1.0);
+    let gr_bsb = clamp(gr_b0b * gr_binv, 0.0, 1.0);
+    if (gr_all) {
+      gr_bsr = gr_b0r;
+      gr_bsg = gr_b0g;
+      gr_bsb = gr_b0b;
+    }
+    let gr_ba = gr_all ? 1.0 : gr_bain;
+    let gr_bgb = clamp(param("bg_brightness"), 0.0, 8.0);
+    let gr_bcr = clamp(gr_bsr * gr_bgb, 0.0, 1.0);
+    let gr_bcg = clamp(gr_bsg * gr_bgb, 0.0, 1.0);
+    let gr_bcb = clamp(gr_bsb * gr_bgb, 0.0, 1.0);
+    let gr_br = gr_pre ? clamp(gr_b0r * gr_bgb, 0.0, 1.0) : gr_bcr * gr_ba;
+    let gr_bg = gr_pre ? clamp(gr_b0g * gr_bgb, 0.0, 1.0) : gr_bcg * gr_ba;
+    let gr_bb = gr_pre ? clamp(gr_b0b * gr_bgb, 0.0, 1.0) : gr_bcb * gr_ba;
+
+    // Base = Source over Background (premultiplied).
+    let gr_bp_r = gr_tr + gr_br * (1.0 - gr_ta);
+    let gr_bp_g = gr_tg + gr_bg * (1.0 - gr_ta);
+    let gr_bp_b = gr_tb + gr_bb * (1.0 - gr_ta);
+    let gr_basea = clamp(gr_ta + gr_ba * (1.0 - gr_ta), 0.0, 1.0);
+    let gr_basei = (gr_basea > 0.00001) ? (1.0 / gr_basea) : 0.0;
+    let gr_base_r = clamp(gr_bp_r * gr_basei, 0.0, 1.0);
+    let gr_base_g = clamp(gr_bp_g * gr_basei, 0.0, 1.0);
+    let gr_base_b = clamp(gr_bp_b * gr_basei, 0.0, 1.0);
+
+    // Path 0: glow combined on top of the base (Combine, Light Background).
+    let gr_md = param_enum("combine");
+    let gr_lbg = clamp(param("light_background"), 0.0, 1.0);
+    let gr_cmr = gr_comb(gr_base_r, gr_gcr, gr_md);
+    let gr_cmg = gr_comb(gr_base_g, gr_gcg, gr_md);
+    let gr_cmb = gr_comb(gr_base_b, gr_gcb, gr_md);
+    let gr_ltr = clamp(gr_base_r + gr_lbg * gr_gcr * (0.25 + 0.75 * gr_base_r), 0.0, 1.0);
+    let gr_ltg = clamp(gr_base_g + gr_lbg * gr_gcg * (0.25 + 0.75 * gr_base_g), 0.0, 1.0);
+    let gr_ltb = clamp(gr_base_b + gr_lbg * gr_gcb * (0.25 + 0.75 * gr_base_b), 0.0, 1.0);
+    let gr_finr = clamp(mix(gr_cmr, gr_ltr, gr_lbg), 0.0, 1.0);
+    let gr_fing = clamp(mix(gr_cmg, gr_ltg, gr_lbg), 0.0, 1.0);
+    let gr_finb = clamp(mix(gr_cmb, gr_ltb, gr_lbg), 0.0, 1.0);
+    let gr_p0a = clamp(gr_basea + gr_ga * (1.0 - gr_basea), 0.0, 1.0);
+    let gr_p0r = gr_finr * gr_p0a;
+    let gr_p0g = gr_fing * gr_p0a;
+    let gr_p0b = gr_finb * gr_p0a;
+
+    // Path 1: Source over (glow combined with Background, or the glow layer alone without Background).
+    let gr_bota = gr_ga;
+    let gr_botr = gr_gcr * gr_ga;
+    let gr_botg = gr_gcg * gr_ga;
+    let gr_botb = gr_gcb * gr_ga;
+    if (gr_hasbg) {
+      let gr_ucr = gr_comb(gr_bcr, gr_gcr, gr_md);
+      let gr_ucg = gr_comb(gr_bcg, gr_gcg, gr_md);
+      let gr_ucb = gr_comb(gr_bcb, gr_gcb, gr_md);
+      let gr_ulr = clamp(gr_bcr + gr_lbg * gr_gcr * (0.25 + 0.75 * gr_bcr), 0.0, 1.0);
+      let gr_ulg = clamp(gr_bcg + gr_lbg * gr_gcg * (0.25 + 0.75 * gr_bcg), 0.0, 1.0);
+      let gr_ulb = clamp(gr_bcb + gr_lbg * gr_gcb * (0.25 + 0.75 * gr_bcb), 0.0, 1.0);
+      let gr_ubr2 = clamp(mix(gr_ucr, gr_ulr, gr_lbg), 0.0, 1.0);
+      let gr_ubg2 = clamp(mix(gr_ucg, gr_ulg, gr_lbg), 0.0, 1.0);
+      let gr_ubb2 = clamp(mix(gr_ucb, gr_ulb, gr_lbg), 0.0, 1.0);
+      let gr_ua = clamp(gr_ba + gr_ga * (1.0 - gr_ba), 0.0, 1.0);
+      gr_bota = gr_ua;
+      gr_botr = gr_ubr2 * gr_ua;
+      gr_botg = gr_ubg2 * gr_ua;
+      gr_botb = gr_ubb2 * gr_ua;
+    }
+    let gr_p1a = clamp(gr_ta + gr_bota * (1.0 - gr_ta), 0.0, 1.0);
+    let gr_p1r = gr_tr + gr_botr * (1.0 - gr_ta);
+    let gr_p1g = gr_tg + gr_botg * (1.0 - gr_ta);
+    let gr_p1b = gr_tb + gr_botb * (1.0 - gr_ta);
+    let gr_gu = clamp(param("glow_under_source"), 0.0, 1.0);
+    let gr_or = mix(gr_p0r, gr_p1r, gr_gu);
+    let gr_og = mix(gr_p0g, gr_p1g, gr_gu);
+    let gr_ob = mix(gr_p0b, gr_p1b, gr_gu);
+    let gr_oa = gr_all ? 1.0 : clamp(mix(gr_p0a, gr_p1a, gr_gu), 0.0, 1.0);
+    r = clamp(gr_or, 0.0, gr_oa);
+    g = clamp(gr_og, 0.0, gr_oa);
+    b = clamp(gr_ob, 0.0, gr_oa);
+    a = gr_oa;
+  }
+}

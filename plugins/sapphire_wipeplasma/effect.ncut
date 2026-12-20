@@ -1,0 +1,196 @@
+// WipePlasma - NinoCut MainFX (v3)
+// Clean-room remake of the documented Boris FX Sapphire 2027 WipePlasma (S_WipePlasma) transition.
+// Direct single-pass shader: fractal noise field driving layered sine plasma tendrils with phase animation,
+// Plasma Grad alignment, timing gradient, border, glow and opacity modes.
+output rgba8;
+
+shader {
+  let pl_prog = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let pl_tot = duration * fps;
+    pl_prog = (pl_tot > 1.000001) ? clamp(frame / (pl_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let pl_pe = pl_prog;
+  if (param_enum_is("transition_dir", "Wipe On from Bg")) {
+    pl_pe = 1.0 - pl_prog;
+  }
+
+  if (pl_pe <= 0.000001) {
+    r = r;
+    g = g;
+    b = b;
+    a = a;
+  } else if (pl_pe >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    let pl_w = max(width, 1.0);
+    let pl_freq = clamp(param("frequency"), 0.05, 50.0);
+    let pl_relx = clamp(param("freq_rel_x"), 0.01, 100.0);
+    let pl_oct = clamp(param("octaves"), 1.0, 10.0);
+    let pl_seed = max(param("seed"), 0.0) * 97.31 + 3.7;
+    let pl_pgrad = clamp(param("plasma_grad"), 0.0, 10.0);
+    let pl_pgang = radians(param("plasma_grad_angle"));
+    let pl_layers = clamp(param("layers"), 0.0, 16.0);
+    let pl_shx = param_x("shift");
+    let pl_shy = param_y("shift");
+    let pl_phas = clamp(param("phase_start"), -100.0, 100.0) + time * clamp(param("phase_speed"), -50.0, 50.0);
+
+    let pl_px = (x / pl_w) * pl_freq / pl_relx + pl_shx;
+    let pl_py = (y / pl_w) * pl_freq + pl_shy;
+
+    // Fractal tendril warp field in [0, 1]; noise3 z evolves with the plasma phase.
+    let pl_sum = 0.0;
+    let pl_norm = 0.0;
+    let pl_oamp = 1.0;
+    let pl_ofrq = 1.0;
+    for (let pl_oc = 0.0; pl_oc < pl_oct; pl_oc += 1.0) {
+      pl_sum += pl_oamp * noise3(pl_px * pl_ofrq + pl_oc * 5.3, pl_py * pl_ofrq - pl_oc * 2.1, pl_phas * 0.31 + pl_oc * 1.7, pl_seed + pl_oc * 13.7);
+      pl_norm += pl_oamp;
+      pl_oamp *= 0.5;
+      pl_ofrq *= 2.0;
+    }
+    let pl_n = pl_sum / max(pl_norm, 0.000001);
+    let pl_r = hypot(pl_px, pl_py);
+    // Plasma Grad coordinate: gradient that aligns the lines into zebra stripes along Plasma Grad Angle.
+    let pl_gx = pl_px * cos(pl_pgang) + pl_py * sin(pl_pgang);
+
+    // Layers: phase-shifted sine plasma lines warped by the fractal field.
+    let pl_tl = 0.0;
+    let pl_tw = 0.0;
+    for (let pl_j = 0.0; pl_j < pl_layers; pl_j += 1.0) {
+      let pl_fj = 1.0 + pl_j * 0.618;
+      let pl_wj = 1.0 / (1.0 + pl_j * 0.15);
+      let pl_arg = pl_phas + pl_j * 2.399963 + pl_n * 6.2831853 * (1.0 + 0.22 * pl_j) + pl_r * 1.1 * pl_fj + pl_gx * pl_pgrad * 2.2 * pl_fj;
+      pl_tl += pl_wj * sin(pl_arg);
+      pl_tw += pl_wj;
+    }
+    let pl_v = pl_n;
+    if (pl_layers > 0.000001) {
+      let pl_lines = 0.5 + 0.5 * (pl_tl / max(pl_tw, 0.000001));
+      pl_v = 0.3 * pl_n + 0.7 * pl_lines;
+    }
+
+    // Optional signed timing gradient across the frame along Grad Angle.
+    let pl_ga = clamp(param("grad_add"), -10.0, 10.0);
+    let pl_g = 0.0;
+    if (abs(pl_ga) > 0.000001) {
+      let pl_gang = radians(param("grad_angle"));
+      let pl_gdx = cos(pl_gang);
+      let pl_gdy = sin(pl_gang);
+      let pl_gxmax = width - 1.0;
+      let pl_gymax = height - 1.0;
+      let pl_gmin = min(0.0, pl_gxmax * pl_gdx) + min(0.0, pl_gymax * pl_gdy);
+      let pl_gmax = max(0.0, pl_gxmax * pl_gdx) + max(0.0, pl_gymax * pl_gdy);
+      let pl_gspan = max(pl_gmax - pl_gmin, 0.0001);
+      let pl_gt = clamp((x * pl_gdx + y * pl_gdy - pl_gmin) / pl_gspan, 0.0, 1.0);
+      pl_g = pl_ga * (pl_gt - 0.5);
+    }
+
+    let pl_gabs = abs(pl_ga) * 0.5;
+    let pl_q = pl_v + pl_g;
+    let pl_th = mix(0.0 - pl_gabs, 1.0 + pl_gabs, pl_pe);
+    // Signed edge distance in frame-width units: negative = wiped (shows to), positive = source side.
+    let pl_s = (pl_q - pl_th) / max(pl_freq * 1.5, 0.05);
+
+    let pl_half = 0.5 * clamp(param("edge_softness"), 0.0, 1.0);
+    let pl_m = 0.0;
+    if (pl_half <= 0.000001) {
+      pl_m = (pl_s <= 0.0) ? 1.0 : 0.0;
+    } else {
+      pl_m = 1.0 - smoothstep(-pl_half, pl_half, pl_s);
+    }
+
+    let pl_bw = clamp(param("border_width"), 0.0, 1.0);
+    let pl_bshift = clamp(param("border_shift"), -1.0, 1.0);
+    let pl_bq = abs(pl_s - pl_bshift);
+    let pl_bhalf = 0.5 * pl_bw;
+    let pl_bmask = 0.0;
+    if (pl_bw > 0.000001) {
+      let pl_bs = clamp(param("border_softness"), 0.0, 1.0);
+      if (pl_bs <= 0.000001) {
+        pl_bmask = (pl_bq <= pl_bhalf) ? 1.0 : 0.0;
+      } else {
+        let pl_bhs = 0.5 * pl_bs;
+        pl_bmask = 1.0 - smoothstep(pl_bhalf - pl_bhs, pl_bhalf + pl_bhs, pl_bq);
+      }
+    }
+    let pl_ba = clamp(pl_bmask * clamp(param("border_opacity"), 0.0, 1.0), 0.0, 1.0);
+
+    let pl_glow = clamp(param("border_glow"), 0.0, 4.0);
+    let pl_ar = 0.0;
+    let pl_ag = 0.0;
+    let pl_ab = 0.0;
+    if (pl_glow > 0.000001) {
+      let pl_gdist = max(pl_bq - pl_bhalf, 0.0);
+      let pl_gw = clamp(param("glow_width"), 0.0, 1.0);
+      let pl_wr = pl_gw * clamp(param("width_red"), 0.0, 4.0);
+      let pl_wg = pl_gw * clamp(param("width_green"), 0.0, 4.0);
+      let pl_wbl = pl_gw * clamp(param("width_blue"), 0.0, 4.0);
+      let pl_fr = (pl_wr > 0.000001) ? exp(-3.0 * (pl_gdist / pl_wr) * (pl_gdist / pl_wr)) : ((pl_gdist <= 0.000001) ? 1.0 : 0.0);
+      let pl_fg = (pl_wg > 0.000001) ? exp(-3.0 * (pl_gdist / pl_wg) * (pl_gdist / pl_wg)) : ((pl_gdist <= 0.000001) ? 1.0 : 0.0);
+      let pl_fb = (pl_wbl > 0.000001) ? exp(-3.0 * (pl_gdist / pl_wbl) * (pl_gdist / pl_wbl)) : ((pl_gdist <= 0.000001) ? 1.0 : 0.0);
+      let pl_nmod = 1.0;
+      let pl_namp = clamp(param("noise_amp"), 0.0, 4.0);
+      if (pl_namp > 0.000001) {
+        let pl_nf = clamp(param("noise_freq"), 0.1, 20.0);
+        let pl_nspeed = clamp(param("noise_speed"), -20.0, 20.0);
+        let pl_nz = noise3((x / pl_w) * pl_nf, (y / pl_w) * pl_nf, time * pl_nspeed + 17.3, 4.2);
+        pl_nmod = clamp(1.0 + pl_namp * (pl_nz - 0.5), 0.0, 2.0);
+      }
+      pl_ar = pl_glow * pl_fr * pl_nmod * param_r("glow_color");
+      pl_ag = pl_glow * pl_fg * pl_nmod * param_g("glow_color");
+      pl_ab = pl_glow * pl_fb * pl_nmod * param_b("glow_color");
+    }
+
+    let pl_bcolr = param_r("border_color");
+    let pl_bcolg = param_g("border_color");
+    let pl_bcolb = param_b("border_color");
+    let pl_all = param_enum_is("opacity", "All Opaque");
+    let pl_sa = clamp(a, 0.0, 1.0);
+    let pl_ta = clamp(input_a("to", x, y, 0.0, 0.0), 0.0, 1.0);
+    let pl_tpr = input_r("to", x, y, 0.0, 0.0);
+    let pl_tpg = input_g("to", x, y, 0.0, 0.0);
+    let pl_tpb = input_b("to", x, y, 0.0, 0.0);
+
+    if (pl_all) {
+      let pl_is = (pl_sa > 0.00001) ? (1.0 / pl_sa) : 0.0;
+      let pl_it = (pl_ta > 0.00001) ? (1.0 / pl_ta) : 0.0;
+      let pl_ssr = clamp(r * pl_is, 0.0, 1.0);
+      let pl_ssg = clamp(g * pl_is, 0.0, 1.0);
+      let pl_ssb = clamp(b * pl_is, 0.0, 1.0);
+      let pl_tsr = clamp(pl_tpr * pl_it, 0.0, 1.0);
+      let pl_tsg = clamp(pl_tpg * pl_it, 0.0, 1.0);
+      let pl_tsb = clamp(pl_tpb * pl_it, 0.0, 1.0);
+      let pl_mr = mix(pl_ssr, pl_tsr, pl_m);
+      let pl_mg = mix(pl_ssg, pl_tsg, pl_m);
+      let pl_mb = mix(pl_ssb, pl_tsb, pl_m);
+      let pl_orr = mix(pl_mr, pl_bcolr, pl_ba) + pl_ar;
+      let pl_org = mix(pl_mg, pl_bcolg, pl_ba) + pl_ag;
+      let pl_orb = mix(pl_mb, pl_bcolb, pl_ba) + pl_ab;
+      r = clamp(pl_orr, 0.0, 1.0);
+      g = clamp(pl_org, 0.0, 1.0);
+      b = clamp(pl_orb, 0.0, 1.0);
+      a = 1.0;
+    } else {
+      let pl_mr2 = mix(r, pl_tpr, pl_m);
+      let pl_mg2 = mix(g, pl_tpg, pl_m);
+      let pl_mb2 = mix(b, pl_tpb, pl_m);
+      let pl_ma = mix(pl_sa, pl_ta, pl_m);
+      let pl_or2 = pl_mr2 * (1.0 - pl_ba) + pl_bcolr * pl_ba + pl_ar;
+      let pl_og2 = pl_mg2 * (1.0 - pl_ba) + pl_bcolg * pl_ba + pl_ag;
+      let pl_ob2 = pl_mb2 * (1.0 - pl_ba) + pl_bcolb * pl_ba + pl_ab;
+      let pl_oa = pl_ma * (1.0 - pl_ba) + pl_ba;
+      let pl_fr2 = clamp(pl_or2, 0.0, 1.0);
+      let pl_fg2 = clamp(pl_og2, 0.0, 1.0);
+      let pl_fb2 = clamp(pl_ob2, 0.0, 1.0);
+      let pl_fa = clamp(max(pl_oa, max(pl_fr2, max(pl_fg2, pl_fb2))), 0.0, 1.0);
+      r = clamp(pl_fr2, 0.0, pl_fa);
+      g = clamp(pl_fg2, 0.0, pl_fa);
+      b = clamp(pl_fb2, 0.0, pl_fa);
+      a = pl_fa;
+    }
+  }
+}

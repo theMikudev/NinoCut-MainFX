@@ -1,0 +1,85 @@
+// BCC Composite Dissolve - NinoCut MainFX (v3, clean-room)
+// Classic dissolve blended at its midpoint with one or two composite apply modes and levels/gamma shaping.
+output rgba8;
+
+fn cd_blend(md, ca, cb, cu) =
+  (md < 0.5) ? mix(ca, cb, cu)
+  : (md < 1.5) ? ca + cb
+  : (md < 2.5) ? 1.0 - (1.0 - ca) * (1.0 - cb)
+  : (md < 3.5) ? ca * cb
+  : (md < 4.5) ? ((ca < 0.5) ? 2.0 * ca * cb : 1.0 - 2.0 * (1.0 - ca) * (1.0 - cb))
+  : (md < 5.5) ? ((1.0 - 2.0 * cb) * ca * ca + 2.0 * cb * ca)
+  : ((cb < 0.5) ? 2.0 * ca * cb : 1.0 - 2.0 * (1.0 - ca) * (1.0 - cb));
+
+shader {
+  let cd_t = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  if (cd_t <= 0.000001) {
+    r = r; g = g; b = b; a = a;
+  } else if (cd_t >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    // Eased dissolve/midpoint progress.
+    let cd_ei = clamp(param("ease_in"), 0.0, 100.0) / 100.0;
+    let cd_eo = clamp(param("ease_out"), 0.0, 100.0) / 100.0;
+    let cd_u = mix(cd_t, cd_t * cd_t, cd_ei);
+    cd_u = mix(cd_u, 1.0 - (1.0 - cd_u) * (1.0 - cd_u), cd_eo);
+
+    // Un-premultiplied source and to colors.
+    let cd_sa = clamp(a, 0.0, 1.0);
+    let cd_ta = clamp(input_a("to", x, y, 0.0, 0.0), 0.0, 1.0);
+    let cd_si = (cd_sa > 0.00001) ? 1.0 / cd_sa : 0.0;
+    let cd_ti = (cd_ta > 0.00001) ? 1.0 / cd_ta : 0.0;
+    let cd_sr = clamp(r * cd_si, 0.0, 1.0);
+    let cd_sg = clamp(g * cd_si, 0.0, 1.0);
+    let cd_sb = clamp(b * cd_si, 0.0, 1.0);
+    let cd_tr = clamp(input_r("to", x, y, 0.0, 0.0) * cd_ti, 0.0, 1.0);
+    let cd_tg = clamp(input_g("to", x, y, 0.0, 0.0) * cd_ti, 0.0, 1.0);
+    let cd_tb = clamp(input_b("to", x, y, 0.0, 0.0) * cd_ti, 0.0, 1.0);
+
+    // Classic linear dissolve.
+    let cd_lr = mix(cd_sr, cd_tr, cd_u);
+    let cd_lg = mix(cd_sg, cd_tg, cd_u);
+    let cd_lb = mix(cd_sb, cd_tb, cd_u);
+
+    // Mix From and Apply Mode composite results, blended by Apply Mix.
+    let cd_mf = param_enum("mix_from");
+    let cd_am = param_enum("apply_mode");
+    let cd_ax = clamp(param("apply_mix"), 0.0, 100.0) / 100.0;
+    let cd_fr = cd_blend(cd_mf, cd_sr, cd_tr, cd_u);
+    let cd_fg = cd_blend(cd_mf, cd_sg, cd_tg, cd_u);
+    let cd_fb = cd_blend(cd_mf, cd_sb, cd_tb, cd_u);
+    let cd_mr = cd_blend(cd_am, cd_sr, cd_tr, cd_u);
+    let cd_mg = cd_blend(cd_am, cd_sg, cd_tg, cd_u);
+    let cd_mb = cd_blend(cd_am, cd_sb, cd_tb, cd_u);
+    let cd_cr = mix(cd_fr, cd_mr, cd_ax);
+    let cd_cg = mix(cd_fg, cd_mg, cd_ax);
+    let cd_cb = mix(cd_fb, cd_mb, cd_ax);
+
+    // Levels & Gamma on the composite midpoint color (neutral defaults skip the math).
+    let cd_bri = clamp(param("brightness"), -100.0, 100.0) / 100.0;
+    let cd_con = clamp(param("contrast"), 0.0, 400.0) / 100.0;
+    let cd_gam = clamp(param("gamma"), 0.1, 4.0);
+    if (abs(cd_bri) > 0.0001 || abs(cd_con - 1.0) > 0.0001 || abs(cd_gam - 1.0) > 0.0001) {
+      cd_cr = pow(max((cd_cr - 0.5) * cd_con + 0.5 + cd_bri, 0.0), 1.0 / cd_gam);
+      cd_cg = pow(max((cd_cg - 0.5) * cd_con + 0.5 + cd_bri, 0.0), 1.0 / cd_gam);
+      cd_cb = pow(max((cd_cb - 0.5) * cd_con + 0.5 + cd_bri, 0.0), 1.0 / cd_gam);
+    }
+    cd_cr = clamp(cd_cr, 0.0, 1.0);
+    cd_cg = clamp(cd_cg, 0.0, 1.0);
+    cd_cb = clamp(cd_cb, 0.0, 1.0);
+
+    // Midpoint weight: zero at both endpoints, one at the halfway point.
+    let cd_w = clamp(4.0 * cd_u * (1.0 - cd_u), 0.0, 1.0);
+    let cd_or = mix(cd_lr, cd_cr, cd_w);
+    let cd_og = mix(cd_lg, cd_cg, cd_w);
+    let cd_ob = mix(cd_lb, cd_cb, cd_w);
+    let cd_oa = mix(cd_sa, cd_ta, cd_u);
+    r = clamp(cd_or, 0.0, 1.0) * cd_oa;
+    g = clamp(cd_og, 0.0, 1.0) * cd_oa;
+    b = clamp(cd_ob, 0.0, 1.0) * cd_oa;
+    a = cd_oa;
+  }
+}

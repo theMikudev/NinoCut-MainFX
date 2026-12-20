@@ -1,0 +1,166 @@
+// DissolveLuma - NinoCut MainFX (v3)
+// Clean-room remake of the documented Boris FX Sapphire 2027 DissolveLuma (S_DissolveLuma) transition.
+// Direct single-pass shader; Smooth Pattern uses a bounded 5-tap cross (center weight 2 + 4 neighbors weight 1).
+output rgba8;
+
+fn dl_luma(rr, gg, bb) = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
+
+// Pattern value in 0..1: lower values transition to 'to' first.
+fn dl_pattern(lf, lb, mode) =
+  (mode < 0.5) ? abs(lf - lb) :
+  (mode < 1.5) ? (0.5 + 0.5 * (lb - lf)) :
+  (mode < 2.5) ? (1.0 - lf * lb) :
+  (mode < 3.5) ? ((1.0 - lf) * (1.0 - lb)) :
+  (mode < 4.5) ? lf : (1.0 - lb);
+
+shader {
+  let dl_prog = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let dl_tot = duration * fps;
+    dl_prog = (dl_tot > 1.000001) ? clamp(frame / (dl_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let dl_c = dl_prog;
+  if (param_enum_is("transition_dir", "Dissolve On from Bg")) {
+    dl_c = 1.0 - dl_prog;
+  }
+
+  if (dl_c <= 0.000001) {
+    r = r;
+    g = g;
+    b = b;
+    a = a;
+  } else if (dl_c >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    let dl_all = param_enum_is("opacity", "All Opaque");
+    let dl_pre = param_enum_is("opacity", "As Premult");
+    let dl_mode = param_enum("use_luma_of");
+    let dl_inv = param_bool("invert_pattern");
+    let dl_sm = clamp(param("smooth_pattern"), 0.0, 10.0);
+    let dl_rad = 0.01 * dl_sm * max(width, height);
+    let dl_on = (dl_rad > 0.000001) ? 1.0 : 0.0;
+
+    let dl_acc = 0.0;
+    let dl_wnorm = 0.0;
+    let dl_sr = 0.0;
+    let dl_sg = 0.0;
+    let dl_sb = 0.0;
+    let dl_sa = 1.0;
+    let dl_tr = 0.0;
+    let dl_tg = 0.0;
+    let dl_tb = 0.0;
+    let dl_ta = 1.0;
+
+    for (let dl_k = 0.0; dl_k <= 4.0; dl_k = dl_k + 1.0) {
+      let dl_ox = 0.0;
+      let dl_oy = 0.0;
+      let dl_tw = 0.0;
+      if (dl_k < 0.5) {
+        dl_tw = (dl_on > 0.5) ? 2.0 : 1.0;
+      } else if (dl_on > 0.5) {
+        if (dl_k < 1.5) {
+          dl_ox = -dl_rad;
+          dl_tw = 1.0;
+        } else if (dl_k < 2.5) {
+          dl_ox = dl_rad;
+          dl_tw = 1.0;
+        } else if (dl_k < 3.5) {
+          dl_oy = -dl_rad;
+          dl_tw = 1.0;
+        } else {
+          dl_oy = dl_rad;
+          dl_tw = 1.0;
+        }
+      }
+      if (dl_tw > 0.0) {
+        let dl_qx = x + dl_ox;
+        let dl_qy = y + dl_oy;
+
+        let dl_sa0 = clamp(input_a("source", dl_qx, dl_qy, 0.0, 0.0), 0.0, 1.0);
+        let dl_s0r = input_r("source", dl_qx, dl_qy, 0.0, 0.0);
+        let dl_s0g = input_g("source", dl_qx, dl_qy, 0.0, 0.0);
+        let dl_s0b = input_b("source", dl_qx, dl_qy, 0.0, 0.0);
+        let dl_csr = dl_s0r;
+        let dl_csg = dl_s0g;
+        let dl_csb = dl_s0b;
+        let dl_csa = dl_sa0;
+        if (!dl_pre) {
+          let dl_is = (dl_sa0 > 0.00001) ? (1.0 / dl_sa0) : 0.0;
+          dl_csr = clamp(dl_s0r * dl_is, 0.0, 1.0);
+          dl_csg = clamp(dl_s0g * dl_is, 0.0, 1.0);
+          dl_csb = clamp(dl_s0b * dl_is, 0.0, 1.0);
+          if (dl_all) { dl_csa = 1.0; }
+        }
+
+        let dl_ta0 = clamp(input_a("to", dl_qx, dl_qy, 0.0, 0.0), 0.0, 1.0);
+        let dl_t0r = input_r("to", dl_qx, dl_qy, 0.0, 0.0);
+        let dl_t0g = input_g("to", dl_qx, dl_qy, 0.0, 0.0);
+        let dl_t0b = input_b("to", dl_qx, dl_qy, 0.0, 0.0);
+        let dl_ctr = dl_t0r;
+        let dl_ctg = dl_t0g;
+        let dl_ctb = dl_t0b;
+        let dl_cta = dl_ta0;
+        if (!dl_pre) {
+          let dl_it = (dl_ta0 > 0.00001) ? (1.0 / dl_ta0) : 0.0;
+          dl_ctr = clamp(dl_t0r * dl_it, 0.0, 1.0);
+          dl_ctg = clamp(dl_t0g * dl_it, 0.0, 1.0);
+          dl_ctb = clamp(dl_t0b * dl_it, 0.0, 1.0);
+          if (dl_all) { dl_cta = 1.0; }
+        }
+
+        let dl_lf = dl_luma(dl_csr, dl_csg, dl_csb);
+        let dl_lb = dl_luma(dl_ctr, dl_ctg, dl_ctb);
+        let dl_pt = clamp(dl_pattern(dl_lf, dl_lb, dl_mode), 0.0, 1.0);
+        if (dl_inv) { dl_pt = 1.0 - dl_pt; }
+        dl_acc = dl_acc + dl_tw * dl_pt;
+        dl_wnorm = dl_wnorm + dl_tw;
+
+        if (dl_k < 0.5) {
+          dl_sr = dl_csr;
+          dl_sg = dl_csg;
+          dl_sb = dl_csb;
+          dl_sa = dl_csa;
+          dl_tr = dl_ctr;
+          dl_tg = dl_ctg;
+          dl_tb = dl_ctb;
+          dl_ta = dl_cta;
+        }
+      }
+    }
+
+    let dl_ptn = clamp(dl_acc / max(dl_wnorm, 0.000001), 0.0, 1.0);
+    let dl_soft = clamp(param("softness"), 0.0, 1.0);
+    let dl_mask = 0.0;
+    if (dl_soft <= 0.000001) {
+      dl_mask = (dl_ptn <= dl_c) ? 1.0 : 0.0;
+    } else {
+      // Centered blend band, tapered to zero width toward Progress 0/1.
+      let dl_half = 0.5 * dl_soft * clamp(4.0 * dl_c * (1.0 - dl_c), 0.0, 1.0);
+      dl_mask = 1.0 - smoothstep(dl_c - dl_half, dl_c + dl_half, dl_ptn);
+    }
+
+    let dl_wr = mix(dl_sr, dl_tr, dl_mask);
+    let dl_wg = mix(dl_sg, dl_tg, dl_mask);
+    let dl_wb = mix(dl_sb, dl_tb, dl_mask);
+    let dl_wa = clamp(mix(dl_sa, dl_ta, dl_mask), 0.0, 1.0);
+    if (dl_all) {
+      r = clamp(dl_wr, 0.0, 1.0);
+      g = clamp(dl_wg, 0.0, 1.0);
+      b = clamp(dl_wb, 0.0, 1.0);
+      a = 1.0;
+    } else if (dl_pre) {
+      r = clamp(dl_wr, 0.0, dl_wa);
+      g = clamp(dl_wg, 0.0, dl_wa);
+      b = clamp(dl_wb, 0.0, dl_wa);
+      a = dl_wa;
+    } else {
+      r = clamp(dl_wr * dl_wa, 0.0, 1.0);
+      g = clamp(dl_wg * dl_wa, 0.0, 1.0);
+      b = clamp(dl_wb * dl_wa, 0.0, 1.0);
+      a = dl_wa;
+    }
+  }
+}

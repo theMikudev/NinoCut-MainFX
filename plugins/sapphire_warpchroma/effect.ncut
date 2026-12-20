@@ -1,0 +1,223 @@
+// WarpChroma - NinoCut MainFX (v3) - clean-room Sapphire 2027 S_WarpChroma
+// Single shader, three nearest source taps (From / midpoint / To) per pixel; untouched-source tap only for early-out or Post-effect matte.
+output rgba8;
+
+fn wc_wrap(v, size, mode) =
+  (mode < 0.5) ? clamp(v, 0.0, size - 1.0) :
+  ((mode < 1.5) ? clamp(mod(v + 0.5, size) - 0.5, 0.0, size - 1.0) :
+  clamp((((mod(v + 0.5, 2.0 * size) < size) ? mod(v + 0.5, 2.0 * size) : 2.0 * size - mod(v + 0.5, 2.0 * size)) - 0.5), 0.0, size - 1.0));
+
+shader {
+  let wc_use_m = param_bool("use_mask");
+  let wc_mask = 1.0;
+  if (wc_use_m) {
+    let wc_am = param_enum_is("mask_use", "Alpha");
+    let wc_sig = clamp(param("blur_mask"), 0.0, 8.0) * 0.5 * min(width, height);
+    if (wc_sig < 0.001) {
+      if (wc_am) {
+        wc_mask = clamp(input_a("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+      } else {
+        let wc_lr = clamp(input_r("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        let wc_lg = clamp(input_g("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        let wc_lb = clamp(input_b("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        wc_mask = 0.2126 * wc_lr + 0.7152 * wc_lg + 0.0722 * wc_lb;
+      }
+    } else {
+      let wc_mw1 = exp(-0.5);
+      let wc_msum = 0.0;
+      let wc_mwsum = 0.0;
+      for (let wc_mi = 0.0; wc_mi < 5.0; wc_mi += 1.0) {
+        let wc_mox = 0.0;
+        let wc_moy = 0.0;
+        if (wc_mi == 1.0) { wc_mox = wc_sig; }
+        else if (wc_mi == 2.0) { wc_mox = -wc_sig; }
+        else if (wc_mi == 3.0) { wc_moy = wc_sig; }
+        else if (wc_mi == 4.0) { wc_moy = -wc_sig; }
+        let wc_mw = (wc_mi == 0.0) ? 1.0 : wc_mw1;
+        let wc_mv = 0.0;
+        if (wc_am) {
+          wc_mv = clamp(input_a("matte", x + wc_mox, y + wc_moy, 0.0, 0.0), 0.0, 1.0);
+        } else {
+          let wc_mr = clamp(input_r("matte", x + wc_mox, y + wc_moy, 0.0, 0.0), 0.0, 1.0);
+          let wc_mg = clamp(input_g("matte", x + wc_mox, y + wc_moy, 0.0, 0.0), 0.0, 1.0);
+          let wc_mb = clamp(input_b("matte", x + wc_mox, y + wc_moy, 0.0, 0.0), 0.0, 1.0);
+          wc_mv = 0.2126 * wc_mr + 0.7152 * wc_mg + 0.0722 * wc_mb;
+        }
+        wc_msum += wc_mv * wc_mw;
+        wc_mwsum += wc_mw;
+      }
+      wc_mask = wc_msum / wc_mwsum;
+    }
+    if (param_bool("invert_mask")) { wc_mask = 1.0 - wc_mask; }
+    wc_mask = clamp(wc_mask, 0.0, 1.0);
+  }
+  let wc_pre = wc_use_m && param_enum_is("apply_mask", "Pre-effect");
+  let wc_amt = clamp(param("warp_amount"), 0.0, 8.0);
+  let wc_br = clamp(param("brightness"), 0.0, 8.0);
+  let wc_rr = 0.0;
+  let wc_rg = 0.0;
+  let wc_rb = 0.0;
+  let wc_ra = 0.0;
+  if (!(wc_pre && (wc_mask < 0.00001))) {
+    if (wc_amt < 0.00001) {
+      let wc_sr = clamp(input_r("source", x, y, 0.0, 0.0), 0.0, 1.0) * wc_br;
+      let wc_sg = clamp(input_g("source", x, y, 0.0, 0.0), 0.0, 1.0) * wc_br;
+      let wc_sb = clamp(input_b("source", x, y, 0.0, 0.0), 0.0, 1.0) * wc_br;
+      let wc_sa = clamp(input_a("source", x, y, 0.0, 0.0), 0.0, 1.0);
+      if (wc_use_m) {
+        if (wc_pre) {
+          wc_rr = clamp(wc_sr * wc_mask, 0.0, 1.0);
+          wc_rg = clamp(wc_sg * wc_mask, 0.0, 1.0);
+          wc_rb = clamp(wc_sb * wc_mask, 0.0, 1.0);
+          wc_ra = wc_sa * wc_mask;
+        } else {
+          let wc_ur = input_r("source", x, y, 0.0, 0.0);
+          let wc_ug = input_g("source", x, y, 0.0, 0.0);
+          let wc_ub = input_b("source", x, y, 0.0, 0.0);
+          wc_rr = clamp(wc_ur + (wc_sr - wc_ur) * wc_mask, 0.0, 1.0);
+          wc_rg = clamp(wc_ug + (wc_sg - wc_ug) * wc_mask, 0.0, 1.0);
+          wc_rb = clamp(wc_ub + (wc_sb - wc_ub) * wc_mask, 0.0, 1.0);
+          wc_ra = wc_sa;
+        }
+      } else {
+        wc_rr = clamp(wc_sr, 0.0, 1.0);
+        wc_rg = clamp(wc_sg, 0.0, 1.0);
+        wc_rb = clamp(wc_sb, 0.0, 1.0);
+        wc_ra = wc_sa;
+      }
+    } else {
+      let wc_cx = (width - 1.0) * 0.5 + clamp(param_x("center"), -8.0, 8.0) * width;
+      let wc_cy = (height - 1.0) * 0.5 + clamp(param_y("center"), -8.0, 8.0) * width;
+      let wc_fzd = pow(clamp(param("from_z_dist"), 0.001, 64.0), wc_amt);
+      let wc_tzd = pow(clamp(param("to_z_dist"), 0.001, 64.0), wc_amt);
+      let wc_mzd = sqrt(wc_fzd * wc_tzd);
+      let wc_fa = radians(clamp(param("from_rotate"), -3600.0, 3600.0)) * wc_amt;
+      let wc_ta = radians(clamp(param("to_rotate"), -3600.0, 3600.0)) * wc_amt;
+      let wc_ma = 0.5 * (wc_fa + wc_ta);
+      let wc_fshx = clamp(param_x("from_shift"), -8.0, 8.0) * width * wc_amt;
+      let wc_fshy = clamp(param_y("from_shift"), -8.0, 8.0) * height * wc_amt;
+      let wc_tshx = clamp(param_x("to_shift"), -8.0, 8.0) * width * wc_amt;
+      let wc_tshy = clamp(param_y("to_shift"), -8.0, 8.0) * height * wc_amt;
+      let wc_mshx = 0.5 * (wc_fshx + wc_tshx);
+      let wc_mshy = 0.5 * (wc_fshy + wc_tshy);
+      let wc_px = x - wc_cx;
+      let wc_py = y - wc_cy;
+      let wc_fc = cos(wc_fa);
+      let wc_fs = sin(wc_fa);
+      let wc_gc = cos(wc_ma);
+      let wc_gs = sin(wc_ma);
+      let wc_tc = cos(wc_ta);
+      let wc_ts = sin(wc_ta);
+      let wc_fsx = wc_cx + (wc_px * wc_fzd) * wc_fc + (wc_py * wc_fzd) * wc_fs - wc_fshx;
+      let wc_fsy = wc_cy - (wc_px * wc_fzd) * wc_fs + (wc_py * wc_fzd) * wc_fc - wc_fshy;
+      let wc_msx = wc_cx + (wc_px * wc_mzd) * wc_gc + (wc_py * wc_mzd) * wc_gs - wc_mshx;
+      let wc_msy = wc_cy - (wc_px * wc_mzd) * wc_gs + (wc_py * wc_mzd) * wc_gc - wc_mshy;
+      let wc_tsx = wc_cx + (wc_px * wc_tzd) * wc_tc + (wc_py * wc_tzd) * wc_ts - wc_tshx;
+      let wc_tsy = wc_cy - (wc_px * wc_tzd) * wc_ts + (wc_py * wc_tzd) * wc_tc - wc_tshy;
+      let wc_wx = param("wrap_x");
+      let wc_wy = param("wrap_y");
+      let wc_fr = 0.0;
+      let wc_fg = 0.0;
+      let wc_fb = 0.0;
+      let wc_fal = 0.0;
+      let wc_foob = ((wc_wx < 0.5) && ((wc_fsx < -0.5) || (wc_fsx > width - 0.5))) || ((wc_wy < 0.5) && ((wc_fsy < -0.5) || (wc_fsy > height - 0.5)));
+      if (!wc_foob) {
+        let wc_fax = wc_wrap(wc_fsx, width, wc_wx);
+        let wc_fay = wc_wrap(wc_fsy, height, wc_wy);
+        wc_fr = clamp(input_r("source", wc_fax, wc_fay, 0.0, 0.0), 0.0, 1.0);
+        wc_fg = clamp(input_g("source", wc_fax, wc_fay, 0.0, 0.0), 0.0, 1.0);
+        wc_fb = clamp(input_b("source", wc_fax, wc_fay, 0.0, 0.0), 0.0, 1.0);
+        wc_fal = clamp(input_a("source", wc_fax, wc_fay, 0.0, 0.0), 0.0, 1.0);
+      }
+      let wc_mr = 0.0;
+      let wc_mg = 0.0;
+      let wc_mb = 0.0;
+      let wc_mal = 0.0;
+      let wc_moob = ((wc_wx < 0.5) && ((wc_msx < -0.5) || (wc_msx > width - 0.5))) || ((wc_wy < 0.5) && ((wc_msy < -0.5) || (wc_msy > height - 0.5)));
+      if (!wc_moob) {
+        let wc_max = wc_wrap(wc_msx, width, wc_wx);
+        let wc_may = wc_wrap(wc_msy, height, wc_wy);
+        wc_mr = clamp(input_r("source", wc_max, wc_may, 0.0, 0.0), 0.0, 1.0);
+        wc_mg = clamp(input_g("source", wc_max, wc_may, 0.0, 0.0), 0.0, 1.0);
+        wc_mb = clamp(input_b("source", wc_max, wc_may, 0.0, 0.0), 0.0, 1.0);
+        wc_mal = clamp(input_a("source", wc_max, wc_may, 0.0, 0.0), 0.0, 1.0);
+      }
+      let wc_tr = 0.0;
+      let wc_tg = 0.0;
+      let wc_tb = 0.0;
+      let wc_tal = 0.0;
+      let wc_toob = ((wc_wx < 0.5) && ((wc_tsx < -0.5) || (wc_tsx > width - 0.5))) || ((wc_wy < 0.5) && ((wc_tsy < -0.5) || (wc_tsy > height - 0.5)));
+      if (!wc_toob) {
+        let wc_tax = wc_wrap(wc_tsx, width, wc_wx);
+        let wc_tay = wc_wrap(wc_tsy, height, wc_wy);
+        wc_tr = clamp(input_r("source", wc_tax, wc_tay, 0.0, 0.0), 0.0, 1.0);
+        wc_tg = clamp(input_g("source", wc_tax, wc_tay, 0.0, 0.0), 0.0, 1.0);
+        wc_tb = clamp(input_b("source", wc_tax, wc_tay, 0.0, 0.0), 0.0, 1.0);
+        wc_tal = clamp(input_a("source", wc_tax, wc_tay, 0.0, 0.0), 0.0, 1.0);
+      }
+      let wc_w1r = clamp(param_x("color1"), 0.0, 1.0);
+      let wc_w1g = clamp(param_y("color1"), 0.0, 1.0);
+      let wc_w1b = clamp(param_z("color1"), 0.0, 1.0);
+      let wc_w2r = clamp(param_x("color2"), 0.0, 1.0);
+      let wc_w2g = clamp(param_y("color2"), 0.0, 1.0);
+      let wc_w2b = clamp(param_z("color2"), 0.0, 1.0);
+      let wc_w3r = clamp(param_x("color3"), 0.0, 1.0);
+      let wc_w3g = clamp(param_y("color3"), 0.0, 1.0);
+      let wc_w3b = clamp(param_z("color3"), 0.0, 1.0);
+      if (param_bool("white_balance")) {
+        let wc_dr = wc_w1r + wc_w2r + wc_w3r;
+        if (wc_dr > 0.00001) { wc_w1r = wc_w1r / wc_dr; wc_w2r = wc_w2r / wc_dr; wc_w3r = wc_w3r / wc_dr; }
+        else { wc_w1r = 0.333333; wc_w2r = 0.333333; wc_w3r = 0.333333; }
+        let wc_dg = wc_w1g + wc_w2g + wc_w3g;
+        if (wc_dg > 0.00001) { wc_w1g = wc_w1g / wc_dg; wc_w2g = wc_w2g / wc_dg; wc_w3g = wc_w3g / wc_dg; }
+        else { wc_w1g = 0.333333; wc_w2g = 0.333333; wc_w3g = 0.333333; }
+        let wc_db = wc_w1b + wc_w2b + wc_w3b;
+        if (wc_db > 0.00001) { wc_w1b = wc_w1b / wc_db; wc_w2b = wc_w2b / wc_db; wc_w3b = wc_w3b / wc_db; }
+        else { wc_w1b = 0.333333; wc_w2b = 0.333333; wc_w3b = 0.333333; }
+      }
+      let wc_or = (wc_w1r * wc_fr + wc_w2r * wc_mr + wc_w3r * wc_tr) * wc_br;
+      let wc_og = (wc_w1g * wc_fg + wc_w2g * wc_mg + wc_w3g * wc_tg) * wc_br;
+      let wc_ob = (wc_w1b * wc_fb + wc_w2b * wc_mb + wc_w3b * wc_tb) * wc_br;
+      let wc_wam = 0.333333 * (wc_w1r + wc_w1g + wc_w1b);
+      let wc_wbm = 0.333333 * (wc_w2r + wc_w2g + wc_w2b);
+      let wc_wcm = 0.333333 * (wc_w3r + wc_w3g + wc_w3b);
+      let wc_oa = clamp(wc_wam * wc_fal + wc_wbm * wc_mal + wc_wcm * wc_tal, 0.0, 1.0);
+      if (wc_use_m) {
+        if (wc_pre) {
+          let wc_am = param_enum_is("mask_use", "Alpha");
+          let wc_pm = 0.0;
+          if (wc_am) {
+            wc_pm = clamp(input_a("matte", wc_msx, wc_msy, 0.0, 0.0), 0.0, 1.0);
+          } else {
+            wc_pm = 0.2126 * clamp(input_r("matte", wc_msx, wc_msy, 0.0, 0.0), 0.0, 1.0) + 0.7152 * clamp(input_g("matte", wc_msx, wc_msy, 0.0, 0.0), 0.0, 1.0) + 0.0722 * clamp(input_b("matte", wc_msx, wc_msy, 0.0, 0.0), 0.0, 1.0);
+          }
+          if (param_bool("invert_mask")) { wc_pm = 1.0 - wc_pm; }
+          wc_pm = clamp(wc_pm, 0.0, 1.0);
+          wc_rr = wc_or * wc_pm;
+          wc_rg = wc_og * wc_pm;
+          wc_rb = wc_ob * wc_pm;
+          wc_ra = wc_oa * wc_pm;
+        } else {
+          let wc_ur = clamp(input_r("source", x, y, 0.0, 0.0), 0.0, 1.0);
+          let wc_ug = clamp(input_g("source", x, y, 0.0, 0.0), 0.0, 1.0);
+          let wc_ub = clamp(input_b("source", x, y, 0.0, 0.0), 0.0, 1.0);
+          let wc_ua = clamp(input_a("source", x, y, 0.0, 0.0), 0.0, 1.0);
+          wc_rr = wc_ur + (wc_or - wc_ur) * wc_mask;
+          wc_rg = wc_ug + (wc_og - wc_ug) * wc_mask;
+          wc_rb = wc_ub + (wc_ob - wc_ub) * wc_mask;
+          wc_ra = wc_ua + (wc_oa - wc_ua) * wc_mask;
+        }
+      } else {
+        wc_rr = wc_or;
+        wc_rg = wc_og;
+        wc_rb = wc_ob;
+        wc_ra = wc_oa;
+      }
+    }
+  }
+  r = clamp(wc_rr, 0.0, 1.0);
+  g = clamp(wc_rg, 0.0, 1.0);
+  b = clamp(wc_rb, 0.0, 1.0);
+  a = clamp(wc_ra, 0.0, 1.0);
+  if (param_enum_is("opacity", "All Opaque")) { a = 1.0; }
+}

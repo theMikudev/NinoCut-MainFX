@@ -1,0 +1,123 @@
+// BCC Unsharp Mask - NinoCut MainFX (v3, clean-room)
+// Vendor reference: Boris FX Continuum 2027, BCC Blur category.
+// One rgba32f pass sharpens each pixel with a 3x3 binomial blur (sigma-matched
+// to Radius, 9 bilinear taps); the final shader applies Reduce Flicker and
+// Mix with Original. See README.md for formulas and approximations.
+output rgba8;
+
+// 1D [1 2 1]/4 weight for tap index k in {-1, 0, 1}.
+fn usm_w1(k) = (abs(k) < 0.5) ? 0.5 : 0.25;
+
+pass sharpen : rgba32f {
+  let p1_rad = clamp(param("radius"), 0.0, 50.0);
+  let p1_amt = clamp(param("amount"), 0.0, 500.0) / 100.0;
+  let p1_thr = clamp(param("threshold"), 0.0, 255.0) / 255.0;
+  let p1_sr = input_r("source", x, y, 0.0, 0.0);
+  let p1_sg = input_g("source", x, y, 0.0, 0.0);
+  let p1_sb = input_b("source", x, y, 0.0, 0.0);
+  let p1_sa = input_a("source", x, y, 0.0, 0.0);
+  if ((p1_rad < 0.001) || (p1_amt < 0.0001)) {
+    // Early-out: no blur radius or no amount -> sharpened image equals source.
+    r = p1_sr;
+    g = p1_sg;
+    b = p1_sb;
+    a = p1_sa;
+  } else {
+    let p1_step = p1_rad * 1.41421356;
+    let p1_br = 0.0;
+    let p1_bg = 0.0;
+    let p1_bb = 0.0;
+    let p1_ba = 0.0;
+    for (let p1_j = -1.0; p1_j <= 1.0; p1_j += 1.0) {
+      let p1_wy = usm_w1(p1_j);
+      for (let p1_i = -1.0; p1_i <= 1.0; p1_i += 1.0) {
+        let p1_w = p1_wy * usm_w1(p1_i);
+        let p1_qx = x + p1_i * p1_step;
+        let p1_qy = y + p1_j * p1_step;
+        p1_br += p1_w * input_r("source", p1_qx, p1_qy, 1.0, 0.0);
+        p1_bg += p1_w * input_g("source", p1_qx, p1_qy, 1.0, 0.0);
+        p1_bb += p1_w * input_b("source", p1_qx, p1_qy, 1.0, 0.0);
+        p1_ba += p1_w * input_a("source", p1_qx, p1_qy, 1.0, 0.0);
+      }
+    }
+
+    // Output Channels selection (15 non-empty channel subsets).
+    let p1_on_r = param_enum_is("output_channels", "RGBA") || param_enum_is("output_channels", "RGB") || param_enum_is("output_channels", "Red") || param_enum_is("output_channels", "Red Green") || param_enum_is("output_channels", "Red Blue") || param_enum_is("output_channels", "Red Green Blue") || param_enum_is("output_channels", "Red Alpha") || param_enum_is("output_channels", "Red Green Alpha") || param_enum_is("output_channels", "Red Blue Alpha");
+    let p1_on_g = param_enum_is("output_channels", "RGBA") || param_enum_is("output_channels", "RGB") || param_enum_is("output_channels", "Green") || param_enum_is("output_channels", "Red Green") || param_enum_is("output_channels", "Green Blue") || param_enum_is("output_channels", "Red Green Blue") || param_enum_is("output_channels", "Green Alpha") || param_enum_is("output_channels", "Red Green Alpha") || param_enum_is("output_channels", "Green Blue Alpha");
+    let p1_on_b = param_enum_is("output_channels", "RGBA") || param_enum_is("output_channels", "RGB") || param_enum_is("output_channels", "Blue") || param_enum_is("output_channels", "Red Blue") || param_enum_is("output_channels", "Green Blue") || param_enum_is("output_channels", "Red Green Blue") || param_enum_is("output_channels", "Blue Alpha") || param_enum_is("output_channels", "Red Blue Alpha") || param_enum_is("output_channels", "Green Blue Alpha");
+    let p1_on_a = param_enum_is("output_channels", "RGBA") || param_enum_is("output_channels", "Alpha") || param_enum_is("output_channels", "Red Alpha") || param_enum_is("output_channels", "Green Alpha") || param_enum_is("output_channels", "Blue Alpha") || param_enum_is("output_channels", "Red Green Alpha") || param_enum_is("output_channels", "Red Blue Alpha") || param_enum_is("output_channels", "Green Blue Alpha");
+
+    let p1_dr = p1_sr - p1_br;
+    let p1_dg = p1_sg - p1_bg;
+    let p1_db = p1_sb - p1_bb;
+    let p1_da = p1_sa - p1_ba;
+
+    let p1_or = p1_sr;
+    let p1_og = p1_sg;
+    let p1_ob = p1_sb;
+    let p1_oa = p1_sa;
+    if (p1_on_r && (abs(p1_dr) > p1_thr)) { p1_or = clamp(p1_sr + p1_dr * p1_amt, 0.0, 1.0); }
+    if (p1_on_g && (abs(p1_dg) > p1_thr)) { p1_og = clamp(p1_sg + p1_dg * p1_amt, 0.0, 1.0); }
+    if (p1_on_b && (abs(p1_db) > p1_thr)) { p1_ob = clamp(p1_sb + p1_db * p1_amt, 0.0, 1.0); }
+    if (p1_on_a && (abs(p1_da) > p1_thr)) { p1_oa = clamp(p1_sa + p1_da * p1_amt, 0.0, 1.0); }
+    r = p1_or;
+    g = p1_og;
+    b = p1_ob;
+    a = p1_oa;
+  }
+}
+
+shader {
+  let sc_sr = sample_r(0.0, 0.0);
+  let sc_sg = sample_g(0.0, 0.0);
+  let sc_sb = sample_b(0.0, 0.0);
+  let sc_sa = sample_a(0.0, 0.0);
+  let sc_fr = pass_r("sharpen", 0.0, 0.0, 0.0, 0.0);
+  let sc_fg = pass_g("sharpen", 0.0, 0.0, 0.0, 0.0);
+  let sc_fb = pass_b("sharpen", 0.0, 0.0, 0.0, 0.0);
+  let sc_fa = pass_a("sharpen", 0.0, 0.0, 0.0, 0.0);
+
+  // Reduce Flicker: vertical rows at 1-2-1, 2-3-2 or 1-1-1 weights.
+  let sc_r121 = param_enum_is("reduce_flicker", "1-2-1");
+  let sc_r232 = param_enum_is("reduce_flicker", "2-3-2");
+  let sc_r111 = param_enum_is("reduce_flicker", "1-1-1");
+  if (sc_r121 || sc_r232 || sc_r111) {
+    let sc_ur = pass_r("sharpen", 0.0, -1.0, 0.0, 0.0);
+    let sc_ug = pass_g("sharpen", 0.0, -1.0, 0.0, 0.0);
+    let sc_ub = pass_b("sharpen", 0.0, -1.0, 0.0, 0.0);
+    let sc_ua = pass_a("sharpen", 0.0, -1.0, 0.0, 0.0);
+    let sc_dr = pass_r("sharpen", 0.0, 1.0, 0.0, 0.0);
+    let sc_dg = pass_g("sharpen", 0.0, 1.0, 0.0, 0.0);
+    let sc_db = pass_b("sharpen", 0.0, 1.0, 0.0, 0.0);
+    let sc_da = pass_a("sharpen", 0.0, 1.0, 0.0, 0.0);
+    if (sc_r121) {
+      sc_fr = (sc_ur + 2.0 * sc_fr + sc_dr) * 0.25;
+      sc_fg = (sc_ug + 2.0 * sc_fg + sc_dg) * 0.25;
+      sc_fb = (sc_ub + 2.0 * sc_fb + sc_db) * 0.25;
+      sc_fa = (sc_ua + 2.0 * sc_fa + sc_da) * 0.25;
+    } else {
+      if (sc_r232) {
+        sc_fr = (2.0 * sc_ur + 3.0 * sc_fr + 2.0 * sc_dr) / 7.0;
+        sc_fg = (2.0 * sc_ug + 3.0 * sc_fg + 2.0 * sc_dg) / 7.0;
+        sc_fb = (2.0 * sc_ub + 3.0 * sc_fb + 2.0 * sc_db) / 7.0;
+        sc_fa = (2.0 * sc_ua + 3.0 * sc_fa + 2.0 * sc_da) / 7.0;
+      } else {
+        sc_fr = (sc_ur + sc_fr + sc_dr) / 3.0;
+        sc_fg = (sc_ug + sc_fg + sc_dg) / 3.0;
+        sc_fb = (sc_ub + sc_fb + sc_db) / 3.0;
+        sc_fa = (sc_ua + sc_fa + sc_da) / 3.0;
+      }
+    }
+  }
+
+  let sc_mix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  let sc_er = mix(sc_fr, sc_sr, sc_mix);
+  let sc_eg = mix(sc_fg, sc_sg, sc_mix);
+  let sc_eb = mix(sc_fb, sc_sb, sc_mix);
+  let sc_ea = clamp(mix(sc_fa, sc_sa, sc_mix), 0.0, 1.0);
+  // Keep premultiplied validity: RGB never exceeds the output alpha.
+  r = clamp(sc_er, 0.0, sc_ea);
+  g = clamp(sc_eg, 0.0, sc_ea);
+  b = clamp(sc_eb, 0.0, sc_ea);
+  a = sc_ea;
+}

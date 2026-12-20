@@ -1,0 +1,71 @@
+// BCC Multi-Stripe Wipe - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 control descriptions.
+// Horizontal/vertical blind wipe with per-stripe randomization (Off/Width/Position/Coherent), morph, gradient and ease.
+output rgba8;
+
+shader {
+  let mst_raw = clamp(param("progress"), 0.0, 1.0);
+  let mst_ei = clamp(param("ease_in"), 0.0, 100.0) / 100.0;
+  let mst_eo = clamp(param("ease_out"), 0.0, 100.0) / 100.0;
+  let mst_c1 = mix(mst_raw, mst_raw * mst_raw, mst_ei);
+  let mst_c = mix(mst_c1, 1.0 - (1.0 - mst_c1) * (1.0 - mst_c1), mst_eo);
+
+  if (mst_c <= 0.000001) {
+    r = r; g = g; b = b; a = a;
+  } else if (mst_c >= 0.999999) {
+    r = input_r("to", x, y, 1.0, 0.0);
+    g = input_g("to", x, y, 1.0, 0.0);
+    b = input_b("to", x, y, 1.0, 0.0);
+    a = input_a("to", x, y, 1.0, 0.0);
+  } else {
+    let mst_w = max(width, 1.0);
+    let mst_h = max(height, 1.0);
+    let mst_n = clamp(round(param("stripes")), 2.0, 100.0);
+    let mst_t = param_enum_is("orientation", "Vertical") ? ((x + 0.5) / mst_w) : ((y + 0.5) / mst_h);
+    let mst_s = mst_t * mst_n;
+    let mst_i = floor(mst_s);
+    let mst_q = fract(mst_s) - 0.5;
+
+    let mst_mode = param_enum("randomize");
+    let mst_hasw = (mst_mode > 0.5 && mst_mode < 1.5) || (mst_mode > 3.5);
+    let mst_hasp = (mst_mode > 1.5 && mst_mode < 4.5);
+    let mst_coh = (mst_mode > 2.5 && mst_mode < 3.5) || (mst_mode > 4.5);
+    let mst_ramt = clamp(param("randomize_amount"), 0.0, 100.0) / 100.0;
+    let mst_pamp = mst_hasp ? clamp(param("position_amount"), 0.0, 100.0) / 100.0 * mst_ramt : 0.0;
+    let mst_wamp = mst_hasw ? clamp(param("width_amount"), 0.0, 100.0) / 100.0 * mst_ramt : 0.0;
+
+    let mst_seed = clamp(param("seed"), 0.0, 10000.0) * 0.173 + 1.37;
+    let mst_morph = clamp(param("morph_rate"), 0.0, 10.0) * time * 0.37;
+    let mst_sh = mst_seed + mst_morph;
+    let mst_posr = mst_coh ? noise1(mst_i * 0.37 + mst_sh, mst_seed + 3.1) : hash1(mst_i * 1.913 + mst_sh * 3.7 + 5.3);
+    let mst_widr = hash1(mst_i * 2.731 + mst_sh * 2.3 + 11.7);
+    let mst_wscale = max(1.0 + mst_wamp * (mst_widr * 2.0 - 1.0) * 0.8, 0.12);
+    let mst_shift = mst_pamp * (mst_posr * 2.0 - 1.0) * 0.42;
+
+    let mst_bias = 0.0;
+    if (param_bool("gradient_on")) {
+      let mst_ga = clamp(param("gradient_amount"), 0.0, 100.0) / 100.0;
+      let mst_ga_ang = radians(clamp(param("gradient_angle"), -360.0, 360.0));
+      let mst_gdx = cos(mst_ga_ang);
+      let mst_gdy = sin(mst_ga_ang);
+      let mst_gmin = min(0.0, (mst_w - 1.0) * mst_gdx) + min(0.0, (mst_h - 1.0) * mst_gdy);
+      let mst_gmax = max(0.0, (mst_w - 1.0) * mst_gdx) + max(0.0, (mst_h - 1.0) * mst_gdy);
+      let mst_g01 = clamp((x * mst_gdx + y * mst_gdy - mst_gmin) / max(mst_gmax - mst_gmin, 0.0001), 0.0, 1.0);
+      mst_bias = mst_ga * (mst_g01 - 0.5) * 0.6;
+    }
+
+    let mst_sw = clamp(param("stripe_width"), 1.0, 100.0) / 100.0;
+    let mst_cl = clamp((mst_c + mst_bias * (1.0 - mst_c)) / max(mst_sw * mst_wscale, 0.02), 0.0, 1.0);
+    let mst_d = abs(mst_q - mst_shift * (1.0 - mst_cl));
+    let mst_hw = 0.5 * mst_cl;
+    let mst_aa = max(clamp(param("softness"), 0.0, 100.0) / 100.0 * 0.25, 0.002);
+    let mst_m = 1.0 - smoothstep(mst_hw - mst_aa, mst_hw + mst_aa, mst_d);
+    if (mst_cl >= 0.999999) {
+      mst_m = 1.0;
+    }
+    r = mix(r, input_r("to", x, y, 1.0, 0.0), mst_m);
+    g = mix(g, input_g("to", x, y, 1.0, 0.0), mst_m);
+    b = mix(b, input_b("to", x, y, 1.0, 0.0), mst_m);
+    a = mix(a, input_a("to", x, y, 1.0, 0.0), mst_m);
+  }
+}

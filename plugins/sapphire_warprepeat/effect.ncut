@@ -1,0 +1,185 @@
+// WarpRepeat - NinoCut MainFX (v3) - clean-room remake of Boris FX Sapphire 2027 S_WarpRepeat
+// Single-shader: averages 2..12 weighted path taps (capped) of the From->To transformation; one source sample per tap.
+output rgba8;
+
+fn wr_luma(cr, cg, cb) = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
+
+fn wr_map(q, x0, span, mode) =
+  (mode > 1.5) ? (x0 - 0.5 + span - abs(mod(q - x0 + 0.5, 2.0 * span) - span)) :
+  ((mode > 0.5) ? (x0 - 0.5 + mod(q - x0 + 0.5, span)) : q);
+
+fn wr_ok(q, x0, span, mode) =
+  (mode > 0.5) ? 1.0 : (((q >= x0 - 0.5001) && (q <= x0 + span - 0.4999)) ? 1.0 : 0.0);
+
+shader {
+  let wp_fcx = (width - 1.0) * 0.5;
+  let wp_fcy = (height - 1.0) * 0.5;
+  let wp_zx = wp_fcx + clamp(param_x("center"), -8.0, 8.0) * width;
+  let wp_zy = wp_fcy + clamp(param_y("center"), -8.0, 8.0) * width;
+  let wp_amt = clamp(param("warp_amount"), 0.0, 8.0);
+  let wp_fz = pow(clamp(param("from_z_dist"), 0.001, 64.0), wp_amt);
+  let wp_tz = pow(clamp(param("to_z_dist"), 0.001, 64.0), wp_amt);
+  let wp_fro = radians(clamp(param("from_rotate"), -3600.0, 3600.0)) * wp_amt;
+  let wp_tro = radians(clamp(param("to_rotate"), -3600.0, 3600.0)) * wp_amt;
+  let wp_fsx = clamp(param_x("from_shift"), -8.0, 8.0) * wp_amt;
+  let wp_fsy = clamp(param_y("from_shift"), -8.0, 8.0) * wp_amt;
+  let wp_tsx = clamp(param_x("to_shift"), -8.0, 8.0) * wp_amt;
+  let wp_tsy = clamp(param_y("to_shift"), -8.0, 8.0) * wp_amt;
+  let wp_steps = clamp(round(param("steps")), 2.0, 12.0);
+  let wp_bias = clamp(param("exposure_bias"), 0.0, 1.0);
+  let wp_g = (wp_bias - 0.5) * 4.0;
+  let wp_wx = param_enum("wrap_x");
+  let wp_wy = param_enum("wrap_y");
+  let wp_filt = param_bool("filter");
+  let wp_fl = wp_filt ? 1.0 : 0.0;
+  let wp_op = param_enum("opacity");
+  let wp_mat_on = input_available("matte");
+  let wp_pre = param_enum_is("apply_mask", "Pre-effect");
+  let wp_mat_alpha = param_enum_is("matte_use", "Alpha");
+  let wp_mat_inv = param_bool("invert_matte");
+
+  // Crop input box: processed area is [bx0..bx1] x [by0..by1]; wrap applies inside this box.
+  let wp_cl = clamp(param("crop_left"), 0.0, max(width - 1.0, 0.0));
+  let wp_cr = clamp(param("crop_right"), 0.0, max(width - 1.0, 0.0));
+  let wp_bx0 = min(wp_cl, max(width - 1.0, 0.0));
+  let wp_bx1 = max(width - 1.0 - wp_cr, wp_bx0);
+  let wp_bwx = max(wp_bx1 - wp_bx0 + 1.0, 1.0);
+  let wp_ct = clamp(param("crop_top"), 0.0, max(height - 1.0, 0.0));
+  let wp_cb = clamp(param("crop_bottom"), 0.0, max(height - 1.0, 0.0));
+  let wp_by0 = min(wp_ct, max(height - 1.0, 0.0));
+  let wp_by1 = max(height - 1.0 - wp_cb, wp_by0);
+  let wp_bwy = max(wp_by1 - wp_by0 + 1.0, 1.0);
+  let wp_crop_on = (wp_cl + wp_cr + wp_ct + wp_cb) > 0.0001;
+
+  let wp_ident = ((wp_amt <= 0.0001) ||
+    ((abs(wp_fz - 1.0) < 0.00001) && (abs(wp_tz - 1.0) < 0.00001) && (abs(wp_fro) < 0.00001) && (abs(wp_tro) < 0.00001) &&
+     (abs(wp_fsx) < 0.000001) && (abs(wp_fsy) < 0.000001) && (abs(wp_tsx) < 0.000001) && (abs(wp_tsy) < 0.000001) && (!wp_crop_on) && (!(wp_mat_on && wp_pre))));
+
+  let wp_or = 0.0;
+  let wp_og = 0.0;
+  let wp_ob = 0.0;
+  let wp_oa = 0.0;
+  let wp_wsum = 0.0;
+
+  if (wp_ident) {
+    // Neutral early-out: zero Warp Amount or identical identity transforms (no crop) preserve the source.
+    wp_or = clamp(input_r("source", x, y, 0.0, 0.0), 0.0, 1.0);
+    wp_og = clamp(input_g("source", x, y, 0.0, 0.0), 0.0, 1.0);
+    wp_ob = clamp(input_b("source", x, y, 0.0, 0.0), 0.0, 1.0);
+    wp_oa = clamp(input_a("source", x, y, 0.0, 0.0), 0.0, 1.0);
+    wp_wsum = 1.0;
+  } else {
+    let wp_i = 0.0;
+    while (wp_i < wp_steps) {
+      let wp_t = wp_i / (wp_steps - 1.0);
+      let wp_w = exp(wp_g * (wp_t - 0.5));
+      let wp_zt = wp_fz * pow(wp_tz / wp_fz, wp_t);
+      let wp_rot = mix(wp_fro, wp_tro, wp_t);
+      let wp_shx = mix(wp_fsx, wp_tsx, wp_t) * width;
+      let wp_shy = mix(wp_fsy, wp_tsy, wp_t) * width;
+      let wp_cr = cos(wp_rot);
+      let wp_sr = sin(wp_rot);
+      let wp_dx = x - wp_zx;
+      let wp_dy = y - wp_zy;
+      let wp_rx = (wp_dx * wp_cr + wp_dy * wp_sr) * wp_zt;
+      let wp_ry = (-wp_dx * wp_sr + wp_dy * wp_cr) * wp_zt;
+      let wp_qx = wp_zx + wp_rx - wp_shx;
+      let wp_qy = wp_zy + wp_ry - wp_shy;
+      let wp_ok = wr_ok(wp_qx, wp_bx0, wp_bwx, wp_wx) * wr_ok(wp_qy, wp_by0, wp_bwy, wp_wy);
+      if (wp_ok > 0.5) {
+        let wp_qmx = wr_map(wp_qx, wp_bx0, wp_bwx, wp_wx);
+        let wp_qmy = wr_map(wp_qy, wp_by0, wp_bwy, wp_wy);
+        let wp_sr0 = clamp(input_r("source", wp_qmx, wp_qmy, wp_fl, 0.0), 0.0, 1.0);
+        let wp_sg0 = clamp(input_g("source", wp_qmx, wp_qmy, wp_fl, 0.0), 0.0, 1.0);
+        let wp_sb0 = clamp(input_b("source", wp_qmx, wp_qmy, wp_fl, 0.0), 0.0, 1.0);
+        let wp_sa0 = clamp(input_a("source", wp_qmx, wp_qmy, wp_fl, 0.0), 0.0, 1.0);
+        let wp_m0 = 1.0;
+        if (wp_mat_on && wp_pre) {
+          if (wp_mat_alpha) {
+            wp_m0 = clamp(input_a("matte", wp_qmx, wp_qmy, 0.0, 0.0), 0.0, 1.0);
+          } else {
+            let wp_mlr = clamp(input_r("matte", wp_qmx, wp_qmy, 0.0, 0.0), 0.0, 1.0);
+            let wp_mlg = clamp(input_g("matte", wp_qmx, wp_qmy, 0.0, 0.0), 0.0, 1.0);
+            let wp_mlb = clamp(input_b("matte", wp_qmx, wp_qmy, 0.0, 0.0), 0.0, 1.0);
+            wp_m0 = wr_luma(wp_mlr, wp_mlg, wp_mlb);
+          }
+          if (wp_mat_inv) { wp_m0 = 1.0 - wp_m0; }
+          wp_m0 = clamp(wp_m0, 0.0, 1.0);
+        }
+        wp_or += wp_sr0 * wp_m0 * wp_w;
+        wp_og += wp_sg0 * wp_m0 * wp_w;
+        wp_ob += wp_sb0 * wp_m0 * wp_w;
+        wp_oa += wp_sa0 * wp_m0 * wp_w;
+      }
+      wp_wsum += wp_w;
+      wp_i = wp_i + 1.0;
+    }
+    wp_or /= wp_wsum;
+    wp_og /= wp_wsum;
+    wp_ob /= wp_wsum;
+    wp_oa /= wp_wsum;
+  }
+
+  // Optional Matte input. Post-effect (default): mix(Source, Result, matte) with optional 5-tap blur.
+  // Pre-effect (approximation): mask sampled at each tap coordinate (single tap, no blur).
+  if (wp_mat_on && !wp_pre) {
+    let wp_blur = clamp(param("blur_matte"), 0.0, 8.0);
+    let wp_sig = wp_blur * 0.5 * min(width, height);
+    let wp_m = 0.0;
+    if (wp_sig < 0.001) {
+      if (wp_mat_alpha) {
+        wp_m = clamp(input_a("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+      } else {
+        let wp_lr = clamp(input_r("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        let wp_lg = clamp(input_g("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        let wp_lb = clamp(input_b("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        wp_m = wr_luma(wp_lr, wp_lg, wp_lb);
+      }
+    } else {
+      let wp_mw1 = exp(-0.5);
+      let wp_msum = 0.0;
+      let wp_mwsum = 0.0;
+      for (let wp_mi = 0.0; wp_mi < 5.0; wp_mi += 1.0) {
+        let wp_mox = 0.0;
+        let wp_moy = 0.0;
+        if (wp_mi == 1.0) { wp_mox = wp_sig; }
+        else if (wp_mi == 2.0) { wp_mox = -wp_sig; }
+        else if (wp_mi == 3.0) { wp_moy = wp_sig; }
+        else if (wp_mi == 4.0) { wp_moy = -wp_sig; }
+        let wp_mw = (wp_mi == 0.0) ? 1.0 : wp_mw1;
+        let wp_mv = 0.0;
+        if (wp_mat_alpha) {
+          wp_mv = clamp(input_a("matte", x + wp_mox, y + wp_moy, 0.0, 0.0), 0.0, 1.0);
+        } else {
+          let wp_mr = clamp(input_r("matte", x + wp_mox, y + wp_moy, 0.0, 0.0), 0.0, 1.0);
+          let wp_mg = clamp(input_g("matte", x + wp_mox, y + wp_moy, 0.0, 0.0), 0.0, 1.0);
+          let wp_mb = clamp(input_b("matte", x + wp_mox, y + wp_moy, 0.0, 0.0), 0.0, 1.0);
+          wp_mv = wr_luma(wp_mr, wp_mg, wp_mb);
+        }
+        wp_msum += wp_mv * wp_mw;
+        wp_mwsum += wp_mw;
+      }
+      wp_m = wp_msum / wp_mwsum;
+    }
+    if (wp_mat_inv) { wp_m = 1.0 - wp_m; }
+    wp_m = clamp(wp_m, 0.0, 1.0);
+    let wp_br = clamp(input_r("source", x, y, 0.0, 0.0), 0.0, 1.0);
+    let wp_bg = clamp(input_g("source", x, y, 0.0, 0.0), 0.0, 1.0);
+    let wp_bb = clamp(input_b("source", x, y, 0.0, 0.0), 0.0, 1.0);
+    let wp_ba = clamp(input_a("source", x, y, 0.0, 0.0), 0.0, 1.0);
+    wp_or = mix(wp_br, wp_or, wp_m);
+    wp_og = mix(wp_bg, wp_og, wp_m);
+    wp_ob = mix(wp_bb, wp_ob, wp_m);
+    wp_oa = mix(wp_ba, wp_oa, wp_m);
+  }
+
+  // Opacity: All Opaque forces alpha 1; Normal and As Premult process stored premultiplied RGBA alike.
+  if (wp_op < 0.5) {
+    wp_oa = 1.0;
+  }
+  let wp_ol = clamp(wp_oa, 0.0, 1.0);
+  r = clamp(wp_or, 0.0, wp_ol);
+  g = clamp(wp_og, 0.0, wp_ol);
+  b = clamp(wp_ob, 0.0, wp_ol);
+  a = wp_ol;
+}

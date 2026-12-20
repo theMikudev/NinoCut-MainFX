@@ -1,0 +1,87 @@
+// DissolveDiffuse - NinoCut MainFX (v3)
+// Clean-room remake of the documented Boris FX Sapphire 2027 DissolveDiffuse (S_DissolveDiffuse) transition.
+// Cell-scrambled diffusion with nearest single-sample lookups only.
+output rgba8;
+
+fn ddi_wrapc(c, size, mode) =
+  (size <= 1.0) ? 0.0 :
+  ((mode < 0.5) ? clamp(c, 0.0, size - 1.0) :
+  ((mode < 1.5) ? mod(c, size) :
+  ((mod(c, 2.0 * (size - 1.0)) <= (size - 1.0)) ? mod(c, 2.0 * (size - 1.0)) : (2.0 * (size - 1.0)) - mod(c, 2.0 * (size - 1.0)))));
+
+shader {
+  let ddi_prog = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let ddi_tot = duration * fps;
+    ddi_prog = (ddi_tot > 1.000001) ? clamp(frame / (ddi_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let ddi_p = ddi_prog;
+  if (param_enum_is("transition_dir", "Dissolve On from Bg")) {
+    ddi_p = 1.0 - ddi_p;
+  }
+
+  if (ddi_p <= 0.000001) {
+    r = r;
+    g = g;
+    b = b;
+    a = a;
+  } else if (ddi_p >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    let ddi_amt = clamp(param("max_amount"), 0.0, 1.0);
+    let ddi_rx = clamp(param_x("rel_amount"), 0.0, 4.0);
+    let ddi_ry = clamp(param_y("rel_amount"), 0.0, 4.0);
+    let ddi_minwh = max(min(width, height), 1.0);
+    let ddi_cx = ddi_amt * 0.25 * ddi_minwh * ddi_rx;
+    let ddi_cy = ddi_amt * 0.25 * ddi_minwh * ddi_ry;
+
+    // Cell index per pixel; each cell scrambles its pixels by a hashed offset.
+    let ddi_bx = floor(x / max(ddi_cx, 1.0));
+    let ddi_by = floor(y / max(ddi_cy, 1.0));
+    let ddi_h1 = hash3(ddi_bx + 5.3, ddi_by + 9.1, 0.37);
+    let ddi_h2 = hash3(ddi_bx + 2.9, ddi_by + 4.7, 6.13);
+    let ddi_h3 = hash3(ddi_bx + 8.1, ddi_by + 1.3, 3.71);
+    let ddi_h4 = hash3(ddi_bx + 6.7, ddi_by + 3.9, 7.19);
+    let ddi_d1x = (ddi_h1 * 2.0 - 1.0) * ddi_cx;
+    let ddi_d1y = (ddi_h2 * 2.0 - 1.0) * ddi_cy;
+    let ddi_d2x = (ddi_h3 * 2.0 - 1.0) * ddi_cx;
+    let ddi_d2y = (ddi_h4 * 2.0 - 1.0) * ddi_cy;
+
+    // Outgoing source diffuses out with p; incoming to diffuses into position as 1-p shrinks.
+    let ddi_ssx = x + ddi_d1x * ddi_p;
+    let ddi_ssy = y + ddi_d1y * ddi_p;
+    let ddi_ttx = x + ddi_d2x * (1.0 - ddi_p);
+    let ddi_tty = y + ddi_d2y * (1.0 - ddi_p);
+
+    let ddi_mx = param_enum("wrap_x");
+    let ddi_my = param_enum("wrap_y");
+    let ddi_w = max(width, 1.0);
+    let ddi_h = max(height, 1.0);
+    let ddi_twi = max(input_width("to"), 1.0);
+    let ddi_thi = max(input_height("to"), 1.0);
+    let ddi_qsx = ddi_wrapc(ddi_ssx, ddi_w, ddi_mx);
+    let ddi_qsy = ddi_wrapc(ddi_ssy, ddi_h, ddi_my);
+    let ddi_qtx = ddi_wrapc(ddi_ttx, ddi_twi, ddi_mx);
+    let ddi_qty = ddi_wrapc(ddi_tty, ddi_thi, ddi_my);
+    let ddi_ins = ((ddi_mx > 0.5) || ((ddi_ssx >= 0.0) && (ddi_ssx <= ddi_w - 1.0))) && ((ddi_my > 0.5) || ((ddi_ssy >= 0.0) && (ddi_ssy <= ddi_h - 1.0)));
+    let ddi_int = ((ddi_mx > 0.5) || ((ddi_ttx >= 0.0) && (ddi_ttx <= ddi_twi - 1.0))) && ((ddi_my > 0.5) || ((ddi_tty >= 0.0) && (ddi_tty <= ddi_thi - 1.0)));
+    let ddi_ms = ddi_ins ? 1.0 : 0.0;
+    let ddi_mt = ddi_int ? 1.0 : 0.0;
+
+    let ddi_sr = input_r("source", ddi_qsx, ddi_qsy, 0.0, 0.0) * ddi_ms;
+    let ddi_sg = input_g("source", ddi_qsx, ddi_qsy, 0.0, 0.0) * ddi_ms;
+    let ddi_sb = input_b("source", ddi_qsx, ddi_qsy, 0.0, 0.0) * ddi_ms;
+    let ddi_sa = input_a("source", ddi_qsx, ddi_qsy, 0.0, 0.0) * ddi_ms;
+    let ddi_tr = input_r("to", ddi_qtx, ddi_qty, 0.0, 0.0) * ddi_mt;
+    let ddi_tg = input_g("to", ddi_qtx, ddi_qty, 0.0, 0.0) * ddi_mt;
+    let ddi_tb = input_b("to", ddi_qtx, ddi_qty, 0.0, 0.0) * ddi_mt;
+    let ddi_ta = input_a("to", ddi_qtx, ddi_qty, 0.0, 0.0) * ddi_mt;
+    r = clamp(mix(ddi_sr, ddi_tr, ddi_p), 0.0, 1.0);
+    g = clamp(mix(ddi_sg, ddi_tg, ddi_p), 0.0, 1.0);
+    b = clamp(mix(ddi_sb, ddi_tb, ddi_p), 0.0, 1.0);
+    a = clamp(mix(ddi_sa, ddi_ta, ddi_p), 0.0, 1.0);
+  }
+}

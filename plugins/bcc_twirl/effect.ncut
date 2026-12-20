@@ -1,0 +1,64 @@
+// BCC Twirl - NinoCut MainFX (v3, clean-room)
+// Vendor reference: Boris FX Continuum 2027, BCC Warp category.
+// Single-pass warp: one nearest-neighbour lookup per pixel inside the twirl
+// radius (filter 0, clamp wrap) for low HD fuel; pixels outside stay source.
+// See README.md for the radial weight formulas and approximations.
+output rgba8;
+
+shader {
+  let sc_cx = param_x("center") * width;
+  let sc_cy = param_y("center") * height;
+  let sc_dx = x - sc_cx;
+  let sc_dy = y - sc_cy;
+  let sc_rad = max(param("radius"), 0.0001);
+  let sc_asp = clamp(param("aspect"), -1.0, 1.0);
+  let sc_sx = 1.0 + max(sc_asp, 0.0);
+  let sc_sy = 1.0 + max(-sc_asp, 0.0);
+  let sc_q = hypot(sc_dx / sc_sx, sc_dy / sc_sy) / sc_rad;
+
+  // Outside the twirl radius: r,g,b,a keep the source pixel (no lookup needed).
+  if (sc_q < 1.0) {
+    let sc_inset = clamp(param("inset"), -1.0, 1.0);
+    let sc_q0 = min(max(sc_inset, 0.0), 0.99);
+    let sc_soft = clamp(param("outside_soften"), 0.0, 1.0);
+    let sc_ang = param("twirl_angle");
+    if (sc_inset < 0.0) { sc_ang = sc_ang * (1.0 + sc_inset); }
+    let sc_rise = 1.0;
+    if (sc_q0 > 0.001) { sc_rise = smoothstep(0.0, sc_q0, sc_q); }
+    let sc_lin = 1.0 - clamp((sc_q - sc_q0) / max(1.0 - sc_q0, 0.0001), 0.0, 1.0);
+    let sc_smo = 1.0 - smoothstep(sc_q0, 1.0, sc_q);
+    let sc_fall = mix(sc_lin, sc_smo, sc_soft);
+    let sc_theta = radians(sc_ang) * sc_rise * sc_fall;
+    let sc_cs = cos(sc_theta);
+    let sc_sn = sin(sc_theta);
+    let sc_wx = sc_cx + sc_dx * sc_cs + sc_dy * sc_sn;
+    let sc_wy = sc_cy - sc_dx * sc_sn + sc_dy * sc_cs;
+    if (param_bool("process_alpha_only")) {
+      // Warp alpha only; keep straight RGB unchanged, re-multiply by new alpha.
+      let sc_oalpha = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+      let sc_nalpha = clamp(input_a("source", sc_wx, sc_wy, 0.0, 0.0), 0.0, 1.0);
+      let sc_inv = (sc_oalpha > 0.0001) ? 1.0 / sc_oalpha : 0.0;
+      let sc_sr = sample_r(0.0, 0.0) * sc_inv;
+      let sc_sg = sample_g(0.0, 0.0) * sc_inv;
+      let sc_sb = sample_b(0.0, 0.0) * sc_inv;
+      r = clamp(sc_sr * sc_nalpha, 0.0, 1.0);
+      g = clamp(sc_sg * sc_nalpha, 0.0, 1.0);
+      b = clamp(sc_sb * sc_nalpha, 0.0, 1.0);
+      a = sc_nalpha;
+    } else {
+      r = input_r("source", sc_wx, sc_wy, 0.0, 0.0);
+      g = input_g("source", sc_wx, sc_wy, 0.0, 0.0);
+      b = input_b("source", sc_wx, sc_wy, 0.0, 0.0);
+      a = input_a("source", sc_wx, sc_wy, 0.0, 0.0);
+    }
+  }
+
+  // Clean-room Mix with Original (0 = twirled, 100 = source).
+  let sc_mix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  if (sc_mix > 0.0001) {
+    r = mix(r, sample_r(0.0, 0.0), sc_mix);
+    g = mix(g, sample_g(0.0, 0.0), sc_mix);
+    b = mix(b, sample_b(0.0, 0.0), sc_mix);
+    a = mix(a, sample_a(0.0, 0.0), sc_mix);
+  }
+}

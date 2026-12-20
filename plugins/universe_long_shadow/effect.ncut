@@ -1,0 +1,201 @@
+// Universe Long Shadow - NinoCut MainFX (v3)
+// Clean-room implementation from public Maxon/Red Giant Universe documentation of the controls.
+// 7 named passes + final shader: matte prep, doubling propagation to 32 px, chunked extrapolation to 480 px.
+output rgba8;
+
+fn ls_gate(px, w, crop_on, c1, c2) =
+  ((crop_on < 0.5) || ((px + 0.5) >= c1 * w && (px + 0.5) <= c2 * w)) ? 1.0 : 0.0;
+
+// Pass 1: source alpha matte, optional source crop and optional 5-tap Expansion dilation.
+pass ls_p1 : rgba32f {
+  let l1_crop = param("source_crop");
+  let l1_c1 = clamp(param("crop_left"), 0.0, 1.0);
+  let l1_c2 = clamp(param("crop_right"), 0.0, 1.0);
+  let l1_exp = clamp(param("expansion"), 0.0, 50.0);
+  let l1_a = input_a("source", x, y, 1.0, 0.0) * ls_gate(x, width, l1_crop, l1_c1, l1_c2);
+  if (l1_exp > 0.25) {
+    let l1_a1 = input_a("source", x + l1_exp, y, 1.0, 0.0) * ls_gate(x + l1_exp, width, l1_crop, l1_c1, l1_c2);
+    let l1_a2 = input_a("source", x - l1_exp, y, 1.0, 0.0) * ls_gate(x - l1_exp, width, l1_crop, l1_c1, l1_c2);
+    let l1_a3 = input_a("source", x, y + l1_exp, 1.0, 0.0) * ls_gate(x, width, l1_crop, l1_c1, l1_c2);
+    let l1_a4 = input_a("source", x, y - l1_exp, 1.0, 0.0) * ls_gate(x, width, l1_crop, l1_c1, l1_c2);
+    l1_a = max(l1_a, max(l1_a1, max(l1_a2, max(l1_a3, l1_a4))));
+  }
+  r = 0.0;
+  g = 0.0;
+  b = 0.0;
+  a = clamp(l1_a, 0.0, 1.0);
+}
+
+// Pass 2: reach 1 px.
+pass ls_p2 : rgba32f {
+  let l2_dx = cos(radians(clamp(param("angle"), -360.0, 360.0)));
+  let l2_dy = sin(radians(clamp(param("angle"), -360.0, 360.0)));
+  let l2_v = max(pass_a("ls_p1", 0.0, 0.0, 1.0, 0.0), pass_a("ls_p1", -l2_dx, -l2_dy, 1.0, 0.0));
+  r = 0.0;
+  g = 0.0;
+  b = 0.0;
+  a = clamp(l2_v, 0.0, 1.0);
+}
+
+// Pass 3: reach 2 px (offset 1 again).
+pass ls_p3 : rgba32f {
+  let l3_dx = cos(radians(clamp(param("angle"), -360.0, 360.0)));
+  let l3_dy = sin(radians(clamp(param("angle"), -360.0, 360.0)));
+  let l3_v = max(pass_a("ls_p2", 0.0, 0.0, 1.0, 0.0), pass_a("ls_p2", -l3_dx, -l3_dy, 1.0, 0.0));
+  r = 0.0;
+  g = 0.0;
+  b = 0.0;
+  a = clamp(l3_v, 0.0, 1.0);
+}
+
+// Pass 4: reach 4 px.
+pass ls_p4 : rgba32f {
+  let l4_dx = cos(radians(clamp(param("angle"), -360.0, 360.0)));
+  let l4_dy = sin(radians(clamp(param("angle"), -360.0, 360.0)));
+  let l4_v = max(pass_a("ls_p3", 0.0, 0.0, 1.0, 0.0), pass_a("ls_p3", -l4_dx * 2.0, -l4_dy * 2.0, 1.0, 0.0));
+  r = 0.0;
+  g = 0.0;
+  b = 0.0;
+  a = clamp(l4_v, 0.0, 1.0);
+}
+
+// Pass 5: reach 8 px.
+pass ls_p5 : rgba32f {
+  let l5_dx = cos(radians(clamp(param("angle"), -360.0, 360.0)));
+  let l5_dy = sin(radians(clamp(param("angle"), -360.0, 360.0)));
+  let l5_v = max(pass_a("ls_p4", 0.0, 0.0, 1.0, 0.0), pass_a("ls_p4", -l5_dx * 4.0, -l5_dy * 4.0, 1.0, 0.0));
+  r = 0.0;
+  g = 0.0;
+  b = 0.0;
+  a = clamp(l5_v, 0.0, 1.0);
+}
+
+// Pass 6: reach 16 px.
+pass ls_p6 : rgba32f {
+  let l6_dx = cos(radians(clamp(param("angle"), -360.0, 360.0)));
+  let l6_dy = sin(radians(clamp(param("angle"), -360.0, 360.0)));
+  let l6_v = max(pass_a("ls_p5", 0.0, 0.0, 1.0, 0.0), pass_a("ls_p5", -l6_dx * 8.0, -l6_dy * 8.0, 1.0, 0.0));
+  r = 0.0;
+  g = 0.0;
+  b = 0.0;
+  a = clamp(l6_v, 0.0, 1.0);
+}
+
+// Pass 7: reach 32 px (chunk used by the final shader).
+pass ls_p7 : rgba32f {
+  let l7_dx = cos(radians(clamp(param("angle"), -360.0, 360.0)));
+  let l7_dy = sin(radians(clamp(param("angle"), -360.0, 360.0)));
+  let l7_v = max(pass_a("ls_p6", 0.0, 0.0, 1.0, 0.0), pass_a("ls_p6", -l7_dx * 16.0, -l7_dy * 16.0, 1.0, 0.0));
+  r = 0.0;
+  g = 0.0;
+  b = 0.0;
+  a = clamp(l7_v, 0.0, 1.0);
+}
+
+shader {
+  // Optional mask (also used for Show Mask).
+  let ls_mask = 1.0;
+  if (param_bool("enable_mask")) {
+    let ls_mcx = param_x("mask_position") * width;
+    let ls_mcy = param_y("mask_position") * height;
+    let ls_mdx = x - ls_mcx;
+    let ls_mdy = y - ls_mcy;
+    let ls_mrot = radians(clamp(param("mask_angle"), -180.0, 180.0));
+    let ls_mc = cos(ls_mrot);
+    let ls_ms = sin(ls_mrot);
+    let ls_mlx = ls_mdx * ls_mc + ls_mdy * ls_ms;
+    let ls_mly = -ls_mdx * ls_ms + ls_mdy * ls_mc;
+    let ls_mhw = max(width * clamp(param("mask_width"), 1.0, 200.0) / 200.0, 0.0001);
+    let ls_mhh = max(height * clamp(param("mask_height"), 1.0, 200.0) / 200.0, 0.0001);
+    let ls_md = max(abs(ls_mlx) / ls_mhw, abs(ls_mly) / ls_mhh);
+    if (param_enum_is("mask_shape", "Ellipse")) {
+      ls_md = hypot(ls_mlx / ls_mhw, ls_mly / ls_mhh);
+    }
+    let ls_mf = clamp(param("mask_feather"), 0.0, 100.0) / 100.0;
+    if (ls_mf > 0.0001) {
+      ls_mask = 1.0 - smoothstep(1.0 - ls_mf, 1.0, ls_md);
+    } else {
+      ls_mask = (ls_md <= 1.0) ? 1.0 : 0.0;
+    }
+    if (param_bool("invert_mask")) {
+      ls_mask = 1.0 - ls_mask;
+    }
+  }
+
+  if (param_bool("enable_mask") && param_bool("show_mask")) {
+    // Show Mask: opaque grayscale matte for orientation.
+    r = clamp(ls_mask, 0.0, 1.0);
+    g = clamp(ls_mask, 0.0, 1.0);
+    b = clamp(ls_mask, 0.0, 1.0);
+    a = 1.0;
+  } else {
+    let ls_len = clamp(param("length"), 0.0, 480.0);
+    let ls_ang = radians(clamp(param("angle"), -360.0, 360.0));
+    let ls_dirx = cos(ls_ang);
+    let ls_diry = sin(ls_ang);
+    let ls_sh = 0.0;
+
+    if (ls_len > 0.001) {
+      if (ls_len < 1.0) {
+        // Sub-pixel length: one reach-1 chunk ending at Length (tiny start overlap at most 1 px).
+        let ls_o0 = ls_len - 1.0;
+        ls_sh = max(ls_sh, pass_a("ls_p2", -ls_dirx * ls_o0, -ls_diry * ls_o0, 1.0, 0.0));
+      } else if (ls_len < 8.0) {
+        // 1 px chunks (reach 1): full chunks plus an exact-ending partial chunk.
+        let ls_f1 = floor(ls_len);
+        for (let ls_m1 = 0.0; ls_m1 < 7.0; ls_m1 += 1.0) {
+          if (ls_m1 < ls_f1) {
+            ls_sh = max(ls_sh, pass_a("ls_p2", -ls_dirx * ls_m1, -ls_diry * ls_m1, 1.0, 0.0));
+          }
+        }
+        if (ls_len - ls_f1 > 0.001) {
+          let ls_o1 = ls_len - 1.0;
+          ls_sh = max(ls_sh, pass_a("ls_p2", -ls_dirx * ls_o1, -ls_diry * ls_o1, 1.0, 0.0));
+        }
+      } else if (ls_len < 32.0) {
+        // 8 px chunks (reach 8).
+        let ls_f8 = floor(ls_len / 8.0);
+        for (let ls_m8 = 0.0; ls_m8 < 3.0; ls_m8 += 1.0) {
+          if (ls_m8 < ls_f8) {
+            ls_sh = max(ls_sh, pass_a("ls_p5", -ls_dirx * 8.0 * ls_m8, -ls_diry * 8.0 * ls_m8, 1.0, 0.0));
+          }
+        }
+        if (ls_len - ls_f8 * 8.0 > 0.001) {
+          let ls_o8 = ls_len - 8.0;
+          ls_sh = max(ls_sh, pass_a("ls_p5", -ls_dirx * ls_o8, -ls_diry * ls_o8, 1.0, 0.0));
+        }
+      } else {
+        // 32 px chunks (reach 32): up to 14 full chunks plus one overlapping chunk ending exactly at Length.
+        let ls_f32 = floor(ls_len / 32.0);
+        for (let ls_m32 = 0.0; ls_m32 < 15.0; ls_m32 += 1.0) {
+          if (ls_m32 < ls_f32) {
+            ls_sh = max(ls_sh, pass_a("ls_p7", -ls_dirx * 32.0 * ls_m32, -ls_diry * 32.0 * ls_m32, 1.0, 0.0));
+          }
+        }
+        if (ls_len - ls_f32 * 32.0 > 0.001) {
+          let ls_o32 = ls_len - 32.0;
+          ls_sh = max(ls_sh, pass_a("ls_p7", -ls_dirx * ls_o32, -ls_diry * ls_o32, 1.0, 0.0));
+        }
+      }
+    }
+
+    let ls_alpha = clamp(ls_sh * ls_mask * clamp(param("shadow_opacity"), 0.0, 100.0) / 100.0, 0.0, 1.0);
+    let ls_cr = clamp(param_r("color"), 0.0, 1.0);
+    let ls_cg = clamp(param_g("color"), 0.0, 1.0);
+    let ls_cb = clamp(param_b("color"), 0.0, 1.0);
+
+    if (param_bool("composite_over_source")) {
+      let ls_sa = clamp(a, 0.0, 1.0);
+      let ls_back = 1.0 - ls_sa;
+      r = clamp(r + ls_cr * ls_alpha * ls_back, 0.0, 1.0);
+      g = clamp(g + ls_cg * ls_alpha * ls_back, 0.0, 1.0);
+      b = clamp(b + ls_cb * ls_alpha * ls_back, 0.0, 1.0);
+      a = clamp(ls_sa + ls_alpha * ls_back, 0.0, 1.0);
+    } else {
+      r = clamp(ls_cr * ls_alpha, 0.0, 1.0);
+      g = clamp(ls_cg * ls_alpha, 0.0, 1.0);
+      b = clamp(ls_cb * ls_alpha, 0.0, 1.0);
+      a = ls_alpha;
+    }
+  }
+}

@@ -1,0 +1,122 @@
+// Linear Wipe - Universe (NinoCut MainFX clean-room v3 remake)
+output rgba8;
+
+fn ulw_bl(cb, cs, md) =
+  (md < 0.5) ? cs :
+  ((md < 1.5) ? min(1.0, cb + cs) :
+  ((md < 2.5) ? (cb + cs - cb * cs) :
+  ((md < 3.5) ? (cb * cs) :
+  ((md < 4.5) ? ((cb < 0.5) ? (2.0 * cb * cs) : (1.0 - 2.0 * (1.0 - cb) * (1.0 - cs))) :
+  ((md < 5.5) ? min(cb, cs) :
+  ((md < 6.5) ? max(cb, cs) :
+  ((1.0 - 2.0 * cs) * cb * cb + 2.0 * cs * cb)))))));
+
+shader {
+  let ulw_c = clamp(param("mix"), 0.0, 100.0) / 100.0;
+  if (ulw_c >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else if (ulw_c > 0.000001) {
+    let ulw_ang = radians(clamp(param("path_angle"), -360.0, 360.0));
+    let ulw_dirx = cos(ulw_ang);
+    let ulw_diry = sin(ulw_ang);
+    let ulw_x1 = width - 1.0;
+    let ulw_y1 = height - 1.0;
+    let ulw_p10 = ulw_x1 * ulw_dirx;
+    let ulw_p01 = ulw_y1 * ulw_diry;
+    let ulw_p11 = ulw_p10 + ulw_p01;
+    let ulw_pmin = min(0.0, min(ulw_p10, min(ulw_p01, ulw_p11)));
+    let ulw_pmax = max(0.0, max(ulw_p10, max(ulw_p01, ulw_p11)));
+    let ulw_span = max(ulw_pmax - ulw_pmin, 0.0001);
+    let ulw_proj = x * ulw_dirx + y * ulw_diry;
+    let ulw_t = clamp((ulw_proj - ulw_pmin) / ulw_span, 0.0, 1.0);
+    let ulw_mirror = param_bool("mirror");
+    let ulw_rev = param_bool("reverse");
+    let ulw_coord = 0.0;
+    if (ulw_mirror) {
+      let ulw_pc = 0.5 * (ulw_pmin + ulw_pmax);
+      let ulw_s = abs(ulw_proj - ulw_pc) / (0.5 * ulw_span);
+      if (ulw_rev) { ulw_coord = 1.0 - ulw_s; } else { ulw_coord = ulw_s; }
+    } else {
+      if (ulw_rev) { ulw_coord = 1.0 - ulw_t; } else { ulw_coord = ulw_t; }
+    }
+    let ulw_scale = ulw_mirror ? (0.5 * ulw_span) : ulw_span;
+    let ulw_edge = (ulw_c - ulw_coord) * ulw_scale;
+    let ulw_soft = clamp(param("edge_softness"), 0.0, 100.0) / 100.0 * 0.5;
+    let ulw_m = clamp(ulw_edge + 0.5, 0.0, 1.0);
+    if (ulw_soft > 0.000001) {
+      let ulw_hw = ulw_soft * ulw_scale;
+      ulw_m = smoothstep(-ulw_hw, ulw_hw, ulw_edge);
+    }
+    let ulw_or = mix(r, input_r("to", x, y, 1.0, 0.0), ulw_m);
+    let ulw_og = mix(g, input_g("to", x, y, 1.0, 0.0), ulw_m);
+    let ulw_ob = mix(b, input_b("to", x, y, 1.0, 0.0), ulw_m);
+    let ulw_oa = mix(a, input_a("to", x, y, 1.0, 0.0), ulw_m);
+
+    // Optional fuzzy stroke glow (composited over the mixed footage, under the stroke).
+    if (param_bool("stroke_glow")) {
+      let ulw_gow = clamp(param("outer_stroke_width"), 0.0, 500.0) * 0.5;
+      let ulw_giw = clamp(param("inner_stroke_width"), 0.0, 500.0) * 0.5;
+      let ulw_gshw = max(ulw_gow, ulw_giw);
+      let ulw_grad = clamp(param("glow_radius"), 0.0, 200.0);
+      let ulw_gint = clamp(param("glow_intensity"), 0.0, 30.0);
+      let ulw_gdist = max(abs(ulw_edge) - ulw_gshw, 0.0);
+      let ulw_gw = exp(-ulw_gdist / max(ulw_grad, 0.0001)) * (ulw_gint / 12.0);
+      let ulw_gn = clamp(param("glow_noise"), 0.0, 100.0) / 100.0;
+      let ulw_grnd = (hash3(x * 0.731 + 3.1, y * 0.917 + 7.7, 11.3) - 0.5) * 2.0;
+      ulw_gw = clamp(ulw_gw * (1.0 + ulw_gn * ulw_grnd), 0.0, 1.0);
+      let ulw_gin = (abs(ulw_edge) <= ulw_giw) ? 1.0 : 0.0;
+      let ulw_gr = mix(param_r("outer_stroke_color"), param_r("inner_stroke_color"), ulw_gin);
+      let ulw_gg = mix(param_g("outer_stroke_color"), param_g("inner_stroke_color"), ulw_gin);
+      let ulw_gb = mix(param_b("outer_stroke_color"), param_b("inner_stroke_color"), ulw_gin);
+      ulw_or = ulw_gr * ulw_gw + ulw_or * (1.0 - ulw_gw);
+      ulw_og = ulw_gg * ulw_gw + ulw_og * (1.0 - ulw_gw);
+      ulw_ob = ulw_gb * ulw_gw + ulw_ob * (1.0 - ulw_gw);
+      ulw_oa = ulw_gw + ulw_oa * (1.0 - ulw_gw);
+    }
+
+    // Optional two-part stroke centered on the transition line (inner drawn over outer).
+    if (param_bool("enable_stroke")) {
+      let ulw_sow = clamp(param("outer_stroke_width"), 0.0, 500.0) * 0.5;
+      let ulw_siw = clamp(param("inner_stroke_width"), 0.0, 500.0) * 0.5;
+      let ulw_sdpx = abs(ulw_edge);
+      let ulw_md = param_enum("stroke_blend_mode");
+      let ulw_oc = clamp((ulw_sow - ulw_sdpx) + 0.5, 0.0, 1.0);
+      let ulw_ic = clamp((ulw_siw - ulw_sdpx) + 0.5, 0.0, 1.0);
+      let ulw_sr = param_r("outer_stroke_color");
+      let ulw_sg = param_g("outer_stroke_color");
+      let ulw_sb = param_b("outer_stroke_color");
+      let ulw_cbr = (ulw_oa > 0.0001) ? (ulw_or / ulw_oa) : 0.0;
+      let ulw_cbg = (ulw_oa > 0.0001) ? (ulw_og / ulw_oa) : 0.0;
+      let ulw_cbb = (ulw_oa > 0.0001) ? (ulw_ob / ulw_oa) : 0.0;
+      let ulw_br = ulw_bl(ulw_cbr, ulw_sr, ulw_md);
+      let ulw_bg = ulw_bl(ulw_cbg, ulw_sg, ulw_md);
+      let ulw_bb = ulw_bl(ulw_cbb, ulw_sb, ulw_md);
+      let ulw_na = ulw_oc + ulw_oa * (1.0 - ulw_oc);
+      ulw_or = clamp(mix(ulw_cbr, ulw_br, ulw_oc), 0.0, 1.0) * ulw_na;
+      ulw_og = clamp(mix(ulw_cbg, ulw_bg, ulw_oc), 0.0, 1.0) * ulw_na;
+      ulw_ob = clamp(mix(ulw_cbb, ulw_bb, ulw_oc), 0.0, 1.0) * ulw_na;
+      ulw_oa = ulw_na;
+      let ulw_ir = param_r("inner_stroke_color");
+      let ulw_ig = param_g("inner_stroke_color");
+      let ulw_ib = param_b("inner_stroke_color");
+      let ulw_cir = (ulw_oa > 0.0001) ? (ulw_or / ulw_oa) : 0.0;
+      let ulw_cig = (ulw_oa > 0.0001) ? (ulw_og / ulw_oa) : 0.0;
+      let ulw_cib = (ulw_oa > 0.0001) ? (ulw_ob / ulw_oa) : 0.0;
+      let ulw_bir = ulw_bl(ulw_cir, ulw_ir, ulw_md);
+      let ulw_big = ulw_bl(ulw_cig, ulw_ig, ulw_md);
+      let ulw_bib = ulw_bl(ulw_cib, ulw_ib, ulw_md);
+      let ulw_nia = ulw_ic + ulw_oa * (1.0 - ulw_ic);
+      ulw_or = clamp(mix(ulw_cir, ulw_bir, ulw_ic), 0.0, 1.0) * ulw_nia;
+      ulw_og = clamp(mix(ulw_cig, ulw_big, ulw_ic), 0.0, 1.0) * ulw_nia;
+      ulw_ob = clamp(mix(ulw_cib, ulw_bib, ulw_ic), 0.0, 1.0) * ulw_nia;
+      ulw_oa = ulw_nia;
+    }
+    r = clamp(ulw_or, 0.0, 1.0);
+    g = clamp(ulw_og, 0.0, 1.0);
+    b = clamp(ulw_ob, 0.0, 1.0);
+    a = clamp(ulw_oa, 0.0, 1.0);
+  }
+}

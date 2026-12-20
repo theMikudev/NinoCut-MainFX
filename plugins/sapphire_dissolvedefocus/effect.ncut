@@ -1,0 +1,271 @@
+// DissolveDefocus - NinoCut MainFX (v3)
+// Clean-room remake of the documented Boris FX Sapphire 2027 DissolveDefocus (S_DissolveDefocus) transition.
+// Bounded 5-tap iris-shaped bokeh kernel per clip (centre + 4 rotated ring taps), nearest lookups.
+output rgba8;
+
+fn ddef_polyf(ang, sides) =
+  (sides < 2.5) ? 1.0 :
+  (cos(3.14159265359 / sides) / max(cos(mod(ang + 3.14159265359 / sides, 6.28318530718 / sides) - 3.14159265359 / sides), 0.0001));
+
+fn ddef_iris_r(ang, sides, roundness) =
+  (sides < 2.5) ? 1.0 :
+  max(0.15, mix(ddef_polyf(ang, sides), 1.0, clamp(roundness, 0.0, 1.0))
+    * ((roundness < 0.0) ? (1.0 - 0.35 * roundness * cos(sides * ang)) :
+       ((roundness > 1.0) ? (1.0 - 0.15 * (roundness - 1.0) * cos(sides * ang)) : 1.0)));
+
+fn ddef_wrapc(c, size, mode) =
+  (size <= 1.0) ? 0.0 :
+  ((mode < 0.5) ? clamp(c, 0.0, size - 1.0) :
+  ((mode < 1.5) ? mod(c, size) :
+  ((mod(c, 2.0 * (size - 1.0)) <= (size - 1.0)) ? mod(c, 2.0 * (size - 1.0)) : (2.0 * (size - 1.0)) - mod(c, 2.0 * (size - 1.0)))));
+
+shader {
+  let dd_prog = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let dd_tot = duration * fps;
+    dd_prog = (dd_tot > 1.000001) ? clamp(frame / (dd_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let dd_p = dd_prog;
+  if (param_enum_is("transition_dir", "Dissolve On from Bg")) {
+    dd_p = 1.0 - dd_p;
+  }
+  let dd_sides = (param_enum("shape") < 0.5) ? 0.0 : (param_enum("shape") + 2.0);
+  let dd_rot = radians(param("rotate"));
+  let dd_round = param("roundness");
+  let dd_relh = clamp(param("rel_height"), 0.01, 8.0);
+  let dd_minwh = max(min(width, height), 1.0);
+
+  if (param_bool("show_shape")) {
+    let dd_vr = clamp(param("defocus_width") * 0.04, 0.02, 0.45);
+    let dd_sr = dd_vr * dd_minwh;
+    let dd_vx = (x + 0.5 - width * 0.5) / dd_sr;
+    let dd_vy = (y + 0.5 - height * 0.5) / (dd_sr * dd_relh);
+    let dd_vc = cos(-dd_rot);
+    let dd_vs = sin(-dd_rot);
+    let dd_rx = dd_vx * dd_vc - dd_vy * dd_vs;
+    let dd_ry = dd_vx * dd_vs + dd_vy * dd_vc;
+    let dd_rd = hypot(dd_rx, dd_ry);
+    let dd_ra = atan2(dd_ry, dd_rx);
+    let dd_ir = ddef_iris_r(dd_ra, dd_sides, dd_round);
+    let dd_shp = clamp((dd_ir - dd_rd) * 6.0 + 0.5, 0.0, 1.0);
+    let dd_bk0 = clamp(param("bokeh"), -1.0, 1.0);
+    let dd_shv = clamp(dd_shp * (1.0 + dd_bk0 * 0.5 * (1.0 - dd_rd * dd_rd)), 0.0, 1.0);
+    r = dd_shv;
+    g = dd_shv;
+    b = dd_shv;
+    a = 1.0;
+  } else if (dd_p <= 0.000001) {
+    r = r;
+    g = g;
+    b = b;
+    a = a;
+  } else if (dd_p >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    let dd_w = clamp(param("defocus_width"), 0.0, 10.0);
+    let dd_rf = clamp(param("defocus_rel_from"), 0.0, 4.0);
+    let dd_rt = clamp(param("defocus_rel_to"), 0.0, 4.0);
+    let dd_radmax = 0.25 * dd_minwh;
+    // Outgoing source defocuses as it fades out; incoming to starts defocused and sharpens as it fades in.
+    let dd_rfrom = min(dd_w * 0.01 * dd_minwh * dd_rf * dd_p, dd_radmax);
+    let dd_rto = min(dd_w * 0.01 * dd_minwh * dd_rt * (1.0 - dd_p), dd_radmax);
+
+    let dd_em = param_enum("edge_mode");
+    let dd_bk = clamp(param("bokeh"), -1.0, 1.0);
+    let dd_wc = 1.0 + dd_bk * ((dd_bk >= 0.0) ? 0.8 : -1.5);
+    let dd_wr = 1.0 - dd_bk * 0.1;
+    let dd_gam = clamp(param("use_gamma"), 0.1, 4.0);
+    let dd_invg = 1.0 / dd_gam;
+    let dd_useg = (dd_gam > 1.0001) || (dd_gam < 0.9999);
+    let dd_boost = clamp(param("boost_highlights"), 0.0, 4.0);
+    let dd_th = max(param("highlight_threshold"), 0.0);
+    let dd_ln = clamp(param("lens_noise"), 0.0, 4.0);
+    let dd_nf = clamp(param("noise_freq"), 0.01, 200.0);
+    let dd_nrx = clamp(param("noise_freq_rel_x"), 0.01, 16.0);
+    let dd_ns = max(param("noise_seed"), 0.0);
+    let dd_all = param_enum_is("opacity", "All Opaque");
+    let dd_pre = param_enum_is("opacity", "As Premult");
+    let dd_sw = max(width, 1.0);
+    let dd_sh = max(height, 1.0);
+    let dd_twi = max(input_width("to"), 1.0);
+    let dd_thi = max(input_height("to"), 1.0);
+
+    // ----- Defocus the outgoing source clip -----
+    let dd_sa_r = 0.0;
+    let dd_sa_g = 0.0;
+    let dd_sa_b = 0.0;
+    let dd_sa_a = 0.0;
+    let dd_sw_sum = 0.0;
+    for (let dd_k = 0.0; dd_k <= 4.0; dd_k = dd_k + 1.0) {
+      let dd_s_ox = 0.0;
+      let dd_s_oy = 0.0;
+      let dd_s_wt = dd_wc;
+      if (dd_k > 0.5) {
+        let dd_s_ang = dd_rot + (dd_k - 1.0) * 1.57079632679;
+        let dd_s_rt = dd_rfrom * ddef_iris_r(dd_s_ang, dd_sides, dd_round);
+        dd_s_ox = dd_s_rt * cos(dd_s_ang);
+        dd_s_oy = dd_s_rt * dd_relh * sin(dd_s_ang);
+        dd_s_wt = dd_wr;
+      }
+      let dd_s_cx = x + dd_s_ox;
+      let dd_s_cy = y + dd_s_oy;
+      let dd_s_wx = ddef_wrapc(dd_s_cx, dd_sw, dd_em);
+      let dd_s_wy = ddef_wrapc(dd_s_cy, dd_sh, dd_em);
+      let dd_s_in = ((dd_em > 0.5) || ((dd_s_cx >= 0.0) && (dd_s_cx <= dd_sw - 1.0))) && ((dd_em > 0.5) || ((dd_s_cy >= 0.0) && (dd_s_cy <= dd_sh - 1.0)));
+      let dd_s_msk = dd_s_in ? 1.0 : 0.0;
+      if (dd_ln > 0.0001) {
+        let dd_s_nz = noise2((dd_s_cx / dd_sw) * dd_nf * dd_nrx, (dd_s_cy / dd_sh) * dd_nf, dd_ns);
+        dd_s_wt = dd_s_wt * max(0.0, 1.0 + dd_ln * 0.8 * (dd_s_nz - 0.5));
+      }
+      let dd_s_wr = input_r("source", dd_s_wx, dd_s_wy, 0.0, 0.0) * dd_s_msk;
+      let dd_s_wg = input_g("source", dd_s_wx, dd_s_wy, 0.0, 0.0) * dd_s_msk;
+      let dd_s_wb = input_b("source", dd_s_wx, dd_s_wy, 0.0, 0.0) * dd_s_msk;
+      let dd_s_ra = clamp(input_a("source", dd_s_wx, dd_s_wy, 0.0, 0.0) * dd_s_msk, 0.0, 1.0);
+      let dd_s_r = dd_s_wr;
+      let dd_s_g = dd_s_wg;
+      let dd_s_b = dd_s_wb;
+      let dd_s_a = dd_s_ra;
+      if (!dd_pre) {
+        let dd_s_ia = (dd_s_ra > 0.00001) ? (1.0 / dd_s_ra) : 0.0;
+        dd_s_r = clamp(dd_s_wr * dd_s_ia, 0.0, 1.0);
+        dd_s_g = clamp(dd_s_wg * dd_s_ia, 0.0, 1.0);
+        dd_s_b = clamp(dd_s_wb * dd_s_ia, 0.0, 1.0);
+        if (dd_all) { dd_s_a = 1.0; }
+      }
+      if (dd_boost > 0.0001) {
+        let dd_s_lu = 0.2126 * dd_s_r + 0.7152 * dd_s_g + 0.0722 * dd_s_b;
+        let dd_s_hw = (dd_th < 0.999999) ? clamp((dd_s_lu - dd_th) / (1.0 - dd_th), 0.0, 1.0) : max(dd_s_lu - dd_th, 0.0);
+        let dd_s_bf = 1.0 + dd_boost * dd_s_hw;
+        dd_s_r = dd_s_r * dd_s_bf;
+        dd_s_g = dd_s_g * dd_s_bf;
+        dd_s_b = dd_s_b * dd_s_bf;
+      }
+      if (dd_useg) {
+        dd_s_r = pow(max(dd_s_r, 0.0), dd_gam);
+        dd_s_g = pow(max(dd_s_g, 0.0), dd_gam);
+        dd_s_b = pow(max(dd_s_b, 0.0), dd_gam);
+      }
+      dd_sa_r = dd_sa_r + dd_s_wt * dd_s_r;
+      dd_sa_g = dd_sa_g + dd_s_wt * dd_s_g;
+      dd_sa_b = dd_sa_b + dd_s_wt * dd_s_b;
+      dd_sa_a = dd_sa_a + dd_s_wt * dd_s_a;
+      dd_sw_sum = dd_sw_sum + dd_s_wt;
+    }
+    let dd_s_inv = (dd_sw_sum > 0.000001) ? (1.0 / dd_sw_sum) : 0.0;
+    let dd_bsr = dd_sa_r * dd_s_inv;
+    let dd_bsg = dd_sa_g * dd_s_inv;
+    let dd_bsb = dd_sa_b * dd_s_inv;
+    let dd_bsa = dd_sa_a * dd_s_inv;
+    let dd_s_or = dd_bsr;
+    let dd_s_og = dd_bsg;
+    let dd_s_ob = dd_bsb;
+    if (dd_useg) {
+      dd_s_or = pow(max(dd_bsr, 0.0), dd_invg);
+      dd_s_og = pow(max(dd_bsg, 0.0), dd_invg);
+      dd_s_ob = pow(max(dd_bsb, 0.0), dd_invg);
+    }
+
+    // ----- Defocus the incoming to clip -----
+    let dd_ta_r = 0.0;
+    let dd_ta_g = 0.0;
+    let dd_ta_b = 0.0;
+    let dd_ta_a = 0.0;
+    let dd_tw_sum = 0.0;
+    for (let dd_j = 0.0; dd_j <= 4.0; dd_j = dd_j + 1.0) {
+      let dd_t_ox = 0.0;
+      let dd_t_oy = 0.0;
+      let dd_t_wt = dd_wc;
+      if (dd_j > 0.5) {
+        let dd_t_ang = dd_rot + (dd_j - 1.0) * 1.57079632679;
+        let dd_t_rt = dd_rto * ddef_iris_r(dd_t_ang, dd_sides, dd_round);
+        dd_t_ox = dd_t_rt * cos(dd_t_ang);
+        dd_t_oy = dd_t_rt * dd_relh * sin(dd_t_ang);
+        dd_t_wt = dd_wr;
+      }
+      let dd_t_cx = x + dd_t_ox;
+      let dd_t_cy = y + dd_t_oy;
+      let dd_t_wx = ddef_wrapc(dd_t_cx, dd_twi, dd_em);
+      let dd_t_wy = ddef_wrapc(dd_t_cy, dd_thi, dd_em);
+      let dd_t_in = ((dd_em > 0.5) || ((dd_t_cx >= 0.0) && (dd_t_cx <= dd_twi - 1.0))) && ((dd_em > 0.5) || ((dd_t_cy >= 0.0) && (dd_t_cy <= dd_thi - 1.0)));
+      let dd_t_msk = dd_t_in ? 1.0 : 0.0;
+      if (dd_ln > 0.0001) {
+        let dd_t_nz = noise2((dd_t_cx / dd_twi) * dd_nf * dd_nrx, (dd_t_cy / dd_thi) * dd_nf, dd_ns);
+        dd_t_wt = dd_t_wt * max(0.0, 1.0 + dd_ln * 0.8 * (dd_t_nz - 0.5));
+      }
+      let dd_t_wr = input_r("to", dd_t_wx, dd_t_wy, 0.0, 0.0) * dd_t_msk;
+      let dd_t_wg = input_g("to", dd_t_wx, dd_t_wy, 0.0, 0.0) * dd_t_msk;
+      let dd_t_wb = input_b("to", dd_t_wx, dd_t_wy, 0.0, 0.0) * dd_t_msk;
+      let dd_t_ra = clamp(input_a("to", dd_t_wx, dd_t_wy, 0.0, 0.0) * dd_t_msk, 0.0, 1.0);
+      let dd_t_r = dd_t_wr;
+      let dd_t_g = dd_t_wg;
+      let dd_t_b = dd_t_wb;
+      let dd_t_a = dd_t_ra;
+      if (!dd_pre) {
+        let dd_t_ia = (dd_t_ra > 0.00001) ? (1.0 / dd_t_ra) : 0.0;
+        dd_t_r = clamp(dd_t_wr * dd_t_ia, 0.0, 1.0);
+        dd_t_g = clamp(dd_t_wg * dd_t_ia, 0.0, 1.0);
+        dd_t_b = clamp(dd_t_wb * dd_t_ia, 0.0, 1.0);
+        if (dd_all) { dd_t_a = 1.0; }
+      }
+      if (dd_boost > 0.0001) {
+        let dd_t_lu = 0.2126 * dd_t_r + 0.7152 * dd_t_g + 0.0722 * dd_t_b;
+        let dd_t_hw = (dd_th < 0.999999) ? clamp((dd_t_lu - dd_th) / (1.0 - dd_th), 0.0, 1.0) : max(dd_t_lu - dd_th, 0.0);
+        let dd_t_bf = 1.0 + dd_boost * dd_t_hw;
+        dd_t_r = dd_t_r * dd_t_bf;
+        dd_t_g = dd_t_g * dd_t_bf;
+        dd_t_b = dd_t_b * dd_t_bf;
+      }
+      if (dd_useg) {
+        dd_t_r = pow(max(dd_t_r, 0.0), dd_gam);
+        dd_t_g = pow(max(dd_t_g, 0.0), dd_gam);
+        dd_t_b = pow(max(dd_t_b, 0.0), dd_gam);
+      }
+      dd_ta_r = dd_ta_r + dd_t_wt * dd_t_r;
+      dd_ta_g = dd_ta_g + dd_t_wt * dd_t_g;
+      dd_ta_b = dd_ta_b + dd_t_wt * dd_t_b;
+      dd_ta_a = dd_ta_a + dd_t_wt * dd_t_a;
+      dd_tw_sum = dd_tw_sum + dd_t_wt;
+    }
+    let dd_t_inv = (dd_tw_sum > 0.000001) ? (1.0 / dd_tw_sum) : 0.0;
+    let dd_btr = dd_ta_r * dd_t_inv;
+    let dd_btg = dd_ta_g * dd_t_inv;
+    let dd_btb = dd_ta_b * dd_t_inv;
+    let dd_bta = dd_ta_a * dd_t_inv;
+    let dd_t_or = dd_btr;
+    let dd_t_og = dd_btg;
+    let dd_t_ob = dd_btb;
+    if (dd_useg) {
+      dd_t_or = pow(max(dd_btr, 0.0), dd_invg);
+      dd_t_og = pow(max(dd_btg, 0.0), dd_invg);
+      dd_t_ob = pow(max(dd_btb, 0.0), dd_invg);
+    }
+
+    // ----- Mix and convert back to the selected opacity workspace -----
+    let dd_brt = clamp(param("brightness"), 0.0, 4.0);
+    let dd_mr = mix(dd_s_or, dd_t_or, dd_p) * dd_brt;
+    let dd_mg = mix(dd_s_og, dd_t_og, dd_p) * dd_brt;
+    let dd_mb = mix(dd_s_ob, dd_t_ob, dd_p) * dd_brt;
+    let dd_ma = mix(dd_bsa, dd_bta, dd_p);
+    if (dd_all) {
+      r = clamp(dd_mr, 0.0, 1.0);
+      g = clamp(dd_mg, 0.0, 1.0);
+      b = clamp(dd_mb, 0.0, 1.0);
+      a = 1.0;
+    } else if (dd_pre) {
+      let dd_ao = clamp(dd_ma, 0.0, 1.0);
+      r = clamp(dd_mr, 0.0, dd_ao);
+      g = clamp(dd_mg, 0.0, dd_ao);
+      b = clamp(dd_mb, 0.0, dd_ao);
+      a = dd_ao;
+    } else {
+      let dd_ao2 = clamp(dd_ma, 0.0, 1.0);
+      r = clamp(dd_mr * dd_ao2, 0.0, 1.0);
+      g = clamp(dd_mg * dd_ao2, 0.0, 1.0);
+      b = clamp(dd_mb * dd_ao2, 0.0, 1.0);
+      a = dd_ao2;
+    }
+  }
+}

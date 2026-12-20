@@ -1,0 +1,152 @@
+// BCC Cartooner - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 documentation of the controls.
+// Single-pass edge-outline generator: 2-neighbor forward-difference gradient of a selectable
+// source channel (Alpha/Luma/Red/Green/Blue), Threshold, compact Pre Blur baseline widening,
+// Width / Stroke Width, Stroke Distance window translation, Intensity, outline Color, Ambient
+// Light with Ambient Follow, Alpha compositing mode and Mix with Original.
+output rgba8;
+
+fn ce_luma(pr, pg, pb) = 0.2126 * clamp(pr, 0.0, 1.0) + 0.7152 * clamp(pg, 0.0, 1.0) + 0.0722 * clamp(pb, 0.0, 1.0);
+
+shader {
+  let ce_keep = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  let ce_sa = clamp(a, 0.0, 1.0);
+  let ce_inva = (ce_sa > 0.0) ? 1.0 / ce_sa : 0.0;
+  let ce_sr = clamp(r * ce_inva, 0.0, 1.0);
+  let ce_sg = clamp(g * ce_inva, 0.0, 1.0);
+  let ce_sb = clamp(b * ce_inva, 0.0, 1.0);
+
+  // Gradient baseline radius: Pre Blur widens the forward-difference baseline 1..4 px.
+  let ce_step = 1.0 + clamp(param("pre_blur"), 0.0, 100.0) / 100.0 * 3.0;
+  // Stroke Distance: translate the gradient sample window by (shift, shift) pixels.
+  let ce_shift = clamp(param("stroke_distance"), -20.0, 20.0);
+  let ce_ax = ce_shift + ce_step;
+  let ce_ay = ce_shift;
+
+  // Center and forward neighbours of the selected channel. Channels are read premultiplied
+  // (identical to straight for opaque footage); Alpha reads the alpha channel directly.
+  let ce_c0 = 0.0;
+  let ce_cx = 0.0;
+  let ce_cy = 0.0;
+  if (param_enum_is("edges_from", "Alpha")) {
+    ce_c0 = ce_sa;
+    if (abs(ce_shift) > 0.0001) {
+      ce_c0 = sample_a(ce_shift, ce_shift);
+    }
+    ce_cx = sample_a(ce_ax, ce_ay);
+    ce_cy = sample_a(ce_shift, ce_shift + ce_step);
+  }
+  if (param_enum_is("edges_from", "Luma")) {
+    ce_c0 = ce_luma(r, g, b);
+    if (abs(ce_shift) > 0.0001) {
+      ce_c0 = ce_luma(sample_r(ce_shift, ce_shift), sample_g(ce_shift, ce_shift), sample_b(ce_shift, ce_shift));
+    }
+    ce_cx = ce_luma(sample_r(ce_ax, ce_ay), sample_g(ce_ax, ce_ay), sample_b(ce_ax, ce_ay));
+    ce_cy = ce_luma(sample_r(ce_shift, ce_shift + ce_step), sample_g(ce_shift, ce_shift + ce_step), sample_b(ce_shift, ce_shift + ce_step));
+  }
+  if (param_enum_is("edges_from", "Red")) {
+    ce_c0 = clamp(r, 0.0, 1.0);
+    if (abs(ce_shift) > 0.0001) {
+      ce_c0 = sample_r(ce_shift, ce_shift);
+    }
+    ce_cx = sample_r(ce_ax, ce_ay);
+    ce_cy = sample_r(ce_shift, ce_shift + ce_step);
+  }
+  if (param_enum_is("edges_from", "Green")) {
+    ce_c0 = clamp(g, 0.0, 1.0);
+    if (abs(ce_shift) > 0.0001) {
+      ce_c0 = sample_g(ce_shift, ce_shift);
+    }
+    ce_cx = sample_g(ce_ax, ce_ay);
+    ce_cy = sample_g(ce_shift, ce_shift + ce_step);
+  }
+  if (param_enum_is("edges_from", "Blue")) {
+    ce_c0 = clamp(b, 0.0, 1.0);
+    if (abs(ce_shift) > 0.0001) {
+      ce_c0 = sample_b(ce_shift, ce_shift);
+    }
+    ce_cx = sample_b(ce_ax, ce_ay);
+    ce_cy = sample_b(ce_shift, ce_shift + ce_step);
+  }
+
+  // Edge response: forward-difference gradient magnitude compared against Threshold (0..0.5).
+  let ce_mag = hypot(ce_cx - ce_c0, ce_cy - ce_c0);
+  let ce_t = clamp(param("threshold"), 0.0, 100.0) / 100.0 * 0.5;
+  let ce_e = smoothstep(ce_t, ce_t + 0.18, ce_mag);
+
+  // Stroke width: Constant uses Stroke Width; the PC-disabled Min/Average/Max mode uses the average.
+  let ce_w = clamp(param("stroke_width"), 0.0, 20.0);
+  if (!param_enum_is("width_mode", "Constant")) {
+    let ce_wmin = clamp(param("min_stroke_width"), 0.0, 20.0);
+    let ce_wmax = clamp(param("max_stroke_width"), 0.0, 20.0);
+    ce_w = 0.5 * (ce_wmin + ce_wmax);
+  }
+  let ce_gain = 1.0 + 0.45 * ce_w;
+  let ce_int = clamp(param("intensity"), 0.0, 100.0) / 100.0;
+  let ce_stroke = clamp(ce_e * ce_gain, 0.0, 1.0) * ce_int;
+
+  // Fill: source RGB scaled by Ambient Light (50 = neutral 1.0); Ambient Follow dims inked areas.
+  let ce_amb = 0.5 + clamp(param("ambient_light"), 0.0, 100.0) / 100.0;
+  let ce_af = param_bool("ambient_follow") ? (1.0 - 0.4 * ce_stroke) : 1.0;
+  let ce_fillr = clamp(ce_sr * ce_amb * ce_af, 0.0, 1.0);
+  let ce_fillg = clamp(ce_sg * ce_amb * ce_af, 0.0, 1.0);
+  let ce_fillb = clamp(ce_sb * ce_amb * ce_af, 0.0, 1.0);
+
+  let ce_colr = clamp(param_r("color"), 0.0, 1.0);
+  let ce_colg = clamp(param_g("color"), 0.0, 1.0);
+  let ce_colb = clamp(param_b("color"), 0.0, 1.0);
+
+  // Premultiplied compositing result and alpha by Alpha mode.
+  let ce_pmr = 0.0;
+  let ce_pmg = 0.0;
+  let ce_pmb = 0.0;
+  let ce_pma = ce_sa;
+  if (param_enum_is("alpha_mode", "Source Alpha")) {
+    ce_pmr = mix(ce_fillr, ce_colr, ce_stroke) * ce_sa;
+    ce_pmg = mix(ce_fillg, ce_colg, ce_stroke) * ce_sa;
+    ce_pmb = mix(ce_fillb, ce_colb, ce_stroke) * ce_sa;
+    ce_pma = ce_sa;
+  }
+  if (param_enum_is("alpha_mode", "Edges Only")) {
+    ce_pmr = ce_colr * ce_stroke;
+    ce_pmg = ce_colg * ce_stroke;
+    ce_pmb = ce_colb * ce_stroke;
+    ce_pma = ce_stroke;
+  }
+  if (param_enum_is("alpha_mode", "Screen Alpha")) {
+    ce_pmr = ce_fillr * ce_sa * (1.0 - ce_stroke) + ce_colr * ce_stroke;
+    ce_pmg = ce_fillg * ce_sa * (1.0 - ce_stroke) + ce_colg * ce_stroke;
+    ce_pmb = ce_fillb * ce_sa * (1.0 - ce_stroke) + ce_colb * ce_stroke;
+    ce_pma = 1.0 - (1.0 - ce_sa) * (1.0 - ce_stroke);
+  }
+  if (param_enum_is("alpha_mode", "Multiply Alpha")) {
+    ce_pma = ce_sa * ce_stroke;
+    ce_pmr = mix(ce_fillr, ce_colr, ce_stroke) * ce_pma;
+    ce_pmg = mix(ce_fillg, ce_colg, ce_stroke) * ce_pma;
+    ce_pmb = mix(ce_fillb, ce_colb, ce_stroke) * ce_pma;
+  }
+  if (param_enum_is("alpha_mode", "Composite Under")) {
+    ce_pmr = ce_colr * ce_stroke * (1.0 - ce_sa) + ce_fillr * ce_sa;
+    ce_pmg = ce_colg * ce_stroke * (1.0 - ce_sa) + ce_fillg * ce_sa;
+    ce_pmb = ce_colb * ce_stroke * (1.0 - ce_sa) + ce_fillb * ce_sa;
+    ce_pma = ce_sa + ce_stroke * (1.0 - ce_sa);
+  }
+  if (param_enum_is("alpha_mode", "Mask")) {
+    ce_pmr = ce_stroke;
+    ce_pmg = ce_stroke;
+    ce_pmb = ce_stroke;
+    ce_pma = ce_stroke;
+  }
+  if (param_enum_is("alpha_mode", "Stencil")) {
+    ce_pmr = ce_fillr * ce_sa * (1.0 - ce_stroke);
+    ce_pmg = ce_fillg * ce_sa * (1.0 - ce_stroke);
+    ce_pmb = ce_fillb * ce_sa * (1.0 - ce_stroke);
+    ce_pma = ce_sa * (1.0 - ce_stroke);
+  }
+
+  // Mix with Original: 0 = filtered result, 100 = original source (premultiplied RGBA).
+  r = clamp(mix(ce_pmr, r, ce_keep), 0.0, 1.0);
+  g = clamp(mix(ce_pmg, g, ce_keep), 0.0, 1.0);
+  b = clamp(mix(ce_pmb, b, ce_keep), 0.0, 1.0);
+  a = clamp(mix(ce_pma, a, ce_keep), 0.0, 1.0);
+}

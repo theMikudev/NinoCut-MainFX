@@ -1,0 +1,465 @@
+{
+  "schema": "ninocut.plugin/v3",
+  "id": "com.themikudev.mainfx.bcc_light_sweep",
+  "name": "BCC Light Sweep",
+  "type": "effect",
+  "description": "Clean-room remake of BCC Light Sweep: a linear beam through Light Center along Direction with Cone Width, Center %, Shape, Falloff Distance, Intensity, Light Color, Ambient Light, directional edge light (Edges From, Edge Intensity/Threshold/Pre/Post Blur, Edge Color Mode, View Edges Only), optional Gel-Matte input, Apply Mode/Apply Mix, Shadow Transparent and Mix with Original.",
+  "author": "theMikudev",
+  "license": "MIT",
+  "skills": [
+    "SKILL.md"
+  ],
+  "effect": {
+    "name": "BCC Light Sweep",
+    "description": "Produces a linear beam of light through Light Center along Direction: flat-core cone profile across the beam (Cone Width, Center %, Shape) times smooth Falloff Distance decay along the beam; adds Ambient Light-scaled source plus colored beam light and optional directional edge light computed from a pre-blurred channel (Alpha/Luma/RGB), post-blurred, gated by the beam and tinted via Edge Color Mode; optional Gel-Matte layer modulates the light; Apply Mode/Apply Mix, Shadow Transparent, View Edges Only and Mix with Original finish the composite.",
+    "params": [
+      {
+        "name": "light_center",
+        "type": "vec2",
+        "default": [
+          0.35,
+          0.5
+        ],
+        "label": "Light Center",
+        "group": "Light Group",
+        "animatable": true,
+        "description": "Normalized (x, y) anchor of the beam center; animate X or Y to sweep the light across the frame."
+      },
+      {
+        "name": "direction",
+        "type": "float",
+        "default": 0,
+        "min": -180,
+        "max": 180,
+        "label": "Direction",
+        "group": "Light Group",
+        "unit": "degrees",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Angle the light beam makes with the horizontal axis in degrees; positive rotates clockwise in image coordinates."
+      },
+      {
+        "name": "falloff_distance",
+        "type": "float",
+        "default": 250,
+        "min": 1,
+        "max": 2000,
+        "label": "Falloff Distance",
+        "group": "Light Group",
+        "unit": "px",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Distance in pixels over which the beam fades from full strength to zero after passing Light Center along Direction (smoothstep)."
+      },
+      {
+        "name": "cone_width",
+        "type": "float",
+        "default": 160,
+        "min": 1,
+        "max": 2000,
+        "label": "Cone Width",
+        "group": "Light Group",
+        "unit": "px",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Full width of the light beam across Direction in pixels (flat core plus two falloff flanks)."
+      },
+      {
+        "name": "center_percent",
+        "type": "float",
+        "default": 40,
+        "min": 0,
+        "max": 100,
+        "label": "Center %",
+        "group": "Light Group",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Percentage of Cone Width that is fully lit: core half-width = Center%/100 * Cone Width/2; the remainder falls off toward each edge."
+      },
+      {
+        "name": "shape",
+        "type": "float",
+        "default": 35,
+        "min": 0,
+        "max": 100,
+        "label": "Shape",
+        "group": "Light Group",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Falloff shape outside the core: profile = (1 - t)^(1 + 5*Shape/100); low = gradual soft beam, high = rapid hard-edged falloff."
+      },
+      {
+        "name": "intensity",
+        "type": "float",
+        "default": 120,
+        "min": 0,
+        "max": 400,
+        "label": "Intensity",
+        "group": "Light Group",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Intensity of the light beam (percent, 100 = nominal)."
+      },
+      {
+        "name": "light_color",
+        "type": "color",
+        "default": "#ffffff",
+        "label": "Light Color",
+        "group": "Light Group",
+        "animatable": true,
+        "description": "Color of the light beam (default white); its alpha scales the beam opacity."
+      },
+      {
+        "name": "ambient_light",
+        "type": "float",
+        "default": 100,
+        "min": 0,
+        "max": 200,
+        "label": "Ambient Light",
+        "group": "Light Group",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Diffuse light applied evenly to the source before adding the beam (100 = unchanged, below 100 darkens, above 100 brightens)."
+      },
+      {
+        "name": "edges_from",
+        "type": "enum",
+        "default": "Alpha",
+        "options": [
+          "Luma",
+          "Alpha",
+          "Red",
+          "Green",
+          "Blue"
+        ],
+        "label": "Edges From",
+        "group": "Edges Group",
+        "animatable": false,
+        "description": "Source channel used for directional edge detection (Alpha lights text/cutouts; Luma or RGB detect edges in that channel)."
+      },
+      {
+        "name": "edge_intensity",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 300,
+        "label": "Edge Intensity",
+        "group": "Edges Group",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Intensity of the directional edge light; 0 disables edge lighting (early-out of edge terms)."
+      },
+      {
+        "name": "edge_threshold",
+        "type": "float",
+        "default": 10,
+        "min": 0,
+        "max": 100,
+        "label": "Edge Threshold",
+        "group": "Edges Group",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Edge detection sensitivity: directional derivative values below (value/100 * 0.6) are ignored."
+      },
+      {
+        "name": "edge_pre_blur",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 20,
+        "label": "Edge Pre Blur",
+        "group": "Edges Group",
+        "unit": "px",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Softens the source before edge detection by widening the central-difference step to max(value, 1) pixels."
+      },
+      {
+        "name": "edge_post_blur",
+        "type": "float",
+        "default": 2,
+        "min": 0,
+        "max": 64,
+        "label": "Edge Post Blur",
+        "group": "Edges Group",
+        "unit": "px",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Separable 5-tap Gaussian blur applied to the edge light map (sigma = value/2 px; <= 0.5 px is pass-through)."
+      },
+      {
+        "name": "post_blur_quality",
+        "type": "enum",
+        "default": "Gaussian Medium",
+        "options": [
+          "Pyramid",
+          "Pyramid Smoother",
+          "Gaussian Low",
+          "Gaussian Medium",
+          "Gaussian High",
+          "Gaussian Higher",
+          "Gaussian Highest"
+        ],
+        "label": "Post Blur Quality",
+        "group": "Edges Group",
+        "animatable": false,
+        "description": "Documented BCC blur quality choice; parity-only in NinoCut, which always runs the same deterministic 5-tap Gaussian."
+      },
+      {
+        "name": "view_edges_only",
+        "type": "bool",
+        "default": false,
+        "label": "View Edges Only",
+        "group": "Edges Group",
+        "animatable": false,
+        "description": "Displays the post-blurred directional edge map as grayscale premultiplied by source alpha."
+      },
+      {
+        "name": "edge_color",
+        "type": "color",
+        "default": "#ffffff",
+        "label": "Edge Color",
+        "group": "Edges Group",
+        "animatable": true,
+        "description": "Color of the edge light (default white)."
+      },
+      {
+        "name": "edge_color_mode",
+        "type": "enum",
+        "default": "Mix",
+        "options": [
+          "Ignore",
+          "Mix",
+          "Prefer"
+        ],
+        "label": "Edge Color Mode",
+        "group": "Edges Group",
+        "animatable": false,
+        "description": "Interaction between Edge Color and Light Color: Ignore = Light Color overrides Edge Color; Mix = 50/50 blend; Prefer = Light Color fades to Edge Color where the edge is intense."
+      },
+      {
+        "name": "apply_mode",
+        "type": "enum",
+        "default": "Normal",
+        "options": [
+          "Normal",
+          "Multiply",
+          "Screen",
+          "Overlay",
+          "Add",
+          "Soft Light"
+        ],
+        "label": "Apply Mode",
+        "group": "Common Group",
+        "animatable": false,
+        "description": "How the lit result (ambient base + light) is composited with the ambient base: Normal = lit result, otherwise the base/result blend mode."
+      },
+      {
+        "name": "apply_mix",
+        "type": "float",
+        "default": 100,
+        "min": 0,
+        "max": 100,
+        "label": "Apply Mix",
+        "group": "Common Group",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Blends the selected Apply Mode with Normal: 0 = Normal, 100 = chosen mode."
+      },
+      {
+        "name": "shadow_transparent",
+        "type": "bool",
+        "default": false,
+        "label": "Shadow Transparent",
+        "group": "Common Group",
+        "animatable": false,
+        "description": "When enabled, unlit regions of the image become transparent: output alpha = source alpha * clamp(max(light RGB), 0, 1)."
+      },
+      {
+        "name": "gel_matte",
+        "type": "enum",
+        "default": "None",
+        "options": [
+          "None",
+          "Gel",
+          "Matte",
+          "Luma Matte"
+        ],
+        "label": "Gel-Matte",
+        "group": "Common Group",
+        "animatable": false,
+        "description": "How the optional gel_matte input is used: None (no effect), Gel (light multiplied by gel RGB color), Matte (by gel alpha), Luma Matte (by gel luminance; Luma Gel is not available in Light Sweep)."
+      },
+      {
+        "name": "mix_with_original",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 100,
+        "label": "Mix with Original",
+        "group": "Common Group",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Blends the filtered result with the original source: 0 = full effect, 100 = original source."
+      },
+      {
+        "name": "gpu_rendering",
+        "type": "enum",
+        "default": "Default",
+        "options": [
+          "Default",
+          "16 Bit Float",
+          "32 Bit Float",
+          "Disabled"
+        ],
+        "label": "GPU Rendering",
+        "group": "Common Group",
+        "animatable": false,
+        "description": "Documented BCC compatibility control; NinoCut WASM renders one deterministic RGBA8 path for every option."
+      }
+    ],
+    "inputs": [
+      {
+        "name": "gel_matte",
+        "role": "matte",
+        "required": false,
+        "description": "Optional Gel-Matte layer: Gel multiplies the light by its RGB color, Matte by its alpha, Luma Matte by its luminance."
+      }
+    ],
+    "output": {
+      "formats": [
+        "rgba8"
+      ],
+      "dimensions": "same"
+    },
+    "presets": [
+      {
+        "name": "classic_light_sweep",
+        "description": "Default white horizontal sweep entering from the left third with 160 px cone and 250 px falloff.",
+        "params": {
+          "light_center": [
+            0.35,
+            0.5
+          ],
+          "direction": 0,
+          "falloff_distance": 250,
+          "cone_width": 160,
+          "center_percent": 40,
+          "shape": 35,
+          "intensity": 120,
+          "light_color": "#ffffff",
+          "ambient_light": 100,
+          "edge_intensity": 0
+        }
+      },
+      {
+        "name": "diagonal_gold",
+        "description": "Warm golden beam at -30 degrees with a wide soft cone and slightly reduced ambient.",
+        "params": {
+          "light_center": [
+            0.3,
+            0.45
+          ],
+          "direction": -30,
+          "falloff_distance": 350,
+          "cone_width": 220,
+          "center_percent": 30,
+          "shape": 25,
+          "intensity": 140,
+          "light_color": "#ffd9a0",
+          "ambient_light": 95
+        }
+      },
+      {
+        "name": "blade_sweep",
+        "description": "Narrow hard-edged cool blade with long reach.",
+        "params": {
+          "light_center": [
+            0.25,
+            0.5
+          ],
+          "direction": 10,
+          "falloff_distance": 600,
+          "cone_width": 80,
+          "center_percent": 15,
+          "shape": 85,
+          "intensity": 200,
+          "light_color": "#cfe8ff"
+        }
+      },
+      {
+        "name": "cyan_edge_sweep",
+        "description": "Beam plus cyan edge light extracted from alpha, Edge Color Mode Prefer.",
+        "params": {
+          "light_center": [
+            0.3,
+            0.5
+          ],
+          "direction": 0,
+          "cone_width": 240,
+          "center_percent": 20,
+          "shape": 30,
+          "intensity": 60,
+          "light_color": "#bff4ff",
+          "edge_intensity": 160,
+          "edges_from": "Alpha",
+          "edge_threshold": 8,
+          "edge_post_blur": 3,
+          "edge_color": "#5ff2ff",
+          "edge_color_mode": "Prefer",
+          "falloff_distance": 400
+        }
+      },
+      {
+        "name": "projector_slit",
+        "description": "Vertical slit beam shining downward from the upper center.",
+        "params": {
+          "light_center": [
+            0.5,
+            0.25
+          ],
+          "direction": 90,
+          "cone_width": 110,
+          "center_percent": 50,
+          "shape": 60,
+          "intensity": 180,
+          "light_color": "#ffffff",
+          "ambient_light": 85,
+          "falloff_distance": 500
+        }
+      },
+      {
+        "name": "text_edge_gel",
+        "description": "Gel-tinted edge sweep for alpha text; supply --effect-input gel_matte=<image> for a colored gel.",
+        "params": {
+          "gel_matte": "Gel",
+          "edges_from": "Alpha",
+          "edge_intensity": 120,
+          "edge_color": "#ffb000",
+          "edge_color_mode": "Mix",
+          "light_color": "#ffe8bb",
+          "cone_width": 200,
+          "intensity": 80
+        }
+      },
+      {
+        "name": "edges_only_view",
+        "description": "Diagnostic View Edges Only showing the post-blurred directional edge map.",
+        "params": {
+          "view_edges_only": true,
+          "edge_intensity": 100,
+          "edge_threshold": 5,
+          "edge_post_blur": 2
+        }
+      }
+    ]
+  }
+}

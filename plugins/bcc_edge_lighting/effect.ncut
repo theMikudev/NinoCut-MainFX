@@ -1,0 +1,220 @@
+// BCC Edge Lighting - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 documentation of the controls.
+// Directional gradient edge detection -> separate highlight/shadow edge maps -> per-map post blur ->
+// ambient + colored highlight and shadow lighting with Apply Mode/Apply Mix, Background Follow, Alpha From,
+// View, Reduce Flicker and Mix with Original.
+output rgba8;
+
+fn el_lum(rr, gg, bb) = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
+
+// Channel picker: ch 0 = Luma (straight RGB), 1 = Alpha, 2 = Red, 3 = Green, 4 = Blue.
+fn el_pick(rr, gg, bb, aa, ch) =
+  (ch < 0.5) ? el_lum(rr * ((aa > 0.0001) ? (1.0 / aa) : 0.0), gg * ((aa > 0.0001) ? (1.0 / aa) : 0.0), bb * ((aa > 0.0001) ? (1.0 / aa) : 0.0)) :
+  ((ch < 1.5) ? aa : ((ch < 2.5) ? rr : ((ch < 3.5) ? gg : bb)));
+
+// Sample the selected channel at (px, py) from the optional Edge Layer input, else from the source.
+fn el_ch(px, py, ch) =
+  input_available("edge_source") ?
+    el_pick(input_r("edge_source", px, py, 1.0, 0.0), input_g("edge_source", px, py, 1.0, 0.0), input_b("edge_source", px, py, 1.0, 0.0), input_a("edge_source", px, py, 1.0, 0.0), ch) :
+    el_pick(input_r("source", px, py, 1.0, 0.0), input_g("source", px, py, 1.0, 0.0), input_b("source", px, py, 1.0, 0.0), input_a("source", px, py, 1.0, 0.0), ch);
+
+// Apply Mode: 0 Normal (filtered result), 1 Multiply, 2 Screen, 3 Overlay, 4 Add, 5 Soft Light.
+fn mfx_apply(filt, base, m) =
+  (m < 0.5) ? filt :
+  (m < 1.5) ? (base * filt) :
+  (m < 2.5) ? (base + filt - base * filt) :
+  (m < 3.5) ? ((base < 0.5) ? (2.0 * base * filt) : (1.0 - 2.0 * (1.0 - base) * (1.0 - filt))) :
+  (m < 4.5) ? min(base + filt, 1.0) :
+  ((1.0 - 2.0 * filt) * base * base + 2.0 * filt * base);
+
+// Pass 1: central-difference directional edge map. r = highlight edge, g = shadow edge, b = raw magnitude.
+pass el_edge : rgba32f {
+  let ele_ch = param("edges_from");
+  let ele_d = max(clamp(param("pre_blur"), 0.0, 20.0), 1.0);
+  let ele_gx = (el_ch(x + ele_d, y, ele_ch) - el_ch(x - ele_d, y, ele_ch)) * 0.5;
+  let ele_gy = (el_ch(x, y + ele_d, ele_ch) - el_ch(x, y - ele_d, ele_ch)) * 0.5;
+  let ele_mag = hypot(ele_gx, ele_gy);
+  let ele_thr = clamp(param("threshold"), 0.0, 100.0) / 100.0 * 0.6;
+  let ele_e0 = clamp((ele_mag - ele_thr) * 4.0, 0.0, 1.0);
+  let ele_fl = clamp(param("edge_floor"), 0.0, 100.0) / 100.0;
+  let ele_e = clamp((ele_e0 - ele_fl) / max(1.0 - ele_fl, 0.001), 0.0, 1.0);
+  let ele_ang = radians(clamp(param("light_direction"), -180.0, 180.0));
+  let ele_elv = radians(clamp(param("light_elevation"), 0.0, 90.0));
+  let ele_dot = ele_gx * cos(ele_ang) + ele_gy * sin(ele_ang);
+  let ele_dw = cos(ele_elv);
+  let ele_hi = clamp((max(ele_dot, 0.0) * ele_dw + ele_mag * (1.0 - ele_dw)) * ele_e, 0.0, 1.0);
+  let ele_sh = clamp((max(-ele_dot, 0.0) * ele_dw + ele_mag * (1.0 - ele_dw)) * ele_e, 0.0, 1.0);
+  r = ele_hi;
+  g = ele_sh;
+  b = ele_mag;
+  a = 0.0;
+}
+
+// Pass 2: horizontal post blur of highlights (r) and shadows (g) with independent radii (5 taps each).
+pass el_blur_h : rgba32f {
+  let ebh_sh = clamp(param("highlight_post_blur"), 0.0, 64.0) * 0.5;
+  let ebh_ss = clamp(param("shadow_post_blur"), 0.0, 64.0) * 0.5;
+  let ebh_hr = 0.0;
+  let ebh_sr = 0.0;
+  if (ebh_sh > 0.25) {
+    let ebh_wh = 0.0;
+    for (let ebh_i = -2.0; ebh_i <= 2.0; ebh_i += 1.0) {
+      let ebh_w = exp(-0.5 * ebh_i * ebh_i);
+      ebh_wh += ebh_w;
+      ebh_hr += ebh_w * pass_r("el_edge", ebh_i * ebh_sh, 0.0, 1.0, 0.0);
+    }
+    ebh_hr = ebh_hr / ebh_wh;
+  } else {
+    ebh_hr = pass_r("el_edge", 0.0, 0.0, 0.0, 0.0);
+  }
+  if (ebh_ss > 0.25) {
+    let ebh_ws = 0.0;
+    for (let ebh_j = -2.0; ebh_j <= 2.0; ebh_j += 1.0) {
+      let ebh_sw = exp(-0.5 * ebh_j * ebh_j);
+      ebh_ws += ebh_sw;
+      ebh_sr += ebh_sw * pass_g("el_edge", ebh_j * ebh_ss, 0.0, 1.0, 0.0);
+    }
+    ebh_sr = ebh_sr / ebh_ws;
+  } else {
+    ebh_sr = pass_g("el_edge", 0.0, 0.0, 0.0, 0.0);
+  }
+  r = ebh_hr;
+  g = ebh_sr;
+  b = 0.0;
+  a = 0.0;
+}
+
+// Pass 3: vertical post blur of highlights (r) and shadows (g) with independent radii (5 taps each).
+pass el_blur_v : rgba32f {
+  let ebv_sh = clamp(param("highlight_post_blur"), 0.0, 64.0) * 0.5;
+  let ebv_ss = clamp(param("shadow_post_blur"), 0.0, 64.0) * 0.5;
+  let ebv_hr = 0.0;
+  let ebv_sr = 0.0;
+  if (ebv_sh > 0.25) {
+    let ebv_wh = 0.0;
+    for (let ebv_i = -2.0; ebv_i <= 2.0; ebv_i += 1.0) {
+      let ebv_w = exp(-0.5 * ebv_i * ebv_i);
+      ebv_wh += ebv_w;
+      ebv_hr += ebv_w * pass_r("el_blur_h", 0.0, ebv_i * ebv_sh, 1.0, 0.0);
+    }
+    ebv_hr = ebv_hr / ebv_wh;
+  } else {
+    ebv_hr = pass_r("el_blur_h", 0.0, 0.0, 0.0, 0.0);
+  }
+  if (ebv_ss > 0.25) {
+    let ebv_ws = 0.0;
+    for (let ebv_j = -2.0; ebv_j <= 2.0; ebv_j += 1.0) {
+      let ebv_sw = exp(-0.5 * ebv_j * ebv_j);
+      ebv_ws += ebv_sw;
+      ebv_sr += ebv_sw * pass_g("el_blur_h", 0.0, ebv_j * ebv_ss, 1.0, 0.0);
+    }
+    ebv_sr = ebv_sr / ebv_ws;
+  } else {
+    ebv_sr = pass_g("el_blur_h", 0.0, 0.0, 0.0, 0.0);
+  }
+  r = ebv_hr;
+  g = ebv_sr;
+  b = 0.0;
+  a = 0.0;
+}
+
+shader {
+  let els_inva = (a > 0.00001) ? (1.0 / a) : 0.0;
+  let els_sa = clamp(a, 0.0, 1.0);
+  let els_sr = clamp(r * els_inva, 0.0, 1.0);
+  let els_sg = clamp(g * els_inva, 0.0, 1.0);
+  let els_sb = clamp(b * els_inva, 0.0, 1.0);
+
+  let els_hi0 = clamp(pass_r("el_blur_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+  let els_sh0 = clamp(pass_g("el_blur_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+
+  // Reduce Flicker: vertical 3-tap smoothing of the edge maps (1-2-1, 2-3-2, 1-1-1), Off = none.
+  let els_rf = param("reduce_flicker");
+  let els_hi = els_hi0;
+  let els_sh = els_sh0;
+  if (els_rf > 0.5) {
+    let els_w0 = 2.0;
+    let els_w1 = 1.0;
+    if (els_rf > 1.5 && els_rf < 2.5) { els_w0 = 3.0; els_w1 = 2.0; }
+    if (els_rf > 2.5) { els_w0 = 1.0; els_w1 = 1.0; }
+    let els_ws = els_w0 + 2.0 * els_w1;
+    els_hi = (pass_r("el_blur_v", 0.0, -1.0, 1.0, 0.0) * els_w1 + els_hi0 * els_w0 + pass_r("el_blur_v", 0.0, 1.0, 1.0, 0.0) * els_w1) / els_ws;
+    els_sh = (pass_g("el_blur_v", 0.0, -1.0, 1.0, 0.0) * els_w1 + els_sh0 * els_w0 + pass_g("el_blur_v", 0.0, 1.0, 1.0, 0.0) * els_w1) / els_ws;
+    els_hi = clamp(els_hi, 0.0, 1.0);
+    els_sh = clamp(els_sh, 0.0, 1.0);
+  }
+
+  if (param_enum_is("view", "Highlights")) {
+    r = els_hi * els_sa;
+    g = els_hi * els_sa;
+    b = els_hi * els_sa;
+    a = els_sa;
+  } else if (param_enum_is("view", "Shadows")) {
+    r = els_sh * els_sa;
+    g = els_sh * els_sa;
+    b = els_sh * els_sa;
+    a = els_sa;
+  } else if (param_enum_is("view", "Both")) {
+    let els_bv = clamp(els_hi + els_sh, 0.0, 1.0);
+    r = els_bv * els_sa;
+    g = els_bv * els_sa;
+    b = els_bv * els_sa;
+    a = els_sa;
+  } else {
+    // Common Group: Ambient Light (100 = unchanged) with Background Follow falloff in lit regions.
+    let els_amb = clamp(param("ambient_light"), 0.0, 200.0) / 100.0;
+    let els_bf = clamp(param("background_follow"), 0.0, 100.0) / 100.0;
+    let els_ambf = els_amb * (1.0 - els_bf * els_hi);
+    let els_base_r = clamp(els_sr * els_ambf, 0.0, 1.0);
+    let els_base_g = clamp(els_sg * els_ambf, 0.0, 1.0);
+    let els_base_b = clamp(els_sb * els_ambf, 0.0, 1.0);
+
+    // Highlights Group: additive colored light layer with Highlight Intensity/Color.
+    let els_hii = clamp(param("highlight_intensity"), 0.0, 300.0) / 100.0;
+    let els_hca = clamp(param_a("highlight_color"), 0.0, 1.0);
+    let els_hlr = clamp(param_r("highlight_color"), 0.0, 1.0) * els_hca * els_hi * els_hii;
+    let els_hlg = clamp(param_g("highlight_color"), 0.0, 1.0) * els_hca * els_hi * els_hii;
+    let els_hlb = clamp(param_b("highlight_color"), 0.0, 1.0) * els_hca * els_hi * els_hii;
+    let els_hf_r = els_base_r + els_hlr;
+    let els_hf_g = els_base_g + els_hlg;
+    let els_hf_b = els_base_b + els_hlb;
+    let els_hm = param("highlight_apply_mode");
+    let els_hx = clamp(param("highlight_apply_mix"), 0.0, 100.0) / 100.0;
+    let els_hr1 = clamp(mix(els_hf_r, mfx_apply(els_hf_r, els_sr, els_hm), els_hx), 0.0, 1.0);
+    let els_hg1 = clamp(mix(els_hf_g, mfx_apply(els_hf_g, els_sg, els_hm), els_hx), 0.0, 1.0);
+    let els_hb1 = clamp(mix(els_hf_b, mfx_apply(els_hf_b, els_sb, els_hm), els_hx), 0.0, 1.0);
+
+    // Shadows Group: multiplicative Shadow Color tint; Background Follow reduces shadows in lit regions.
+    let els_si = clamp(param("shadow_intensity"), 0.0, 300.0) / 100.0;
+    let els_shf = clamp(els_sh * (1.0 - els_bf * els_hi), 0.0, 1.0) * els_si;
+    let els_scr = clamp(param_r("shadow_color"), 0.0, 1.0);
+    let els_scg = clamp(param_g("shadow_color"), 0.0, 1.0);
+    let els_scb = clamp(param_b("shadow_color"), 0.0, 1.0);
+    let els_sf_r = els_hr1 * mix(1.0, els_scr, clamp(els_shf, 0.0, 1.0));
+    let els_sf_g = els_hg1 * mix(1.0, els_scg, clamp(els_shf, 0.0, 1.0));
+    let els_sf_b = els_hb1 * mix(1.0, els_scb, clamp(els_shf, 0.0, 1.0));
+    let els_sm = param("shadow_apply_mode");
+    let els_sx = clamp(param("shadow_apply_mix"), 0.0, 100.0) / 100.0;
+    let els_or = clamp(mix(els_sf_r, mfx_apply(els_sf_r, els_hr1, els_sm), els_sx), 0.0, 1.0);
+    let els_og = clamp(mix(els_sf_g, mfx_apply(els_sf_g, els_hg1, els_sm), els_sx), 0.0, 1.0);
+    let els_ob = clamp(mix(els_sf_b, mfx_apply(els_sf_b, els_hb1, els_sm), els_sx), 0.0, 1.0);
+
+    // Mix with Original (0 = full effect, 100 = original source color).
+    let els_mx = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+    let els_fr = mix(els_or, els_sr, els_mx);
+    let els_fg = mix(els_og, els_sg, els_mx);
+    let els_fb = mix(els_ob, els_sb, els_mx);
+
+    // Alpha From: Source, Highlight Edges, Source and Highlight, Highlight and Shadow, Full.
+    let els_af = param("alpha_from");
+    let els_oa = els_sa;
+    if (els_af > 0.5 && els_af < 1.5) { els_oa = els_hi; }
+    if (els_af > 1.5 && els_af < 2.5) { els_oa = clamp(els_sa + els_hi * (1.0 - els_sa), 0.0, 1.0); }
+    if (els_af > 2.5 && els_af < 3.5) { els_oa = clamp(els_hi + els_sh, 0.0, 1.0); }
+    if (els_af > 3.5) { els_oa = 1.0; }
+    r = clamp(els_fr * els_oa, 0.0, 1.0);
+    g = clamp(els_fg * els_oa, 0.0, 1.0);
+    b = clamp(els_fb * els_oa, 0.0, 1.0);
+    a = els_oa;
+  }
+}

@@ -1,0 +1,246 @@
+// BCC Spotlight - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 documentation.
+// Three-pass edge pipeline + closed-form 3D spotlight: light at (Light Source, Light Elevation)
+// aimed at Target with Light Cone Width, Center/Edge Falloff, Ambient Light/Follow, edge light,
+// optional Gel-Matte input, Apply Mode/Mix, Shadow Transparent, View Edges Only, Mix with Original.
+output rgba8;
+
+fn sp_lum(rr, gg, bb) = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
+
+// Channel picker: ch 0 Luma (straight RGB * alpha), 1 Alpha, 2 Red, 3 Green, 4 Blue.
+fn sp_pick(rr, gg, bb, aa, ch) =
+  (ch < 0.5) ? (sp_lum(rr * ((aa > 0.0001) ? (1.0 / aa) : 0.0), gg * ((aa > 0.0001) ? (1.0 / aa) : 0.0), bb * ((aa > 0.0001) ? (1.0 / aa) : 0.0)) * aa) :
+  ((ch < 1.5) ? aa : ((ch < 2.5) ? rr : ((ch < 3.5) ? gg : bb)));
+
+fn sp_ch(px, py, ch) =
+  sp_pick(input_r("source", px, py, 1.0, 0.0), input_g("source", px, py, 1.0, 0.0), input_b("source", px, py, 1.0, 0.0), input_a("source", px, py, 1.0, 0.0), ch);
+
+// Apply Mode: 0 Normal, 1 Multiply, 2 Screen, 3 Overlay, 4 Add, 5 Soft Light.
+fn sp_apply(filt, base, m) =
+  (m < 0.5) ? filt :
+  (m < 1.5) ? (base * filt) :
+  (m < 2.5) ? (base + filt - base * filt) :
+  (m < 3.5) ? ((base < 0.5) ? (2.0 * base * filt) : (1.0 - 2.0 * (1.0 - base) * (1.0 - filt))) :
+  (m < 4.5) ? min(base + filt, 1.0) :
+  ((1.0 - 2.0 * filt) * base * base + 2.0 * filt * base);
+
+// Pass 1: gradient-magnitude edge map from the chosen source channel.
+pass sp_edge : rgba32f {
+  let spe_ch = param("edges_from");
+  let spe_d = 1.0 + clamp(param("edge_pre_blur"), 0.0, 20.0);
+  let spe_gx = (sp_ch(x + spe_d, y, spe_ch) - sp_ch(x - spe_d, y, spe_ch)) * 0.5;
+  let spe_gy = (sp_ch(x, y + spe_d, spe_ch) - sp_ch(x, y - spe_d, spe_ch)) * 0.5;
+  let spe_mag = hypot(spe_gx, spe_gy) * 2.0 / (1.0 + spe_d);
+  let spe_thr = clamp(param("edge_threshold"), 0.0, 100.0) / 100.0 * 0.5;
+  let spe_e = clamp((spe_mag - spe_thr) * 4.0, 0.0, 1.0);
+  r = spe_e;
+  g = spe_e;
+  b = spe_e;
+  a = 1.0;
+}
+
+// Pass 2: horizontal edge post blur (5-tap Gaussian, sigma = Edge Post Blur / 2).
+pass sp_eb_h : rgba32f {
+  let sph_sig = clamp(param("edge_post_blur"), 0.0, 64.0) * 0.5;
+  let sph_e = 0.0;
+  if (sph_sig > 0.25) {
+    let sph_ws = 0.0;
+    for (let sph_i = -2.0; sph_i <= 2.0; sph_i += 1.0) {
+      let sph_w = exp(-0.5 * sph_i * sph_i);
+      sph_ws += sph_w;
+      sph_e += sph_w * pass_r("sp_edge", sph_i * sph_sig, 0.0, 1.0, 0.0);
+    }
+    sph_e = sph_e / sph_ws;
+  } else {
+    sph_e = pass_r("sp_edge", 0.0, 0.0, 0.0, 0.0);
+  }
+  r = sph_e;
+  g = sph_e;
+  b = sph_e;
+  a = 1.0;
+}
+
+// Pass 3: vertical edge post blur.
+pass sp_eb_v : rgba32f {
+  let spv_sig = clamp(param("edge_post_blur"), 0.0, 64.0) * 0.5;
+  let spv_e = 0.0;
+  if (spv_sig > 0.25) {
+    let spv_ws = 0.0;
+    for (let spv_i = -2.0; spv_i <= 2.0; spv_i += 1.0) {
+      let spv_w = exp(-0.5 * spv_i * spv_i);
+      spv_ws += spv_w;
+      spv_e += spv_w * pass_r("sp_eb_h", 0.0, spv_i * spv_sig, 1.0, 0.0);
+    }
+    spv_e = spv_e / spv_ws;
+  } else {
+    spv_e = pass_r("sp_eb_h", 0.0, 0.0, 0.0, 0.0);
+  }
+  r = spv_e;
+  g = spv_e;
+  b = spv_e;
+  a = 1.0;
+}
+
+shader {
+  let sps_sa = clamp(a, 0.0, 1.0);
+  let sps_inva = (sps_sa > 0.00001) ? (1.0 / sps_sa) : 0.0;
+  let sps_sr = clamp(r * sps_inva, 0.0, 1.0);
+  let sps_sg = clamp(g * sps_inva, 0.0, 1.0);
+  let sps_sb = clamp(b * sps_inva, 0.0, 1.0);
+  let sps_em = clamp(pass_r("sp_eb_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+
+  if (param_bool("view_edges_only")) {
+    r = sps_em * sps_sa;
+    g = sps_em * sps_sa;
+    b = sps_em * sps_sa;
+    a = sps_sa;
+  } else {
+    // 3D spotlight cone: light at (Sx, Sy, H) aimed at the target T on the image plane z = 0.
+    let sps_sx = (param_x("light_source") + param_x("displace_light")) * width;
+    let sps_sy = (param_y("light_source") + param_y("displace_light")) * height;
+    let sps_tx = (param_x("target") + param_x("displace_light")) * width;
+    let sps_ty = (param_y("target") + param_y("displace_light")) * height;
+    let sps_st = max(hypot(sps_tx - sps_sx, sps_ty - sps_sy), 1.0);
+    // Light Elevation: 0 = grazing light (stretched ellipse), 100 = high light (near-circular pool).
+    let sps_h = sps_st * (0.05 + clamp(param("light_elevation"), 0.0, 100.0) / 100.0 * 1.55);
+    let sps_ax = sps_tx - sps_sx;
+    let sps_ay = sps_ty - sps_sy;
+    let sps_az = -sps_h;
+    let sps_al = max(sqrt(sps_ax * sps_ax + sps_ay * sps_ay + sps_az * sps_az), 0.00001);
+    let sps_axn = sps_ax / sps_al;
+    let sps_ayn = sps_ay / sps_al;
+    let sps_azn = sps_az / sps_al;
+    let sps_vx = x - sps_sx;
+    let sps_vy = y - sps_sy;
+    let sps_vz = -sps_h;
+    let sps_vl = max(sqrt(sps_vx * sps_vx + sps_vy * sps_vy + sps_vz * sps_vz), 0.00001);
+    let sps_cos = (sps_vx * sps_axn + sps_vy * sps_ayn + sps_vz * sps_azn) / sps_vl;
+
+    let sps_half = radians(clamp(param("light_cone_width"), 1.0, 175.0)) * 0.5;
+    let sps_soft = clamp(param("edge_falloff"), 0.0, 100.0) / 100.0;
+    let sps_cout = cos(sps_half);
+    let sps_cin = cos(sps_half * (1.0 - sps_soft));
+    let sps_cone = 0.0;
+    // t: 0 on the cone axis, 1 at the outer cone edge (angular radial coordinate).
+    let sps_t = 0.0;
+    if (sps_cos > sps_cout) {
+      let sps_ang = acos(clamp(sps_cos, -1.0, 1.0));
+      sps_t = clamp(sps_ang / max(sps_half, 0.0001), 0.0, 1.0);
+      if ((sps_cos >= sps_cin) || ((sps_cin - sps_cout) < 0.000001)) {
+        sps_cone = 1.0;
+      } else {
+        sps_cone = smoothstep(0.0, 1.0, (sps_cos - sps_cout) / (sps_cin - sps_cout));
+      }
+    }
+    // Center Falloff: 0 = uniform pool, positive = hot center, negative = ring-shaped spotlight.
+    let sps_cf = clamp(param("center_falloff"), -100.0, 100.0) / 100.0;
+    let sps_cent = 1.0;
+    if (sps_cf > 0.001) {
+      sps_cent = pow(max(1.0 - sps_t, 0.0), sps_cf * 2.2);
+    }
+    if (sps_cf < -0.001) {
+      sps_cent = 1.0 - (-sps_cf) * (1.0 - smoothstep(0.25, 0.85, sps_t));
+    }
+    let sps_geom = sps_cone * sps_cent;
+
+    let sps_int = clamp(param("intensity"), 0.0, 400.0) / 100.0;
+    let sps_lca = clamp(param_a("light_color"), 0.0, 1.0);
+    let sps_lcr = clamp(param_r("light_color"), 0.0, 1.0) * sps_lca;
+    let sps_lcg = clamp(param_g("light_color"), 0.0, 1.0) * sps_lca;
+    let sps_lcb = clamp(param_b("light_color"), 0.0, 1.0) * sps_lca;
+    let sps_lr = sps_lcr * sps_int * sps_geom;
+    let sps_lg = sps_lcg * sps_int * sps_geom;
+    let sps_lb = sps_lcb * sps_int * sps_geom;
+
+    // Edges Group: edge light gated by the spotlight geometry, colored by Edge Color Mode.
+    let sps_ecr = clamp(param_r("edge_color"), 0.0, 1.0) * clamp(param_a("edge_color"), 0.0, 1.0);
+    let sps_ecg = clamp(param_g("edge_color"), 0.0, 1.0) * clamp(param_a("edge_color"), 0.0, 1.0);
+    let sps_ecb = clamp(param_b("edge_color"), 0.0, 1.0) * clamp(param_a("edge_color"), 0.0, 1.0);
+    let sps_emr = sps_ecr;
+    let sps_emg = sps_ecg;
+    let sps_emb = sps_ecb;
+    if (param_enum_is("edge_color_mode", "Ignore")) {
+      sps_emr = sps_lcr;
+      sps_emg = sps_lcg;
+      sps_emb = sps_lcb;
+    }
+    if (param_enum_is("edge_color_mode", "Mix")) {
+      sps_emr = 0.5 * (sps_ecr + sps_lcr);
+      sps_emg = 0.5 * (sps_ecg + sps_lcg);
+      sps_emb = 0.5 * (sps_ecb + sps_lcb);
+    }
+    if (param_enum_is("edge_color_mode", "Prefer")) {
+      sps_emr = mix(sps_lcr, sps_ecr, sps_em);
+      sps_emg = mix(sps_lcg, sps_ecg, sps_em);
+      sps_emb = mix(sps_lcb, sps_ecb, sps_em);
+    }
+    let sps_ea = sps_em * clamp(param("edge_intensity"), 0.0, 300.0) / 100.0 * sps_geom;
+    sps_lr += sps_emr * sps_ea;
+    sps_lg += sps_emg * sps_ea;
+    sps_lb += sps_emb * sps_ea;
+
+    // Gel-Matte input: Gel = RGB color, Matte = alpha, Luma Gel = luminance, Luma Matte = luminance * alpha.
+    if (input_available("gel_matte") && !param_enum_is("gel_matte", "None")) {
+      let sps_ga = clamp(input_a("gel_matte", x, y, 0.0, 0.0), 0.0, 1.0);
+      let sps_gi = (sps_ga > 0.00001) ? (1.0 / sps_ga) : 0.0;
+      let sps_gr = clamp(input_r("gel_matte", x, y, 0.0, 0.0) * sps_gi, 0.0, 1.0);
+      let sps_gg = clamp(input_g("gel_matte", x, y, 0.0, 0.0) * sps_gi, 0.0, 1.0);
+      let sps_gb = clamp(input_b("gel_matte", x, y, 0.0, 0.0) * sps_gi, 0.0, 1.0);
+      let sps_gl = sp_lum(sps_gr, sps_gg, sps_gb);
+      if (param_enum_is("gel_matte", "Gel")) {
+        sps_lr *= sps_gr;
+        sps_lg *= sps_gg;
+        sps_lb *= sps_gb;
+      }
+      if (param_enum_is("gel_matte", "Matte")) {
+        sps_lr *= sps_ga;
+        sps_lg *= sps_ga;
+        sps_lb *= sps_ga;
+      }
+      if (param_enum_is("gel_matte", "Luma Gel")) {
+        sps_lr *= sps_gl;
+        sps_lg *= sps_gl;
+        sps_lb *= sps_gl;
+      }
+      if (param_enum_is("gel_matte", "Luma Matte")) {
+        sps_lr *= sps_gl * sps_ga;
+        sps_lg *= sps_gl * sps_ga;
+        sps_lb *= sps_gl * sps_ga;
+      }
+    }
+    let sps_lt = clamp(max(sps_lr, max(sps_lg, sps_lb)), 0.0, 1.0);
+
+    // Common Group: Ambient Light scales the source, Ambient Follow removes it where the light hits.
+    let sps_amb = clamp(param("ambient_light"), 0.0, 200.0) / 100.0;
+    let sps_follow = clamp(param("ambient_follow"), 0.0, 100.0) / 100.0;
+    let sps_cov = clamp(sps_geom * clamp(param("intensity"), 0.0, 400.0) / 100.0, 0.0, 1.0);
+    let sps_bscl = sps_amb * (1.0 - sps_follow * sps_cov);
+    let sps_br = clamp(sps_sr * sps_bscl, 0.0, 1.0);
+    let sps_bg = clamp(sps_sg * sps_bscl, 0.0, 1.0);
+    let sps_bb = clamp(sps_sb * sps_bscl, 0.0, 1.0);
+    let sps_fr = sps_br + sps_lr;
+    let sps_fg = sps_bg + sps_lg;
+    let sps_fb = sps_bb + sps_lb;
+    let sps_am = param("apply_mode");
+    let sps_amx = clamp(param("apply_mix"), 0.0, 100.0) / 100.0;
+    let sps_or = clamp(mix(sps_fr, sp_apply(sps_fr, sps_br, sps_am), sps_amx), 0.0, 1.0);
+    let sps_og = clamp(mix(sps_fg, sp_apply(sps_fg, sps_bg, sps_am), sps_amx), 0.0, 1.0);
+    let sps_ob = clamp(mix(sps_fb, sp_apply(sps_fb, sps_bb, sps_am), sps_amx), 0.0, 1.0);
+
+    // Mix with Original (0 = full effect, 100 = original source color).
+    let sps_mx = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+    let sps_rr = mix(sps_or, sps_sr, sps_mx);
+    let sps_rg = mix(sps_og, sps_sg, sps_mx);
+    let sps_rb = mix(sps_ob, sps_sb, sps_mx);
+
+    // Shadow Transparent: unlit regions become transparent.
+    let sps_oa = sps_sa;
+    if (param_bool("shadow_transparent")) {
+      sps_oa = sps_sa * sps_lt;
+    }
+    r = clamp(sps_rr * sps_oa, 0.0, 1.0);
+    g = clamp(sps_rg * sps_oa, 0.0, 1.0);
+    b = clamp(sps_rb * sps_oa, 0.0, 1.0);
+    a = clamp(sps_oa, 0.0, 1.0);
+  }
+}

@@ -1,0 +1,146 @@
+// BCC+ Sunset - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 documentation.
+// Three photographic colour filters blended across a directional gradient.
+output rgba8;
+
+shader {
+  let su_sa = clamp(a, 0.0, 1.0);
+  let su_inva = (su_sa > 0.000001) ? 1.0 / su_sa : 0.0;
+  let su_sr = clamp(r * su_inva, 0.0, 1.0);
+  let su_sg = clamp(g * su_inva, 0.0, 1.0);
+  let su_sb = clamp(b * su_inva, 0.0, 1.0);
+
+  let su_op1 = clamp(param("opacity_1"), 0.0, 100.0) / 100.0;
+  let su_op2 = clamp(param("opacity_2"), 0.0, 100.0) / 100.0;
+  let su_op3 = clamp(param("opacity_3"), 0.0, 100.0) / 100.0;
+  let su_ph = clamp(param("preserve_highlights"), 0.0, 100.0) / 100.0;
+  let su_mix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  let su_sizf = clamp(param("size"), 0.0, 100.0) / 100.0;
+
+  // Neutral early-out for Output: zero size, no colour opacity or full Mix with Original.
+  let su_neutral = (su_sizf <= 0.000001) || ((su_op1 + su_op2 + su_op3) <= 0.000001) || (su_mix >= 0.999999);
+  if (param_enum_is("view", "Output") && su_neutral) {
+    r = clamp(r, 0.0, 1.0);
+    g = clamp(g, 0.0, 1.0);
+    b = clamp(b, 0.0, 1.0);
+    a = su_sa;
+  } else {
+    // Normalised pixel centre in layer coordinates (0..1, y down).
+    let su_pu = (x + 0.5) / max(width, 1.0);
+    let su_pv = (y + 0.5) / max(height, 1.0);
+
+    // Corner pin: inverse bilinear map layer -> gradient quad space; identity skips the solve.
+    let su_ulu = param_x("upper_left");
+    let su_ulv = param_y("upper_left");
+    let su_uru = param_x("upper_right");
+    let su_urv = param_y("upper_right");
+    let su_lru = param_x("lower_right");
+    let su_lrv = param_y("lower_right");
+    let su_llu = param_x("lower_left");
+    let su_llv = param_y("lower_left");
+    let su_pind = abs(su_ulu) + abs(su_ulv) + abs(su_uru - 1.0) + abs(su_urv) + abs(su_lru - 1.0) + abs(su_lrv - 1.0) + abs(su_llu) + abs(su_llv - 1.0);
+    let su_lu = su_pu;
+    let su_lv = su_pv;
+    if (su_pind > 0.00001) {
+      let su_ax = su_uru - su_ulu;
+      let su_ay = su_urv - su_ulv;
+      let su_bx = su_llu - su_ulu;
+      let su_by = su_llv - su_ulv;
+      let su_cx = su_lru - su_uru - su_llu + su_ulu;
+      let su_cy = su_lrv - su_urv - su_llv + su_ulv;
+      let su_gs = su_pu;
+      let su_gt = su_pv;
+      for (let su_it = 0.0; su_it < 3.0; su_it += 1.0) {
+        let su_fx = su_ulu + su_gs * su_ax + su_gt * su_bx + su_gs * su_gt * su_cx - su_pu;
+        let su_fy = su_ulv + su_gs * su_ay + su_gt * su_by + su_gs * su_gt * su_cy - su_pv;
+        let su_j00 = su_ax + su_gt * su_cx;
+        let su_j01 = su_bx + su_gs * su_cx;
+        let su_j10 = su_ay + su_gt * su_cy;
+        let su_j11 = su_by + su_gs * su_cy;
+        let su_det = su_j00 * su_j11 - su_j01 * su_j10;
+        if (abs(su_det) > 0.000001) {
+          su_gs -= (su_fx * su_j11 - su_fy * su_j01) / su_det;
+          su_gt -= (su_fy * su_j00 - su_fx * su_j10) / su_det;
+        }
+      }
+      su_lu = su_gs;
+      su_lv = su_gt;
+    }
+
+    // Base direction vector and optional symmetric strip flag.
+    let su_basex = 0.0;
+    let su_basey = 1.0;
+    let su_strip = 0.0;
+    if (param_enum_is("type", "Bottom-to-top")) { su_basex = 0.0; su_basey = -1.0; }
+    if (param_enum_is("type", "Left-to-right")) { su_basex = 1.0; su_basey = 0.0; }
+    if (param_enum_is("type", "Right-to-left")) { su_basex = -1.0; su_basey = 0.0; }
+    if (param_enum_is("type", "Horizontal Strip")) { su_basex = 0.0; su_basey = 1.0; su_strip = 1.0; }
+    if (param_enum_is("type", "Vertical Strip")) { su_basex = 1.0; su_basey = 0.0; su_strip = 1.0; }
+    let su_ang = radians(clamp(param("angle"), -180.0, 180.0));
+    let su_ca = cos(su_ang);
+    let su_sn = sin(su_ang);
+    let su_dirx = su_basex * su_ca - su_basey * su_sn;
+    let su_diry = su_basex * su_sn + su_basey * su_ca;
+    let su_ext = 0.5 * (abs(su_dirx) + abs(su_diry));
+    let su_proj = (su_lu - 0.5) * su_dirx + (su_lv - 0.5) * su_diry;
+    let su_coord = clamp(0.5 + su_proj / max(2.0 * su_ext, 0.0001), 0.0, 1.0);
+    if (su_strip > 0.5) {
+      su_coord = clamp(abs(su_proj) / max(su_ext, 0.0001), 0.0, 1.0);
+    }
+
+    // Three smooth colour-filter thirds: Color 1 at coord 0..1/3, Color 2 middle, Color 3 lower third.
+    let su_w1 = 1.0 - smoothstep(0.0, 0.33333334, su_coord);
+    let su_w3 = smoothstep(0.6666667, 1.0, su_coord);
+    let su_w2 = max(1.0 - su_w1 - su_w3, 0.0);
+
+    // Opacity-weighted blend of the three photographic filter colours.
+    let su_k1 = su_w1 * su_op1;
+    let su_k2 = su_w2 * su_op2;
+    let su_k3 = su_w3 * su_op3;
+    let su_ksum = su_k1 + su_k2 + su_k3;
+    let su_invk = 1.0 / max(su_ksum, 0.000001);
+
+    let su_c1r = clamp(param_r("color_1"), 0.0, 1.0);
+    let su_c1g = clamp(param_g("color_1"), 0.0, 1.0);
+    let su_c1b = clamp(param_b("color_1"), 0.0, 1.0);
+    let su_c2r = clamp(param_r("color_2"), 0.0, 1.0);
+    let su_c2g = clamp(param_g("color_2"), 0.0, 1.0);
+    let su_c2b = clamp(param_b("color_2"), 0.0, 1.0);
+    let su_c3r = clamp(param_r("color_3"), 0.0, 1.0);
+    let su_c3g = clamp(param_g("color_3"), 0.0, 1.0);
+    let su_c3b = clamp(param_b("color_3"), 0.0, 1.0);
+    let su_fcr = clamp((su_k1 * su_c1r + su_k2 * su_c2r + su_k3 * su_c3r) * su_invk, 0.0, 1.0);
+    let su_fcg = clamp((su_k1 * su_c1g + su_k2 * su_c2g + su_k3 * su_c3g) * su_invk, 0.0, 1.0);
+    let su_fcb = clamp((su_k1 * su_c1b + su_k2 * su_c2b + su_k3 * su_c3b) * su_invk, 0.0, 1.0);
+
+    // Graduated mask: 1 at Color 1 edge, fading smoothly to 0 at Size.
+    let su_gm = 0.0;
+    if (su_sizf > 0.000001) {
+      su_gm = 1.0 - smoothstep(0.0, su_sizf, su_coord);
+    }
+
+    // Highlight protection and exposure compensation.
+    let su_luma = clamp(0.2126 * su_sr + 0.7152 * su_sg + 0.0722 * su_sb, 0.0, 1.0);
+    let su_hp = 1.0 - su_ph * smoothstep(0.5, 1.0, su_luma);
+    let su_ev = exp2(clamp(param("exposure_compensation"), -4.0, 4.0));
+    let su_wf = clamp(su_ksum, 0.0, 1.0) * su_gm * su_hp;
+
+    if (param_enum_is("view", "Grad")) {
+      // Diagnostic gradient layer over black, premultiplied by source alpha.
+      r = clamp(su_fcr * su_ev, 0.0, 1.0) * su_wf * su_sa;
+      g = clamp(su_fcg * su_ev, 0.0, 1.0) * su_wf * su_sa;
+      b = clamp(su_fcb * su_ev, 0.0, 1.0) * su_wf * su_sa;
+      a = su_sa;
+    } else {
+      // Photographic filter model: source * blended filter colour * exposure gain.
+      let su_w = su_wf * (1.0 - su_mix);
+      let su_tr = clamp(su_sr * su_fcr * su_ev, 0.0, 1.0);
+      let su_tg = clamp(su_sg * su_fcg * su_ev, 0.0, 1.0);
+      let su_tb = clamp(su_sb * su_fcb * su_ev, 0.0, 1.0);
+      r = clamp(mix(su_sr, su_tr, su_w), 0.0, 1.0) * su_sa;
+      g = clamp(mix(su_sg, su_tg, su_w), 0.0, 1.0) * su_sa;
+      b = clamp(mix(su_sb, su_tb, su_w), 0.0, 1.0) * su_sa;
+      a = su_sa;
+    }
+  }
+}

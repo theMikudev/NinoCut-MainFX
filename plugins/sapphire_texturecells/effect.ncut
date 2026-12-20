@@ -1,0 +1,307 @@
+// TextureCells - NinoCut MainFX (v3)
+// Clean-room remake of Boris FX Sapphire 2027 TextureCells (S_TextureCells) from public documentation.
+// Cellular (Voronoi) procedural texture: bounded 3x3 neighbour search over hashed cell points (Vary Grid jitter,
+// per-cell Rotate Centers / Rotate Speed, Vary Size radius), Cells or Bubbles mode, Round/Puffy/Bumpy metric,
+// then five-stop ramp, grade, invert, combine and mask.
+output rgba8;
+
+fn tc_ramp(a0, a1, a2, a3, a4, tt, f1, f2, f3) =
+  ((f1 < 0.5) && (f2 < 0.5) && (f3 < 0.5)) ? mix(a0, a4, tt) :
+  ((f1 > 0.5) && (f2 < 0.5) && (f3 < 0.5)) ? ((tt < 0.5) ? mix(a0, a1, tt * 2.0) : mix(a1, a4, (tt - 0.5) * 2.0)) :
+  ((f1 < 0.5) && (f2 > 0.5) && (f3 < 0.5)) ? ((tt < 0.5) ? mix(a0, a2, tt * 2.0) : mix(a2, a4, (tt - 0.5) * 2.0)) :
+  ((f1 < 0.5) && (f2 < 0.5) && (f3 > 0.5)) ? ((tt < 0.5) ? mix(a0, a3, tt * 2.0) : mix(a3, a4, (tt - 0.5) * 2.0)) :
+  (f3 < 0.5) ? ((tt < 0.33333334) ? mix(a0, a1, tt * 3.0) : ((tt < 0.6666667) ? mix(a1, a2, (tt - 0.33333334) * 3.0) : mix(a2, a4, (tt - 0.6666667) * 3.0))) :
+  (f2 < 0.5) ? ((tt < 0.33333334) ? mix(a0, a1, tt * 3.0) : ((tt < 0.6666667) ? mix(a1, a3, (tt - 0.33333334) * 3.0) : mix(a3, a4, (tt - 0.6666667) * 3.0))) :
+  (f1 < 0.5) ? ((tt < 0.33333334) ? mix(a0, a2, tt * 3.0) : ((tt < 0.6666667) ? mix(a2, a3, (tt - 0.33333334) * 3.0) : mix(a3, a4, (tt - 0.6666667) * 3.0))) :
+  ((tt < 0.25) ? mix(a0, a1, tt * 4.0) : ((tt < 0.5) ? mix(a1, a2, (tt - 0.25) * 4.0) : ((tt < 0.75) ? mix(a2, a3, (tt - 0.5) * 4.0) : mix(a3, a4, (tt - 0.75) * 4.0))));
+
+// Pass 1-3: optional Mask input -> monochrome matte (Luma of straight RGB, or Alpha), 5-tap separable blur.
+pass tc_mask_prep : rgba32f {
+  let tc_mp = 0.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    let tc_mpa = clamp(input_a("mask", x, y, 0.0, 0.0), 0.0, 1.0);
+    if (param_enum_is("mask_use", "Alpha")) {
+      tc_mp = tc_mpa;
+    } else {
+      let tc_minv = (tc_mpa > 0.00001) ? (1.0 / tc_mpa) : 0.0;
+      let tc_mr = clamp(input_r("mask", x, y, 0.0, 0.0) * tc_minv, 0.0, 1.0);
+      let tc_mg = clamp(input_g("mask", x, y, 0.0, 0.0) * tc_minv, 0.0, 1.0);
+      let tc_mb = clamp(input_b("mask", x, y, 0.0, 0.0) * tc_minv, 0.0, 1.0);
+      tc_mp = clamp(0.2126 * tc_mr + 0.7152 * tc_mg + 0.0722 * tc_mb, 0.0, 1.0);
+    }
+  }
+  r = tc_mp;
+  g = tc_mp;
+  b = tc_mp;
+  a = 1.0;
+}
+
+pass tc_mask_h : rgba32f {
+  let tc_mhs = clamp(param("blur_mask"), 0.0, 100.0);
+  let tc_mha = 0.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    if (tc_mhs < 0.0001) {
+      tc_mha = pass_r("tc_mask_prep", 0.0, 0.0, 1.0, 0.0);
+    } else {
+      let tc_mhw = 0.0;
+      for (let tc_mhi = -2.0; tc_mhi <= 2.0; tc_mhi = tc_mhi + 1.0) {
+        let tc_mhwt = exp(-0.5 * tc_mhi * tc_mhi);
+        tc_mhw = tc_mhw + tc_mhwt;
+        tc_mha = tc_mha + tc_mhwt * pass_r("tc_mask_prep", tc_mhi * tc_mhs, 0.0, 1.0, 0.0);
+      }
+      tc_mha = tc_mha / max(tc_mhw, 0.000001);
+    }
+  }
+  r = clamp(tc_mha, 0.0, 1.0);
+  g = clamp(tc_mha, 0.0, 1.0);
+  b = clamp(tc_mha, 0.0, 1.0);
+  a = 1.0;
+}
+
+pass tc_mask_v : rgba32f {
+  let tc_mvs = clamp(param("blur_mask"), 0.0, 100.0);
+  let tc_mva = 0.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    if (tc_mvs < 0.0001) {
+      tc_mva = pass_r("tc_mask_h", 0.0, 0.0, 1.0, 0.0);
+    } else {
+      let tc_mvw = 0.0;
+      for (let tc_mvi = -2.0; tc_mvi <= 2.0; tc_mvi = tc_mvi + 1.0) {
+        let tc_mvwt = exp(-0.5 * tc_mvi * tc_mvi);
+        tc_mvw = tc_mvw + tc_mvwt;
+        tc_mva = tc_mva + tc_mvwt * pass_r("tc_mask_h", 0.0, tc_mvi * tc_mvs, 1.0, 0.0);
+      }
+      tc_mva = tc_mva / max(tc_mvw, 0.000001);
+    }
+  }
+  r = clamp(tc_mva, 0.0, 1.0);
+  g = clamp(tc_mva, 0.0, 1.0);
+  b = clamp(tc_mva, 0.0, 1.0);
+  a = 1.0;
+}
+
+shader {
+  let tc_w = max(width, 1.0);
+  let tc_h = max(height, 1.0);
+  let tc_min = min(tc_w, tc_h);
+
+  let tc_f = clamp(param("frequency"), 0.01, 100.0);
+  let tc_rel = clamp(param("frequency_rel_x"), 0.01, 100.0);
+  let tc_fe = min(tc_f, 0.35 * tc_min);
+  let tc_shx = clamp(param_x("shift"), -100.0, 100.0);
+  let tc_shy = clamp(param_y("shift"), -100.0, 100.0);
+  let tc_u = ((x - (tc_w - 1.0) * 0.5) / tc_min + tc_shx) * tc_fe * tc_rel;
+  let tc_v = ((y - (tc_h - 1.0) * 0.5) / tc_min + tc_shy) * tc_fe;
+  let tc_cx = floor(tc_u);
+  let tc_cy = floor(tc_v);
+  let tc_fx = tc_u - tc_cx;
+  let tc_fy = tc_v - tc_cy;
+  let tc_vg = clamp(param("vary_grid"), 0.0, 1.0);
+  let tc_vs = clamp(param("vary_size"), 0.0, 12.0);
+  let tc_sd = clamp(param("seed"), 0.0, 10000.0) * 53.0 + 3.0;
+  let tc_ang = radians(param("rotate_centers") + param("rotate_speed") * time);
+  let tc_rotc = cos(tc_ang);
+  let tc_rots = sin(tc_ang);
+
+  // Bounded 3x3 neighbour search (jitter <= 0.475 cell keeps nearest point inside the 3x3 window).
+  let tc_f1 = 100.0;
+  let tc_f2 = 100.0;
+  let tc_f1sq = 100.0;
+  let tc_best = 0.0;
+  let tc_avg = 0.0;
+  for (let tc_j = -1.0; tc_j <= 1.0; tc_j = tc_j + 1.0) {
+    for (let tc_i = -1.0; tc_i <= 1.0; tc_i = tc_i + 1.0) {
+      let tc_gx = tc_cx + tc_i;
+      let tc_gy = tc_cy + tc_j;
+      let tc_hx = hash2(tc_gx + tc_sd, tc_gy - tc_sd * 0.37);
+      let tc_hy = hash2(tc_gx + tc_sd * 0.73 + 17.0, tc_gy + tc_sd);
+      let tc_hz = hash2(tc_gx * 1.31 - tc_sd, tc_gy * 0.79 + tc_sd + 5.0);
+      let tc_bcx = tc_i + 0.5;
+      let tc_bcy = tc_j + 0.5;
+      let tc_rx0 = (tc_hx - 0.5) * 0.95 * tc_vg;
+      let tc_ry0 = (tc_hy - 0.5) * 0.95 * tc_vg;
+      let tc_rx = tc_rx0 * tc_rotc - tc_ry0 * tc_rots;
+      let tc_ry = tc_rx0 * tc_rots + tc_ry0 * tc_rotc;
+      let tc_dx = tc_fx - (tc_bcx + tc_rx);
+      let tc_dy = tc_fy - (tc_bcy + tc_ry);
+      let tc_dsq = tc_dx * tc_dx + tc_dy * tc_dy;
+      let tc_d = sqrt(tc_dsq);
+      tc_avg = tc_avg + tc_d;
+      if (tc_d < tc_f1) {
+        tc_f2 = tc_f1;
+        tc_f1 = tc_d;
+        tc_f1sq = tc_dsq;
+        tc_best = tc_hz;
+      } else if (tc_d < tc_f2) {
+        tc_f2 = tc_d;
+      }
+    }
+  }
+  tc_avg = tc_avg / 9.0;
+
+  // Bubble Profile metric: Round = nearest distance, Puffy = squared distance (no sqrt), Bumpy = mean neighbour distance.
+  let tc_dmet = tc_f1;
+  if (param_enum_is("bubble_profile", "Puffy")) {
+    tc_dmet = tc_f1sq * 1.6;
+  } else if (param_enum_is("bubble_profile", "Bumpy")) {
+    tc_dmet = tc_avg * 1.6;
+  }
+
+  // Vary Size: per-cell radius factor (bounded; affects radius/profile, not the neighbour window).
+  let tc_rs = clamp(1.0 + (tc_best - 0.5) * tc_vs * 0.12, 0.25, 2.0);
+  let tc_rad = 0.62 * tc_rs;
+  let tc_dn = tc_dmet / max(tc_rad, 0.05);
+
+  let tc_t = 0.0;
+  if (param_enum_is("mode", "Bubbles")) {
+    let tc_gap = max(tc_f2 - tc_f1, 0.0);
+    let tc_body = sqrt(clamp(1.0 - tc_dn * tc_dn, 0.0, 1.0));
+    let tc_edge = smoothstep(0.0, 0.08, tc_gap);
+    tc_t = clamp(tc_body * tc_edge, 0.0, 1.0);
+  } else {
+    let tc_base = clamp(1.0 - tc_dn, 0.0, 1.0);
+    tc_t = pow(tc_base, 1.3);
+  }
+  if (param_bool("invert")) {
+    tc_t = 1.0 - tc_t;
+  }
+
+  // Pre Scale Lights / Pre Offset Darks on the procedural scalar.
+  tc_t = tc_t * clamp(param("pre_scale_lights"), 0.0, 8.0);
+  tc_t = tc_t + clamp(param("pre_offset_darks"), -8.0, 8.0) * (1.0 - clamp(tc_t, 0.0, 1.0));
+  tc_t = clamp(tc_t, 0.0, 1.0);
+
+  // Five-stop colour ramp: Color0 (0) -> Mid Color3 (0.25) -> Mid Color2 (0.5) -> Mid Color1 (0.75) -> Color1 (1).
+  let tc_b1 = clamp(param("brightness1"), 0.0, 8.0);
+  let tc_off0 = clamp(param("offset0"), -4.0, 4.0);
+  let tc_c0r = clamp(param_r("color0") + tc_off0, 0.0, 1.0);
+  let tc_c0g = clamp(param_g("color0") + tc_off0, 0.0, 1.0);
+  let tc_c0b = clamp(param_b("color0") + tc_off0, 0.0, 1.0);
+  let tc_c1r = clamp(param_r("color1") * tc_b1, 0.0, 1.0);
+  let tc_c1g = clamp(param_g("color1") * tc_b1, 0.0, 1.0);
+  let tc_c1b = clamp(param_b("color1") * tc_b1, 0.0, 1.0);
+  let tc_m3r = clamp(param_r("mid_color3"), 0.0, 1.0);
+  let tc_m3g = clamp(param_g("mid_color3"), 0.0, 1.0);
+  let tc_m3b = clamp(param_b("mid_color3"), 0.0, 1.0);
+  let tc_m2r = clamp(param_r("mid_color2"), 0.0, 1.0);
+  let tc_m2g = clamp(param_g("mid_color2"), 0.0, 1.0);
+  let tc_m2b = clamp(param_b("mid_color2"), 0.0, 1.0);
+  let tc_m1r = clamp(param_r("mid_color1"), 0.0, 1.0);
+  let tc_m1g = clamp(param_g("mid_color1"), 0.0, 1.0);
+  let tc_m1b = clamp(param_b("mid_color1"), 0.0, 1.0);
+  let tc_r1 = param_bool("mid_color3_enable") ? 1.0 : 0.0;
+  let tc_r2 = param_bool("mid_color2_enable") ? 1.0 : 0.0;
+  let tc_r3 = param_bool("mid_color1_enable") ? 1.0 : 0.0;
+  let tc_cr = tc_ramp(tc_c0r, tc_m3r, tc_m2r, tc_m1r, tc_c1r, tc_t, tc_r1, tc_r2, tc_r3);
+  let tc_cg = tc_ramp(tc_c0g, tc_m3g, tc_m2g, tc_m1g, tc_c1g, tc_t, tc_r1, tc_r2, tc_r3);
+  let tc_cb = tc_ramp(tc_c0b, tc_m3b, tc_m2b, tc_m1b, tc_c1b, tc_t, tc_r1, tc_r2, tc_r3);
+
+  // Grade: Scale Lights -> Offset Darks -> Hue Shift -> Saturation.
+  let tc_scl = clamp(param("scale_lights"), 0.0, 8.0);
+  tc_cr = tc_cr * tc_scl;
+  tc_cg = tc_cg * tc_scl;
+  tc_cb = tc_cb * tc_scl;
+  let tc_dk = 1.0 - clamp(0.2126 * tc_cr + 0.7152 * tc_cg + 0.0722 * tc_cb, 0.0, 1.0);
+  let tc_od = clamp(param("offset_darks"), -8.0, 2.0) * tc_dk;
+  tc_cr = tc_cr + tc_od;
+  tc_cg = tc_cg + tc_od;
+  tc_cb = tc_cb + tc_od;
+  let tc_hue = clamp(param("hue_shift"), -8.0, 8.0);
+  if (abs(tc_hue) > 0.00001) {
+    let tc_ha = tc_hue * 6.28318530718;
+    let tc_hc = cos(tc_ha);
+    let tc_hs = sin(tc_ha);
+    let tc_hq = 0.57735026919 * tc_hs;
+    let tc_hx = (1.0 + 2.0 * tc_hc) / 3.0;
+    let tc_hb = (1.0 - tc_hc) / 3.0;
+    let tc_hm = tc_hb - tc_hq;
+    let tc_hp = tc_hb + tc_hq;
+    let tc_hr = tc_hx * tc_cr + tc_hm * tc_cg + tc_hp * tc_cb;
+    let tc_hg = tc_hp * tc_cr + tc_hx * tc_cg + tc_hm * tc_cb;
+    let tc_hbl = tc_hm * tc_cr + tc_hp * tc_cg + tc_hx * tc_cb;
+    tc_cr = tc_hr;
+    tc_cg = tc_hg;
+    tc_cb = tc_hbl;
+  }
+  let tc_sat = clamp(param("saturation"), -2.0, 8.0);
+  let tc_yl = 0.2126 * tc_cr + 0.7152 * tc_cg + 0.0722 * tc_cb;
+  tc_cr = clamp(tc_yl + (tc_cr - tc_yl) * tc_sat, 0.0, 1.0);
+  tc_cg = clamp(tc_yl + (tc_cg - tc_yl) * tc_sat, 0.0, 1.0);
+  tc_cb = clamp(tc_yl + (tc_cb - tc_yl) * tc_sat, 0.0, 1.0);
+
+  // Texture colour already graded (straight, clamped).
+  let tc_tr = clamp(tc_cr, 0.0, 1.0);
+  let tc_tg = clamp(tc_cg, 0.0, 1.0);
+  let tc_tb = clamp(tc_cb, 0.0, 1.0);
+
+  // Background layer: optional background input, else the implicit source.
+  let tc_bgon = input_available("background");
+  let tc_br0 = tc_bgon ? input_r("background", x, y, 0.0, 0.0) : r;
+  let tc_bg0 = tc_bgon ? input_g("background", x, y, 0.0, 0.0) : g;
+  let tc_bb0 = tc_bgon ? input_b("background", x, y, 0.0, 0.0) : b;
+  let tc_ba0 = tc_bgon ? clamp(input_a("background", x, y, 0.0, 0.0), 0.0, 1.0) : clamp(a, 0.0, 1.0);
+  let tc_sa = clamp(a, 0.0, 1.0);
+  let tc_in_all = param_enum_is("input_opacity", "All Opaque");
+  let tc_in_pre = param_enum_is("input_opacity", "As Premult");
+  let tc_bi = (tc_ba0 > 0.00001) ? (1.0 / tc_ba0) : 0.0;
+  let tc_bgr0 = (tc_in_all || tc_in_pre) ? clamp(tc_br0, 0.0, 1.0) : clamp(tc_br0 * tc_bi, 0.0, 1.0);
+  let tc_bgg0 = (tc_in_all || tc_in_pre) ? clamp(tc_bg0, 0.0, 1.0) : clamp(tc_bg0 * tc_bi, 0.0, 1.0);
+  let tc_bgb0 = (tc_in_all || tc_in_pre) ? clamp(tc_bb0, 0.0, 1.0) : clamp(tc_bb0 * tc_bi, 0.0, 1.0);
+  let tc_bgb = clamp(param("bg_brightness"), 0.0, 8.0);
+  let tc_bkr = clamp(tc_bgr0 * tc_bgb, 0.0, 1.0);
+  let tc_bkg = clamp(tc_bgg0 * tc_bgb, 0.0, 1.0);
+  let tc_bkb = clamp(tc_bgb0 * tc_bgb, 0.0, 1.0);
+
+  // Combine texture with Background (straight channels); mode 0 = Texture Only.
+  let tc_cmode = param_enum("combine");
+  let tc_or = tc_tr;
+  let tc_og = tc_tg;
+  let tc_ob = tc_tb;
+  if (tc_cmode == 1.0) {
+    tc_or = tc_tr * tc_bkr;
+    tc_og = tc_tg * tc_bkg;
+    tc_ob = tc_tb * tc_bkb;
+  } else if (tc_cmode == 2.0) {
+    tc_or = tc_tr + tc_bkr;
+    tc_og = tc_tg + tc_bkg;
+    tc_ob = tc_tb + tc_bkb;
+  } else if (tc_cmode == 3.0) {
+    tc_or = tc_tr + tc_bkr - tc_tr * tc_bkr;
+    tc_og = tc_tg + tc_bkg - tc_tg * tc_bkg;
+    tc_ob = tc_tb + tc_bkb - tc_tb * tc_bkb;
+  } else if (tc_cmode == 4.0) {
+    tc_or = abs(tc_tr - tc_bkr);
+    tc_og = abs(tc_tg - tc_bkg);
+    tc_ob = abs(tc_tb - tc_bkb);
+  } else if (tc_cmode == 5.0) {
+    tc_or = (tc_bkr < 0.5) ? (2.0 * tc_bkr * tc_tr) : (1.0 - 2.0 * (1.0 - tc_bkr) * (1.0 - tc_tr));
+    tc_og = (tc_bkg < 0.5) ? (2.0 * tc_bkg * tc_tg) : (1.0 - 2.0 * (1.0 - tc_bkg) * (1.0 - tc_tg));
+    tc_ob = (tc_bkb < 0.5) ? (2.0 * tc_bkb * tc_tb) : (1.0 - 2.0 * (1.0 - tc_bkb) * (1.0 - tc_tb));
+  }
+  tc_or = clamp(tc_or, 0.0, 1.0);
+  tc_og = clamp(tc_og, 0.0, 1.0);
+  tc_ob = clamp(tc_ob, 0.0, 1.0);
+
+  // Output opacity: All Opaque forces alpha 1; Copy From Input copies source alpha.
+  let tc_oa = (param_enum_is("output_opacity", "All Opaque") || tc_in_all) ? 1.0 : tc_sa;
+
+  // Mask blend: white uses the texture result, black keeps the Source clip.
+  let tc_use = param_bool("use_mask") && input_available("mask");
+  if (tc_use) {
+    let tc_sinv = (tc_sa > 0.00001) ? (1.0 / tc_sa) : 0.0;
+    let tc_ssr = (tc_in_all || tc_in_pre) ? clamp(r, 0.0, 1.0) : clamp(r * tc_sinv, 0.0, 1.0);
+    let tc_ssg = (tc_in_all || tc_in_pre) ? clamp(g, 0.0, 1.0) : clamp(g * tc_sinv, 0.0, 1.0);
+    let tc_ssb = (tc_in_all || tc_in_pre) ? clamp(b, 0.0, 1.0) : clamp(b * tc_sinv, 0.0, 1.0);
+    let tc_mv = clamp(pass_r("tc_mask_v", 0.0, 0.0, 1.0, 0.0), 0.0, 1.0);
+    let tc_mf = param_bool("invert_mask") ? (1.0 - tc_mv) : tc_mv;
+    tc_or = mix(tc_ssr, tc_or, tc_mf);
+    tc_og = mix(tc_ssg, tc_og, tc_mf);
+    tc_ob = mix(tc_ssb, tc_ob, tc_mf);
+  }
+
+  // Premultiplied RGBA8 output.
+  r = clamp(tc_or * tc_oa, 0.0, 1.0);
+  g = clamp(tc_og * tc_oa, 0.0, 1.0);
+  b = clamp(tc_ob * tc_oa, 0.0, 1.0);
+  a = clamp(tc_oa, 0.0, 1.0);
+}

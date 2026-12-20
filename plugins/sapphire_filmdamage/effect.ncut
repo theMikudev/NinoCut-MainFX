@@ -1,0 +1,423 @@
+// FilmDamage - NinoCut MainFX (v3)
+// Clean-room implementation of the Boris FX Sapphire 2027 FilmDamage (S_FilmDamage) documented controls.
+// Shake + defocus source sampling (bounded 5-tap), colour correct, flicker, procedural dust/stains/hairs/scratches,
+// vignette, interframe border, grain with hold patterns, mask blend. All stamps are hash-based and bounded.
+output rgba8;
+
+fn fd_luma(cr, cg, cb) = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
+fn fd_fd(t) = t * t * (3.0 - 2.0 * t);
+fn fd_vn(ux, uy, ox, oy) =
+  mix(
+    mix(hash2(floor(ux) + ox, floor(uy) + oy), hash2(floor(ux) + 1.0 + ox, floor(uy) + oy), fd_fd(fract(ux))),
+    mix(hash2(floor(ux) + ox, floor(uy) + 1.0 + oy), hash2(floor(ux) + 1.0 + ox, floor(uy) + 1.0 + oy), fd_fd(fract(ux))),
+    fd_fd(fract(uy)));
+
+// Pass 1: optional mask input -> monochrome matte. Outputs 1 when inactive.
+pass fd_mask_prep : rgba32f {
+  let fmp_m = 1.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    let fmp_ma = clamp(input_a("mask", x, y, 0.0, 0.0), 0.0, 1.0);
+    if (param_enum_is("mask_use", "Alpha")) {
+      fmp_m = fmp_ma;
+    } else {
+      let fmp_inv = (fmp_ma > 0.00001) ? 1.0 / fmp_ma : 0.0;
+      let fmp_r = clamp(input_r("mask", x, y, 0.0, 0.0) * fmp_inv, 0.0, 1.0);
+      let fmp_g = clamp(input_g("mask", x, y, 0.0, 0.0) * fmp_inv, 0.0, 1.0);
+      let fmp_b = clamp(input_b("mask", x, y, 0.0, 0.0) * fmp_inv, 0.0, 1.0);
+      fmp_m = clamp(0.2126 * fmp_r + 0.7152 * fmp_g + 0.0722 * fmp_b, 0.0, 1.0);
+    }
+    if (param_bool("invert_mask")) {
+      fmp_m = 1.0 - fmp_m;
+    }
+  }
+  r = fmp_m; g = fmp_m; b = fmp_m; a = 1.0;
+}
+
+// Pass 2: horizontal 5-tap Gaussian mask blur.
+pass fd_mask_blur_h : rgba32f {
+  let fmh_acc = 1.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    let fmh_sig = clamp(param("blur_mask"), 0.0, 100.0);
+    if (fmh_sig < 0.0001) {
+      fmh_acc = pass_r("fd_mask_prep", 0.0, 0.0, 1.0, 0.0);
+    } else {
+      let fmh_sum = 0.0;
+      let fmh_ws = 0.0;
+      for (let fmh_i = -2.0; fmh_i <= 2.0; fmh_i = fmh_i + 1.0) {
+        let fmh_w = exp(-0.5 * fmh_i * fmh_i);
+        fmh_ws = fmh_ws + fmh_w;
+        fmh_sum = fmh_sum + fmh_w * pass_r("fd_mask_prep", fmh_i * fmh_sig, 0.0, 1.0, 0.0);
+      }
+      fmh_acc = fmh_sum / fmh_ws;
+    }
+  }
+  r = fmh_acc; g = fmh_acc; b = fmh_acc; a = 1.0;
+}
+
+// Pass 3: vertical 5-tap Gaussian mask blur.
+pass fd_mask_blur_v : rgba32f {
+  let fmv_acc = 1.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    let fmv_sig = clamp(param("blur_mask"), 0.0, 100.0);
+    if (fmv_sig < 0.0001) {
+      fmv_acc = pass_r("fd_mask_blur_h", 0.0, 0.0, 1.0, 0.0);
+    } else {
+      let fmv_sum = 0.0;
+      let fmv_ws = 0.0;
+      for (let fmv_i = -2.0; fmv_i <= 2.0; fmv_i = fmv_i + 1.0) {
+        let fmv_w = exp(-0.5 * fmv_i * fmv_i);
+        fmv_ws = fmv_ws + fmv_w;
+        fmv_sum = fmv_sum + fmv_w * pass_r("fd_mask_blur_h", 0.0, fmv_i * fmv_sig, 1.0, 0.0);
+      }
+      fmv_acc = fmv_sum / fmv_ws;
+    }
+  }
+  r = fmv_acc; g = fmv_acc; b = fmv_acc; a = 1.0;
+}
+
+shader {
+  let fd_w = max(width, 1.0);
+  let fd_h = max(height, 1.0);
+  let fd_min = min(fd_w, fd_h);
+  let fd_px = x + 0.5;
+  let fd_py = y + 0.5;
+  let fd_seed = clamp(param("seed"), 0.0, 10000.0) * 53.0 + 3.0;
+  let fd_fr = floor(frame + 0.5);
+  let fd_t = time;
+
+  // ---- Shake (vertical) ----
+  let fd_sh_amp = clamp(param("shake_amplitude"), 0.0, 20.0);
+  let fd_sh_alw = clamp(param("shake_always"), 0.0, 1.0);
+  let fd_sh_gate = 1.0;
+  if (fd_sh_alw <= 0.0001) {
+    fd_sh_gate = 0.0;
+  } else if (fd_sh_alw < 0.999) {
+    fd_sh_gate = step(hash1(floor(fd_t * clamp(param("shake_frequency"), 0.0, 100.0) + 0.0001) * 1.31 + fd_seed + 5.5) + 0.0001, fd_sh_alw);
+  }
+  let fd_sh_key = floor(fd_t * clamp(param("shake_frequency"), 0.0, 100.0) + param("shake_time_offset") + 0.0001) + fd_seed;
+  let fd_sh_big = (hash1(fd_sh_key * 2.17 + 0.3) * 2.0 - 1.0) * clamp(param("shake_jumpiness"), 0.0, 8.0);
+  let fd_sh_small = (hash1(fd_fr * 3.71 + 9.1 + fd_seed) * 2.0 - 1.0) * clamp(param("shake_random"), 0.0, 4.0);
+  let fd_sy = clamp(fd_sh_amp * 0.02 * fd_h * fd_sh_gate * (fd_sh_big + fd_sh_small), -fd_h * 0.45, fd_h * 0.45);
+
+  // ---- Defocus (time-varying sigma) + shake motion blur ----
+  let fd_df_r = hash1(floor(fd_t * clamp(param("defocus_rand_freq"), 0.0, 100.0) + 0.0001) * 1.93 + fd_seed + 31.7) * clamp(param("defocus_rand_amp"), 0.0, 8.0);
+  let fd_df_w = (0.5 + 0.5 * sin(6.2831853 * fd_t * clamp(param("defocus_wave_freq"), 0.0, 100.0))) * clamp(param("defocus_wave_amp"), 0.0, 8.0);
+  let fd_sig = clamp(clamp(param("defocus"), 0.0, 64.0) * (fd_df_r + fd_df_w), 0.0, 64.0);
+  let fd_rx = fd_sig;
+  let fd_ry = hypot(fd_sig, abs(fd_sy) * clamp(param("shake_motion_blur"), 0.0, 4.0) * 0.5);
+
+  let fd_ar = 0.0; let fd_ag = 0.0; let fd_ab = 0.0; let fd_aa = 0.0;
+  for (let fd_k = 0.0; fd_k < 5.0; fd_k += 1.0) {
+    let fd_tx = 0.0; let fd_ty = 0.0; let fd_tw = 0.4;
+    if (fd_k > 0.5) {
+      if (fd_k < 1.5) { fd_tx = fd_rx; }
+      if (fd_k > 1.5 && fd_k < 2.5) { fd_tx = -fd_rx; }
+      if (fd_k > 2.5 && fd_k < 3.5) { fd_ty = fd_ry; }
+      if (fd_k > 3.5) { fd_ty = -fd_ry; }
+      fd_tw = 0.15;
+    }
+    fd_ar += fd_tw * input_r("source", fd_px + fd_tx, fd_py + fd_sy + fd_ty, 1.0, 0.0);
+    fd_ag += fd_tw * input_g("source", fd_px + fd_tx, fd_py + fd_sy + fd_ty, 1.0, 0.0);
+    fd_ab += fd_tw * input_b("source", fd_px + fd_tx, fd_py + fd_sy + fd_ty, 1.0, 0.0);
+    fd_aa += fd_tw * input_a("source", fd_px + fd_tx, fd_py + fd_sy + fd_ty, 1.0, 0.0);
+  }
+  let fd_mode = param_enum("opacity");
+  let fd_sa = clamp(fd_aa, 0.0, 1.0);
+  let fd_sinv = (fd_mode > 0.5 && fd_mode < 1.5 && fd_sa > 0.00001) ? 1.0 / fd_sa : 1.0;
+  let fd_oa = (fd_mode < 0.5) ? 1.0 : fd_sa;
+  let fd_cr = clamp(fd_ar * fd_sinv, 0.0, 1.0);
+  let fd_cg = clamp(fd_ag * fd_sinv, 0.0, 1.0);
+  let fd_cb = clamp(fd_ab * fd_sinv, 0.0, 1.0);
+
+  // ---- Color correct ----
+  let fd_sat = clamp(param("saturation"), -8.0, 8.0);
+  let fd_l0 = fd_luma(fd_cr, fd_cg, fd_cb);
+  let fd_ccr = fd_l0 + (fd_cr - fd_l0) * fd_sat;
+  let fd_ccg = fd_l0 + (fd_cg - fd_l0) * fd_sat;
+  let fd_ccb = fd_l0 + (fd_cb - fd_l0) * fd_sat;
+  let fd_sl = max(param("scale_lights"), 0.0);
+  let fd_mr = clamp(fd_ccr * fd_sl * clamp(param_r("tint_lights"), 0.0, 8.0), 0.0, 1.0);
+  let fd_mg = clamp(fd_ccg * fd_sl * clamp(param_g("tint_lights"), 0.0, 8.0), 0.0, 1.0);
+  let fd_mb = clamp(fd_ccb * fd_sl * clamp(param_b("tint_lights"), 0.0, 8.0), 0.0, 1.0);
+  let fd_dw = 1.0 - clamp(fd_luma(fd_mr, fd_mg, fd_mb), 0.0, 1.0);
+  let fd_od = clamp(param("offset_darks"), -8.0, 8.0);
+  fd_cr = clamp(fd_mr + (fd_od + clamp(param_r("tint_darks"), -8.0, 8.0)) * fd_dw, 0.0, 1.0);
+  fd_cg = clamp(fd_mg + (fd_od + clamp(param_g("tint_darks"), -8.0, 8.0)) * fd_dw, 0.0, 1.0);
+  fd_cb = clamp(fd_mb + (fd_od + clamp(param_b("tint_darks"), -8.0, 8.0)) * fd_dw, 0.0, 1.0);
+
+  // ---- Flicker ----
+  let fd_fl = clamp(param("flicker"), 0.0, 8.0);
+  let fd_flr = (hash1(floor(fd_t * clamp(param("flicker_rand_freq"), 0.0, 100.0) + 0.0001) * 1.71 + fd_seed + 21.3) * 2.0 - 1.0) * clamp(param("flicker_rand_amp"), 0.0, 8.0);
+  let fd_flw = sin(6.2831853 * fd_t * clamp(param("flicker_wave_freq"), 0.0, 100.0)) * 0.25 * clamp(param("flicker_wave_amp"), 0.0, 8.0);
+  let fd_fsc = clamp(1.0 + fd_fl * (fd_flr + fd_flw), 0.0, 8.0);
+  fd_cr = clamp(fd_cr * fd_fsc, 0.0, 1.0);
+  fd_cg = clamp(fd_cg * fd_fsc, 0.0, 1.0);
+  fd_cb = clamp(fd_cb * fd_fsc, 0.0, 1.0);
+
+  // Stamp coordinates (optional vertical flip).
+  let fd_pyf = param_bool("flip_stamps_vertically") ? (fd_h - fd_py) : fd_py;
+
+  // ---- Dust (3x3 bounded cell search; print / negative sub-layers) ----
+  let fd_dkey = fd_fr * 7.13 + fd_seed * 0.91 + 2.0;
+  let fd_dlr = 0.0; let fd_dlg = 0.0; let fd_dlb = 0.0; let fd_dla = 0.0;
+  if (clamp(param("dust_density"), 0.0, 10000.0) > 0.00001 && (param("dust_on_print") + param("dust_on_negative")) > 0.00001) {
+    let fd_du_sz = clamp(param("dust_size"), 0.02, 16.0);
+    let fd_du_g = clamp(floor(24.0 / max(fd_du_sz, 0.05) + 0.5), 2.0, 128.0);
+    let fd_du_cs = fd_min / fd_du_g;
+    let fd_du_n = max(1.0, ceil(fd_w / fd_du_cs) * ceil(fd_h / fd_du_cs));
+    let fd_du_den = clamp(param("dust_density"), 0.0, 10000.0) * (1.0 + clamp(param("vary_dust_density"), 0.0, 1.0) * (hash1(fd_dkey + 0.37) * 2.0 - 1.0));
+    let fd_du_pp = clamp(fd_du_den * clamp(param("dust_on_print"), 0.0, 1.0) / fd_du_n, 0.0, 1.0);
+    let fd_du_pn = clamp(fd_du_den * clamp(param("dust_on_negative"), 0.0, 1.0) / fd_du_n, 0.0, 1.0);
+    let fd_du_ix = floor(fd_px / fd_du_cs);
+    let fd_du_iy = floor(fd_pyf / fd_du_cs);
+    let fd_du_r0 = fd_du_cs * 0.16;
+    let fd_du_op = clamp(param("dust_opacity"), 0.0, 1.0);
+    for (let fd_dj = -1.0; fd_dj <= 1.0; fd_dj += 1.0) {
+      for (let fd_di = -1.0; fd_di <= 1.0; fd_di += 1.0) {
+        let fd_dcx = fd_du_ix + fd_di;
+        let fd_dcy = fd_du_iy + fd_dj;
+        for (let fd_dl = 0.0; fd_dl < 2.0; fd_dl += 1.0) {
+          let fd_dpw = (fd_dl < 0.5) ? fd_du_pp : fd_du_pn;
+          if (fd_dpw > 0.00001 && hash3(fd_dcx * 1.13 + 3.1, fd_dcy * 1.37 + 8.7, fd_dkey + fd_dl * 17.3) < fd_dpw) {
+            let fd_dkx = fd_dcx * 1.91 + 0.7;
+            let fd_dky = fd_dcy * 2.17 + 1.3;
+            let fd_dccx = (fd_dcx + 0.15 + 0.7 * hash3(fd_dkx + 2.1, fd_dky + 0.3, fd_dkey + 31.0 + fd_dl * 5.0)) * fd_du_cs;
+            let fd_dccy = (fd_dcy + 0.15 + 0.7 * hash3(fd_dkx + 5.9, fd_dky + 8.1, fd_dkey + 47.0 + fd_dl * 5.0)) * fd_du_cs;
+            let fd_drad = max(0.35, fd_du_r0 * max(0.1, 1.0 + param("vary_dust_size") * (hash3(fd_dkx + 9.3, fd_dky + 1.1, fd_dkey + 61.0) * 2.0 - 1.0)));
+            let fd_ddist = hypot(fd_px - fd_dccx, fd_pyf - fd_dccy);
+            if (fd_ddist < fd_drad) {
+              let fd_da = clamp(fd_du_op * (1.0 + param("vary_dust_opacity") * (hash3(fd_dkx + 4.7, fd_dky + 6.3, fd_dkey + 73.0) * 2.0 - 1.0)), 0.0, 1.0) * (1.0 - smoothstep(fd_drad * 0.45, fd_drad, fd_ddist));
+              let fd_dmc = hash3(fd_dkx + 0.9, fd_dky + 2.7, fd_dkey + 89.0);
+              let fd_dbs = 1.0 + param("vary_dust_brightness") * (hash3(fd_dkx + 7.1, fd_dky + 3.9, fd_dkey + 97.0) * 2.0 - 1.0);
+              let fd_dvc = param("vary_dust_color");
+              fd_dlr += (clamp(mix(param_r("dust_color1"), param_r("dust_color2"), fd_dmc) * fd_dbs * (1.0 + fd_dvc * (hash3(fd_dkx + 1.7, fd_dky + 9.1, fd_dkey + 101.0) * 2.0 - 1.0)), 0.0, 1.0) - fd_dlr) * fd_da;
+              fd_dlg += (clamp(mix(param_g("dust_color1"), param_g("dust_color2"), fd_dmc) * fd_dbs * (1.0 + fd_dvc * (hash3(fd_dkx + 1.7, fd_dky + 9.1, fd_dkey + 103.0) * 2.0 - 1.0)), 0.0, 1.0) - fd_dlg) * fd_da;
+              fd_dlb += (clamp(mix(param_b("dust_color1"), param_b("dust_color2"), fd_dmc) * fd_dbs * (1.0 + fd_dvc * (hash3(fd_dkx + 1.7, fd_dky + 9.1, fd_dkey + 107.0) * 2.0 - 1.0)), 0.0, 1.0) - fd_dlb) * fd_da;
+              fd_dla += (1.0 - fd_dla) * fd_da;
+            }
+          }
+        }
+      }
+    }
+  }
+  fd_cr = clamp(fd_cr * (1.0 - fd_dla) + fd_dlr, 0.0, 1.0);
+  fd_cg = clamp(fd_cg * (1.0 - fd_dla) + fd_dlg, 0.0, 1.0);
+  fd_cb = clamp(fd_cb * (1.0 - fd_dla) + fd_dlb, 0.0, 1.0);
+
+  // ---- Stains (3x3 bounded cell search; soft blobs; print / negative sub-layers) ----
+  let fd_stkey = fd_fr * 3.37 + fd_seed * 1.13 + 11.0;
+  let fd_stlr = 0.0; let fd_stlg = 0.0; let fd_stlb = 0.0; let fd_stla = 0.0;
+  if (clamp(param("stain_density"), 0.0, 10000.0) > 0.00001 && (param("stain_print") + param("stain_negative")) > 0.00001) {
+    let fd_st_sz = clamp(param("stain_size"), 0.02, 16.0);
+    let fd_st_g = clamp(floor(5.0 / max(fd_st_sz, 0.05) + 0.5), 1.0, 48.0);
+    let fd_st_cs = fd_min / fd_st_g;
+    let fd_st_n = max(1.0, ceil(fd_w / fd_st_cs) * ceil(fd_h / fd_st_cs));
+    let fd_st_den = clamp(param("stain_density"), 0.0, 10000.0) * (1.0 + clamp(param("vary_stain_density"), 0.0, 1.0) * (hash1(fd_stkey + 0.61) * 2.0 - 1.0));
+    let fd_st_pp = clamp(fd_st_den * clamp(param("stain_print"), 0.0, 1.0) / fd_st_n, 0.0, 1.0);
+    let fd_st_pn = clamp(fd_st_den * clamp(param("stain_negative"), 0.0, 1.0) / fd_st_n, 0.0, 1.0);
+    let fd_st_ix = floor(fd_px / fd_st_cs);
+    let fd_st_iy = floor(fd_pyf / fd_st_cs);
+    let fd_st_op = clamp(param("stain_opacity"), 0.0, 1.0);
+    for (let fd_sj = -1.0; fd_sj <= 1.0; fd_sj += 1.0) {
+      for (let fd_si = -1.0; fd_si <= 1.0; fd_si += 1.0) {
+        let fd_scx = fd_st_ix + fd_si;
+        let fd_scy = fd_st_iy + fd_sj;
+        for (let fd_sl = 0.0; fd_sl < 2.0; fd_sl += 1.0) {
+          let fd_spw = (fd_sl < 0.5) ? fd_st_pp : fd_st_pn;
+          if (fd_spw > 0.00001 && hash3(fd_scx * 1.29 + 5.1, fd_scy * 1.51 + 2.7, fd_stkey + fd_sl * 23.3) < fd_spw) {
+            let fd_sx1 = fd_scx * 2.03 + 3.3;
+            let fd_sy1 = fd_scy * 1.87 + 6.1;
+            let fd_sccx = (fd_scx + 0.2 + 0.6 * hash3(fd_sx1 + 1.1, fd_sy1 + 2.3, fd_stkey + 17.0 + fd_sl * 7.0)) * fd_st_cs;
+            let fd_sccy = (fd_scy + 0.2 + 0.6 * hash3(fd_sx1 + 4.9, fd_sy1 + 7.1, fd_stkey + 29.0 + fd_sl * 7.0)) * fd_st_cs;
+            let fd_srad = max(1.0, fd_st_cs * 0.42 * max(0.1, 1.0 + param("vary_stain_size") * (hash3(fd_sx1 + 8.3, fd_sy1 + 0.9, fd_stkey + 43.0) * 2.0 - 1.0)));
+            let fd_sdist = hypot(fd_px - fd_sccx, fd_pyf - fd_sccy);
+            if (fd_sdist < fd_srad) {
+              let fd_sa = clamp(fd_st_op * (1.0 + param("vary_stain_opacity") * (hash3(fd_sx1 + 3.7, fd_sy1 + 5.3, fd_stkey + 59.0) * 2.0 - 1.0)), 0.0, 1.0) * (1.0 - smoothstep(fd_srad * 0.2, fd_srad, fd_sdist));
+              let fd_smc = hash3(fd_sx1 + 0.7, fd_sy1 + 3.1, fd_stkey + 71.0);
+              let fd_sbs = 1.0 + param("vary_stain_brightness") * (hash3(fd_sx1 + 6.3, fd_sy1 + 8.7, fd_stkey + 83.0) * 2.0 - 1.0);
+              let fd_svc = param("vary_stain_color");
+              fd_stlr += (clamp(mix(param_r("stain_color1"), param_r("stain_color2"), fd_smc) * fd_sbs * (1.0 + fd_svc * (hash3(fd_sx1 + 2.9, fd_sy1 + 4.1, fd_stkey + 91.0) * 2.0 - 1.0)), 0.0, 1.0) - fd_stlr) * fd_sa;
+              fd_stlg += (clamp(mix(param_g("stain_color1"), param_g("stain_color2"), fd_smc) * fd_sbs * (1.0 + fd_svc * (hash3(fd_sx1 + 2.9, fd_sy1 + 4.1, fd_stkey + 93.0) * 2.0 - 1.0)), 0.0, 1.0) - fd_stlg) * fd_sa;
+              fd_stlb += (clamp(mix(param_b("stain_color1"), param_b("stain_color2"), fd_smc) * fd_sbs * (1.0 + fd_svc * (hash3(fd_sx1 + 2.9, fd_sy1 + 4.1, fd_stkey + 97.0) * 2.0 - 1.0)), 0.0, 1.0) - fd_stlb) * fd_sa;
+              fd_stla += (1.0 - fd_stla) * fd_sa;
+            }
+          }
+        }
+      }
+    }
+  }
+  fd_cr = clamp(fd_cr * (1.0 - fd_stla) + fd_stlr, 0.0, 1.0);
+  fd_cg = clamp(fd_cg * (1.0 - fd_stla) + fd_stlg, 0.0, 1.0);
+  fd_cb = clamp(fd_cb * (1.0 - fd_stla) + fd_stlb, 0.0, 1.0);
+
+  // ---- Hairs (up to 4 persistent wiggling hair slots) ----
+  let fd_hlr = 0.0; let fd_hlg = 0.0; let fd_hlb = 0.0; let fd_hla = 0.0;
+  if (clamp(param("hairs"), 0.0, 4.0) > 0.00001 && clamp(param("hair_opacity"), 0.0, 1.0) > 0.00001) {
+    let fd_hr_pers = max(0.1, param("hair_persistence"));
+    let fd_hr_bk = floor(fd_fr / fd_hr_pers + 0.0001);
+    let fd_hr_colr = clamp(param_r("hair_color"), 0.0, 1.0);
+    let fd_hr_colg = clamp(param_g("hair_color"), 0.0, 1.0);
+    let fd_hr_colb = clamp(param_b("hair_color"), 0.0, 1.0);
+    let fd_hr_wamp = clamp(param("hair_wiggle_amp"), 0.0, 8.0);
+    let fd_hr_wfreq = clamp(param("hair_wiggle_freq"), 0.0, 100.0);
+    let fd_hr_sz = clamp(param("hair_size"), 0.02, 16.0);
+    let fd_hr_vsz = clamp(param("vary_hair_size"), 0.0, 8.0);
+    let fd_hr_op = clamp(param("hair_opacity"), 0.0, 1.0);
+    for (let fd_hi = 0.0; fd_hi < 4.0; fd_hi += 1.0) {
+      let fd_hw = clamp(clamp(param("hairs"), 0.0, 4.0) - fd_hi, 0.0, 1.0);
+      if (fd_hw > 0.00001) {
+        let fd_hk = fd_hi * 13.7 + fd_hr_bk * 7.9 + fd_seed;
+        let fd_hx0 = hash1(fd_hk + 0.11) * fd_w;
+        let fd_hlen = fd_h * (0.18 + 0.35 * hash1(fd_hk + 1.73));
+        let fd_hy0 = hash1(fd_hk + 2.31) * (fd_h + fd_hlen) - fd_hlen;
+        let fd_ht = (fd_pyf - fd_hy0) / max(fd_hlen, 1.0);
+        if (fd_ht >= 0.0 && fd_ht <= 1.0) {
+          let fd_hcurve = (hash1(fd_hk + 3.57) * 2.0 - 1.0) * 0.28 * fd_min * sin(3.14159265 * fd_ht);
+          let fd_hwig = fd_hr_wamp * 0.06 * fd_min * sin(fd_ht * 3.14159265 * fd_hr_wfreq * 2.0 + fd_t * 2.5 + hash1(fd_hk + 4.19) * 6.2831853);
+          let fd_hth = max(0.55, fd_min * 0.0016 * fd_hr_sz * max(0.15, 1.0 + fd_hr_vsz * (hash1(fd_hk + 5.43) * 2.0 - 1.0)));
+          let fd_hdx = (fd_px - fd_hx0 - fd_hcurve - fd_hwig) / fd_hth;
+          let fd_ha = fd_hr_op * fd_hw * exp(-fd_hdx * fd_hdx) * smoothstep(0.0, 0.06, fd_ht) * smoothstep(0.0, 0.06, 1.0 - fd_ht);
+          fd_hlr += (fd_hr_colr - fd_hlr) * fd_ha;
+          fd_hlg += (fd_hr_colg - fd_hlg) * fd_ha;
+          fd_hlb += (fd_hr_colb - fd_hlb) * fd_ha;
+          fd_hla += (1.0 - fd_hla) * fd_ha;
+        }
+      }
+    }
+  }
+  fd_cr = clamp(fd_cr * (1.0 - fd_hla) + fd_hlr, 0.0, 1.0);
+  fd_cg = clamp(fd_cg * (1.0 - fd_hla) + fd_hlg, 0.0, 1.0);
+  fd_cb = clamp(fd_cb * (1.0 - fd_hla) + fd_hlb, 0.0, 1.0);
+
+  // ---- Scratches (6 lanes: 3 black, 3 white; persistent lengths, weave, roughness, gaps, taper) ----
+  let fd_sk_cnt = clamp(param("scratches"), 0.0, 24.0);
+  let fd_sk_pb = clamp(fd_sk_cnt * clamp(param("black_scratches"), 0.0, 1.0) / 3.0, 0.0, 1.0);
+  let fd_sk_pw = clamp(fd_sk_cnt * clamp(param("white_scratches"), 0.0, 1.0) / 3.0, 0.0, 1.0);
+  let fd_sk_op = clamp(param("scratch_opacity"), 0.0, 1.0);
+  let fd_klr = 0.0; let fd_klg = 0.0; let fd_klb = 0.0; let fd_kla = 0.0;
+  if (fd_sk_op > 0.00001 && (fd_sk_pb > 0.00001 || fd_sk_pw > 0.00001)) {
+    let fd_sk_lenb = max(1.0, param("black_scratch_length"));
+    let fd_sk_lenw = max(1.0, param("white_scratch_length"));
+    let fd_sk_w0 = clamp(param("scratch_width"), 0.0, 64.0);
+    let fd_sk_vw = clamp(param("vary_scratches_width"), 0.0, 1.0);
+    let fd_sk_tp = clamp(param("scratch_taper"), 0.0, 0.5);
+    let fd_sk_rg = clamp(param("scratch_roughness"), 0.0, 8.0);
+    let fd_sk_rf = max(param("scratch_rough_freq"), 0.01);
+    let fd_sk_gp = clamp(param("gaps"), 0.0, 1.0);
+    let fd_sk_gf = max(param("gaps_freq"), 0.0);
+    let fd_sk_ac = clamp(param("scratch_area_center"), -8.0, 8.0);
+    let fd_sk_aw = clamp(param("scratch_area_width"), 0.0, 8.0);
+    let fd_sk_wa = clamp(param("weave_amount"), 0.0, 4.0);
+    let fd_sk_wf = max(param("weave_frequency"), 0.01);
+    let fd_sk_sw = max(fd_h / 480.0, 1.0);
+    for (let fd_si2 = 0.0; fd_si2 < 6.0; fd_si2 += 1.0) {
+      let fd_swh = (fd_si2 > 2.5) ? 1.0 : 0.0;
+      let fd_sp2 = (fd_swh > 0.5) ? fd_sk_pw : fd_sk_pb;
+      if (fd_sp2 > 0.00001) {
+        let fd_slen2 = (fd_swh > 0.5) ? fd_sk_lenw : fd_sk_lenb;
+        let fd_sbk = floor(fd_fr / fd_slen2 + 0.0001);
+        let fd_skey = fd_si2 * 19.1 + fd_sbk * 5.3 + fd_seed + fd_swh * 101.0;
+        if (hash1(fd_skey + 0.37) < fd_sp2) {
+          let fd_sx02 = fd_w * (0.5 + fd_sk_ac * 0.5) + (hash1(fd_skey + 1.21) * 2.0 - 1.0) * fd_sk_aw * fd_w * 0.5;
+          let fd_swp = hash1(fd_skey + 2.13) * 6.2831853;
+          let fd_swid = max(0.55, fd_sk_w0 * fd_sk_sw * 0.8 * (1.0 + fd_sk_vw * (hash1(fd_skey + 3.47) * 2.0 - 1.0)));
+          let fd_sweave = fd_sk_wa * fd_w * 0.5 * sin((fd_pyf / fd_h) * 3.1 + fd_fr * fd_sk_wf * 6.2831853 + fd_swp);
+          let fd_srough = (hash2(fd_pyf * (fd_sk_rf / max(fd_h, 1.0)) * 0.35, fd_skey + 4.91) * 2.0 - 1.0) * fd_sk_rg * fd_swid * 1.2;
+          let fd_sdx2 = abs(fd_px - fd_sx02 - fd_sweave - fd_srough);
+          let fd_styp = fd_pyf / fd_h;
+          let fd_senv2 = (fd_sk_tp < 0.001) ? 1.0 : (smoothstep(0.0, fd_sk_tp, fd_styp) * smoothstep(0.0, fd_sk_tp, 1.0 - fd_styp));
+          let fd_sgap = 1.0;
+          if (fd_sk_gp > 0.00001 && fd_sk_gf > 0.00001) {
+            fd_sgap = step(fd_sk_gp * 0.5, hash2(floor(fd_styp * max(1.0, fd_sk_gf * 0.25)), fd_skey + 6.17));
+          }
+          let fd_ska = fd_sk_op * (1.0 - smoothstep(fd_swid * 0.5, fd_swid, fd_sdx2)) * fd_senv2 * fd_sgap;
+          if (fd_ska > 0.00001) {
+            fd_klr += (fd_swh - fd_klr) * fd_ska;
+            fd_klg += (fd_swh - fd_klg) * fd_ska;
+            fd_klb += (fd_swh - fd_klb) * fd_ska;
+            fd_kla += (1.0 - fd_kla) * fd_ska;
+          }
+        }
+      }
+    }
+  }
+  fd_cr = clamp(fd_cr * (1.0 - fd_kla) + fd_klr, 0.0, 1.0);
+  fd_cg = clamp(fd_cg * (1.0 - fd_kla) + fd_klg, 0.0, 1.0);
+  fd_cb = clamp(fd_cb * (1.0 - fd_kla) + fd_klb, 0.0, 1.0);
+
+  // ---- Vignette ----
+  let fd_vd = clamp(param("vignette_darkness"), 0.0, 1.0);
+  if (fd_vd > 0.00001) {
+    let fd_vcx = (fd_px / fd_w - 0.5) * 2.0;
+    let fd_vcy = (fd_py / fd_h - 0.5) * 2.0 * max(param("vignette_rel_height"), 0.1);
+    let fd_vdist = hypot(fd_vcx, fd_vcy);
+    let fd_vrad = max(param("vignette_radius"), 0.0);
+    let fd_vsoft = max(param("vignette_edge_softness"), 0.0001);
+    let fd_vk = clamp(1.0 - fd_vd * smoothstep(fd_vrad - fd_vsoft, fd_vrad + fd_vsoft, fd_vdist), 0.0, 1.0);
+    fd_cr = clamp(fd_cr * fd_vk, 0.0, 1.0);
+    fd_cg = clamp(fd_cg * fd_vk, 0.0, 1.0);
+    fd_cb = clamp(fd_cb * fd_vk, 0.0, 1.0);
+  }
+
+  // ---- Interframe border (unexposed film bars revealed while the frame shakes) ----
+  let fd_bh = max(param("interframe_border_height"), 0.0) * fd_h * 0.5;
+  let fd_bgate = (fd_sh_amp > 0.00001) ? clamp(fd_sh_gate * fd_sh_amp, 0.0, 1.0) : 0.0;
+  if (fd_bh > 0.0 && fd_bgate > 0.00001) {
+    let fd_bk = clamp(1.0 - fd_bgate * (1.0 - smoothstep(fd_bh * 0.5, fd_bh, min(fd_py, fd_h - fd_py))), 0.0, 1.0);
+    fd_cr = clamp(fd_cr * fd_bk, 0.0, 1.0);
+    fd_cg = clamp(fd_cg * fd_bk, 0.0, 1.0);
+    fd_cb = clamp(fd_cb * fd_bk, 0.0, 1.0);
+  }
+
+  // ---- Grain (value noise per channel, tonal weights, hold patterns) ----
+  let fd_gr_amp = clamp(param("grain_amp"), 0.0, 2.0);
+  if (fd_gr_amp > 0.00001) {
+    let fd_gr_hold = param_enum("grain_hold");
+    let fd_gr_sl = fd_fr;
+    if (fd_gr_hold < 0.5) {
+      fd_gr_sl = floor(frame * 2.0 + 0.0001);
+    } else if (fd_gr_hold > 1.5) {
+      let fd_gr_p = floor(fd_gr_hold - 1.5 + 0.5);
+      let fd_gr_c5 = mod(fd_fr - fd_gr_p, 5.0);
+      fd_gr_sl = floor((fd_fr - fd_gr_p) / 5.0 + 0.001) * 2.0 + ((fd_gr_c5 < 2.0) ? 0.0 : 1.0) + fd_gr_p * 4.0;
+    }
+    let fd_gr_key = fd_gr_sl * 11.37 + fd_seed * 0.77 + 5.0;
+    let fd_gr_sz = max(param("grain_size"), 0.001);
+    let fd_gr_bl = max(param("grain_blur"), 0.0);
+    let fd_gr_gm = param_bool("grain_mono") ? 1.0 : 0.0;
+    let fd_gr_cr = max(0.5, fd_gr_sz * (1.0 + fd_gr_bl * clamp(param("grain_blur_red"), 0.0, 8.0) * 40.0));
+    let fd_gr_cg = max(0.5, fd_gr_sz * (1.0 + fd_gr_bl * clamp(param("grain_blur_green"), 0.0, 8.0) * 40.0));
+    let fd_gr_cb2 = max(0.5, fd_gr_sz * (1.0 + fd_gr_bl * clamp(param("grain_blur_blue"), 0.0, 8.0) * 40.0));
+    let fd_gr_cg2 = mix(fd_gr_cg, fd_gr_cr, fd_gr_gm);
+    let fd_gr_cb3 = mix(fd_gr_cb2, fd_gr_cr, fd_gr_gm);
+    let fd_gr_nr = fd_vn(fd_px / fd_gr_cr + 3.1, fd_py / fd_gr_cr + 7.3, fd_gr_key + 0.5, fd_gr_key * 0.31 + 1.1) * 2.0 - 1.0;
+    let fd_gr_ng = fd_vn(fd_px / fd_gr_cg2 + 3.1 + mix(17.3, 0.0, fd_gr_gm), fd_py / fd_gr_cg2 + 7.3 + mix(23.9, 0.0, fd_gr_gm), fd_gr_key + 0.5 + mix(41.0, 0.0, fd_gr_gm), fd_gr_key * 0.31 + 1.1 + mix(0.37, 0.0, fd_gr_gm)) * 2.0 - 1.0;
+    let fd_gr_nb = fd_vn(fd_px / fd_gr_cb3 + 3.1 + mix(53.7, 0.0, fd_gr_gm), fd_py / fd_gr_cb3 + 7.3 + mix(67.1, 0.0, fd_gr_gm), fd_gr_key + 0.5 + mix(83.0, 0.0, fd_gr_gm), fd_gr_key * 0.31 + 1.1 + mix(0.73, 0.0, fd_gr_gm)) * 2.0 - 1.0;
+    let fd_gr_dk = clamp(param("grain_amp_darks"), 0.0, 2.0);
+    let fd_gr_br = clamp(param("grain_amp_brights"), 0.0, 2.0);
+    let fd_gr_wr = fd_gr_dk * (1.0 - fd_cr) + (1.0 - abs(2.0 * fd_cr - 1.0)) + fd_gr_br * fd_cr;
+    let fd_gr_wg = fd_gr_dk * (1.0 - fd_cg) + (1.0 - abs(2.0 * fd_cg - 1.0)) + fd_gr_br * fd_cg;
+    let fd_gr_wb = fd_gr_dk * (1.0 - fd_cb) + (1.0 - abs(2.0 * fd_cb - 1.0)) + fd_gr_br * fd_cb;
+    fd_cr = clamp(fd_cr + fd_gr_amp * clamp(param("grain_amp_red"), 0.0, 8.0) * fd_gr_wr * fd_gr_nr * 0.1, 0.0, 1.0);
+    fd_cg = clamp(fd_cg + fd_gr_amp * clamp(param("grain_amp_green"), 0.0, 8.0) * fd_gr_wg * fd_gr_ng * 0.1, 0.0, 1.0);
+    fd_cb = clamp(fd_cb + fd_gr_amp * clamp(param("grain_amp_blue"), 0.0, 8.0) * fd_gr_wb * fd_gr_nb * 0.1, 0.0, 1.0);
+  }
+
+  // ---- Mask blend and premultiplied RGBA8 output ----
+  let fd_m = 1.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    fd_m = clamp(pass_r("fd_mask_blur_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+  }
+  let fd_osa = clamp(a, 0.0, 1.0);
+  let fd_oinv = (fd_mode > 0.5 && fd_mode < 1.5 && fd_osa > 0.00001) ? 1.0 / fd_osa : 1.0;
+  let fd_orr = clamp(r * fd_oinv, 0.0, 1.0);
+  let fd_org = clamp(g * fd_oinv, 0.0, 1.0);
+  let fd_orb = clamp(b * fd_oinv, 0.0, 1.0);
+  let fd_finr = mix(fd_orr, fd_cr, fd_m);
+  let fd_fing = mix(fd_org, fd_cg, fd_m);
+  let fd_finb = mix(fd_orb, fd_cb, fd_m);
+  r = clamp(fd_finr * fd_oa, 0.0, 1.0);
+  g = clamp(fd_fing * fd_oa, 0.0, 1.0);
+  b = clamp(fd_finb * fd_oa, 0.0, 1.0);
+  a = fd_oa;
+}

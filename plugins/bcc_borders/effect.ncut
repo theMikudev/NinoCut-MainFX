@@ -1,0 +1,199 @@
+// BCC+ Borders - NinoCut MainFX (v3, clean-room)
+// Vendor reference: Boris FX Continuum 2027, BCC Art Looks category.
+// Single-pass direct-math border synthesis: no extra passes and no source
+// sampling unless border coverage is non-zero. See README.md for the style
+// table, formulas and approximations.
+output rgba8;
+
+// Signed distance to a rounded rectangle (positive in the border, negative in
+// the clear inner area) for local point (ax, ay) = (|lx|, |ly|), inner half
+// extents (hx, hy) and corner radius rc. With rc = 0.0 this is the Chebyshev
+// distance to an axis-aligned rectangle.
+fn br_sdf(ax, ay, hx, hy, rc) = hypot(max(ax - hx + rc, 0.0), max(ay - hy + rc, 0.0)) + min(max(ax - hx + rc, ay - hy + rc), 0.0) - rc;
+
+shader {
+  let sc_mix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  // Early-out: fully mixed with the original -> default r,g,b,a (= source) are kept.
+  if (sc_mix < 0.9999) {
+    let sc_min_d = min(width, height);
+    let sc_scale = clamp(param("scale"), 0.0, 300.0) / 100.0;
+    let sc_soft = clamp(param("softness"), 0.0, 100.0) / 100.0;
+    let sc_rough = clamp(param("roughness"), 0.0, 100.0) / 100.0;
+    let sc_size = clamp(param("size"), 0.0, 50.0) / 100.0;
+    let sc_hw = width * 0.5;
+    let sc_hh = height * 0.5;
+    let sc_cx0 = x - (sc_hw - 0.5);
+    let sc_cy0 = y - (sc_hh - 0.5);
+
+    // Orientation (90-degree steps) + free Rotate (clockwise, degrees).
+    let sc_deg = param("rotate");
+    if (param_enum_is("orientation", "90 degrees")) { sc_deg += 90.0; }
+    if (param_enum_is("orientation", "180 degrees")) { sc_deg += 180.0; }
+    if (param_enum_is("orientation", "270 degrees")) { sc_deg += 270.0; }
+    let sc_th = radians(sc_deg);
+    let sc_lx = sc_cx0 * cos(sc_th) + sc_cy0 * sin(sc_th);
+    let sc_ly = -sc_cx0 * sin(sc_th) + sc_cy0 * cos(sc_th);
+    let sc_ax = abs(sc_lx);
+    let sc_ay = abs(sc_ly);
+    let sc_ex = sc_hw - sc_ax;
+    let sc_ey = sc_hh - sc_ay;
+    let sc_edge = min(sc_ex, sc_ey);
+
+    // Deterministic noise seed; Randomize re-seeds per frame.
+    let sc_seed = param_bool("randomize") ? (mod(floor(frame), 997.0) * 37.0 + 11.0) : 7.0;
+
+    // ---- Defaults: Custom type (rectangular border, Size + Color) ----
+    let sc_T = sc_size * sc_min_d * sc_scale;
+    let sc_br = param_r("color");
+    let sc_bg = param_g("color");
+    let sc_bb = param_b("color");
+    let sc_ba = param_a("color");
+    let sc_sd = br_sdf(sc_ax, sc_ay, sc_hw - sc_T, sc_hh - sc_T, 0.0);
+    let sc_extra = 0.0;
+
+    if (!param_enum_is("type", "Custom")) {
+      // Pre-made defaults: plain rectangular border, 8% of short side, black.
+      sc_T = 0.08 * sc_min_d * sc_scale;
+      sc_br = 0.0;
+      sc_bg = 0.0;
+      sc_bb = 0.0;
+      sc_ba = 1.0;
+      if (param_enum_is("type", "White Matte")) {
+        sc_T = 0.08 * sc_min_d * sc_scale;
+        sc_br = 1.0;
+        sc_bg = 1.0;
+        sc_bb = 1.0;
+        sc_sd = br_sdf(sc_ax, sc_ay, sc_hw - sc_T, sc_hh - sc_T, 0.0);
+      } else {
+        if (param_enum_is("type", "Soft Vignette")) {
+          sc_T = 0.24 * sc_min_d * sc_scale;
+          let sv_tf = clamp(sc_T / max(0.70710678 * sc_min_d, 0.0001), 0.0, 1.0);
+          let sv_rn = hypot(sc_lx / max(sc_hw, 0.0001), sc_ly / max(sc_hh, 0.0001)) * 0.70710678;
+          sc_sd = (sv_rn - (1.0 - sv_tf)) * sc_min_d;
+          sc_extra = 0.09 * sc_min_d * sc_scale;
+        } else {
+          if (param_enum_is("type", "Rounded Corners")) {
+            sc_T = 0.07 * sc_min_d * sc_scale;
+            let rc_hx = sc_hw - sc_T;
+            let rc_hy = sc_hh - sc_T;
+            let rc_r = min(0.16 * sc_min_d * sc_scale, max(min(rc_hx, rc_hy), 0.0));
+            sc_sd = br_sdf(sc_ax, sc_ay, rc_hx, rc_hy, rc_r);
+          } else {
+            if (param_enum_is("type", "Double Line")) {
+              sc_T = 0.10 * sc_min_d * sc_scale;
+              sc_br = 1.0;
+              sc_bg = 1.0;
+              sc_bb = 1.0;
+              let dl_o = 0.35 * sc_T;
+              // Outer line: e in [0, 0.35T]; gap: (0.35T, 0.65T); inner line: [0.65T, T].
+              sc_sd = max(dl_o - sc_edge, min(sc_T - sc_edge, sc_edge - 0.65 * sc_T));
+            } else {
+              if (param_enum_is("type", "Film Frame")) {
+                sc_T = 0.05 * sc_min_d * sc_scale;
+                let ff_tb = sc_T * 1.8;
+                let ff_cy = (sc_T - ff_tb) * 0.5;
+                let ff_hx = sc_hw - sc_T;
+                let ff_hy = sc_hh - (sc_T + ff_tb) * 0.5;
+                let ff_r = min(0.04 * sc_min_d * sc_scale, max(min(ff_hx, ff_hy), 0.0));
+                sc_sd = br_sdf(sc_ax, abs(sc_ly - ff_cy), ff_hx, ff_hy, ff_r);
+              } else {
+                if (param_enum_is("type", "Polaroid")) {
+                  sc_T = 0.06 * sc_min_d * sc_scale;
+                  sc_br = 0.9608;
+                  sc_bg = 0.9608;
+                  sc_bb = 0.9412;
+                  let po_tb = sc_T * 3.5;
+                  let po_cy = (sc_T - po_tb) * 0.5;
+                  let po_hx = sc_hw - sc_T;
+                  let po_hy = sc_hh - (sc_T + po_tb) * 0.5;
+                  sc_sd = br_sdf(sc_ax, abs(sc_ly - po_cy), po_hx, po_hy, 0.0);
+                } else {
+                  if (param_enum_is("type", "Postage Stamp")) {
+                    sc_T = 0.09 * sc_min_d * sc_scale;
+                    sc_br = 1.0;
+                    sc_bg = 1.0;
+                    sc_bb = 1.0;
+                    let ps_s = (sc_ex < sc_ey) ? sc_ly : sc_lx;
+                    let ps_p = max(sc_T * 0.8, 0.5);
+                    let ps_wave = 0.42 * sc_T * (0.5 + 0.5 * cos(6.2831853 * ps_s / ps_p));
+                    sc_sd = sc_T - sc_edge - ps_wave;
+                  } else {
+                    if (param_enum_is("type", "Torn Edge")) {
+                      sc_T = 0.08 * sc_min_d * sc_scale;
+                      sc_br = 0.949;
+                      sc_bg = 0.918;
+                      sc_bb = 0.847;
+                      let tn_n = noise2(sc_lx * 0.045, sc_ly * 0.045, sc_seed + 5.0) + 0.5 * noise2(sc_lx * 0.11, sc_ly * 0.11, sc_seed + 9.0);
+                      let tn_d = (tn_n / 1.5 - 0.5) * 0.10 * sc_min_d * sc_scale;
+                      sc_sd = sc_T - sc_edge + tn_d;
+                    } else {
+                      if (param_enum_is("type", "Inset Line")) {
+                        sc_T = 0.09 * sc_min_d * sc_scale;
+                        sc_br = 1.0;
+                        sc_bg = 1.0;
+                        sc_bb = 1.0;
+                        let il_in = 0.55 * sc_T;
+                        let il_w = 0.14 * sc_T;
+                        sc_sd = min(sc_edge - il_in, il_in + il_w - sc_edge);
+                      } else {
+                        if (param_enum_is("type", "Grunge Edge")) {
+                          sc_T = 0.09 * sc_min_d * sc_scale;
+                          sc_br = 0.0;
+                          sc_bg = 0.0;
+                          sc_bb = 0.0;
+                          let ge_n = 0.6 * noise2(sc_lx * 0.06, sc_ly * 0.06, sc_seed + 3.0) + 0.4 * noise2(sc_lx * 0.17, sc_ly * 0.17, sc_seed + 23.0);
+                          let ge_d = (ge_n - 0.5) * 0.16 * sc_min_d * sc_scale;
+                          sc_sd = sc_T - sc_edge + ge_d;
+                        } else {
+                          // Black Matte (and fallback): plain rectangular black border.
+                          sc_sd = br_sdf(sc_ax, sc_ay, sc_hw - sc_T, sc_hh - sc_T, 0.0);
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // Roughness: two-octave value noise displaces the inner border edge.
+    if (sc_rough > 0.001) {
+      let rg_n = 0.65 * noise2(sc_lx * 0.07, sc_ly * 0.07, sc_seed) + 0.35 * noise2(sc_lx * 0.19, sc_ly * 0.19, sc_seed + 17.0);
+      sc_sd += (rg_n - 0.5) * sc_rough * 0.16 * sc_min_d * sc_scale;
+    }
+
+    // Softness -> coverage.
+    let sc_feather = sc_soft * 0.12 * sc_min_d * sc_scale + sc_extra;
+    let sc_cov = 0.0;
+    if (sc_feather > 0.0005) {
+      sc_cov = smoothstep(-sc_feather, sc_feather, sc_sd);
+    } else {
+      sc_cov = step(0.0, sc_sd);
+    }
+
+    // Composite only where the border actually covers this pixel.
+    if (sc_cov > 0.0005) {
+      if (param_bool("invert")) {
+        sc_br = 1.0 - sc_br;
+        sc_bg = 1.0 - sc_bg;
+        sc_bb = 1.0 - sc_bb;
+      }
+      let sc_ca = clamp(sc_cov * clamp(sc_ba, 0.0, 1.0), 0.0, 1.0);
+      let sc_sr = sample_r(0.0, 0.0);
+      let sc_sg = sample_g(0.0, 0.0);
+      let sc_sb = sample_b(0.0, 0.0);
+      let sc_sa = sample_a(0.0, 0.0);
+      let sc_er = clamp(sc_br, 0.0, 1.0) * sc_ca + sc_sr * (1.0 - sc_ca);
+      let sc_eg = clamp(sc_bg, 0.0, 1.0) * sc_ca + sc_sg * (1.0 - sc_ca);
+      let sc_eb = clamp(sc_bb, 0.0, 1.0) * sc_ca + sc_sb * (1.0 - sc_ca);
+      let sc_ea = sc_ca + sc_sa * (1.0 - sc_ca);
+      r = clamp(mix(sc_er, sc_sr, sc_mix), 0.0, 1.0);
+      g = clamp(mix(sc_eg, sc_sg, sc_mix), 0.0, 1.0);
+      b = clamp(mix(sc_eb, sc_sb, sc_mix), 0.0, 1.0);
+      a = clamp(mix(sc_ea, sc_sa, sc_mix), 0.0, 1.0);
+    }
+  }
+}

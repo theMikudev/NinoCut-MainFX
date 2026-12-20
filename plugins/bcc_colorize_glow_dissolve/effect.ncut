@@ -1,0 +1,134 @@
+// BCC Colorize Glow Dissolve - NinoCut MainFX (v3, clean-room)
+// Underlying dissolve plus a channel-driven glow colorized by a gradient; an animated Circle/Line region carries it across the transition.
+output rgba8;
+
+fn cgd_ch(pr, pg, pb, pa, md) = (pa > 0.00001) ? ((md < 0.5) ? clamp(0.2126 * pr / pa + 0.7152 * pg / pa + 0.0722 * pb / pa, 0.0, 1.0) : (md < 1.5) ? clamp(pr / pa, 0.0, 1.0) : (md < 2.5) ? clamp(pg / pa, 0.0, 1.0) : (md < 3.5) ? clamp(pb / pa, 0.0, 1.0) : clamp(max(pr / pa, max(pg / pa, pb / pa)), 0.0, 1.0)) : 0.0;
+
+shader {
+  let cg_t = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  if (cg_t <= 0.000001) {
+    r = r; g = g; b = b; a = a;
+  } else if (cg_t >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    // Underlying dissolve timed around the midpoint by Dissolve Duration.
+    let cg_dd = max(clamp(param("dissolve_duration"), 0.0, 100.0) / 100.0, 0.0001);
+    let cg_d = clamp(0.5 + (cg_t - 0.5) / cg_dd, 0.0, 1.0);
+
+    // Glow amount hump shaped by Ease In/Mid/Out.
+    let cg_e1 = clamp(param("glow_ease_in"), 0.0, 100.0) / 100.0;
+    let cg_e2 = clamp(param("glow_ease_mid"), 0.0, 100.0) / 100.0;
+    let cg_e3 = clamp(param("glow_ease_out"), 0.0, 100.0) / 100.0;
+    let cg_u = mix(cg_t, cg_t * cg_t, cg_e1);
+    cg_u = mix(cg_u, 1.0 - (1.0 - cg_u) * (1.0 - cg_u), cg_e3);
+    let cg_hump = pow(max(4.0 * cg_u * (1.0 - cg_u), 0.0), 1.0 + cg_e2);
+
+    // Normalized region coordinate from the center point: radial or directional Line band.
+    let cg_cx = clamp(param_x("center_point"), 0.0, 1.0) * (width - 1.0);
+    let cg_cy = clamp(param_y("center_point"), 0.0, 1.0) * (height - 1.0);
+    let cg_pos = 0.0;
+    if (param_enum_is("region_type", "Line")) {
+      let cg_ang = radians(clamp(param("direction"), -180.0, 180.0));
+      let cg_dx = cos(cg_ang);
+      let cg_dy = sin(cg_ang);
+      let cg_mx = max(abs(cg_dx * (0.0 - cg_cx) + cg_dy * (0.0 - cg_cy)), abs(cg_dx * ((width - 1.0) - cg_cx) + cg_dy * (0.0 - cg_cy)));
+      cg_mx = max(cg_mx, max(abs(cg_dx * (0.0 - cg_cx) + cg_dy * ((height - 1.0) - cg_cy)), abs(cg_dx * ((width - 1.0) - cg_cx) + cg_dy * ((height - 1.0) - cg_cy))));
+      cg_pos = abs((x - cg_cx) * cg_dx + (y - cg_cy) * cg_dy) / max(cg_mx, 0.0001);
+    } else {
+      let cg_rm = max(max(hypot(cg_cx, cg_cy), hypot((width - 1.0) - cg_cx, cg_cy)), max(hypot(cg_cx, (height - 1.0) - cg_cy), hypot((width - 1.0) - cg_cx, (height - 1.0) - cg_cy)));
+      cg_pos = hypot(x - cg_cx, y - cg_cy) / max(cg_rm, 0.0001);
+    }
+    cg_pos = clamp(cg_pos, 0.0, 1.0);
+
+    // Animated region mask.
+    let cg_soft = clamp(param("softness"), 0.0, 100.0) / 100.0 * 0.5;
+    let cg_reg = 1.0;
+    if (!param_enum_is("animation_type", "None")) {
+      let cg_r = cg_t;
+      if (param_enum_is("animation_type", "Out & In") || param_enum_is("animation_type", "In & Out")) {
+        cg_r = 1.0 - abs(2.0 * cg_t - 1.0);
+      }
+      if (param_enum_is("animation_type", "Out") || param_enum_is("animation_type", "Out & In")) {
+        if (cg_soft <= 0.0001) {
+          cg_reg = (cg_pos <= cg_r) ? 1.0 : 0.0;
+        } else {
+          cg_reg = 1.0 - smoothstep(cg_r - cg_soft, cg_r + cg_soft, cg_pos);
+        }
+      } else {
+        let cg_in = 1.0 - cg_r;
+        if (cg_soft <= 0.0001) {
+          cg_reg = (cg_pos >= cg_in) ? 1.0 : 0.0;
+        } else {
+          cg_reg = smoothstep(cg_in - cg_soft, cg_in + cg_soft, cg_pos);
+        }
+      }
+    }
+
+    // Center base mix (premultiplied).
+    let cg_tr = input_r("to", x, y, 0.0, 0.0);
+    let cg_tg = input_g("to", x, y, 0.0, 0.0);
+    let cg_tb = input_b("to", x, y, 0.0, 0.0);
+    let cg_ta = input_a("to", x, y, 0.0, 0.0);
+    let cg_mr = mix(r, cg_tr, cg_d);
+    let cg_mg = mix(g, cg_tg, cg_d);
+    let cg_mb = mix(b, cg_tb, cg_d);
+    let cg_ma = mix(a, cg_ta, cg_d);
+
+    // Glow channel: 5-point bounded cross (center + 4 axis neighbors), nearest taps of the mixed dissolve.
+    let cg_ch = param_enum("glow_channel");
+    let cg_rad = max(2.0, min(width, height) * 0.025);
+    let cg_gv = cgd_ch(cg_mr, cg_mg, cg_mb, cg_ma, cg_ch);
+    let cg_nsum = 0.0;
+
+    let cg_n1r = mix(input_r("source", x + cg_rad, y, 0.0, 0.0), input_r("to", x + cg_rad, y, 0.0, 0.0), cg_d);
+    let cg_n1g = mix(input_g("source", x + cg_rad, y, 0.0, 0.0), input_g("to", x + cg_rad, y, 0.0, 0.0), cg_d);
+    let cg_n1b = mix(input_b("source", x + cg_rad, y, 0.0, 0.0), input_b("to", x + cg_rad, y, 0.0, 0.0), cg_d);
+    let cg_n1a = mix(input_a("source", x + cg_rad, y, 0.0, 0.0), input_a("to", x + cg_rad, y, 0.0, 0.0), cg_d);
+    cg_nsum += cgd_ch(cg_n1r, cg_n1g, cg_n1b, cg_n1a, cg_ch);
+
+    let cg_n2r = mix(input_r("source", x - cg_rad, y, 0.0, 0.0), input_r("to", x - cg_rad, y, 0.0, 0.0), cg_d);
+    let cg_n2g = mix(input_g("source", x - cg_rad, y, 0.0, 0.0), input_g("to", x - cg_rad, y, 0.0, 0.0), cg_d);
+    let cg_n2b = mix(input_b("source", x - cg_rad, y, 0.0, 0.0), input_b("to", x - cg_rad, y, 0.0, 0.0), cg_d);
+    let cg_n2a = mix(input_a("source", x - cg_rad, y, 0.0, 0.0), input_a("to", x - cg_rad, y, 0.0, 0.0), cg_d);
+    cg_nsum += cgd_ch(cg_n2r, cg_n2g, cg_n2b, cg_n2a, cg_ch);
+
+    let cg_n3r = mix(input_r("source", x, y + cg_rad, 0.0, 0.0), input_r("to", x, y + cg_rad, 0.0, 0.0), cg_d);
+    let cg_n3g = mix(input_g("source", x, y + cg_rad, 0.0, 0.0), input_g("to", x, y + cg_rad, 0.0, 0.0), cg_d);
+    let cg_n3b = mix(input_b("source", x, y + cg_rad, 0.0, 0.0), input_b("to", x, y + cg_rad, 0.0, 0.0), cg_d);
+    let cg_n3a = mix(input_a("source", x, y + cg_rad, 0.0, 0.0), input_a("to", x, y + cg_rad, 0.0, 0.0), cg_d);
+    cg_nsum += cgd_ch(cg_n3r, cg_n3g, cg_n3b, cg_n3a, cg_ch);
+
+    let cg_n4r = mix(input_r("source", x, y - cg_rad, 0.0, 0.0), input_r("to", x, y - cg_rad, 0.0, 0.0), cg_d);
+    let cg_n4g = mix(input_g("source", x, y - cg_rad, 0.0, 0.0), input_g("to", x, y - cg_rad, 0.0, 0.0), cg_d);
+    let cg_n4b = mix(input_b("source", x, y - cg_rad, 0.0, 0.0), input_b("to", x, y - cg_rad, 0.0, 0.0), cg_d);
+    let cg_n4a = mix(input_a("source", x, y - cg_rad, 0.0, 0.0), input_a("to", x, y - cg_rad, 0.0, 0.0), cg_d);
+    cg_nsum += cgd_ch(cg_n4r, cg_n4g, cg_n4b, cg_n4a, cg_ch);
+
+    cg_gv = clamp(0.36 * cg_gv + 0.16 * cg_nsum, 0.0, 1.0);
+
+    // Gradient colorize + brightness/contrast peaks scaled by the current glow hump.
+    let cg_gr = gradient_r("glow_gradient", cg_gv);
+    let cg_gg = gradient_g("glow_gradient", cg_gv);
+    let cg_gb = gradient_b("glow_gradient", cg_gv);
+    let cg_ga = clamp(gradient_a("glow_gradient", cg_gv), 0.0, 1.0);
+    let cg_bp = clamp(param("brightness_peak"), 0.0, 200.0) / 100.0;
+    let cg_cp = clamp(param("contrast_peak"), 0.0, 100.0) / 100.0;
+    let cg_con = 1.0 + cg_cp * cg_hump;
+    let cg_gain = 1.0 + cg_bp * cg_hump;
+    cg_gr = clamp((cg_gr - 0.5) * cg_con + 0.5, 0.0, 4.0) * cg_gain;
+    cg_gg = clamp((cg_gg - 0.5) * cg_con + 0.5, 0.0, 4.0) * cg_gain;
+    cg_gb = clamp((cg_gb - 0.5) * cg_con + 0.5, 0.0, 4.0) * cg_gain;
+
+    // Additive glow over the underlying dissolve, weighted by region mask and hump.
+    let cg_w = clamp(cg_reg * cg_hump, 0.0, 1.0);
+    let cg_add = clamp(cg_ga * cg_w, 0.0, 1.0);
+    let cg_oa = clamp(cg_ma + cg_add, 0.0, 1.0);
+    r = clamp(cg_mr + cg_gr * cg_add, 0.0, cg_oa);
+    g = clamp(cg_mg + cg_gg * cg_add, 0.0, cg_oa);
+    b = clamp(cg_mb + cg_gb * cg_add, 0.0, cg_oa);
+    a = cg_oa;
+  }
+}

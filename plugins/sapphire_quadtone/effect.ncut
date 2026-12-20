@@ -1,0 +1,169 @@
+// QuadTone - NinoCut MainFX (v3)
+// Clean-room implementation of Boris FX Sapphire 2027 QuadTone documented controls.
+// Single direct shader (no passes): 4 brightness stops (Color0..Color3), sorted per pixel, per-segment Softness scaling
+// (Softness 01/12/23), optional 3x3 Gaussian mask.
+output rgba8;
+
+fn qt_ease(u, s) =
+  0.5 + 0.5 * sign(2.0 * smoothstep(0.0, 1.0, clamp(u, 0.0, 1.0)) - 1.0) * pow(abs(2.0 * smoothstep(0.0, 1.0, clamp(u, 0.0, 1.0)) - 1.0), clamp(1.0 / max(s, 0.001), 0.01, 1024.0));
+
+fn qt_cr(id) = (id < 0.5) ? param_r("color0") : (id < 1.5) ? param_r("color1") : (id < 2.5) ? param_r("color2") : param_r("color3");
+fn qt_cg(id) = (id < 0.5) ? param_g("color0") : (id < 1.5) ? param_g("color1") : (id < 2.5) ? param_g("color2") : param_g("color3");
+fn qt_cb(id) = (id < 0.5) ? param_b("color0") : (id < 1.5) ? param_b("color1") : (id < 2.5) ? param_b("color2") : param_b("color3");
+
+shader {
+  // Premultiplied RGBA8 source -> straight RGB; alpha is copied unchanged.
+  let qt_a = clamp(a, 0.0, 1.0);
+  let qt_inva = (qt_a > 0.00001) ? 1.0 / qt_a : 0.0;
+  let qt_sr = clamp(r * qt_inva, 0.0, 1.0);
+  let qt_sg = clamp(g * qt_inva, 0.0, 1.0);
+  let qt_sb = clamp(b * qt_inva, 0.0, 1.0);
+
+  // Source brightness: Rec.709 luma clamped 0..1.
+  let qt_bright = clamp(0.2126 * qt_sr + 0.7152 * qt_sg + 0.0722 * qt_sb, 0.0, 1.0);
+
+  // Stops sorted ascending by At Bright (stable 4-element bubble network).
+  let qt_k0 = param("color0_at_bright");
+  let qt_i0 = 0.0;
+  let qt_k1 = param("color1_at_bright");
+  let qt_i1 = 1.0;
+  let qt_k2 = param("color2_at_bright");
+  let qt_i2 = 2.0;
+  let qt_k3 = param("color3_at_bright");
+  let qt_i3 = 3.0;
+
+  let qt_sw0_0 = (qt_k1 < qt_k0);
+  let qt_tk0_0 = qt_k0;
+  let qt_ti0_0 = qt_i0;
+  qt_k0 = qt_sw0_0 ? qt_k1 : qt_k0;
+  qt_i0 = qt_sw0_0 ? qt_i1 : qt_i0;
+  qt_k1 = qt_sw0_0 ? qt_tk0_0 : qt_k1;
+  qt_i1 = qt_sw0_0 ? qt_ti0_0 : qt_i1;
+  let qt_sw0_1 = (qt_k2 < qt_k1);
+  let qt_tk0_1 = qt_k1;
+  let qt_ti0_1 = qt_i1;
+  qt_k1 = qt_sw0_1 ? qt_k2 : qt_k1;
+  qt_i1 = qt_sw0_1 ? qt_i2 : qt_i1;
+  qt_k2 = qt_sw0_1 ? qt_tk0_1 : qt_k2;
+  qt_i2 = qt_sw0_1 ? qt_ti0_1 : qt_i2;
+  let qt_sw0_2 = (qt_k3 < qt_k2);
+  let qt_tk0_2 = qt_k2;
+  let qt_ti0_2 = qt_i2;
+  qt_k2 = qt_sw0_2 ? qt_k3 : qt_k2;
+  qt_i2 = qt_sw0_2 ? qt_i3 : qt_i2;
+  qt_k3 = qt_sw0_2 ? qt_tk0_2 : qt_k3;
+  qt_i3 = qt_sw0_2 ? qt_ti0_2 : qt_i3;
+  let qt_sw1_0 = (qt_k1 < qt_k0);
+  let qt_tk1_0 = qt_k0;
+  let qt_ti1_0 = qt_i0;
+  qt_k0 = qt_sw1_0 ? qt_k1 : qt_k0;
+  qt_i0 = qt_sw1_0 ? qt_i1 : qt_i0;
+  qt_k1 = qt_sw1_0 ? qt_tk1_0 : qt_k1;
+  qt_i1 = qt_sw1_0 ? qt_ti1_0 : qt_i1;
+  let qt_sw1_1 = (qt_k2 < qt_k1);
+  let qt_tk1_1 = qt_k1;
+  let qt_ti1_1 = qt_i1;
+  qt_k1 = qt_sw1_1 ? qt_k2 : qt_k1;
+  qt_i1 = qt_sw1_1 ? qt_i2 : qt_i1;
+  qt_k2 = qt_sw1_1 ? qt_tk1_1 : qt_k2;
+  qt_i2 = qt_sw1_1 ? qt_ti1_1 : qt_i2;
+  let qt_sw2_0 = (qt_k1 < qt_k0);
+  let qt_tk2_0 = qt_k0;
+  let qt_ti2_0 = qt_i0;
+  qt_k0 = qt_sw2_0 ? qt_k1 : qt_k0;
+  qt_i0 = qt_sw2_0 ? qt_i1 : qt_i0;
+  qt_k1 = qt_sw2_0 ? qt_tk2_0 : qt_k1;
+  qt_i1 = qt_sw2_0 ? qt_ti2_0 : qt_i1;
+
+  // Effective segment softness = Softness * SoftnessXY for the original color pair (average of the three scales for non-adjacent pairs).
+  let qt_sbase = max(param("softness"), 0.001);
+  let qt_s23 = max(param("softness_23"), 0.001);
+  let qt_s12 = max(param("softness_12"), 0.001);
+  let qt_s01 = max(param("softness_01"), 0.001);
+  let qt_f0 = (qt_s01 + qt_s12 + qt_s23) / 3.0;
+  if (((qt_i0 == 0.0) && (qt_i1 == 1.0)) || ((qt_i0 == 1.0) && (qt_i1 == 0.0))) { qt_f0 = qt_s01; }
+  if (((qt_i0 == 1.0) && (qt_i1 == 2.0)) || ((qt_i0 == 2.0) && (qt_i1 == 1.0))) { qt_f0 = qt_s12; }
+  if (((qt_i0 == 2.0) && (qt_i1 == 3.0)) || ((qt_i0 == 3.0) && (qt_i1 == 2.0))) { qt_f0 = qt_s23; }
+  let qt_f1 = (qt_s01 + qt_s12 + qt_s23) / 3.0;
+  if (((qt_i1 == 0.0) && (qt_i2 == 1.0)) || ((qt_i1 == 1.0) && (qt_i2 == 0.0))) { qt_f1 = qt_s01; }
+  if (((qt_i1 == 1.0) && (qt_i2 == 2.0)) || ((qt_i1 == 2.0) && (qt_i2 == 1.0))) { qt_f1 = qt_s12; }
+  if (((qt_i1 == 2.0) && (qt_i2 == 3.0)) || ((qt_i1 == 3.0) && (qt_i2 == 2.0))) { qt_f1 = qt_s23; }
+  let qt_f2 = (qt_s01 + qt_s12 + qt_s23) / 3.0;
+  if (((qt_i2 == 0.0) && (qt_i3 == 1.0)) || ((qt_i2 == 1.0) && (qt_i3 == 0.0))) { qt_f2 = qt_s01; }
+  if (((qt_i2 == 1.0) && (qt_i3 == 2.0)) || ((qt_i2 == 2.0) && (qt_i3 == 1.0))) { qt_f2 = qt_s12; }
+  if (((qt_i2 == 2.0) && (qt_i3 == 3.0)) || ((qt_i2 == 3.0) && (qt_i3 == 2.0))) { qt_f2 = qt_s23; }
+
+  let qt_or = qt_cr(qt_i0);
+  let qt_og = qt_cg(qt_i0);
+  let qt_ob = qt_cb(qt_i0);
+  if (qt_bright > qt_k0) {
+  if (qt_bright <= qt_k1) {
+    let qt_u = (qt_bright - qt_k0) / max(qt_k1 - qt_k0, 0.000001);
+    qt_or = mix(qt_cr(qt_i0), qt_cr(qt_i1), qt_ease(qt_u, qt_sbase * qt_f0));
+    qt_og = mix(qt_cg(qt_i0), qt_cg(qt_i1), qt_ease(qt_u, qt_sbase * qt_f0));
+    qt_ob = mix(qt_cb(qt_i0), qt_cb(qt_i1), qt_ease(qt_u, qt_sbase * qt_f0));
+  } else if (qt_bright <= qt_k2) {
+    let qt_u = (qt_bright - qt_k1) / max(qt_k2 - qt_k1, 0.000001);
+    qt_or = mix(qt_cr(qt_i1), qt_cr(qt_i2), qt_ease(qt_u, qt_sbase * qt_f1));
+    qt_og = mix(qt_cg(qt_i1), qt_cg(qt_i2), qt_ease(qt_u, qt_sbase * qt_f1));
+    qt_ob = mix(qt_cb(qt_i1), qt_cb(qt_i2), qt_ease(qt_u, qt_sbase * qt_f1));
+  } else {
+    let qt_u = (qt_bright - qt_k2) / max(qt_k3 - qt_k2, 0.000001);
+    qt_or = mix(qt_cr(qt_i2), qt_cr(qt_i3), qt_ease(qt_u, qt_sbase * qt_f2));
+    qt_og = mix(qt_cg(qt_i2), qt_cg(qt_i3), qt_ease(qt_u, qt_sbase * qt_f2));
+    qt_ob = mix(qt_cb(qt_i2), qt_cb(qt_i3), qt_ease(qt_u, qt_sbase * qt_f2));
+  }
+  }
+
+
+  // Optional mask input (Luma/Alpha, 3x3 Gaussian grid, sigma px = Blur Mask * 8; default Blur Mask 0.05).
+  let qt_mw = 1.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    let qt_malpha = param_enum_is("mask_use", "Alpha");
+    let qt_msig = clamp(param("blur_mask"), 0.0, 4.0) * 8.0;
+    if (qt_msig < 0.05) {
+      if (qt_malpha) {
+        qt_mw = input_a("mask", x, y, 1.0, 0.0);
+      } else {
+        qt_mw = 0.2126 * input_r("mask", x, y, 1.0, 0.0) + 0.7152 * input_g("mask", x, y, 1.0, 0.0) + 0.0722 * input_b("mask", x, y, 1.0, 0.0);
+      }
+    } else {
+      let qt_mstep = clamp(qt_msig * 0.7, 1.0, 12.0);
+      let qt_mk = 1.0 / max(2.0 * qt_msig * qt_msig, 0.000001);
+      let qt_macc = 0.0;
+      let qt_mwsum = 0.0;
+      for (let qt_iy = -1.0; qt_iy <= 1.0; qt_iy += 1.0) {
+        for (let qt_ix = -1.0; qt_ix <= 1.0; qt_ix += 1.0) {
+          let qt_mox = qt_ix * qt_mstep;
+          let qt_moy = qt_iy * qt_mstep;
+          let qt_me = -(qt_mox * qt_mox + qt_moy * qt_moy) * qt_mk;
+          let qt_mwt = (qt_me > -60.0) ? exp(qt_me) : 0.0;
+          let qt_mv = 0.0;
+          if (qt_malpha) {
+            qt_mv = input_a("mask", x + qt_mox, y + qt_moy, 1.0, 0.0);
+          } else {
+            qt_mv = 0.2126 * input_r("mask", x + qt_mox, y + qt_moy, 1.0, 0.0) + 0.7152 * input_g("mask", x + qt_mox, y + qt_moy, 1.0, 0.0) + 0.0722 * input_b("mask", x + qt_mox, y + qt_moy, 1.0, 0.0);
+          }
+          qt_macc += qt_mv * qt_mwt;
+          qt_mwsum += qt_mwt;
+        }
+      }
+      qt_mw = qt_macc / max(qt_mwsum, 0.000001);
+    }
+    qt_mw = clamp(qt_mw, 0.0, 1.0);
+    if (param_bool("invert_mask")) {
+      qt_mw = 1.0 - qt_mw;
+    }
+  }
+
+  // Mix With Source (0 = tone-mapped result, 1 = original) and mask weighting; re-premultiply by source alpha.
+  let qt_mix = clamp(param("mix_with_source"), 0.0, 1.0);
+  let qt_weight = clamp((1.0 - qt_mix) * qt_mw, 0.0, 1.0);
+  let qt_fr = clamp(mix(qt_sr, clamp(qt_or, 0.0, 1.0), qt_weight), 0.0, 1.0);
+  let qt_fg = clamp(mix(qt_sg, clamp(qt_og, 0.0, 1.0), qt_weight), 0.0, 1.0);
+  let qt_fb = clamp(mix(qt_sb, clamp(qt_ob, 0.0, 1.0), qt_weight), 0.0, 1.0);
+  r = clamp(qt_fr * qt_a, 0.0, 1.0);
+  g = clamp(qt_fg * qt_a, 0.0, 1.0);
+  b = clamp(qt_fb * qt_a, 0.0, 1.0);
+  a = qt_a;
+}

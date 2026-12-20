@@ -1,0 +1,224 @@
+// ParallaxStrips - NinoCut MainFX (v3) - clean-room remake of Boris FX Sapphire 2027 S_ParallaxStrips
+// Single-shader: up to 24 strip candidates are tested per pixel; the frontmost covering strip selects ONE nearest source sample.
+output rgba8;
+
+fn ps_luma(cr, cg, cb) = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
+
+shader {
+  let ps_cx = (width - 1.0) * 0.5;
+  let ps_cy = (height - 1.0) * 0.5;
+  let ps_mode_auto = param_enum_is("mode", "Automatic");
+  let ps_slow = clamp(param("slow_fade"), 0.0, 2.0);
+  let ps_fade_end = param_enum_is("fade", "End");
+  let ps_man = clamp(param("manual_amount"), 0.0, 1.0);
+  let ps_strength = 0.0;
+  let ps_drive = 0.0;
+  if (ps_mode_auto) {
+    let ps_tfrac = (duration > 0.0001) ? clamp(time / duration, 0.0, 1.0) : 0.0;
+    let ps_ft = ps_fade_end ? (1.0 - ps_tfrac) : ps_tfrac;
+    ps_strength = pow(clamp(ps_ft, 0.0, 1.0), 1.0 + ps_slow);
+    ps_drive = time;
+  } else {
+    let ps_ftm = ps_fade_end ? ps_man : (1.0 - ps_man);
+    ps_strength = pow(clamp(ps_ftm, 0.0, 1.0), 1.0 + ps_slow);
+    ps_drive = (1.0 - ps_man) * 2.0;
+  }
+
+  let ps_ang = radians(clamp(param("angle"), -360.0, 360.0));
+  let ps_ca = cos(ps_ang);
+  let ps_sa = sin(ps_ang);
+  let ps_wr = param_enum("wrap");
+  let ps_show = param_enum("show");
+  let ps_ashx = clamp(param_x("all_strips_shift"), -8.0, 8.0) * width;
+  let ps_ashy = clamp(param_y("all_strips_shift"), -8.0, 8.0) * width;
+  let ps_dxs = x - ps_cx - ps_ashx;
+  let ps_dys = y - ps_cy - ps_ashy;
+  let ps_ru = ps_dxs * ps_ca + ps_dys * ps_sa;
+  let ps_rv = -ps_dxs * ps_sa + ps_dys * ps_ca;
+
+  let ps_n = max(1.0, min(1000.0, round(param("n_strips"))));
+  let ps_cnt = min(ps_n, 24.0);
+  let ps_size = clamp(param("size"), 0.0, 4.0);
+  let ps_relh = clamp(param("rel_height"), 0.001, 64.0);
+  let ps_vx = clamp(param_x("size_vary"), 0.0, 1.0);
+  let ps_vy = clamp(param_y("size_vary"), 0.0, 1.0);
+  let ps_dep = clamp(param("depth"), 0.0, 8.0);
+  let ps_spd = clamp(param("strip_speed"), -8.0, 8.0);
+  let ps_spdv = clamp(param("strip_speed_vary"), 0.0, 4.0);
+  let ps_shf = clamp(param("shift_amount"), -4.0, 4.0);
+  let ps_shfv = clamp(param("shift_vary"), 0.0, 4.0);
+  let ps_fullh = param_bool("full_height");
+  let ps_flip = param_bool("flip_tiles");
+  let ps_seed = clamp(param("seed"), 0.0, 100000.0);
+  let ps_zd = clamp(param("z_dist"), 0.001, 64.0);
+  let ps_diag = hypot(width, height);
+
+  // Candidate strip search (frontmost = largest depth factor wins). No source sampling inside this loop.
+  let ps_bfound = (1 == 0);
+  let ps_bdf = -1.0;
+  let ps_bhw = 1.0;
+  let ps_bhh = 1.0;
+  let ps_bdu = 0.0;
+  let ps_bdv = 0.0;
+  let ps_bshift = 0.0;
+  let ps_i = 0.0;
+  while (ps_i < ps_cnt) {
+    let ps_id = (ps_n <= 24.0) ? ps_i : floor(ps_i * ps_n / ps_cnt);
+    let ps_h0 = hash1(ps_id * 12.9898 + ps_seed * 78.233 + 1.31);
+    let ps_h1 = hash1(ps_id * 17.113 + ps_seed * 41.719 + 2.37);
+    let ps_h2 = hash1(ps_id * 23.771 + ps_seed * 19.337 + 3.91);
+    let ps_h3 = hash1(ps_id * 31.337 + ps_seed * 57.113 + 5.47);
+    let ps_h4 = hash1(ps_id * 43.517 + ps_seed * 27.191 + 7.03);
+    let ps_h5 = hash1(ps_id * 53.129 + ps_seed * 63.713 + 9.59);
+    let ps_h6 = hash1(ps_id * 61.771 + ps_seed * 33.517 + 11.17);
+    let ps_df = max(1.0 + ps_h0 * (ps_dep - 1.0), 0.02);
+    let ps_sx = max(1.0 + ps_vx * (ps_h1 * 2.0 - 1.0), 0.05);
+    let ps_sy = max(1.0 + ps_vy * (ps_h2 * 2.0 - 1.0), 0.05);
+    let ps_hw = max(0.5 * ps_size * width * ps_df * ps_sx, 0.5);
+    let ps_hh = ps_fullh ? ps_diag : max(ps_hw * ps_relh * ps_sy, 0.5);
+    let ps_spanu = width + 2.0 * ps_hw;
+    let ps_sv = max(1.0 + ps_spdv * (ps_h3 * 2.0 - 1.0), 0.0);
+    let ps_cu = mod(ps_h5 * ps_spanu + width * ps_drive * ps_spd * ps_df * ps_sv, ps_spanu) - 0.5 * width - ps_hw;
+    let ps_spanv = height + 2.0 * ps_hh;
+    let ps_cv = ps_h6 * ps_spanv - 0.5 * height - ps_hh;
+    if ((abs(ps_ru - ps_cu) <= ps_hw) && (abs(ps_rv - ps_cv) <= ps_hh)) {
+      if (ps_df > ps_bdf) {
+        ps_bdf = ps_df;
+        ps_bhw = ps_hw;
+        ps_bhh = ps_hh;
+        ps_bdu = ps_ru - ps_cu;
+        ps_bdv = ps_rv - ps_cv;
+        let ps_svf = max(1.0 + ps_shfv * (ps_h4 * 2.0 - 1.0), 0.0);
+        ps_bshift = ps_shf * width * ps_strength * ps_svf * ps_df;
+        ps_bfound = (1 == 1);
+      }
+    }
+    ps_i = ps_i + 1.0;
+  }
+
+  let ps_rr = 0.0;
+  let ps_rg = 0.0;
+  let ps_rb = 0.0;
+  let ps_ra = 0.0;
+
+  if (ps_show > 0.5) {
+    // Debug strip views: gray rectangles with brightness from depth.
+    if (ps_bfound) {
+      let ps_gv = clamp(0.2 + 0.4 * ps_bdf, 0.1, 1.0);
+      ps_rr = ps_gv;
+      ps_rg = ps_gv;
+      ps_rb = ps_gv;
+      ps_ra = 1.0;
+    } else if (ps_show < 1.5) {
+      ps_rr = clamp(input_r("source", x, y, 0.0, 0.0), 0.0, 1.0);
+      ps_rg = clamp(input_g("source", x, y, 0.0, 0.0), 0.0, 1.0);
+      ps_rb = clamp(input_b("source", x, y, 0.0, 0.0), 0.0, 1.0);
+      ps_ra = clamp(input_a("source", x, y, 0.0, 0.0), 0.0, 1.0);
+    } else {
+      ps_rr = 0.0;
+      ps_rg = 0.0;
+      ps_rb = 0.0;
+      ps_ra = 1.0;
+    }
+  } else {
+    let ps_ident = (!ps_bfound) || (ps_strength <= 0.0001) || (abs(ps_shf) <= 0.0001);
+    if (ps_ident) {
+      // Neutral early-out: uncovered pixel, zero fade strength or zero shift preserves the (Z Dist zoomed) source.
+      let ps_zx = ps_cx + (x - ps_cx) * ps_zd;
+      let ps_zy = ps_cy + (y - ps_cy) * ps_zd;
+      let ps_zok = ((ps_wr > 0.5) || ((ps_zx >= -0.0001) && (ps_zx <= width - 1.0 + 0.0001) && (ps_zy >= -0.0001) && (ps_zy <= height - 1.0 + 0.0001))) ? 1.0 : 0.0;
+      if (ps_zok > 0.5) {
+        ps_rr = clamp(input_r("source", ps_zx, ps_zy, 0.0, ps_wr), 0.0, 1.0);
+        ps_rg = clamp(input_g("source", ps_zx, ps_zy, 0.0, ps_wr), 0.0, 1.0);
+        ps_rb = clamp(input_b("source", ps_zx, ps_zy, 0.0, ps_wr), 0.0, 1.0);
+        ps_ra = clamp(input_a("source", ps_zx, ps_zy, 0.0, ps_wr), 0.0, 1.0);
+      }
+    } else {
+      // Soft strip edges so refraction fades smoothly into the untouched source.
+      let ps_dedge = min(ps_bhw - abs(ps_bdu), ps_bhh - abs(ps_bdv));
+      let ps_ramp = min(0.12 * min(ps_bhw, ps_bhh), 24.0);
+      let ps_wgt = (ps_ramp > 0.001) ? smoothstep(0.0, 1.0, clamp(ps_dedge / ps_ramp, 0.0, 1.0)) : 1.0;
+      let ps_delta = ps_bshift * ps_wgt;
+      let ps_qx = x - ps_delta * ps_ca;
+      let ps_qy = y - ps_delta * ps_sa;
+      let ps_qy2 = ps_qy;
+      if ((ps_wr > 0.5) && (ps_wr < 1.5) && ps_flip) {
+        // Tile + Flip Tiles: alternate vertical mirror per tile row (x still repeats natively).
+        let ps_ty = floor(ps_qy / max(height, 1.0));
+        let ps_ly = ps_qy - ps_ty * max(height, 1.0);
+        if (mod(ps_ty, 2.0) > 0.5) { ps_ly = height - 1.0 - ps_ly; }
+        ps_qy2 = clamp(ps_ly, 0.0, height - 1.0);
+      }
+      // Z Dist zooms the source image before strip refraction (inverse sample scale about the frame center).
+      ps_qx = ps_cx + (ps_qx - ps_cx) * ps_zd;
+      ps_qy2 = ps_cy + (ps_qy2 - ps_cy) * ps_zd;
+      let ps_ok = ((ps_wr > 0.5) || ((ps_qx >= -0.0001) && (ps_qx <= width - 1.0 + 0.0001) && (ps_qy2 >= -0.0001) && (ps_qy2 <= height - 1.0 + 0.0001))) ? 1.0 : 0.0;
+      if (ps_ok > 0.5) {
+        // Single nearest source sample (filter 0); wrap: 0 clamp(No) / 1 repeat(Tile) / 2 mirror(Reflect).
+        ps_rr = clamp(input_r("source", ps_qx, ps_qy2, 0.0, ps_wr), 0.0, 1.0);
+        ps_rg = clamp(input_g("source", ps_qx, ps_qy2, 0.0, ps_wr), 0.0, 1.0);
+        ps_rb = clamp(input_b("source", ps_qx, ps_qy2, 0.0, ps_wr), 0.0, 1.0);
+        ps_ra = clamp(input_a("source", ps_qx, ps_qy2, 0.0, ps_wr), 0.0, 1.0);
+      }
+    }
+  }
+
+  // Optional Mask input: white uses the processed result, black uses the source clip.
+  if (input_available("matte")) {
+    let ps_m_alpha = param_enum_is("mask_use", "Alpha");
+    let ps_blur = clamp(param("blur_mask"), 0.0, 8.0);
+    let ps_sig = ps_blur * 0.5 * min(width, height);
+    let ps_m = 0.0;
+    if (ps_sig < 0.001) {
+      if (ps_m_alpha) {
+        ps_m = clamp(input_a("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+      } else {
+        let ps_lr = clamp(input_r("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        let ps_lg = clamp(input_g("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        let ps_lb = clamp(input_b("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        ps_m = ps_luma(ps_lr, ps_lg, ps_lb);
+      }
+    } else {
+      // Fixed 5-tap cross approximation of the mask blur.
+      let ps_mw1 = exp(-0.5);
+      let ps_msum = 0.0;
+      let ps_mwsum = 0.0;
+      for (let ps_mi = 0.0; ps_mi < 5.0; ps_mi += 1.0) {
+        let ps_mox = 0.0;
+        let ps_moy = 0.0;
+        if (ps_mi == 1.0) { ps_mox = ps_sig; }
+        else if (ps_mi == 2.0) { ps_mox = -ps_sig; }
+        else if (ps_mi == 3.0) { ps_moy = ps_sig; }
+        else if (ps_mi == 4.0) { ps_moy = -ps_sig; }
+        let ps_mw = (ps_mi == 0.0) ? 1.0 : ps_mw1;
+        let ps_mv = 0.0;
+        if (ps_m_alpha) {
+          ps_mv = clamp(input_a("matte", x + ps_mox, y + ps_moy, 0.0, 0.0), 0.0, 1.0);
+        } else {
+          let ps_mr = clamp(input_r("matte", x + ps_mox, y + ps_moy, 0.0, 0.0), 0.0, 1.0);
+          let ps_mg = clamp(input_g("matte", x + ps_mox, y + ps_moy, 0.0, 0.0), 0.0, 1.0);
+          let ps_mb = clamp(input_b("matte", x + ps_mox, y + ps_moy, 0.0, 0.0), 0.0, 1.0);
+          ps_mv = ps_luma(ps_mr, ps_mg, ps_mb);
+        }
+        ps_msum = ps_msum + ps_mv * ps_mw;
+        ps_mwsum = ps_mwsum + ps_mw;
+      }
+      ps_m = ps_msum / ps_mwsum;
+    }
+    if (param_bool("invert_mask")) { ps_m = 1.0 - ps_m; }
+    ps_m = clamp(ps_m, 0.0, 1.0);
+    let ps_sor = clamp(input_r("source", x, y, 0.0, 0.0), 0.0, 1.0);
+    let ps_sog = clamp(input_g("source", x, y, 0.0, 0.0), 0.0, 1.0);
+    let ps_sob = clamp(input_b("source", x, y, 0.0, 0.0), 0.0, 1.0);
+    let ps_soa = clamp(input_a("source", x, y, 0.0, 0.0), 0.0, 1.0);
+    ps_rr = mix(ps_sor, ps_rr, ps_m);
+    ps_rg = mix(ps_sog, ps_rg, ps_m);
+    ps_rb = mix(ps_sob, ps_rb, ps_m);
+    ps_ra = mix(ps_soa, ps_ra, ps_m);
+  }
+
+  r = clamp(ps_rr, 0.0, 1.0);
+  g = clamp(ps_rg, 0.0, 1.0);
+  b = clamp(ps_rb, 0.0, 1.0);
+  a = clamp(ps_ra, 0.0, 1.0);
+}

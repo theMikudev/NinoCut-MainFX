@@ -1,0 +1,323 @@
+// GlowRings - NinoCut MainFX (v3)
+// Clean-room implementation of the Boris FX Sapphire 2027 GlowRings documented controls; no vendor code or internals used.
+// Colored ring glows around bright regions: thresholded emission is spread by a compact per-channel 5-tap separable ring kernel whose spacing (Width RGB, Width X/Y, Glow Width) and hollow center (Thickness RGB) shape multi-colored rings.
+output rgba8;
+
+fn gk_comb(bv, gv, md) =
+  (md == 0.0) ? (bv * gv) :
+  (md == 1.0) ? (bv + gv) :
+  (md == 2.0) ? (bv + gv - bv * gv) :
+  (md == 3.0) ? abs(bv - gv) :
+  ((bv < 0.5) ? (2.0 * bv * gv) : (1.0 - 2.0 * (1.0 - bv) * (1.0 - gv)));
+
+// Pass gk_prep: thresholded glow-emission map. rgb = glow color * weight e; a = local threshold weight e (used for edge direction).
+// Opacity mode defines working colors; optional Matte (inverted by Invert Matte) scales glow colors before generation.
+// Threshold Add Color raises the local threshold for pixels containing that color; Glow From Alpha blends RGB thresholding/colors toward alpha.
+pass gk_prep : rgba32f {
+  let gk_all = param_enum_is("opacity", "All Opaque");
+  let gk_pre = param_enum_is("opacity", "As Premult");
+  let gk_sa0 = clamp(a, 0.0, 1.0);
+  let gk_sa = gk_all ? 1.0 : gk_sa0;
+  let gk_sinv = (gk_sa0 > 0.00001) ? (1.0 / gk_sa0) : 0.0;
+  let gk_sr = clamp(r, 0.0, 1.0);
+  let gk_sg = clamp(g, 0.0, 1.0);
+  let gk_sb = clamp(b, 0.0, 1.0);
+  if (!gk_all && !gk_pre) {
+    gk_sr = clamp(r * gk_sinv, 0.0, 1.0);
+    gk_sg = clamp(g * gk_sinv, 0.0, 1.0);
+    gk_sb = clamp(b * gk_sinv, 0.0, 1.0);
+  }
+
+  let gk_mr = 1.0;
+  let gk_mg = 1.0;
+  let gk_mb = 1.0;
+  if (input_available("matte")) {
+    let gk_m0r = clamp(input_r("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+    let gk_m0g = clamp(input_g("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+    let gk_m0b = clamp(input_b("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+    if (param_bool("invert_matte")) {
+      gk_mr = 1.0 - gk_m0r;
+      gk_mg = 1.0 - gk_m0g;
+      gk_mb = 1.0 - gk_m0b;
+    } else {
+      gk_mr = gk_m0r;
+      gk_mg = gk_m0g;
+      gk_mb = gk_m0b;
+    }
+  }
+  let gk_ml = 0.2126 * gk_mr + 0.7152 * gk_mg + 0.0722 * gk_mb;
+
+  let gk_thr = clamp(param("threshold"), 0.0, 4.0);
+  let gk_adr = max(param_r("threshold_add_color"), 0.0);
+  let gk_adg = max(param_g("threshold_add_color"), 0.0);
+  let gk_adb = max(param_b("threshold_add_color"), 0.0);
+  let gk_extra = max(0.0, gk_sr * gk_adr + gk_sg * gk_adg + gk_sb * gk_adb);
+  let gk_te = gk_thr + gk_extra;
+  let gk_den = max(1.0 - min(gk_te, 1.0), 0.001);
+  let gk_v = max(gk_sr, max(gk_sg, gk_sb));
+  let gk_er = clamp((gk_v - gk_te) / gk_den, 0.0, 1.0);
+  let gk_ea = clamp((gk_sa - gk_te) / gk_den, 0.0, 1.0);
+  let gk_gfa = clamp(param("glow_from_alpha"), 0.0, 1.0);
+  let gk_e = mix(gk_er, gk_ea, gk_gfa);
+  let gk_ae = gk_ea * gk_ml;
+
+  r = clamp(mix(gk_sr * gk_mr * gk_er, gk_ae, gk_gfa), 0.0, 1.0);
+  g = clamp(mix(gk_sg * gk_mg * gk_er, gk_ae, gk_gfa), 0.0, 1.0);
+  b = clamp(mix(gk_sb * gk_mb * gk_er, gk_ae, gk_gfa), 0.0, 1.0);
+  a = clamp(gk_e, 0.0, 1.0);
+}
+
+// Pass gk_h: horizontal 5-tap ring kernel per channel. Tap spacing = 0.25 * Glow Width * Width X * Width Red/Green/Blue * max(w,h) px.
+// Center tap weight = (1 - Thickness c) / (1 - Thickness c + 1.4837319); outer taps k = +-1, +-2 use exp(-0.5 k^2) / (1 - Thickness c + 1.4837319) -> Thickness 0 is a Gaussian, Thickness 1 is a hollow ring.
+pass gk_h : rgba32f {
+  let gk_base = clamp(param("glow_width"), 0.0, 4.0) * 0.25 * max(width, height) * clamp(param("width_x"), 0.0, 8.0);
+  let gk_sr = gk_base * clamp(param("width_red"), 0.0, 8.0);
+  let gk_sg = gk_base * clamp(param("width_green"), 0.0, 8.0);
+  let gk_sb = gk_base * clamp(param("width_blue"), 0.0, 8.0);
+  let gk_sub = param_bool("subpixel");
+  let gk_wrap = param_bool("expand_borders") ? 2.0 : 0.0;
+  let gk_cr = 1.0 - clamp(param("thickness_red"), 0.0, 1.0);
+  let gk_cg = 1.0 - clamp(param("thickness_green"), 0.0, 1.0);
+  let gk_cb = 1.0 - clamp(param("thickness_blue"), 0.0, 1.0);
+  let gk_dr = gk_cr + 1.4837319;
+  let gk_dg = gk_cg + 1.4837319;
+  let gk_db = gk_cb + 1.4837319;
+  let gk_ar = 0.0;
+  if (gk_sr > 0.01) {
+    for (let gk_kr = -2.0; gk_kr <= 2.0; gk_kr += 1.0) {
+      let gk_or = gk_kr * gk_sr;
+      if (!gk_sub) {
+        gk_or = round(gk_or);
+      }
+      let gk_wr = ((gk_kr == 0.0) ? gk_cr : exp(-0.5 * gk_kr * gk_kr)) / gk_dr;
+      gk_ar = gk_ar + gk_wr * pass_r("gk_prep", gk_or, 0.0, 1.0, gk_wrap);
+    }
+  } else {
+    gk_ar = pass_r("gk_prep", 0.0, 0.0, 1.0, 0.0);
+  }
+  let gk_ag = 0.0;
+  if (gk_sg > 0.01) {
+    for (let gk_kg = -2.0; gk_kg <= 2.0; gk_kg += 1.0) {
+      let gk_og = gk_kg * gk_sg;
+      if (!gk_sub) {
+        gk_og = round(gk_og);
+      }
+      let gk_wg = ((gk_kg == 0.0) ? gk_cg : exp(-0.5 * gk_kg * gk_kg)) / gk_dg;
+      gk_ag = gk_ag + gk_wg * pass_g("gk_prep", gk_og, 0.0, 1.0, gk_wrap);
+    }
+  } else {
+    gk_ag = pass_g("gk_prep", 0.0, 0.0, 1.0, 0.0);
+  }
+  let gk_ab = 0.0;
+  if (gk_sb > 0.01) {
+    for (let gk_kb = -2.0; gk_kb <= 2.0; gk_kb += 1.0) {
+      let gk_ob = gk_kb * gk_sb;
+      if (!gk_sub) {
+        gk_ob = round(gk_ob);
+      }
+      let gk_wb = ((gk_kb == 0.0) ? gk_cb : exp(-0.5 * gk_kb * gk_kb)) / gk_db;
+      gk_ab = gk_ab + gk_wb * pass_b("gk_prep", gk_ob, 0.0, 1.0, gk_wrap);
+    }
+  } else {
+    gk_ab = pass_b("gk_prep", 0.0, 0.0, 1.0, 0.0);
+  }
+  r = gk_ar;
+  g = gk_ag;
+  b = gk_ab;
+  a = 0.0;
+}
+
+// Pass gk_v: vertical 5-tap ring kernel per channel. Tap spacing = 0.25 * Glow Width * Width Y * Width Red/Green/Blue * max(w,h) px.
+// Center tap weight = (1 - Thickness c) / (1 - Thickness c + 1.4837319); outer taps k = +-1, +-2 use exp(-0.5 k^2) / (1 - Thickness c + 1.4837319) -> Thickness 0 is a Gaussian, Thickness 1 is a hollow ring.
+pass gk_v : rgba32f {
+  let gk_base = clamp(param("glow_width"), 0.0, 4.0) * 0.25 * max(width, height) * clamp(param("width_y"), 0.0, 8.0);
+  let gk_sr = gk_base * clamp(param("width_red"), 0.0, 8.0);
+  let gk_sg = gk_base * clamp(param("width_green"), 0.0, 8.0);
+  let gk_sb = gk_base * clamp(param("width_blue"), 0.0, 8.0);
+  let gk_sub = param_bool("subpixel");
+  let gk_wrap = param_bool("expand_borders") ? 2.0 : 0.0;
+  let gk_cr = 1.0 - clamp(param("thickness_red"), 0.0, 1.0);
+  let gk_cg = 1.0 - clamp(param("thickness_green"), 0.0, 1.0);
+  let gk_cb = 1.0 - clamp(param("thickness_blue"), 0.0, 1.0);
+  let gk_dr = gk_cr + 1.4837319;
+  let gk_dg = gk_cg + 1.4837319;
+  let gk_db = gk_cb + 1.4837319;
+  let gk_ar = 0.0;
+  if (gk_sr > 0.01) {
+    for (let gk_kr = -2.0; gk_kr <= 2.0; gk_kr += 1.0) {
+      let gk_or = gk_kr * gk_sr;
+      if (!gk_sub) {
+        gk_or = round(gk_or);
+      }
+      let gk_wr = ((gk_kr == 0.0) ? gk_cr : exp(-0.5 * gk_kr * gk_kr)) / gk_dr;
+      gk_ar = gk_ar + gk_wr * pass_r("gk_h", 0.0, gk_or, 1.0, gk_wrap);
+    }
+  } else {
+    gk_ar = pass_r("gk_h", 0.0, 0.0, 1.0, 0.0);
+  }
+  let gk_ag = 0.0;
+  if (gk_sg > 0.01) {
+    for (let gk_kg = -2.0; gk_kg <= 2.0; gk_kg += 1.0) {
+      let gk_og = gk_kg * gk_sg;
+      if (!gk_sub) {
+        gk_og = round(gk_og);
+      }
+      let gk_wg = ((gk_kg == 0.0) ? gk_cg : exp(-0.5 * gk_kg * gk_kg)) / gk_dg;
+      gk_ag = gk_ag + gk_wg * pass_g("gk_h", 0.0, gk_og, 1.0, gk_wrap);
+    }
+  } else {
+    gk_ag = pass_g("gk_h", 0.0, 0.0, 1.0, 0.0);
+  }
+  let gk_ab = 0.0;
+  if (gk_sb > 0.01) {
+    for (let gk_kb = -2.0; gk_kb <= 2.0; gk_kb += 1.0) {
+      let gk_ob = gk_kb * gk_sb;
+      if (!gk_sub) {
+        gk_ob = round(gk_ob);
+      }
+      let gk_wb = ((gk_kb == 0.0) ? gk_cb : exp(-0.5 * gk_kb * gk_kb)) / gk_db;
+      gk_ab = gk_ab + gk_wb * pass_b("gk_h", 0.0, gk_ob, 1.0, gk_wrap);
+    }
+  } else {
+    gk_ab = pass_b("gk_h", 0.0, 0.0, 1.0, 0.0);
+  }
+  r = gk_ar;
+  g = gk_ag;
+  b = gk_ab;
+  a = 0.0;
+}
+
+shader {
+  if (param_enum_is("show", "Threshold")) {
+    r = clamp(pass_r("gk_prep", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    g = clamp(pass_g("gk_prep", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    b = clamp(pass_b("gk_prep", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    a = 1.0;
+  } else {
+    let gk_bri = clamp(param("brightness"), 0.0, 8.0);
+    let gk_kr = gk_bri * max(param_r("color"), 0.0);
+    let gk_kg = gk_bri * max(param_g("color"), 0.0);
+    let gk_kb = gk_bri * max(param_b("color"), 0.0);
+    let gk_pr = max(pass_r("gk_v", 0.0, 0.0, 0.0, 0.0), 0.0) * gk_kr;
+    let gk_pg = max(pass_g("gk_v", 0.0, 0.0, 0.0, 0.0), 0.0) * gk_kg;
+    let gk_pb = max(pass_b("gk_v", 0.0, 0.0, 0.0, 0.0), 0.0) * gk_kb;
+    let gk_gcr = clamp(gk_pr, 0.0, 1.0);
+    let gk_gcg = clamp(gk_pg, 0.0, 1.0);
+    let gk_gcb = clamp(gk_pb, 0.0, 1.0);
+    let gk_gmax = max(gk_pr, max(gk_pg, gk_pb));
+    let gk_aff = clamp(param("affect_alpha"), 0.0, 8.0);
+    let gk_ga = clamp(gk_gmax * gk_aff, 0.0, 1.0);
+
+    // Source layer: Opacity mode + Source Opacity.
+    let gk_all = param_enum_is("opacity", "All Opaque");
+    let gk_pre = param_enum_is("opacity", "As Premult");
+    let gk_sa0 = clamp(a, 0.0, 1.0);
+    let gk_sinv = (gk_sa0 > 0.00001) ? (1.0 / gk_sa0) : 0.0;
+    let gk_sr = clamp(r, 0.0, 1.0);
+    let gk_sg = clamp(g, 0.0, 1.0);
+    let gk_sb = clamp(b, 0.0, 1.0);
+    if (!gk_all && !gk_pre) {
+      gk_sr = clamp(r * gk_sinv, 0.0, 1.0);
+      gk_sg = clamp(g * gk_sinv, 0.0, 1.0);
+      gk_sb = clamp(b * gk_sinv, 0.0, 1.0);
+    }
+    let gk_sop = clamp(param("source_opacity"), 0.0, 1.0);
+    let gk_ta = clamp((gk_all ? 1.0 : gk_sa0) * gk_sop, 0.0, 1.0);
+    let gk_tr = gk_pre ? clamp(gk_sr * gk_sop, 0.0, 1.0) : clamp(gk_sr * gk_ta, 0.0, 1.0);
+    let gk_tg = gk_pre ? clamp(gk_sg * gk_sop, 0.0, 1.0) : clamp(gk_sg * gk_ta, 0.0, 1.0);
+    let gk_tb = gk_pre ? clamp(gk_sb * gk_sop, 0.0, 1.0) : clamp(gk_sb * gk_ta, 0.0, 1.0);
+
+    // Optional Background layer (absent = transparent black), scaled by Bg Brightness.
+    let gk_hasbg = input_available("background");
+    let gk_b0r = 0.0;
+    let gk_b0g = 0.0;
+    let gk_b0b = 0.0;
+    let gk_b0a = 0.0;
+    if (gk_hasbg) {
+      gk_b0r = clamp(input_r("background", x, y, 1.0, 0.0), 0.0, 1.0);
+      gk_b0g = clamp(input_g("background", x, y, 1.0, 0.0), 0.0, 1.0);
+      gk_b0b = clamp(input_b("background", x, y, 1.0, 0.0), 0.0, 1.0);
+      gk_b0a = clamp(input_a("background", x, y, 1.0, 0.0), 0.0, 1.0);
+    }
+    let gk_bain = clamp(gk_b0a, 0.0, 1.0);
+    let gk_binv = (gk_bain > 0.00001) ? (1.0 / gk_bain) : 0.0;
+    let gk_bsr = clamp(gk_b0r * gk_binv, 0.0, 1.0);
+    let gk_bsg = clamp(gk_b0g * gk_binv, 0.0, 1.0);
+    let gk_bsb = clamp(gk_b0b * gk_binv, 0.0, 1.0);
+    if (gk_all) {
+      gk_bsr = gk_b0r;
+      gk_bsg = gk_b0g;
+      gk_bsb = gk_b0b;
+    }
+    let gk_ba = gk_all ? 1.0 : gk_bain;
+    let gk_bgb = clamp(param("bg_brightness"), 0.0, 8.0);
+    let gk_bcr = clamp(gk_bsr * gk_bgb, 0.0, 1.0);
+    let gk_bcg = clamp(gk_bsg * gk_bgb, 0.0, 1.0);
+    let gk_bcb = clamp(gk_bsb * gk_bgb, 0.0, 1.0);
+    let gk_br = gk_pre ? clamp(gk_b0r * gk_bgb, 0.0, 1.0) : gk_bcr * gk_ba;
+    let gk_bg = gk_pre ? clamp(gk_b0g * gk_bgb, 0.0, 1.0) : gk_bcg * gk_ba;
+    let gk_bb = gk_pre ? clamp(gk_b0b * gk_bgb, 0.0, 1.0) : gk_bcb * gk_ba;
+
+    // Base = Source over Background (premultiplied).
+    let gk_bp_r = gk_tr + gk_br * (1.0 - gk_ta);
+    let gk_bp_g = gk_tg + gk_bg * (1.0 - gk_ta);
+    let gk_bp_b = gk_tb + gk_bb * (1.0 - gk_ta);
+    let gk_basea = clamp(gk_ta + gk_ba * (1.0 - gk_ta), 0.0, 1.0);
+    let gk_basei = (gk_basea > 0.00001) ? (1.0 / gk_basea) : 0.0;
+    let gk_base_r = clamp(gk_bp_r * gk_basei, 0.0, 1.0);
+    let gk_base_g = clamp(gk_bp_g * gk_basei, 0.0, 1.0);
+    let gk_base_b = clamp(gk_bp_b * gk_basei, 0.0, 1.0);
+
+    // Path 0: glow combined on top of the base (Combine, Light Background).
+    let gk_md = param_enum("combine");
+    let gk_lbg = clamp(param("light_background"), 0.0, 1.0);
+    let gk_cmr = gk_comb(gk_base_r, gk_gcr, gk_md);
+    let gk_cmg = gk_comb(gk_base_g, gk_gcg, gk_md);
+    let gk_cmb = gk_comb(gk_base_b, gk_gcb, gk_md);
+    let gk_ltr = clamp(gk_base_r + gk_lbg * gk_gcr * (0.25 + 0.75 * gk_base_r), 0.0, 1.0);
+    let gk_ltg = clamp(gk_base_g + gk_lbg * gk_gcg * (0.25 + 0.75 * gk_base_g), 0.0, 1.0);
+    let gk_ltb = clamp(gk_base_b + gk_lbg * gk_gcb * (0.25 + 0.75 * gk_base_b), 0.0, 1.0);
+    let gk_finr = clamp(mix(gk_cmr, gk_ltr, gk_lbg), 0.0, 1.0);
+    let gk_fing = clamp(mix(gk_cmg, gk_ltg, gk_lbg), 0.0, 1.0);
+    let gk_finb = clamp(mix(gk_cmb, gk_ltb, gk_lbg), 0.0, 1.0);
+    let gk_p0a = clamp(gk_basea + gk_ga * (1.0 - gk_basea), 0.0, 1.0);
+    let gk_p0r = gk_finr * gk_p0a;
+    let gk_p0g = gk_fing * gk_p0a;
+    let gk_p0b = gk_finb * gk_p0a;
+
+    // Path 1: Source over (glow combined with Background, or the glow layer alone without Background).
+    let gk_bota = gk_ga;
+    let gk_botr = gk_gcr * gk_ga;
+    let gk_botg = gk_gcg * gk_ga;
+    let gk_botb = gk_gcb * gk_ga;
+    if (gk_hasbg) {
+      let gk_ucr = gk_comb(gk_bcr, gk_gcr, gk_md);
+      let gk_ucg = gk_comb(gk_bcg, gk_gcg, gk_md);
+      let gk_ucb = gk_comb(gk_bcb, gk_gcb, gk_md);
+      let gk_ulr = clamp(gk_bcr + gk_lbg * gk_gcr * (0.25 + 0.75 * gk_bcr), 0.0, 1.0);
+      let gk_ulg = clamp(gk_bcg + gk_lbg * gk_gcg * (0.25 + 0.75 * gk_bcg), 0.0, 1.0);
+      let gk_ulb = clamp(gk_bcb + gk_lbg * gk_gcb * (0.25 + 0.75 * gk_bcb), 0.0, 1.0);
+      let gk_ubr2 = clamp(mix(gk_ucr, gk_ulr, gk_lbg), 0.0, 1.0);
+      let gk_ubg2 = clamp(mix(gk_ucg, gk_ulg, gk_lbg), 0.0, 1.0);
+      let gk_ubb2 = clamp(mix(gk_ucb, gk_ulb, gk_lbg), 0.0, 1.0);
+      let gk_ua = clamp(gk_ba + gk_ga * (1.0 - gk_ba), 0.0, 1.0);
+      gk_bota = gk_ua;
+      gk_botr = gk_ubr2 * gk_ua;
+      gk_botg = gk_ubg2 * gk_ua;
+      gk_botb = gk_ubb2 * gk_ua;
+    }
+    let gk_p1a = clamp(gk_ta + gk_bota * (1.0 - gk_ta), 0.0, 1.0);
+    let gk_p1r = gk_tr + gk_botr * (1.0 - gk_ta);
+    let gk_p1g = gk_tg + gk_botg * (1.0 - gk_ta);
+    let gk_p1b = gk_tb + gk_botb * (1.0 - gk_ta);
+    let gk_gu = clamp(param("glow_under_source"), 0.0, 1.0);
+    let gk_or = mix(gk_p0r, gk_p1r, gk_gu);
+    let gk_og = mix(gk_p0g, gk_p1g, gk_gu);
+    let gk_ob = mix(gk_p0b, gk_p1b, gk_gu);
+    let gk_oa = gk_all ? 1.0 : clamp(mix(gk_p0a, gk_p1a, gk_gu), 0.0, 1.0);
+    r = clamp(gk_or, 0.0, gk_oa);
+    g = clamp(gk_og, 0.0, gk_oa);
+    b = clamp(gk_ob, 0.0, gk_oa);
+    a = gk_oa;
+  }
+}

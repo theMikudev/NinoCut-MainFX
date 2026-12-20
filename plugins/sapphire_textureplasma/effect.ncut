@@ -1,0 +1,214 @@
+// TexturePlasma - NinoCut MainFX (v3)
+// Clean-room remake of Boris FX Sapphire 2027 TexturePlasma (S_TexturePlasma) from public documentation.
+// Procedural electrical-plasma lines: fBm value-noise field -> layered sine plasma lines -> analytic per-channel glow.
+// No per-pixel source resampling; optional 5-tap separable mask blur only when Use Mask is on.
+output rgba8;
+
+// Pass 1-3: optional Mask input -> monochrome matte (Luma of straight RGB, or Alpha), 5-tap separable blur.
+pass pl_mask_prep : rgba32f {
+  let pl_mp = 0.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    let pl_mpa = clamp(input_a("mask", x, y, 0.0, 0.0), 0.0, 1.0);
+    if (param_enum_is("mask_use", "Alpha")) {
+      pl_mp = pl_mpa;
+    } else {
+      let pl_minv = (pl_mpa > 0.00001) ? (1.0 / pl_mpa) : 0.0;
+      let pl_mr = clamp(input_r("mask", x, y, 0.0, 0.0) * pl_minv, 0.0, 1.0);
+      let pl_mg = clamp(input_g("mask", x, y, 0.0, 0.0) * pl_minv, 0.0, 1.0);
+      let pl_mb = clamp(input_b("mask", x, y, 0.0, 0.0) * pl_minv, 0.0, 1.0);
+      pl_mp = clamp(0.2126 * pl_mr + 0.7152 * pl_mg + 0.0722 * pl_mb, 0.0, 1.0);
+    }
+  }
+  r = pl_mp;
+  g = pl_mp;
+  b = pl_mp;
+  a = 1.0;
+}
+
+pass pl_mask_h : rgba32f {
+  let pl_mhs = clamp(param("blur_mask"), 0.0, 100.0);
+  let pl_mha = 0.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    if (pl_mhs < 0.0001) {
+      pl_mha = pass_r("pl_mask_prep", 0.0, 0.0, 1.0, 0.0);
+    } else {
+      let pl_mhw = 0.0;
+      for (let pl_mhi = -2.0; pl_mhi <= 2.0; pl_mhi = pl_mhi + 1.0) {
+        let pl_mhwt = exp(-0.5 * pl_mhi * pl_mhi);
+        pl_mhw = pl_mhw + pl_mhwt;
+        pl_mha = pl_mha + pl_mhwt * pass_r("pl_mask_prep", pl_mhi * pl_mhs, 0.0, 1.0, 0.0);
+      }
+      pl_mha = pl_mha / max(pl_mhw, 0.000001);
+    }
+  }
+  r = clamp(pl_mha, 0.0, 1.0);
+  g = clamp(pl_mha, 0.0, 1.0);
+  b = clamp(pl_mha, 0.0, 1.0);
+  a = 1.0;
+}
+
+pass pl_mask_v : rgba32f {
+  let pl_mvs = clamp(param("blur_mask"), 0.0, 100.0);
+  let pl_mva = 0.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    if (pl_mvs < 0.0001) {
+      pl_mva = pass_r("pl_mask_h", 0.0, 0.0, 1.0, 0.0);
+    } else {
+      let pl_mvw = 0.0;
+      for (let pl_mvi = -2.0; pl_mvi <= 2.0; pl_mvi = pl_mvi + 1.0) {
+        let pl_mvwt = exp(-0.5 * pl_mvi * pl_mvi);
+        pl_mvw = pl_mvw + pl_mvwt;
+        pl_mva = pl_mva + pl_mvwt * pass_r("pl_mask_h", 0.0, pl_mvi * pl_mvs, 1.0, 0.0);
+      }
+      pl_mva = pl_mva / max(pl_mvw, 0.000001);
+    }
+  }
+  r = clamp(pl_mva, 0.0, 1.0);
+  g = clamp(pl_mva, 0.0, 1.0);
+  b = clamp(pl_mva, 0.0, 1.0);
+  a = 1.0;
+}
+
+shader {
+  let pl_w = max(width, 1.0);
+  let pl_h = max(height, 1.0);
+  let pl_min = min(pl_w, pl_h);
+
+  // fBm noise field: Noise Frequency / Freq Rel X / Octaves / Seed.
+  let pl_oct = clamp(floor(param("noise_octaves") + 0.5), 1.0, 10.0);
+  let pl_relx = clamp(param("noise_freq_rel_x"), 0.01, 100.0);
+  let pl_fmax = 0.5 * pl_min / pow(2.0, pl_oct - 1.0);
+  let pl_fbase = clamp(min(clamp(param("noise_frequency"), 0.01, 100.0), pl_fmax), 0.001, 100.0);
+  let pl_seed = clamp(param("noise_seed"), 0.0, 10000.0) * 53.0 + 3.0;
+  let pl_u = (x - (pl_w - 1.0) * 0.5) / pl_min;
+  let pl_v = (y - (pl_h - 1.0) * 0.5) / pl_min;
+  let pl_sx = clamp(param_x("shift"), -100.0, 100.0);
+  let pl_sy = clamp(param_y("shift"), -100.0, 100.0);
+  let pl_ux = pl_u + pl_sx;
+  let pl_vy = pl_v + pl_sy;
+
+  let pl_acc = 0.0;
+  let pl_amps = 0.0;
+  let pl_amp = 1.0;
+  let pl_frq = pl_fbase;
+  for (let pl_i = 0.0; pl_i < pl_oct; pl_i += 1.0) {
+    pl_acc = pl_acc + pl_amp * noise2(pl_ux * pl_frq * pl_relx, pl_vy * pl_frq, pl_seed + pl_i * 17.31);
+    pl_amps = pl_amps + pl_amp;
+    pl_amp = pl_amp * 0.5;
+    pl_frq = pl_frq * 2.0;
+  }
+  let pl_n = clamp((pl_acc / max(pl_amps, 0.0001) - 0.5) * 1.9 + 0.5, 0.0, 1.0);
+
+  // Plasma lines: Layers, Add Grad orientation, Phase Start + Phase Speed * time.
+  let pl_layers = clamp(param("layers"), 0.0, 64.0);
+  let pl_gx = clamp(param_x("add_grad"), -100.0, 100.0);
+  let pl_gy = clamp(param_y("add_grad"), -100.0, 100.0);
+  let pl_ph = param("phase_start") + param("phase_speed") * time;
+  let pl_field = pl_n * pl_layers + pl_gx * pl_ux + pl_gy * pl_vy + pl_ph;
+  let pl_raw = 0.5 + 0.5 * sin(6.28318530718 * pl_field);
+  let pl_thr = clamp(param("threshold"), 0.0, 8.0);
+  let pl_cut = clamp(pl_thr * 0.5, 0.0, 0.96);
+  let pl_core = smoothstep(pl_cut, pl_cut + 0.22, pl_raw);
+
+  // Line colour (Brightness * Color).
+  let pl_bri = clamp(param("brightness"), 0.0, 8.0);
+  let pl_lr = clamp(param_r("color"), 0.0, 1.0) * pl_bri;
+  let pl_lg = clamp(param_g("color"), 0.0, 1.0) * pl_bri;
+  let pl_lb = clamp(param_b("color"), 0.0, 1.0) * pl_bri;
+
+  // Analytic glow around line peaks: per-channel Gaussian width (Glow Width * relative widths).
+  let pl_gb = clamp(param("glow_brightness"), 0.0, 8.0) * 0.30;
+  let pl_gcr = clamp(param_r("glow_color"), 0.0, 1.0);
+  let pl_gcg = clamp(param_g("glow_color"), 0.0, 1.0);
+  let pl_gcb = clamp(param_b("glow_color"), 0.0, 1.0);
+  let pl_gw = max(clamp(param("glow_width"), 0.0, 8.0) * 0.35, 0.0);
+  let pl_wr = max(pl_gw * clamp(param("glow_width_red"), 0.0, 8.0), 0.0001);
+  let pl_wg = max(pl_gw * clamp(param("glow_width_grn"), 0.0, 8.0), 0.0001);
+  let pl_wb = max(pl_gw * clamp(param("glow_width_blue"), 0.0, 8.0), 0.0001);
+  let pl_d = 1.0 - pl_raw;
+  let pl_d2 = pl_d * pl_d;
+  let pl_gr = (pl_gb > 0.0) ? (pl_gb * pl_gcr * exp(-0.5 * pl_d2 / (pl_wr * pl_wr))) : 0.0;
+  let pl_gg = (pl_gb > 0.0) ? (pl_gb * pl_gcg * exp(-0.5 * pl_d2 / (pl_wg * pl_wg))) : 0.0;
+  let pl_gbl = (pl_gb > 0.0) ? (pl_gb * pl_gcb * exp(-0.5 * pl_d2 / (pl_wb * pl_wb))) : 0.0;
+
+  // Combine line core (Brightness * Color) and additive glow into straight texture colour.
+  let pl_cr = clamp(pl_core * pl_lr + pl_gr, 0.0, 1.0);
+  let pl_cg = clamp(pl_core * pl_lg + pl_gg, 0.0, 1.0);
+  let pl_cb = clamp(pl_core * pl_lb + pl_gbl, 0.0, 1.0);
+
+  // Texture colour already graded (straight, clamped).
+  let pl_tr = clamp(pl_cr, 0.0, 1.0);
+  let pl_tg = clamp(pl_cg, 0.0, 1.0);
+  let pl_tb = clamp(pl_cb, 0.0, 1.0);
+
+  // Background layer: optional background input, else the implicit source.
+  let pl_bgon = input_available("background");
+  let pl_br0 = pl_bgon ? input_r("background", x, y, 0.0, 0.0) : r;
+  let pl_bg0 = pl_bgon ? input_g("background", x, y, 0.0, 0.0) : g;
+  let pl_bb0 = pl_bgon ? input_b("background", x, y, 0.0, 0.0) : b;
+  let pl_ba0 = pl_bgon ? clamp(input_a("background", x, y, 0.0, 0.0), 0.0, 1.0) : clamp(a, 0.0, 1.0);
+  let pl_sa = clamp(a, 0.0, 1.0);
+  let pl_in_all = param_enum_is("input_opacity", "All Opaque");
+  let pl_in_pre = param_enum_is("input_opacity", "As Premult");
+  let pl_bi = (pl_ba0 > 0.00001) ? (1.0 / pl_ba0) : 0.0;
+  let pl_bgr0 = (pl_in_all || pl_in_pre) ? clamp(pl_br0, 0.0, 1.0) : clamp(pl_br0 * pl_bi, 0.0, 1.0);
+  let pl_bgg0 = (pl_in_all || pl_in_pre) ? clamp(pl_bg0, 0.0, 1.0) : clamp(pl_bg0 * pl_bi, 0.0, 1.0);
+  let pl_bgb0 = (pl_in_all || pl_in_pre) ? clamp(pl_bb0, 0.0, 1.0) : clamp(pl_bb0 * pl_bi, 0.0, 1.0);
+  let pl_bgb = clamp(param("bg_brightness"), 0.0, 8.0);
+  let pl_bkr = clamp(pl_bgr0 * pl_bgb, 0.0, 1.0);
+  let pl_bkg = clamp(pl_bgg0 * pl_bgb, 0.0, 1.0);
+  let pl_bkb = clamp(pl_bgb0 * pl_bgb, 0.0, 1.0);
+
+  // Combine texture with Background (straight channels); mode 0 = Texture Only.
+  let pl_cmode = param_enum("combine");
+  let pl_or = pl_tr;
+  let pl_og = pl_tg;
+  let pl_ob = pl_tb;
+  if (pl_cmode == 1.0) {
+    pl_or = pl_tr * pl_bkr;
+    pl_og = pl_tg * pl_bkg;
+    pl_ob = pl_tb * pl_bkb;
+  } else if (pl_cmode == 2.0) {
+    pl_or = pl_tr + pl_bkr;
+    pl_og = pl_tg + pl_bkg;
+    pl_ob = pl_tb + pl_bkb;
+  } else if (pl_cmode == 3.0) {
+    pl_or = pl_tr + pl_bkr - pl_tr * pl_bkr;
+    pl_og = pl_tg + pl_bkg - pl_tg * pl_bkg;
+    pl_ob = pl_tb + pl_bkb - pl_tb * pl_bkb;
+  } else if (pl_cmode == 4.0) {
+    pl_or = abs(pl_tr - pl_bkr);
+    pl_og = abs(pl_tg - pl_bkg);
+    pl_ob = abs(pl_tb - pl_bkb);
+  } else if (pl_cmode == 5.0) {
+    pl_or = (pl_bkr < 0.5) ? (2.0 * pl_bkr * pl_tr) : (1.0 - 2.0 * (1.0 - pl_bkr) * (1.0 - pl_tr));
+    pl_og = (pl_bkg < 0.5) ? (2.0 * pl_bkg * pl_tg) : (1.0 - 2.0 * (1.0 - pl_bkg) * (1.0 - pl_tg));
+    pl_ob = (pl_bkb < 0.5) ? (2.0 * pl_bkb * pl_tb) : (1.0 - 2.0 * (1.0 - pl_bkb) * (1.0 - pl_tb));
+  }
+  pl_or = clamp(pl_or, 0.0, 1.0);
+  pl_og = clamp(pl_og, 0.0, 1.0);
+  pl_ob = clamp(pl_ob, 0.0, 1.0);
+
+  // Output opacity: All Opaque forces alpha 1; Copy From Input copies source alpha.
+  let pl_oa = (param_enum_is("output_opacity", "All Opaque") || pl_in_all) ? 1.0 : pl_sa;
+
+  // Mask blend: white uses the texture result, black keeps the Source clip.
+  let pl_use = param_bool("use_mask") && input_available("mask");
+  if (pl_use) {
+    let pl_sinv = (pl_sa > 0.00001) ? (1.0 / pl_sa) : 0.0;
+    let pl_ssr = (pl_in_all || pl_in_pre) ? clamp(r, 0.0, 1.0) : clamp(r * pl_sinv, 0.0, 1.0);
+    let pl_ssg = (pl_in_all || pl_in_pre) ? clamp(g, 0.0, 1.0) : clamp(g * pl_sinv, 0.0, 1.0);
+    let pl_ssb = (pl_in_all || pl_in_pre) ? clamp(b, 0.0, 1.0) : clamp(b * pl_sinv, 0.0, 1.0);
+    let pl_mv = clamp(pass_r("pl_mask_v", 0.0, 0.0, 1.0, 0.0), 0.0, 1.0);
+    let pl_mf = param_bool("invert_mask") ? (1.0 - pl_mv) : pl_mv;
+    pl_or = mix(pl_ssr, pl_or, pl_mf);
+    pl_og = mix(pl_ssg, pl_og, pl_mf);
+    pl_ob = mix(pl_ssb, pl_ob, pl_mf);
+  }
+
+  // Premultiplied RGBA8 output.
+  r = clamp(pl_or * pl_oa, 0.0, 1.0);
+  g = clamp(pl_og * pl_oa, 0.0, 1.0);
+  b = clamp(pl_ob * pl_oa, 0.0, 1.0);
+  a = clamp(pl_oa, 0.0, 1.0);
+}

@@ -1,0 +1,205 @@
+// DissolveGlint - NinoCut MainFX (v3)
+// Clean-room remake of the documented Boris FX Sapphire 2027 DissolveGlint (S_DissolveGlint) transition.
+// Pass hi extracts thresholded highlights from both clips; final shader accumulates a bounded 4-axis glint and combines it with the base dissolve.
+output rgba8;
+
+fn dn_speed_p(p, speed) = clamp((p - 0.5) * speed + 0.5, 0.0, 1.0);
+fn dn_valid(px, py, ww, hh, expf) =
+  (expf < 0.5) ? 1.0 : (((px >= 0.0) && (px <= ww - 1.0) && (py >= 0.0) && (py <= hh - 1.0)) ? 1.0 : 0.0);
+
+// ----- Pass 1: combined highlight buffer from source and to -----
+pass hi : rgba32f {
+  r = 0.0; g = 0.0; b = 0.0; a = 0.0;
+  let dn_h_raw = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let dn_h_tot = duration * fps;
+    dn_h_raw = (dn_h_tot > 1.000001) ? clamp(frame / (dn_h_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let dn_h_p = dn_h_raw;
+  if (param_enum_is("transition_dir", "Dissolve On from Bg")) { dn_h_p = 1.0 - dn_h_p; }
+  if (dn_h_p > 0.0 && dn_h_p < 1.0 && clamp(param("glint_brightness"), 0.0, 16.0) > 0.00001 && clamp(param("glint_size"), 0.0, 8.0) > 0.00001) {
+    let dn_h_pd = dn_speed_p(dn_h_p, clamp(param("dissolve_speed"), 1.0, 10.0));
+    let dn_h_thr = max(param("glint_threshold"), 0.0);
+    let dn_h_soft = clamp(param("glint_threshold_blur"), 0.0, 1.0);
+    let dn_h_den = max(1.0 - dn_h_thr, 0.05) + dn_h_soft * 2.0;
+    let dn_h_soft2 = dn_h_soft * 0.5;
+
+    // Source (outgoing clip) straight RGB highlight extraction.
+    let dn_h_sa = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+    let dn_h_su = (dn_h_sa > 0.00001) ? (1.0 / dn_h_sa) : 0.0;
+    let dn_h_sr = clamp(sample_r(0.0, 0.0) * dn_h_su, 0.0, 1.0);
+    let dn_h_sg = clamp(sample_g(0.0, 0.0) * dn_h_su, 0.0, 1.0);
+    let dn_h_sb = clamp(sample_b(0.0, 0.0) * dn_h_su, 0.0, 1.0);
+    let dn_h_slu = 0.2126 * dn_h_sr + 0.7152 * dn_h_sg + 0.0722 * dn_h_sb;
+    let dn_h_sthr = max(dn_h_thr + param("from_offset_threshold"), 0.0);
+    let dn_h_sden = max(1.0 - dn_h_sthr, 0.05) + dn_h_soft * 2.0;
+    let dn_h_sw = clamp((dn_h_slu - dn_h_sthr - dn_h_soft2) / dn_h_sden, 0.0, 1.0);
+    let dn_h_sfw = dn_h_sw * clamp(param("rel_from_brightness"), 0.0, 4.0) * (1.0 - dn_h_pd);
+
+    // To (incoming clip) straight RGB highlight extraction.
+    let dn_h_ta = clamp(input_a("to", x, y, 0.0, 0.0), 0.0, 1.0);
+    let dn_h_tu = (dn_h_ta > 0.00001) ? (1.0 / dn_h_ta) : 0.0;
+    let dn_h_tr = clamp(input_r("to", x, y, 0.0, 0.0) * dn_h_tu, 0.0, 1.0);
+    let dn_h_tg = clamp(input_g("to", x, y, 0.0, 0.0) * dn_h_tu, 0.0, 1.0);
+    let dn_h_tb = clamp(input_b("to", x, y, 0.0, 0.0) * dn_h_tu, 0.0, 1.0);
+    let dn_h_tlu = 0.2126 * dn_h_tr + 0.7152 * dn_h_tg + 0.0722 * dn_h_tb;
+    let dn_h_tthr = max(dn_h_thr + param("to_offset_threshold"), 0.0);
+    let dn_h_tden = max(1.0 - dn_h_tthr, 0.05) + dn_h_soft * 2.0;
+    let dn_h_tw = clamp((dn_h_tlu - dn_h_tthr - dn_h_soft2) / dn_h_tden, 0.0, 1.0);
+    let dn_h_tfw = dn_h_tw * clamp(param("rel_to_brightness"), 0.0, 4.0) * dn_h_pd;
+
+    let dn_h_fr = param_r("rel_from_color") * dn_h_sfw;
+    let dn_h_fg = param_g("rel_from_color") * dn_h_sfw;
+    let dn_h_fb = param_b("rel_from_color") * dn_h_sfw;
+    let dn_h_trc = param_r("rel_to_color") * dn_h_tfw;
+    let dn_h_tgc = param_g("rel_to_color") * dn_h_tfw;
+    let dn_h_tbc = param_b("rel_to_color") * dn_h_tfw;
+    r = max(dn_h_sr * dn_h_fr + dn_h_tr * dn_h_trc, 0.0);
+    g = max(dn_h_sg * dn_h_fg + dn_h_tg * dn_h_tgc, 0.0);
+    b = max(dn_h_sb * dn_h_fb + dn_h_tb * dn_h_tbc, 0.0);
+    a = max(r, max(g, b));
+  }
+}
+
+// ----- Final: base dissolve + four-axis glint accumulation -----
+shader {
+  let dn_raw = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let dn_tot = duration * fps;
+    dn_raw = (dn_tot > 1.000001) ? clamp(frame / (dn_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let dn_p = dn_raw;
+  if (param_enum_is("transition_dir", "Dissolve On from Bg")) { dn_p = 1.0 - dn_p; }
+
+  if (dn_p <= 0.0) {
+    r = r;
+    g = g;
+    b = b;
+    a = a;
+  } else if (dn_p >= 1.0) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    let dn_pd = dn_speed_p(dn_p, clamp(param("dissolve_speed"), 1.0, 10.0));
+    let dn_all = param_enum_is("opacity", "All Opaque");
+    let dn_pre = param_enum_is("opacity", "As Premult");
+
+    // Base dissolve in the selected opacity workspace.
+    let dn_sa0 = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+    let dn_ta0 = clamp(input_a("to", x, y, 0.0, 0.0), 0.0, 1.0);
+    let dn_ca = clamp(mix(dn_sa0, dn_ta0, dn_pd), 0.0, 1.0);
+    let dn_cr = mix(sample_r(0.0, 0.0), input_r("to", x, y, 0.0, 0.0), dn_pd);
+    let dn_cg = mix(sample_g(0.0, 0.0), input_g("to", x, y, 0.0, 0.0), dn_pd);
+    let dn_cb = mix(sample_b(0.0, 0.0), input_b("to", x, y, 0.0, 0.0), dn_pd);
+    if (!dn_pre) {
+      let dn_su = (dn_sa0 > 0.00001) ? (1.0 / dn_sa0) : 0.0;
+      let dn_tu = (dn_ta0 > 0.00001) ? (1.0 / dn_ta0) : 0.0;
+      let dn_bsr = clamp(sample_r(0.0, 0.0) * dn_su, 0.0, 1.0);
+      let dn_bsg = clamp(sample_g(0.0, 0.0) * dn_su, 0.0, 1.0);
+      let dn_bsb = clamp(sample_b(0.0, 0.0) * dn_su, 0.0, 1.0);
+      let dn_btr = clamp(input_r("to", x, y, 0.0, 0.0) * dn_tu, 0.0, 1.0);
+      let dn_btg = clamp(input_g("to", x, y, 0.0, 0.0) * dn_tu, 0.0, 1.0);
+      let dn_btb = clamp(input_b("to", x, y, 0.0, 0.0) * dn_tu, 0.0, 1.0);
+      dn_cr = mix(dn_bsr, dn_btr, dn_pd);
+      dn_cg = mix(dn_bsg, dn_btg, dn_pd);
+      dn_cb = mix(dn_bsb, dn_btb, dn_pd);
+      if (dn_all) { dn_ca = 1.0; }
+    }
+
+    // ----- Bounded four-axis glint accumulation -----
+    let dn_conf = clamp(param("glint_brightness"), 0.0, 16.0);
+    let dn_gsize = clamp(param("glint_size"), 0.0, 8.0);
+    let dn_glr = 0.0; let dn_glg = 0.0; let dn_glb = 0.0;
+    let dn_env = clamp(sin(3.14159265359 * dn_p), 0.0, 1.0);
+    if (dn_conf > 0.00001 && dn_gsize > 0.00001 && dn_env > 0.0001) {
+      let dn_grow = (1.0 - clamp(param("glint_shrink"), 0.0, 1.0)) + clamp(param("glint_shrink"), 0.0, 1.0) * dn_env;
+      let dn_relsize = mix(clamp(param("rel_from_size"), 0.0, 4.0), clamp(param("rel_to_size"), 0.0, 4.0), dn_pd);
+      let dn_L = dn_gsize * 0.035 * max(min(width, height), 1.0) * dn_grow * dn_relsize;
+      let dn_exp = param_bool("expand_borders") ? 1.0 : 0.0;
+      let dn_swap = param_bool("swap_diagonals") ? -1.0 : 1.0;
+      let dn_csx = clamp(param("size_x"), 0.0, 4.0);
+      let dn_csy = clamp(param("size_y"), 0.0, 4.0);
+      let dn_csd1 = clamp(param("size_diag1"), 0.0, 4.0);
+      let dn_csd2 = clamp(param("size_diag2"), 0.0, 4.0);
+      let dn_cbx = clamp(param("brightness_x"), 0.0, 8.0);
+      let dn_cby = clamp(param("brightness_y"), 0.0, 8.0);
+      let dn_cbd1 = clamp(param("brightness_diag1"), 0.0, 8.0);
+      let dn_cbd2 = clamp(param("brightness_diag2"), 0.0, 8.0);
+      let dn_csr = clamp(param("size_red"), 0.0, 4.0);
+      let dn_csg = clamp(param("size_green"), 0.0, 4.0);
+      let dn_csb = clamp(param("size_blue"), 0.0, 4.0);
+
+      // Soft centre glow.
+      dn_glr = pass_r("hi", 0.0, 0.0, 0.0, 0.0);
+      dn_glg = pass_g("hi", 0.0, 0.0, 0.0, 0.0);
+      dn_glb = pass_b("hi", 0.0, 0.0, 0.0, 0.0);
+
+      // 4 axes (X, Y, Diag1, Diag2) x 2 sides x 2 radial taps (0.38, 0.82) = 16 positions.
+      for (let dn_k = 0.0; dn_k <= 3.0; dn_k += 1.0) {
+        let dn_ux = 0.0; let dn_uy = 0.0; let dn_as = 1.0; let dn_ab = 1.0;
+        if (dn_k < 0.5) {
+          dn_ux = 1.0; dn_uy = 0.0; dn_as = dn_csx; dn_ab = dn_cbx;
+        } else if (dn_k < 1.5) {
+          dn_ux = 0.0; dn_uy = 1.0; dn_as = dn_csy; dn_ab = dn_cby;
+        } else if (dn_k < 2.5) {
+          dn_ux = 0.70710678; dn_uy = 0.70710678 * dn_swap; dn_as = dn_csd1; dn_ab = dn_cbd1;
+        } else {
+          dn_ux = 0.70710678; dn_uy = -0.70710678 * dn_swap; dn_as = dn_csd2; dn_ab = dn_cbd2;
+        }
+        let dn_len = dn_L * dn_as;
+        let dn_lr = dn_len * dn_csr;
+        let dn_lg = dn_len * dn_csg;
+        let dn_lb = dn_len * dn_csb;
+        for (let dn_s = 0.0; dn_s <= 1.0; dn_s += 1.0) {
+          let dn_sg = (dn_s < 0.5) ? -1.0 : 1.0;
+          for (let dn_t = 0.0; dn_t <= 1.0; dn_t += 1.0) {
+            let dn_u = (dn_t < 0.5) ? 0.38 : 0.82;
+            let dn_w = ((dn_t < 0.5) ? 0.75 : 0.38) * dn_ab;
+            let dn_orx = dn_ux * dn_sg * dn_u * dn_lr;
+            let dn_ory = dn_uy * dn_sg * dn_u * dn_lr;
+            let dn_ogx = dn_ux * dn_sg * dn_u * dn_lg;
+            let dn_ogy = dn_uy * dn_sg * dn_u * dn_lg;
+            let dn_obx = dn_ux * dn_sg * dn_u * dn_lb;
+            let dn_oby = dn_uy * dn_sg * dn_u * dn_lb;
+            let dn_mr = dn_valid(x + dn_orx, y + dn_ory, width, height, dn_exp);
+            let dn_mg = dn_valid(x + dn_ogx, y + dn_ogy, width, height, dn_exp);
+            let dn_mb = dn_valid(x + dn_obx, y + dn_oby, width, height, dn_exp);
+            dn_glr += pass_r("hi", dn_orx, dn_ory, 0.0, 0.0) * dn_w * dn_mr;
+            dn_glg += pass_g("hi", dn_ogx, dn_ogy, 0.0, 0.0) * dn_w * dn_mg;
+            dn_glb += pass_b("hi", dn_obx, dn_oby, 0.0, 0.0) * dn_w * dn_mb;
+          }
+        }
+      }
+
+      // Envelope + Glint Brightness (0.10 gain) + Glint Scale Colors.
+      let dn_gs = dn_env * dn_conf * 0.10;
+      dn_glr = max(dn_glr * dn_gs * param_r("glint_scale_colors"), 0.0);
+      dn_glg = max(dn_glg * dn_gs * param_g("glint_scale_colors"), 0.0);
+      dn_glb = max(dn_glb * dn_gs * param_b("glint_scale_colors"), 0.0);
+    }
+
+    // ----- Combine additive glint with the base dissolve -----
+    let dn_gmax = max(dn_glr, max(dn_glg, dn_glb));
+    let dn_ra = clamp(dn_gmax * clamp(param("affect_alpha"), 0.0, 4.0), 0.0, 1.0);
+    if (dn_all) {
+      r = clamp(dn_cr + dn_glr, 0.0, 1.0);
+      g = clamp(dn_cg + dn_glg, 0.0, 1.0);
+      b = clamp(dn_cb + dn_glb, 0.0, 1.0);
+      a = 1.0;
+    } else if (dn_pre) {
+      let dn_ao = clamp(dn_ca + dn_ra, 0.0, 1.0);
+      r = clamp(dn_cr + dn_glr, 0.0, dn_ao);
+      g = clamp(dn_cg + dn_glg, 0.0, dn_ao);
+      b = clamp(dn_cb + dn_glb, 0.0, dn_ao);
+      a = dn_ao;
+    } else {
+      let dn_ao = clamp(dn_ca + dn_ra, 0.0, 1.0);
+      r = clamp((dn_cr + dn_glr) * dn_ao, 0.0, dn_ao);
+      g = clamp((dn_cg + dn_glg) * dn_ao, 0.0, dn_ao);
+      b = clamp((dn_cb + dn_glb) * dn_ao, 0.0, dn_ao);
+      a = dn_ao;
+    }
+  }
+}

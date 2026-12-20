@@ -1,0 +1,237 @@
+// BCC Rays Puffy - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 documentation.
+// Pass 1 builds a scalar channel map for Light From; the shader marches 12 (Detailed) or 8 (Fat)
+// golden-angle jittered radial taps from the Light Source for soft, puffy rays, then applies
+// thresholds, gradient/palette colorization, optional color_source image color, textures and apply modes.
+output rgba8;
+
+// Three-stop palette helper: a -> b over t 0..0.5, b -> c over 0.5..1.
+fn rp_mix3(a, b, c, t) = (t < 0.5) ? mix(a, b, t * 2.0) : mix(b, c, (t - 0.5) * 2.0);
+
+// Apply Mode: 0 Normal, 1 Multiply, 2 Screen, 3 Overlay, 4 Add, 5 Soft Light.
+fn rp_apply(filt, base, m) =
+  (m < 0.5) ? filt :
+  (m < 1.5) ? (base * filt) :
+  (m < 2.5) ? (base + filt - base * filt) :
+  (m < 3.5) ? ((base < 0.5) ? (2.0 * base * filt) : (1.0 - 2.0 * (1.0 - base) * (1.0 - filt))) :
+  (m < 4.5) ? min(base + filt, 1.0) :
+  ((1.0 - 2.0 * filt) * base * base + 2.0 * filt * base);
+
+// Pass 1: scalar channel map for Light From.
+// 0 Luma, 1 Red, 2 Green, 3 Blue, 4 Luma Inverse, 5 Unmultiplied Luma, 6 Alpha, 7 Luma Edges, 8 Alpha Edges.
+pass rp_chmap : rgba32f {
+  let rpc_ln = param("light_from");
+  let rpc_a = clamp(input_a("source", x, y, 0.0, 0.0), 0.0, 1.0);
+  let rpc_inv = (rpc_a > 0.00001) ? (1.0 / rpc_a) : 0.0;
+  let rpc_r = clamp(input_r("source", x, y, 0.0, 0.0) * rpc_inv, 0.0, 1.0);
+  let rpc_g = clamp(input_g("source", x, y, 0.0, 0.0) * rpc_inv, 0.0, 1.0);
+  let rpc_b = clamp(input_b("source", x, y, 0.0, 0.0) * rpc_inv, 0.0, 1.0);
+  let rpc_lum = 0.2126 * rpc_r + 0.7152 * rpc_g + 0.0722 * rpc_b;
+  let rpc_pl = rpc_lum * rpc_a;
+  let rpc_val = rpc_pl;
+  if (rpc_ln > 0.5 && rpc_ln < 1.5) { rpc_val = input_r("source", x, y, 0.0, 0.0); }
+  if (rpc_ln > 1.5 && rpc_ln < 2.5) { rpc_val = input_g("source", x, y, 0.0, 0.0); }
+  if (rpc_ln > 2.5 && rpc_ln < 3.5) { rpc_val = input_b("source", x, y, 0.0, 0.0); }
+  if (rpc_ln > 3.5 && rpc_ln < 4.5) { rpc_val = (1.0 - rpc_lum) * rpc_a; }
+  if (rpc_ln > 4.5 && rpc_ln < 5.5) { rpc_val = rpc_lum; }
+  if (rpc_ln > 5.5 && rpc_ln < 6.5) { rpc_val = rpc_a; }
+  if (rpc_ln > 6.5 && rpc_ln < 7.5) {
+    let rpc_lx = 0.2126 * input_r("source", x + 1.0, y, 0.0, 0.0) + 0.7152 * input_g("source", x + 1.0, y, 0.0, 0.0) + 0.0722 * input_b("source", x + 1.0, y, 0.0, 0.0);
+    let rpc_ly = 0.2126 * input_r("source", x, y + 1.0, 0.0, 0.0) + 0.7152 * input_g("source", x, y + 1.0, 0.0, 0.0) + 0.0722 * input_b("source", x, y + 1.0, 0.0, 0.0);
+    rpc_val = clamp(hypot(rpc_lx - rpc_pl, rpc_ly - rpc_pl), 0.0, 1.0);
+  }
+  if (rpc_ln > 7.5) {
+    let rpc_ax = input_a("source", x + 1.0, y, 0.0, 0.0);
+    let rpc_ay = input_a("source", x, y + 1.0, 0.0, 0.0);
+    rpc_val = clamp(hypot(rpc_ax - rpc_a, rpc_ay - rpc_a), 0.0, 1.0);
+  }
+  r = clamp(rpc_val, 0.0, 1.0);
+  g = 0.0;
+  b = 0.0;
+  a = 1.0;
+}
+
+shader {
+  let rps_sa = clamp(a, 0.0, 1.0);
+  let rps_inva = (rps_sa > 0.00001) ? (1.0 / rps_sa) : 0.0;
+  let rps_sr = clamp(r * rps_inva, 0.0, 1.0);
+  let rps_sg = clamp(g * rps_inva, 0.0, 1.0);
+  let rps_sb = clamp(b * rps_inva, 0.0, 1.0);
+
+  let rps_sthr = clamp(param("source_threshold"), 0.0, 100.0) / 100.0;
+  let rps_lthr = clamp(param("light_threshold"), 0.0, 100.0) / 100.0;
+  let rps_sop = clamp(param("source_opacity"), 0.0, 200.0) / 100.0;
+  let rps_lop = clamp(param("light_opacity"), 0.0, 200.0) / 100.0;
+  let rps_mix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  let rps_int = clamp(param("intensity"), 0.0, 400.0) / 100.0;
+  let rps_mode = param("color");
+
+  let rps_sx = param_x("light_source") * width;
+  let rps_sy = param_y("light_source") * height;
+  let rps_dx = x - rps_sx;
+  let rps_dy = y - rps_sy;
+  let rps_dist = hypot(rps_dx, rps_dy);
+  let rps_maxr = max(hypot(max(rps_sx, width - rps_sx), max(rps_sy, height - rps_sy)), 1.0);
+  let rps_hold = clamp(param("holdout_radius"), -100.0, 100.0) / 100.0;
+  let rps_hpos = max(rps_hold, 0.0) * rps_maxr;
+  let rps_hneg = max(-rps_hold, 0.0);
+
+  let rps_light = 0.0;
+  let rps_inside = (rps_hpos > 0.0) && (rps_dist <= rps_hpos);
+  if (!rps_inside && (rps_int * rps_lop > 0.0001) && (rps_dist > 0.0001)) {
+    let rps_theta = atan2(rps_dy, rps_dx);
+    let rps_fat = param_enum_is("ray_style", "Fat");
+    let rps_taps = rps_fat ? 8.0 : 12.0;
+    let rps_spread = rps_fat ? 0.55 : 0.20;
+    let rps_fall = rps_fat ? 1.25 : 2.2;
+    let rps_lookgain = 1.0;
+    if (param_enum_is("look", "Soft")) { rps_fall = rps_fall * 0.55; rps_spread = rps_spread * 1.25; }
+    if (param_enum_is("look", "Bright")) { rps_lookgain = 1.5; rps_fall = rps_fall * 0.8; }
+    if (param_enum_is("look", "Tight")) { rps_fall = rps_fall * 1.6; rps_spread = rps_spread * 0.55; }
+    if (param_enum_is("look", "Wide")) { rps_fall = rps_fall * 1.2; rps_spread = rps_spread * 1.6; }
+
+    let rps_len = clamp(param("ray_length"), 10.0, 400.0) / 100.0;
+    let rps_reach = max(rps_dist, rps_hpos + 1.0) * rps_len;
+    let rps_s0 = clamp(rps_hpos / rps_reach, 0.0, 1.0);
+    // Negative holdout starts attenuation closer to the source.
+    rps_s0 = max(rps_s0, rps_hneg * 0.6);
+    let rps_contr = clamp(param("contract_rays"), 0.0, 100.0) / 100.0;
+    let rps_ext = clamp(param("extend_rays"), 0.0, 100.0) / 100.0;
+
+    // Procedural Texture Group.
+    let rps_ti = clamp(param("texture_intensity"), 0.0, 400.0) / 100.0;
+    let rps_string = clamp(param("stringiness"), 0.0, 100.0) / 100.0;
+    let rps_ssoft = clamp(param("string_softness"), 0.0, 100.0) / 100.0;
+    let rps_sseed = param("string_seed");
+    let rps_smorph = param("string_morph_rate") * time;
+    let rps_shint = clamp(param("shimmer_intensity"), 0.0, 100.0) / 100.0;
+    let rps_shdet = clamp(param("shimmer_detail"), 1.0, 20.0);
+    let rps_shrot = radians(clamp(param("shimmer_rotate"), -360.0, 360.0));
+    let rps_shseed = param("shimmer_seed");
+    let rps_shmorph = param("shimmer_morph_rate") * time;
+    let rps_tex = 1.0;
+    if (rps_ti > 0.001) {
+      // Stringiness: angular striations around the source; String Softness lowers their angular frequency.
+      let rps_sc = mix(26.0, 3.0, rps_ssoft);
+      let rps_sn = noise2(cos(rps_theta) * 3.0 + rps_sseed, sin(rps_theta) * 3.0 + rps_smorph, 7.0 + rps_sseed);
+      let rps_st = 0.5 + 0.5 * sin(rps_theta * rps_sc + rps_sseed * 5.0 + rps_sn * 4.0 + rps_smorph);
+      // Shimmer: rotated multi-frequency value noise over radius and angle, evolving with Shimmer Morph Rate.
+      let rps_angr = rps_theta + rps_shrot;
+      let rps_px = rps_dist * 0.02 * rps_shdet;
+      let rps_sh1 = noise2(cos(rps_angr) * rps_px + rps_shseed, sin(rps_angr) * rps_px + rps_shmorph, 13.0 + rps_shseed);
+      let rps_sh2 = noise2(rps_dist * 0.05 + rps_shmorph * 0.7, rps_theta * 2.0 + rps_shseed, 29.0);
+      let rps_sh = 0.6 * rps_sh1 + 0.4 * rps_sh2;
+      rps_tex = 1.0 + rps_ti * (rps_string * (rps_st - 0.5) * 1.6 + rps_shint * (rps_sh - 0.5) * 1.4);
+    }
+    // Expand Source %: pushes the radial reach outward past the pixel radius.
+    let rps_exp = 1.0 + clamp(param("expand_source"), 0.0, 100.0) / 100.0;
+    let rps_acc = 0.0;
+    let rps_ws = 0.0;
+    for (let rps_k = 0.0; rps_k < rps_taps; rps_k += 1.0) {
+      let rps_f = (rps_k + 0.5) / rps_taps;
+      // Contract Rays: power-law radial remap pulls samples toward the light source.
+      let rps_fc = pow(rps_f, 1.0 + 2.0 * rps_contr);
+      let rps_s = mix(rps_s0, 1.0, rps_fc);
+      // Puffy angular jitter: golden-angle sequence per tap, widening toward the light source.
+      let rps_jit = (fract(rps_k * 0.61803399 + 0.5) - 0.5) * 2.0 * rps_spread;
+      let rps_ang = rps_theta + rps_jit * (1.25 - 0.75 * rps_s);
+      let rps_radk = max(rps_reach * rps_s, 0.0) * rps_exp;
+      let rps_qx = rps_sx + cos(rps_ang) * rps_radk;
+      let rps_qy = rps_sy + sin(rps_ang) * rps_radk;
+      let rps_v = clamp(pass_r("rp_chmap", rps_qx - x, rps_qy - y, 1.0, 0.0), 0.0, 1.0);
+      let rps_vt = (rps_sthr > 0.0) ? clamp((rps_v - rps_sthr) / max(1.0 - rps_sthr, 0.0001), 0.0, 1.0) : rps_v;
+      let rps_w = pow(max(1.0 - rps_f, 0.0), rps_fall) + 0.0001;
+      // Extend Rays: bias tap weight toward bright pixels over dark ones.
+      let rps_bias = mix(1.0, 0.15 + 1.85 * rps_vt, rps_ext);
+      rps_acc += rps_vt * rps_w * rps_bias;
+      rps_ws += rps_w;
+    }
+    rps_light = (rps_acc / max(rps_ws, 0.0001)) * max(rps_tex, 0.0) * rps_lookgain;
+  }
+
+  let rps_lval = clamp((max(rps_light - rps_lthr, 0.0)) * rps_int * rps_lop, 0.0, 8.0);
+  let rps_cov = clamp(rps_lval, 0.0, 1.0);
+
+  // Default composite result (used by Colorize, Image and Alpha modes).
+  let rps_lr = 0.0;
+  let rps_lg = 0.0;
+  let rps_lb = 0.0;
+  if (rps_mode < 1.5 || (rps_mode > 3.5 && rps_mode < 4.5)) {
+    // Colorize: gradient (or Color Preset palette) sampled at the local light intensity.
+    let rps_t = clamp(rps_lval, 0.0, 1.0);
+    let rps_pr = gradient_r("gradient", rps_t);
+    let rps_pg = gradient_g("gradient", rps_t);
+    let rps_pb = gradient_b("gradient", rps_t);
+    let rps_pa = clamp(gradient_a("gradient", rps_t), 0.0, 1.0);
+    let rps_cp = param("color_preset");
+    if (rps_cp > 0.5) {
+      rps_pa = 1.0;
+      if (rps_cp < 1.5) { rps_pr = rp_mix3(1.0, 1.0, 1.0, rps_t); rps_pg = rp_mix3(0.35, 0.85, 1.0, rps_t); rps_pb = rp_mix3(0.05, 0.5, 0.92, rps_t); }
+      if (rps_cp > 1.5 && rps_cp < 2.5) { rps_pr = rp_mix3(0.15, 0.6, 1.0, rps_t); rps_pg = rp_mix3(0.4, 0.88, 1.0, rps_t); rps_pb = rp_mix3(1.0, 1.0, 1.0, rps_t); }
+      if (rps_cp > 2.5 && rps_cp < 3.5) { rps_pr = rp_mix3(0.75, 1.0, 1.0, rps_t); rps_pg = rp_mix3(0.42, 0.8, 0.96, rps_t); rps_pb = rp_mix3(0.05, 0.3, 0.8, rps_t); }
+      if (rps_cp > 3.5 && rps_cp < 4.5) { rps_pr = rp_mix3(0.4, 1.0, 1.0, rps_t); rps_pg = rp_mix3(0.1, 0.4, 0.9, rps_t); rps_pb = rp_mix3(0.8, 0.85, 1.0, rps_t); }
+      if (rps_cp > 4.5) { rps_pr = rp_mix3(0.05, 0.4, 0.9, rps_t); rps_pg = rp_mix3(0.5, 1.0, 1.0, rps_t); rps_pb = rp_mix3(0.25, 0.6, 0.9, rps_t); }
+    }
+    rps_lr = rps_pr * rps_pa * rps_lval;
+    rps_lg = rps_pg * rps_pa * rps_lval;
+    rps_lb = rps_pb * rps_pa * rps_lval;
+    if (rps_mode > 0.5 && rps_mode < 1.5) {
+      // Image: color from the optional color_source input, else the source layer's own straight color.
+      let rps_ir = input_r("source", x, y, 0.0, 0.0);
+      let rps_ig = input_g("source", x, y, 0.0, 0.0);
+      let rps_ib = input_b("source", x, y, 0.0, 0.0);
+      let rps_ia = clamp(input_a("source", x, y, 0.0, 0.0), 0.0, 1.0);
+      if (input_available("color_source")) {
+        rps_ir = input_r("color_source", x, y, 0.0, 0.0);
+        rps_ig = input_g("color_source", x, y, 0.0, 0.0);
+        rps_ib = input_b("color_source", x, y, 0.0, 0.0);
+        rps_ia = clamp(input_a("color_source", x, y, 0.0, 0.0), 0.0, 1.0);
+      }
+      let rps_ii = (rps_ia > 0.00001) ? (1.0 / rps_ia) : 0.0;
+      rps_lr = clamp(rps_ir * rps_ii, 0.0, 1.0) * rps_lval;
+      rps_lg = clamp(rps_ig * rps_ii, 0.0, 1.0) * rps_lval;
+      rps_lb = clamp(rps_ib * rps_ii, 0.0, 1.0) * rps_lval;
+    }
+  }
+
+  let rps_br = clamp(rps_sr * rps_sop, 0.0, 1.0);
+  let rps_bg = clamp(rps_sg * rps_sop, 0.0, 1.0);
+  let rps_bb = clamp(rps_sb * rps_sop, 0.0, 1.0);
+  let rps_fr = rps_br + rps_lr;
+  let rps_fg = rps_bg + rps_lg;
+  let rps_fb = rps_bb + rps_lb;
+  let rps_am = param("apply_mode");
+  let rps_or = clamp(rp_apply(rps_fr, rps_br, rps_am), 0.0, 1.0);
+  let rps_og = clamp(rp_apply(rps_fg, rps_bg, rps_am), 0.0, 1.0);
+  let rps_ob = clamp(rp_apply(rps_fb, rps_bb, rps_am), 0.0, 1.0);
+  let rps_rr = mix(rps_or, rps_sr, rps_mix);
+  let rps_rg = mix(rps_og, rps_sg, rps_mix);
+  let rps_rb = mix(rps_ob, rps_sb, rps_mix);
+  let rps_oa = rps_sa;
+  if (rps_mode > 3.5 && rps_mode < 4.5) {
+    // Alpha: the applied light modifies/creates the alpha channel used to composite the source.
+    rps_oa = clamp(rps_sa + rps_cov * (1.0 - rps_sa), 0.0, 1.0);
+  }
+
+  if (rps_mode > 4.5) {
+    // View Source: the chosen Light From channel as premultiplied grayscale.
+    let rps_vs = clamp(pass_r("rp_chmap", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    r = rps_vs * rps_sa;
+    g = rps_vs * rps_sa;
+    b = rps_vs * rps_sa;
+    a = rps_sa;
+  } else {
+    if (rps_mode > 1.5 && rps_mode < 3.5) {
+      // Light Matte / Inverse Light Matte: grayscale diagnostic mattes.
+      let rps_mt = (rps_mode > 2.5) ? (1.0 - rps_cov) : rps_cov;
+      rps_rr = clamp(rps_mt, 0.0, 1.0);
+      rps_rg = clamp(rps_mt, 0.0, 1.0);
+      rps_rb = clamp(rps_mt, 0.0, 1.0);
+      rps_oa = 1.0;
+    }
+    r = clamp(rps_rr * rps_oa, 0.0, 1.0);
+    g = clamp(rps_rg * rps_oa, 0.0, 1.0);
+    b = clamp(rps_rb * rps_oa, 0.0, 1.0);
+    a = clamp(rps_oa, 0.0, 1.0);
+  }
+}

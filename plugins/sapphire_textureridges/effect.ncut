@@ -1,0 +1,276 @@
+// TextureRidges - NinoCut MainFX (v3)
+// Clean-room remake of Boris FX Sapphire 2027 TextureRidges (S_TextureRidges) from public documentation.
+// Ridged multifractal: outer passes of 3D boiling fBm noise, each folded into a ridge (1 - |2n - 1|) and shaped by
+// Inversion Threshold, accumulated with Octave Freq Scale / Octave Gain, then ramped, graded, combined and masked.
+output rgba8;
+
+fn rd_ramp(a0, a1, a2, a3, a4, tt, f1, f2, f3) =
+  ((f1 < 0.5) && (f2 < 0.5) && (f3 < 0.5)) ? mix(a0, a4, tt) :
+  ((f1 > 0.5) && (f2 < 0.5) && (f3 < 0.5)) ? ((tt < 0.5) ? mix(a0, a1, tt * 2.0) : mix(a1, a4, (tt - 0.5) * 2.0)) :
+  ((f1 < 0.5) && (f2 > 0.5) && (f3 < 0.5)) ? ((tt < 0.5) ? mix(a0, a2, tt * 2.0) : mix(a2, a4, (tt - 0.5) * 2.0)) :
+  ((f1 < 0.5) && (f2 < 0.5) && (f3 > 0.5)) ? ((tt < 0.5) ? mix(a0, a3, tt * 2.0) : mix(a3, a4, (tt - 0.5) * 2.0)) :
+  (f3 < 0.5) ? ((tt < 0.33333334) ? mix(a0, a1, tt * 3.0) : ((tt < 0.6666667) ? mix(a1, a2, (tt - 0.33333334) * 3.0) : mix(a2, a4, (tt - 0.6666667) * 3.0))) :
+  (f2 < 0.5) ? ((tt < 0.33333334) ? mix(a0, a1, tt * 3.0) : ((tt < 0.6666667) ? mix(a1, a3, (tt - 0.33333334) * 3.0) : mix(a3, a4, (tt - 0.6666667) * 3.0))) :
+  (f1 < 0.5) ? ((tt < 0.33333334) ? mix(a0, a2, tt * 3.0) : ((tt < 0.6666667) ? mix(a2, a3, (tt - 0.33333334) * 3.0) : mix(a3, a4, (tt - 0.6666667) * 3.0))) :
+  ((tt < 0.25) ? mix(a0, a1, tt * 4.0) : ((tt < 0.5) ? mix(a1, a2, (tt - 0.25) * 4.0) : ((tt < 0.75) ? mix(a2, a3, (tt - 0.5) * 4.0) : mix(a3, a4, (tt - 0.75) * 4.0))));
+
+// Pass 1-3: optional Mask input -> monochrome matte (Luma of straight RGB, or Alpha), 5-tap separable blur.
+pass rd_mask_prep : rgba32f {
+  let rd_mp = 0.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    let rd_mpa = clamp(input_a("mask", x, y, 0.0, 0.0), 0.0, 1.0);
+    if (param_enum_is("mask_use", "Alpha")) {
+      rd_mp = rd_mpa;
+    } else {
+      let rd_minv = (rd_mpa > 0.00001) ? (1.0 / rd_mpa) : 0.0;
+      let rd_mr = clamp(input_r("mask", x, y, 0.0, 0.0) * rd_minv, 0.0, 1.0);
+      let rd_mg = clamp(input_g("mask", x, y, 0.0, 0.0) * rd_minv, 0.0, 1.0);
+      let rd_mb = clamp(input_b("mask", x, y, 0.0, 0.0) * rd_minv, 0.0, 1.0);
+      rd_mp = clamp(0.2126 * rd_mr + 0.7152 * rd_mg + 0.0722 * rd_mb, 0.0, 1.0);
+    }
+  }
+  r = rd_mp;
+  g = rd_mp;
+  b = rd_mp;
+  a = 1.0;
+}
+
+pass rd_mask_h : rgba32f {
+  let rd_mhs = clamp(param("blur_mask"), 0.0, 100.0);
+  let rd_mha = 0.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    if (rd_mhs < 0.0001) {
+      rd_mha = pass_r("rd_mask_prep", 0.0, 0.0, 1.0, 0.0);
+    } else {
+      let rd_mhw = 0.0;
+      for (let rd_mhi = -2.0; rd_mhi <= 2.0; rd_mhi = rd_mhi + 1.0) {
+        let rd_mhwt = exp(-0.5 * rd_mhi * rd_mhi);
+        rd_mhw = rd_mhw + rd_mhwt;
+        rd_mha = rd_mha + rd_mhwt * pass_r("rd_mask_prep", rd_mhi * rd_mhs, 0.0, 1.0, 0.0);
+      }
+      rd_mha = rd_mha / max(rd_mhw, 0.000001);
+    }
+  }
+  r = clamp(rd_mha, 0.0, 1.0);
+  g = clamp(rd_mha, 0.0, 1.0);
+  b = clamp(rd_mha, 0.0, 1.0);
+  a = 1.0;
+}
+
+pass rd_mask_v : rgba32f {
+  let rd_mvs = clamp(param("blur_mask"), 0.0, 100.0);
+  let rd_mva = 0.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    if (rd_mvs < 0.0001) {
+      rd_mva = pass_r("rd_mask_h", 0.0, 0.0, 1.0, 0.0);
+    } else {
+      let rd_mvw = 0.0;
+      for (let rd_mvi = -2.0; rd_mvi <= 2.0; rd_mvi = rd_mvi + 1.0) {
+        let rd_mvwt = exp(-0.5 * rd_mvi * rd_mvi);
+        rd_mvw = rd_mvw + rd_mvwt;
+        rd_mva = rd_mva + rd_mvwt * pass_r("rd_mask_h", 0.0, rd_mvi * rd_mvs, 1.0, 0.0);
+      }
+      rd_mva = rd_mva / max(rd_mvw, 0.000001);
+    }
+  }
+  r = clamp(rd_mva, 0.0, 1.0);
+  g = clamp(rd_mva, 0.0, 1.0);
+  b = clamp(rd_mva, 0.0, 1.0);
+  a = 1.0;
+}
+
+shader {
+  let rd_w = max(width, 1.0);
+  let rd_h = max(height, 1.0);
+  let rd_min = min(rd_w, rd_h);
+
+  let rd_foct = clamp(floor(param("ridged_fractal_octaves") + 0.5), 1.0, 8.0);
+  let rd_noct = clamp(floor(param("noise_octaves") + 0.5), 1.0, 8.0);
+  let rd_freq = clamp(param("frequency"), 0.001, 100.0);
+  let rd_relx = max(clamp(param("rel_freq_x"), 0.0, 100.0), 0.001);
+  let rd_rely = max(clamp(param("rel_freq_y"), 0.0, 100.0), 0.001);
+  let rd_fsc = clamp(param("octave_freq_scale"), 0.0, 8.0);
+  let rd_gain = clamp(param("octave_gain"), 0.0, 2.0);
+  let rd_det = clamp(param("noise_details"), 0.0, 8.0);
+  let rd_boil = clamp(param("boil_speed"), -32.0, 32.0);
+  let rd_it = clamp(param("inversion_threshold"), -2.0, 2.0);
+  let rd_seed = clamp(param("seed"), 0.0, 10000.0) * 53.0 + 3.0;
+  let rd_u = (x - (rd_w - 1.0) * 0.5) / rd_min;
+  let rd_v = (y - (rd_h - 1.0) * 0.5) / rd_min;
+  let rd_sx = clamp(param_x("shift_start"), -100.0, 100.0) + clamp(param_x("shift_speed"), -100.0, 100.0) * time;
+  let rd_sy = clamp(param_y("shift_start"), -100.0, 100.0) + clamp(param_y("shift_speed"), -100.0, 100.0) * time;
+  let rd_ux = rd_u + rd_sx;
+  let rd_vy = rd_v + rd_sy;
+
+  // Outer loop: Ridged Fractal Octaves passes at geometrically increasing frequencies and decaying weight.
+  let rd_acc = 0.0;
+  let rd_wsum = 0.0;
+  let rd_wt = 1.0;
+  let rd_fr = rd_freq;
+  for (let rd_o = 0.0; rd_o < rd_foct; rd_o += 1.0) {
+    // Inner loop: Noise Octaves of 3D value noise (z = time-driven boiling).
+    let rd_fmax = 0.5 * rd_min / pow(2.0, rd_noct - 1.0);
+    let rd_f0 = min(max(rd_fr, 0.0001), rd_fmax);
+    let rd_nacc = 0.0;
+    let rd_namp = 0.0;
+    let rd_a = 1.0;
+    let rd_f = rd_f0;
+    for (let rd_k = 0.0; rd_k < rd_noct; rd_k += 1.0) {
+      let rd_z = time * rd_boil * (0.35 + 0.35 * rd_det + 0.15 * rd_o + 0.12 * rd_k) + rd_o * 5.7 + rd_k * 2.3;
+      rd_nacc = rd_nacc + rd_a * noise3(rd_ux * rd_f * rd_relx, rd_vy * rd_f * rd_rely, rd_z, rd_seed + rd_o * 31.7 + rd_k * 17.31);
+      rd_namp = rd_namp + rd_a;
+      rd_a = rd_a * 0.5;
+      rd_f = rd_f * 2.0;
+    }
+    let rd_n = clamp((rd_nacc / max(rd_namp, 0.0001) - 0.5) * 1.9 + 0.5, 0.0, 1.0);
+    let rd_ridge = 1.0 - abs(2.0 * rd_n - 1.0);
+    let rd_pass = rd_ridge;
+    if (rd_it > 0.001) {
+      rd_pass = smoothstep(1.0 - min(rd_it, 1.0), 1.0, rd_ridge);
+    } else if (rd_it < -0.001) {
+      rd_pass = 1.0 - smoothstep(1.0 - min(-rd_it, 1.0), 1.0, rd_ridge);
+    }
+    rd_acc = rd_acc + rd_pass * rd_wt;
+    rd_wsum = rd_wsum + rd_wt;
+    rd_wt = rd_wt * rd_gain;
+    rd_fr = rd_fr * rd_fsc;
+  }
+  let rd_t = clamp(rd_acc / max(rd_wsum, 0.0001), 0.0, 1.0);
+
+  // Pre Scale Lights / Pre Offset Darks on the procedurally generated scalar.
+  rd_t = rd_t * clamp(param("pre_scale_lights"), 0.0, 8.0);
+  rd_t = rd_t + clamp(param("pre_offset_darks"), -8.0, 8.0) * (1.0 - clamp(rd_t, 0.0, 1.0));
+  rd_t = clamp(rd_t, 0.0, 1.0);
+
+  // Five-stop colour ramp: Color2 (0, dark end) -> Mid Color1 (0.25) -> Mid Color2 (0.5) -> Mid Color3 (0.75) -> Color1 (1, bright end).
+  let rd_c0r = clamp(param_r("color2"), 0.0, 1.0);
+  let rd_c0g = clamp(param_g("color2"), 0.0, 1.0);
+  let rd_c0b = clamp(param_b("color2"), 0.0, 1.0);
+  let rd_c1r = clamp(param_r("color1"), 0.0, 1.0);
+  let rd_c1g = clamp(param_g("color1"), 0.0, 1.0);
+  let rd_c1b = clamp(param_b("color1"), 0.0, 1.0);
+  let rd_m1r = clamp(param_r("mid_color1"), 0.0, 1.0);
+  let rd_m1g = clamp(param_g("mid_color1"), 0.0, 1.0);
+  let rd_m1b = clamp(param_b("mid_color1"), 0.0, 1.0);
+  let rd_m2r = clamp(param_r("mid_color2"), 0.0, 1.0);
+  let rd_m2g = clamp(param_g("mid_color2"), 0.0, 1.0);
+  let rd_m2b = clamp(param_b("mid_color2"), 0.0, 1.0);
+  let rd_m3r = clamp(param_r("mid_color3"), 0.0, 1.0);
+  let rd_m3g = clamp(param_g("mid_color3"), 0.0, 1.0);
+  let rd_m3b = clamp(param_b("mid_color3"), 0.0, 1.0);
+  let rd_q1 = param_bool("mid_color1_enable") ? 1.0 : 0.0;
+  let rd_q2 = param_bool("mid_color2_enable") ? 1.0 : 0.0;
+  let rd_q3 = param_bool("mid_color3_enable") ? 1.0 : 0.0;
+  let rd_cr = rd_ramp(rd_c0r, rd_m1r, rd_m2r, rd_m3r, rd_c1r, rd_t, rd_q1, rd_q2, rd_q3);
+  let rd_cg = rd_ramp(rd_c0g, rd_m1g, rd_m2g, rd_m3g, rd_c1g, rd_t, rd_q1, rd_q2, rd_q3);
+  let rd_cb = rd_ramp(rd_c0b, rd_m1b, rd_m2b, rd_m3b, rd_c1b, rd_t, rd_q1, rd_q2, rd_q3);
+
+  // Grade: Scale Lights -> Offset Darks -> Hue Shift -> Saturation.
+  let rd_scl = clamp(param("scale_lights"), 0.0, 8.0);
+  rd_cr = rd_cr * rd_scl;
+  rd_cg = rd_cg * rd_scl;
+  rd_cb = rd_cb * rd_scl;
+  let rd_dk = 1.0 - clamp(0.2126 * rd_cr + 0.7152 * rd_cg + 0.0722 * rd_cb, 0.0, 1.0);
+  let rd_od = clamp(param("offset_darks"), -8.0, 2.0) * rd_dk;
+  rd_cr = rd_cr + rd_od;
+  rd_cg = rd_cg + rd_od;
+  rd_cb = rd_cb + rd_od;
+  let rd_hue = clamp(param("hue_shift"), -8.0, 8.0);
+  if (abs(rd_hue) > 0.00001) {
+    let rd_ha = rd_hue * 6.28318530718;
+    let rd_hc = cos(rd_ha);
+    let rd_hs = sin(rd_ha);
+    let rd_hq = 0.57735026919 * rd_hs;
+    let rd_hx = (1.0 + 2.0 * rd_hc) / 3.0;
+    let rd_hb = (1.0 - rd_hc) / 3.0;
+    let rd_hm = rd_hb - rd_hq;
+    let rd_hp = rd_hb + rd_hq;
+    let rd_hr = rd_hx * rd_cr + rd_hm * rd_cg + rd_hp * rd_cb;
+    let rd_hg = rd_hp * rd_cr + rd_hx * rd_cg + rd_hm * rd_cb;
+    let rd_hbl = rd_hm * rd_cr + rd_hp * rd_cg + rd_hx * rd_cb;
+    rd_cr = rd_hr;
+    rd_cg = rd_hg;
+    rd_cb = rd_hbl;
+  }
+  let rd_sat = clamp(param("saturation"), -2.0, 8.0);
+  let rd_yl = 0.2126 * rd_cr + 0.7152 * rd_cg + 0.0722 * rd_cb;
+  rd_cr = clamp(rd_yl + (rd_cr - rd_yl) * rd_sat, 0.0, 1.0);
+  rd_cg = clamp(rd_yl + (rd_cg - rd_yl) * rd_sat, 0.0, 1.0);
+  rd_cb = clamp(rd_yl + (rd_cb - rd_yl) * rd_sat, 0.0, 1.0);
+
+  // Texture colour already graded (straight, clamped).
+  let rd_tr = clamp(rd_cr, 0.0, 1.0);
+  let rd_tg = clamp(rd_cg, 0.0, 1.0);
+  let rd_tb = clamp(rd_cb, 0.0, 1.0);
+
+  // Background layer: optional background input, else the implicit source.
+  let rd_bgon = input_available("background");
+  let rd_br0 = rd_bgon ? input_r("background", x, y, 0.0, 0.0) : r;
+  let rd_bg0 = rd_bgon ? input_g("background", x, y, 0.0, 0.0) : g;
+  let rd_bb0 = rd_bgon ? input_b("background", x, y, 0.0, 0.0) : b;
+  let rd_ba0 = rd_bgon ? clamp(input_a("background", x, y, 0.0, 0.0), 0.0, 1.0) : clamp(a, 0.0, 1.0);
+  let rd_sa = clamp(a, 0.0, 1.0);
+  let rd_in_all = param_enum_is("input_opacity", "All Opaque");
+  let rd_in_pre = param_enum_is("input_opacity", "As Premult");
+  let rd_bi = (rd_ba0 > 0.00001) ? (1.0 / rd_ba0) : 0.0;
+  let rd_bgr0 = (rd_in_all || rd_in_pre) ? clamp(rd_br0, 0.0, 1.0) : clamp(rd_br0 * rd_bi, 0.0, 1.0);
+  let rd_bgg0 = (rd_in_all || rd_in_pre) ? clamp(rd_bg0, 0.0, 1.0) : clamp(rd_bg0 * rd_bi, 0.0, 1.0);
+  let rd_bgb0 = (rd_in_all || rd_in_pre) ? clamp(rd_bb0, 0.0, 1.0) : clamp(rd_bb0 * rd_bi, 0.0, 1.0);
+  let rd_bgb = clamp(param("bg_brightness"), 0.0, 8.0);
+  let rd_bkr = clamp(rd_bgr0 * rd_bgb, 0.0, 1.0);
+  let rd_bkg = clamp(rd_bgg0 * rd_bgb, 0.0, 1.0);
+  let rd_bkb = clamp(rd_bgb0 * rd_bgb, 0.0, 1.0);
+
+  // Combine texture with Background (straight channels); mode 0 = Noise Only.
+  let rd_cmode = param_enum("combine");
+  let rd_or = rd_tr;
+  let rd_og = rd_tg;
+  let rd_ob = rd_tb;
+  if (rd_cmode == 1.0) {
+    rd_or = rd_tr * rd_bkr;
+    rd_og = rd_tg * rd_bkg;
+    rd_ob = rd_tb * rd_bkb;
+  } else if (rd_cmode == 2.0) {
+    rd_or = rd_tr + rd_bkr;
+    rd_og = rd_tg + rd_bkg;
+    rd_ob = rd_tb + rd_bkb;
+  } else if (rd_cmode == 3.0) {
+    rd_or = rd_tr + rd_bkr - rd_tr * rd_bkr;
+    rd_og = rd_tg + rd_bkg - rd_tg * rd_bkg;
+    rd_ob = rd_tb + rd_bkb - rd_tb * rd_bkb;
+  } else if (rd_cmode == 4.0) {
+    rd_or = abs(rd_tr - rd_bkr);
+    rd_og = abs(rd_tg - rd_bkg);
+    rd_ob = abs(rd_tb - rd_bkb);
+  } else if (rd_cmode == 5.0) {
+    rd_or = (rd_bkr < 0.5) ? (2.0 * rd_bkr * rd_tr) : (1.0 - 2.0 * (1.0 - rd_bkr) * (1.0 - rd_tr));
+    rd_og = (rd_bkg < 0.5) ? (2.0 * rd_bkg * rd_tg) : (1.0 - 2.0 * (1.0 - rd_bkg) * (1.0 - rd_tg));
+    rd_ob = (rd_bkb < 0.5) ? (2.0 * rd_bkb * rd_tb) : (1.0 - 2.0 * (1.0 - rd_bkb) * (1.0 - rd_tb));
+  }
+  rd_or = clamp(rd_or, 0.0, 1.0);
+  rd_og = clamp(rd_og, 0.0, 1.0);
+  rd_ob = clamp(rd_ob, 0.0, 1.0);
+
+  // Output opacity: All Opaque forces alpha 1; Copy From Input copies source alpha.
+  let rd_oa = (param_enum_is("output_opacity", "All Opaque") || rd_in_all) ? 1.0 : rd_sa;
+
+  // Mask blend: white uses the texture result, black keeps the Source clip.
+  let rd_use = param_bool("use_mask") && input_available("mask");
+  if (rd_use) {
+    let rd_sinv = (rd_sa > 0.00001) ? (1.0 / rd_sa) : 0.0;
+    let rd_ssr = (rd_in_all || rd_in_pre) ? clamp(r, 0.0, 1.0) : clamp(r * rd_sinv, 0.0, 1.0);
+    let rd_ssg = (rd_in_all || rd_in_pre) ? clamp(g, 0.0, 1.0) : clamp(g * rd_sinv, 0.0, 1.0);
+    let rd_ssb = (rd_in_all || rd_in_pre) ? clamp(b, 0.0, 1.0) : clamp(b * rd_sinv, 0.0, 1.0);
+    let rd_mv = clamp(pass_r("rd_mask_v", 0.0, 0.0, 1.0, 0.0), 0.0, 1.0);
+    let rd_mf = param_bool("invert_mask") ? (1.0 - rd_mv) : rd_mv;
+    rd_or = mix(rd_ssr, rd_or, rd_mf);
+    rd_og = mix(rd_ssg, rd_og, rd_mf);
+    rd_ob = mix(rd_ssb, rd_ob, rd_mf);
+  }
+
+  // Premultiplied RGBA8 output.
+  r = clamp(rd_or * rd_oa, 0.0, 1.0);
+  g = clamp(rd_og * rd_oa, 0.0, 1.0);
+  b = clamp(rd_ob * rd_oa, 0.0, 1.0);
+  a = clamp(rd_oa, 0.0, 1.0);
+}

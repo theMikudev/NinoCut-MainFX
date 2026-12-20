@@ -1,0 +1,135 @@
+// WarpPuddle - NinoCut MainFX (v3) - clean-room Sapphire 2027 S_WarpPuddle
+// Single-shader concentric elliptical wave warp around one puddle center, one nearest source sample per pixel.
+output rgba8;
+
+fn pd_wrap(v, size, mode) =
+  (mode < 0.5) ? clamp(v, 0.0, size - 1.0) :
+  ((mode < 1.5) ? clamp(mod(v + 0.5, size) - 0.5, 0.0, size - 1.0) :
+  clamp((((mod(v + 0.5, 2.0 * size) < size) ? mod(v + 0.5, 2.0 * size) : 2.0 * size - mod(v + 0.5, 2.0 * size)) - 0.5), 0.0, size - 1.0));
+
+shader {
+  let pd_use_m = param_bool("use_mask");
+  let pd_mask = 1.0;
+  if (pd_use_m) {
+    let pd_am = param_enum_is("mask_use", "Alpha");
+    let pd_sig = clamp(param("blur_mask"), 0.0, 8.0) * 0.5 * min(width, height);
+    if (pd_sig < 0.001) {
+      if (pd_am) {
+        pd_mask = clamp(input_a("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+      } else {
+        let pd_lr = clamp(input_r("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        let pd_lg = clamp(input_g("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        let pd_lb = clamp(input_b("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        pd_mask = 0.2126 * pd_lr + 0.7152 * pd_lg + 0.0722 * pd_lb;
+      }
+    } else {
+      let pd_mw1 = exp(-0.5);
+      let pd_msum = 0.0;
+      let pd_mwsum = 0.0;
+      for (let pd_mi = 0.0; pd_mi < 5.0; pd_mi += 1.0) {
+        let pd_mox = 0.0;
+        let pd_moy = 0.0;
+        if (pd_mi == 1.0) { pd_mox = pd_sig; }
+        else if (pd_mi == 2.0) { pd_mox = -pd_sig; }
+        else if (pd_mi == 3.0) { pd_moy = pd_sig; }
+        else if (pd_mi == 4.0) { pd_moy = -pd_sig; }
+        let pd_mw = (pd_mi == 0.0) ? 1.0 : pd_mw1;
+        let pd_mv = 0.0;
+        if (pd_am) {
+          pd_mv = clamp(input_a("matte", x + pd_mox, y + pd_moy, 0.0, 0.0), 0.0, 1.0);
+        } else {
+          let pd_mr = clamp(input_r("matte", x + pd_mox, y + pd_moy, 0.0, 0.0), 0.0, 1.0);
+          let pd_mg = clamp(input_g("matte", x + pd_mox, y + pd_moy, 0.0, 0.0), 0.0, 1.0);
+          let pd_mb = clamp(input_b("matte", x + pd_mox, y + pd_moy, 0.0, 0.0), 0.0, 1.0);
+          pd_mv = 0.2126 * pd_mr + 0.7152 * pd_mg + 0.0722 * pd_mb;
+        }
+        pd_msum += pd_mv * pd_mw;
+        pd_mwsum += pd_mw;
+      }
+      pd_mask = pd_msum / pd_mwsum;
+    }
+    if (param_bool("invert_mask")) { pd_mask = 1.0 - pd_mask; }
+    pd_mask = clamp(pd_mask, 0.0, 1.0);
+  }
+  if (pd_use_m && (pd_mask < 0.00001)) {
+    r = clamp(input_r("source", x, y, 0.0, 0.0), 0.0, 1.0);
+    g = clamp(input_g("source", x, y, 0.0, 0.0), 0.0, 1.0);
+    b = clamp(input_b("source", x, y, 0.0, 0.0), 0.0, 1.0);
+    a = clamp(input_a("source", x, y, 0.0, 0.0), 0.0, 1.0);
+  } else {
+    let pd_cx = (width - 1.0) * 0.5;
+    let pd_cy = (height - 1.0) * 0.5;
+    let pd_rad = max(0.5 * min(width, height), 0.001);
+    let pd_zd = clamp(param("z_dist"), 0.001, 64.0);
+    let pd_fx = pd_cx + (x - pd_cx) * pd_zd;
+    let pd_fy = pd_cy + (y - pd_cy) * pd_zd;
+    let pd_amp = clamp(param("amplitude"), -4.0, 4.0);
+    if (abs(pd_amp) > 0.00001) {
+      let pd_px = pd_cx + clamp(param_x("center"), -8.0, 8.0) * width;
+      let pd_py = pd_cy + clamp(param_y("center"), -8.0, 8.0) * width;
+      let pd_dx = (x - pd_px) / pd_rad;
+      let pd_dy = (y - pd_py) / pd_rad;
+      let pd_rh = clamp(param("rel_height"), 0.01, 16.0);
+      let pd_rot = radians(clamp(param("rotate_puddle"), -3600.0, 3600.0));
+      let pd_cr = cos(pd_rot);
+      let pd_sr = sin(pd_rot);
+      let pd_sty = pd_dy / pd_rh;
+      let pd_qx = pd_dx * pd_cr + pd_sty * pd_sr;
+      let pd_qy = -pd_dx * pd_sr + pd_sty * pd_cr;
+      let pd_rho = hypot(pd_qx, pd_qy);
+      if (pd_rho > 0.000001) {
+        let pd_ir = clamp(param("inner_radius"), -8.0, 8.0);
+        let pd_is = max(clamp(param("inner_softness"), 0.0056, 8.0), 0.0001);
+        let pd_or = clamp(param("outer_radius"), 0.0, 8.0);
+        let pd_os = max(clamp(param("outer_softness"), 0.0056, 8.0), 0.0001);
+        let pd_ein = 1.0;
+        if (pd_rho <= pd_ir) { pd_ein = 0.0; }
+        else if (pd_rho < pd_ir + pd_is) {
+          let pd_ti = (pd_rho - pd_ir) / pd_is;
+          pd_ein = pd_ti * pd_ti * (3.0 - 2.0 * pd_ti);
+        }
+        let pd_eout = 1.0;
+        if (pd_rho >= pd_or) { pd_eout = 0.0; }
+        else if (pd_rho > pd_or - pd_os) {
+          let pd_to = (pd_or - pd_rho) / pd_os;
+          pd_eout = pd_to * pd_to * (3.0 - 2.0 * pd_to);
+        }
+        let pd_env = pd_ein * pd_eout;
+        if (pd_env > 0.00001) {
+          let pd_fr = clamp(param("frequency"), 0.01, 64.0);
+          let pd_ph = 6.283185307179586 * (pd_rho * pd_fr + clamp(param("phase_start"), -1000.0, 1000.0) + clamp(param("phase_speed"), -1000.0, 1000.0) * time);
+          let pd_wv = pd_amp * 0.15 * pd_env * sin(pd_ph);
+          let pd_gx = (pd_qx * pd_cr - pd_qy * pd_sr) / pd_rho;
+          let pd_gy = (pd_qx * pd_sr + pd_qy * pd_cr) / (pd_rh * pd_rho);
+          pd_fx = pd_fx - pd_wv * pd_gx * pd_rad;
+          pd_fy = pd_fy - pd_wv * pd_gy * pd_rad;
+        }
+      }
+    }
+    let pd_qx2 = x + (pd_fx - x) * pd_mask;
+    let pd_qy2 = y + (pd_fy - y) * pd_mask;
+    let pd_wx = param("wrap_x");
+    let pd_wy = param("wrap_y");
+    let pd_oob = (0.0 > 1.0);
+    if (pd_wx < 0.5) {
+      if ((pd_qx2 < -0.5) || (pd_qx2 > width - 0.5)) { pd_oob = (1.0 > 0.0); }
+    }
+    if (pd_wy < 0.5) {
+      if ((pd_qy2 < -0.5) || (pd_qy2 > height - 0.5)) { pd_oob = (1.0 > 0.0); }
+    }
+    if (pd_oob) {
+      r = 0.0;
+      g = 0.0;
+      b = 0.0;
+      a = 0.0;
+    } else {
+      let pd_ax = pd_wrap(pd_qx2, width, pd_wx);
+      let pd_ay = pd_wrap(pd_qy2, height, pd_wy);
+      r = clamp(input_r("source", pd_ax, pd_ay, 0.0, 0.0), 0.0, 1.0);
+      g = clamp(input_g("source", pd_ax, pd_ay, 0.0, 0.0), 0.0, 1.0);
+      b = clamp(input_b("source", pd_ax, pd_ay, 0.0, 0.0), 0.0, 1.0);
+      a = clamp(input_a("source", pd_ax, pd_ay, 0.0, 0.0), 0.0, 1.0);
+    }
+  }
+  if (param_enum_is("opacity", "All Opaque")) { a = 1.0; }
+}

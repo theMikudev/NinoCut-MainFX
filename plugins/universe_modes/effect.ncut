@@ -1,0 +1,387 @@
+// Universe Modes - NinoCut MainFX (v3)
+// Clean-room implementation from public Maxon/Red Giant Universe documentation of the controls.
+// Two mixable blend modes (21 modes), layer intensities/swap/stretch, color-space transforms,
+// optional linear processing, per-channel custom blend equations and a diagnostic overlay.
+output rgba8;
+
+fn md_srgb(x) = (x <= 0.0031308) ? (12.92 * x) : (1.055 * pow(max(x, 0.0), 0.4166666667) - 0.055);
+fn md_lin(x) = (x <= 0.04045) ? (x / 12.92) : pow(max((x + 0.055) / 1.055, 0.0), 2.4);
+
+fn md_hmax(r, g, b) = max(r, max(g, b));
+fn md_hmin(r, g, b) = min(r, min(g, b));
+
+fn md_hsl_h(r, g, b) =
+  (md_hmax(r, g, b) - md_hmin(r, g, b) < 0.000001) ? 0.0 :
+  mod(
+    (md_hmax(r, g, b) == r) ? (mod((g - b) / (md_hmax(r, g, b) - md_hmin(r, g, b)), 6.0) / 6.0) :
+    ((md_hmax(r, g, b) == g) ? ((((b - r) / (md_hmax(r, g, b) - md_hmin(r, g, b))) + 2.0) / 6.0) :
+    ((((r - g) / (md_hmax(r, g, b) - md_hmin(r, g, b))) + 4.0) / 6.0)),
+  1.0);
+
+fn md_hsl_s(r, g, b) =
+  (md_hmax(r, g, b) - md_hmin(r, g, b) < 0.000001) ? 0.0 :
+  ((md_hmax(r, g, b) - md_hmin(r, g, b)) / max(1.0 - abs(md_hmax(r, g, b) + md_hmin(r, g, b) - 1.0), 0.000001));
+
+fn md_hsl_l(r, g, b) = (md_hmax(r, g, b) + md_hmin(r, g, b)) * 0.5;
+
+fn md_hsl_c(s, l) = (1.0 - abs(2.0 * l - 1.0)) * s;
+fn md_hsl_x(h, c) = c * (1.0 - abs(mod(h * 6.0, 2.0) - 1.0));
+
+fn md_hsl_r(h, s, l) =
+  ((h < 0.1666666667) ? md_hsl_c(s, l) : ((h < 0.3333333333) ? md_hsl_x(h, md_hsl_c(s, l)) : ((h < 0.5) ? 0.0 : ((h < 0.6666666667) ? 0.0 : ((h < 0.8333333333) ? md_hsl_x(h, md_hsl_c(s, l)) : md_hsl_c(s, l)))))) + (l - md_hsl_c(s, l) * 0.5);
+fn md_hsl_g(h, s, l) =
+  ((h < 0.1666666667) ? md_hsl_x(h, md_hsl_c(s, l)) : ((h < 0.3333333333) ? md_hsl_c(s, l) : ((h < 0.5) ? md_hsl_c(s, l) : ((h < 0.6666666667) ? md_hsl_x(h, md_hsl_c(s, l)) : ((h < 0.8333333333) ? 0.0 : 0.0))))) + (l - md_hsl_c(s, l) * 0.5);
+fn md_hsl_b(h, s, l) =
+  ((h < 0.1666666667) ? 0.0 : ((h < 0.3333333333) ? 0.0 : ((h < 0.5) ? md_hsl_x(h, md_hsl_c(s, l)) : ((h < 0.6666666667) ? md_hsl_c(s, l) : ((h < 0.8333333333) ? md_hsl_c(s, l) : md_hsl_x(h, md_hsl_c(s, l))))))) + (l - md_hsl_c(s, l) * 0.5);
+
+fn md_yuv_y(r, g, b) = 0.299 * r + 0.587 * g + 0.114 * b;
+fn md_yuv_u(r, g, b) = 0.5 - 0.168736 * r - 0.331264 * g + 0.5 * b;
+fn md_yuv_v(r, g, b) = 0.5 + 0.5 * r - 0.418688 * g - 0.081312 * b;
+fn md_yuv_r(y, u, v) = y + 1.402 * (v - 0.5);
+fn md_yuv_g(y, u, v) = y - 0.344136 * (u - 0.5) - 0.714136 * (v - 0.5);
+fn md_yuv_b(y, u, v) = y + 1.772 * (u - 0.5);
+
+// Unified input/output color-space channel transforms (0 = unchanged).
+fn md_cs_r(r, g, b, k) =
+  (k < 0.5) ? r :
+  (k < 1.5) ? md_hsl_h(r, g, b) :
+  (k < 2.5) ? md_yuv_y(r, g, b) :
+  (k < 3.5) ? md_hsl_r(r, g, b) :
+  (k < 4.5) ? clamp(md_yuv_r(r, g, b), 0.0, 1.0) :
+  (k < 5.5) ? ((md_hmax(r, g, b) + md_hmin(r, g, b)) * 0.5) :
+  (0.2126 * r + 0.7152 * g + 0.0722 * b);
+fn md_cs_g(r, g, b, k) =
+  (k < 0.5) ? g :
+  (k < 1.5) ? md_hsl_s(r, g, b) :
+  (k < 2.5) ? md_yuv_u(r, g, b) :
+  (k < 3.5) ? md_hsl_g(r, g, b) :
+  (k < 4.5) ? clamp(md_yuv_g(r, g, b), 0.0, 1.0) :
+  (k < 5.5) ? ((md_hmax(r, g, b) + md_hmin(r, g, b)) * 0.5) :
+  (0.2126 * r + 0.7152 * g + 0.0722 * b);
+fn md_cs_b(r, g, b, k) =
+  (k < 0.5) ? b :
+  (k < 1.5) ? md_hsl_l(r, g, b) :
+  (k < 2.5) ? md_yuv_v(r, g, b) :
+  (k < 3.5) ? md_hsl_b(r, g, b) :
+  (k < 4.5) ? clamp(md_yuv_b(r, g, b), 0.0, 1.0) :
+  (k < 5.5) ? ((md_hmax(r, g, b) + md_hmin(r, g, b)) * 0.5) :
+  (0.2126 * r + 0.7152 * g + 0.0722 * b);
+
+// Separable blend modes 0..16; b = backdrop, s = source/foreground.
+fn md_mode(b, s, m) =
+  (m < 0.5) ? s :
+  (m < 1.5) ? min(b, s) :
+  (m < 2.5) ? (b * s) :
+  (m < 3.5) ? ((s <= 0.00001) ? 0.0 : ((b >= 0.99999) ? 1.0 : (1.0 - min(1.0, (1.0 - b) / max(s, 0.00001))))) :
+  (m < 4.5) ? min(1.0, b + s) :
+  (m < 5.5) ? max(b, s) :
+  (m < 6.5) ? (b + s - b * s) :
+  (m < 7.5) ? ((s >= 0.99999) ? 1.0 : min(1.0, b / max(1.0 - s, 0.00001))) :
+  (m < 8.5) ? ((b < 0.5) ? (2.0 * b * s) : (1.0 - 2.0 * (1.0 - b) * (1.0 - s))) :
+  (m < 9.5) ? ((s <= 0.5) ? (b - (1.0 - 2.0 * s) * b * (1.0 - b)) : (b + (2.0 * s - 1.0) * (((b <= 0.25) ? (((16.0 * b - 12.0) * b + 4.0) * b) : sqrt(b)) - b))) :
+  (m < 10.5) ? ((s < 0.5) ? (2.0 * b * s) : (1.0 - 2.0 * (1.0 - b) * (1.0 - s))) :
+  (m < 11.5) ? ((s <= 0.5) ? ((s <= 0.00001) ? 0.0 : ((b >= 0.99999) ? 1.0 : (1.0 - min(1.0, (1.0 - b) / max(2.0 * s, 0.00001))))) : ((2.0 * s - 1.0 >= 0.99999) ? 1.0 : min(1.0, b / max(2.0 - 2.0 * s, 0.00001)))) :
+  (m < 12.5) ? clamp(b + 2.0 * s - 1.0, 0.0, 1.0) :
+  (m < 13.5) ? ((s < 0.5) ? min(b, 2.0 * s) : max(b, 2.0 * s - 1.0)) :
+  (m < 14.5) ? abs(b - s) :
+  (m < 15.5) ? (b + s - 2.0 * b * s) :
+  max(0.0, b - s);
+
+fn md_pick(r, g, b, al, k) =
+  (k < 0.5) ? r :
+  (k < 1.5) ? g :
+  (k < 2.5) ? b :
+  (k < 3.5) ? al :
+  (k < 4.5) ? (1.0 - r) :
+  (k < 5.5) ? (1.0 - g) :
+  (k < 6.5) ? (1.0 - b) :
+  (k < 7.5) ? 1.0 : 0.0;
+
+fn md_op(a, b, o) =
+  (o < 0.5) ? (a + b) :
+  (o < 1.5) ? (a - b) :
+  (o < 2.5) ? (a * b) :
+  (o < 3.5) ? (a / ((abs(b) < 0.00001) ? 0.00001 : b)) :
+  (o < 4.5) ? ((a < b) ? 1.0 : 0.0) :
+  (o < 5.5) ? ((a > b) ? 1.0 : 0.0) :
+  (o < 6.5) ? min(a, b) : max(a, b);
+
+shader {
+  let md_fa = clamp(a, 0.0, 1.0);
+  let md_fgint0 = clamp(param("fg_intensity"), 0.0, 2.0);
+  let md_ma0 = param_enum("blend_mode_a");
+  let md_mb0 = param_enum("blend_mode_b");
+  let md_ics0 = param_enum("input_color_space");
+  let md_ocs0 = param_enum("output_color_space");
+  let md_lin0 = param_bool("linear");
+  let md_cust0 = param_bool("custom_enable");
+  let md_hasbg0 = input_available("background");
+  let md_plain = (md_fa <= 0.00001) || (md_ma0 < 0.5 && md_mb0 < 0.5 && !md_cust0 && abs(md_fgint0 - 1.0) < 0.00001 && md_ics0 < 0.5 && md_ocs0 < 0.5 && !md_lin0 && !(param_bool("swap_fg_bg") && md_hasbg0));
+
+  if (!md_plain) {
+    let md_finv = 1.0 / md_fa;
+    let md_sr = clamp(r * md_finv, 0.0, 1.0);
+    let md_sg = clamp(g * md_finv, 0.0, 1.0);
+    let md_sb = clamp(b * md_finv, 0.0, 1.0);
+
+    // Foreground layer straight color with Foreground Intensity.
+    let md_fgr = clamp(md_sr * md_fgint0, 0.0, 1.0);
+    let md_fgg = clamp(md_sg * md_fgint0, 0.0, 1.0);
+    let md_fgb = clamp(md_sb * md_fgint0, 0.0, 1.0);
+
+    // Background layer: optional input or the source itself.
+    let md_bx = x;
+    let md_by = y;
+    if (param_bool("stretch_background") && md_hasbg0) {
+      md_bx = ((x + 0.5) / max(width, 1.0)) * input_width("background") - 0.5;
+      md_by = ((y + 0.5) / max(height, 1.0)) * input_height("background") - 0.5;
+    }
+    let md_bpr = md_hasbg0 ? input_r("background", md_bx, md_by, 1.0, 0.0) : r;
+    let md_bpg = md_hasbg0 ? input_g("background", md_bx, md_by, 1.0, 0.0) : g;
+    let md_bpb = md_hasbg0 ? input_b("background", md_bx, md_by, 1.0, 0.0) : b;
+    let md_bpa = md_hasbg0 ? clamp(input_a("background", md_bx, md_by, 1.0, 0.0), 0.0, 1.0) : md_fa;
+    let md_binv = (md_bpa > 0.00001) ? (1.0 / md_bpa) : 0.0;
+    let md_bgint = clamp(param("bg_intensity"), 0.0, 2.0);
+    let md_bgr = clamp(md_bpr * md_binv * md_bgint, 0.0, 1.0);
+    let md_bgg = clamp(md_bpg * md_binv * md_bgint, 0.0, 1.0);
+    let md_bgb = clamp(md_bpb * md_binv * md_bgint, 0.0, 1.0);
+
+    // Swap FG/BG roles.
+    let md_ar = md_fgr;
+    let md_ag = md_fgg;
+    let md_ab = md_fgb;
+    let md_br = md_bgr;
+    let md_bg = md_bgg;
+    let md_bb = md_bgb;
+    if (param_bool("swap_fg_bg")) {
+      md_ar = md_bgr;
+      md_ag = md_bgg;
+      md_ab = md_bgb;
+      md_br = md_fgr;
+      md_bg = md_fgg;
+      md_bb = md_fgb;
+    }
+
+    // Optional sRGB -> linear processing.
+    if (md_lin0) {
+      md_ar = md_lin(md_ar);
+      md_ag = md_lin(md_ag);
+      md_ab = md_lin(md_ab);
+      md_br = md_lin(md_br);
+      md_bg = md_lin(md_bg);
+      md_bb = md_lin(md_bb);
+    }
+
+    // Input Color Space transform on both layers.
+    let md_fpr = clamp(md_cs_r(md_ar, md_ag, md_ab, md_ics0), 0.0, 1.0);
+    let md_fpg = clamp(md_cs_g(md_ar, md_ag, md_ab, md_ics0), 0.0, 1.0);
+    let md_fpb = clamp(md_cs_b(md_ar, md_ag, md_ab, md_ics0), 0.0, 1.0);
+    let md_bkr = clamp(md_cs_r(md_br, md_bg, md_bb, md_ics0), 0.0, 1.0);
+    let md_bkg = clamp(md_cs_g(md_br, md_bg, md_bb, md_ics0), 0.0, 1.0);
+    let md_bkb = clamp(md_cs_b(md_br, md_bg, md_bb, md_ics0), 0.0, 1.0);
+
+    let md_mixab = clamp(param("mix_ab"), 0.0, 100.0) / 100.0;
+
+    // Blend Mode A result (separable initially, replaced for Hue/Saturation/Color/Luminosity).
+    let md_mar = md_mode(md_bkr, md_fpr, md_ma0);
+    let md_mag = md_mode(md_bkg, md_fpg, md_ma0);
+    let md_mab = md_mode(md_bkb, md_fpb, md_ma0);
+    if (md_ma0 > 16.5) {
+      let mda_fh = md_hsl_h(md_fpr, md_fpg, md_fpb);
+      let mda_fs = md_hsl_s(md_fpr, md_fpg, md_fpb);
+      let mda_fl = md_hsl_l(md_fpr, md_fpg, md_fpb);
+      let mda_bh = md_hsl_h(md_bkr, md_bkg, md_bkb);
+      let mda_bs = md_hsl_s(md_bkr, md_bkg, md_bkb);
+      let mda_bl = md_hsl_l(md_bkr, md_bkg, md_bkb);
+      let mda_h = mda_bh;
+      let mda_s = mda_bs;
+      let mda_l = mda_bl;
+      if (md_ma0 < 17.5) {
+        mda_h = mda_fh;
+        mda_s = mda_bs;
+        mda_l = mda_bl;
+      } else if (md_ma0 < 18.5) {
+        mda_h = mda_bh;
+        mda_s = mda_fs;
+        mda_l = mda_bl;
+      } else if (md_ma0 < 19.5) {
+        mda_h = mda_fh;
+        mda_s = mda_fs;
+        mda_l = mda_bl;
+      } else {
+        mda_h = mda_bh;
+        mda_s = mda_bs;
+        mda_l = mda_fl;
+      }
+      md_mar = clamp(md_hsl_r(mda_h, mda_s, mda_l), 0.0, 1.0);
+      md_mag = clamp(md_hsl_g(mda_h, mda_s, mda_l), 0.0, 1.0);
+      md_mab = clamp(md_hsl_b(mda_h, mda_s, mda_l), 0.0, 1.0);
+    }
+
+    // Blend Mode B result.
+    let md_mbr = md_mode(md_bkr, md_fpr, md_mb0);
+    let md_mbg = md_mode(md_bkg, md_fpg, md_mb0);
+    let md_mbb = md_mode(md_bkb, md_fpb, md_mb0);
+    if (md_mb0 > 16.5) {
+      let mdb_fh = md_hsl_h(md_fpr, md_fpg, md_fpb);
+      let mdb_fs = md_hsl_s(md_fpr, md_fpg, md_fpb);
+      let mdb_fl = md_hsl_l(md_fpr, md_fpg, md_fpb);
+      let mdb_bh = md_hsl_h(md_bkr, md_bkg, md_bkb);
+      let mdb_bs = md_hsl_s(md_bkr, md_bkg, md_bkb);
+      let mdb_bl = md_hsl_l(md_bkr, md_bkg, md_bkb);
+      let mdb_h = mdb_bh;
+      let mdb_s = mdb_bs;
+      let mdb_l = mdb_bl;
+      if (md_mb0 < 17.5) {
+        mdb_h = mdb_fh;
+        mdb_s = mdb_bs;
+        mdb_l = mdb_bl;
+      } else if (md_mb0 < 18.5) {
+        mdb_h = mdb_bh;
+        mdb_s = mdb_fs;
+        mdb_l = mdb_bl;
+      } else if (md_mb0 < 19.5) {
+        mdb_h = mdb_fh;
+        mdb_s = mdb_fs;
+        mdb_l = mdb_bl;
+      } else {
+        mdb_h = mdb_bh;
+        mdb_s = mdb_bs;
+        mdb_l = mdb_fl;
+      }
+      md_mbr = clamp(md_hsl_r(mdb_h, mdb_s, mdb_l), 0.0, 1.0);
+      md_mbg = clamp(md_hsl_g(mdb_h, mdb_s, mdb_l), 0.0, 1.0);
+      md_mbb = clamp(md_hsl_b(mdb_h, mdb_s, mdb_l), 0.0, 1.0);
+    }
+
+    // A <-> B Mix.
+    let md_cr = clamp(mix(md_mar, md_mbr, md_mixab), 0.0, 1.0);
+    let md_cg = clamp(mix(md_mag, md_mbg, md_mixab), 0.0, 1.0);
+    let md_cb = clamp(mix(md_mab, md_mbb, md_mixab), 0.0, 1.0);
+
+    // Custom Blend Settings stage.
+    let md_xr = md_cr;
+    let md_xg = md_cg;
+    let md_xb = md_cb;
+    let md_outa = md_fa;
+    if (md_cust0) {
+      let md_init = clamp(param("initial_value"), 0.0, 1.0);
+      let md_iop = param_enum("initial_operator");
+      let md_baseR = md_cr;
+      let md_baseG = md_cg;
+      let md_baseB = md_cb;
+      if (md_iop > 0.5) {
+        md_baseR = md_op(md_init, md_cr, md_iop - 1.0);
+        md_baseG = md_op(md_init, md_cg, md_iop - 1.0);
+        md_baseB = md_op(md_init, md_cb, md_iop - 1.0);
+      }
+      let md_rsrc = param_enum("r_source");
+      let md_rmul = param("r_source_multiplier");
+      let md_rop = param_enum("r_operator");
+      let md_rdst = param_enum("r_destination");
+      let md_rdmul = param("r_destination_multiplier");
+      let md_rval = md_op(md_pick(md_cr, md_cg, md_cb, md_fa, md_rsrc) * md_rmul, md_baseR, md_rop) * md_rdmul;
+      if (param_bool("combine_rgb")) {
+        md_xr = clamp(md_rval, 0.0, 1.0);
+        md_xg = clamp(md_rval, 0.0, 1.0);
+        md_xb = clamp(md_rval, 0.0, 1.0);
+      } else {
+        md_xr = 0.0;
+        md_xg = 0.0;
+        md_xb = 0.0;
+        let md_aacc = md_fa;
+        // Red channel equation result routing.
+        if (md_rdst < 0.5) { md_xr = md_rval; }
+        else if (md_rdst < 1.5) { md_xg = md_rval; }
+        else if (md_rdst < 2.5) { md_xb = md_rval; }
+        else if (md_rdst < 3.5) { md_aacc = md_rval; }
+        else if (md_rdst < 4.5) { md_xr = 1.0 - md_rval; }
+        else if (md_rdst < 5.5) { md_xg = 1.0 - md_rval; }
+        else if (md_rdst < 6.5) { md_xb = 1.0 - md_rval; }
+        else if (md_rdst < 7.5) { md_xr = 1.0; }
+        else { md_xr = 0.0; }
+        // Green channel equation.
+        let md_gsrc = param_enum("g_source");
+        let md_gmul = param("g_source_multiplier");
+        let md_gop = param_enum("g_operator");
+        let md_gdst = param_enum("g_destination");
+        let md_gdmul = param("g_destination_multiplier");
+        let md_gval = md_op(md_pick(md_cr, md_cg, md_cb, md_fa, md_gsrc) * md_gmul, md_baseG, md_gop) * md_gdmul;
+        if (md_gdst < 0.5) { md_xr = md_gval; }
+        else if (md_gdst < 1.5) { md_xg = md_gval; }
+        else if (md_gdst < 2.5) { md_xb = md_gval; }
+        else if (md_gdst < 3.5) { md_aacc = md_gval; }
+        else if (md_gdst < 4.5) { md_xr = 1.0 - md_gval; }
+        else if (md_gdst < 5.5) { md_xg = 1.0 - md_gval; }
+        else if (md_gdst < 6.5) { md_xb = 1.0 - md_gval; }
+        else if (md_gdst < 7.5) { md_xg = 1.0; }
+        else { md_xg = 0.0; }
+        // Blue channel equation.
+        let md_bsrc = param_enum("b_source");
+        let md_bmul = param("b_source_multiplier");
+        let md_bop = param_enum("b_operator");
+        let md_bdst = param_enum("b_destination");
+        let md_bdmul = param("b_destination_multiplier");
+        let md_bval = md_op(md_pick(md_cr, md_cg, md_cb, md_fa, md_bsrc) * md_bmul, md_baseB, md_bop) * md_bdmul;
+        if (md_bdst < 0.5) { md_xr = md_bval; }
+        else if (md_bdst < 1.5) { md_xg = md_bval; }
+        else if (md_bdst < 2.5) { md_xb = md_bval; }
+        else if (md_bdst < 3.5) { md_aacc = md_bval; }
+        else if (md_bdst < 4.5) { md_xr = 1.0 - md_bval; }
+        else if (md_bdst < 5.5) { md_xg = 1.0 - md_bval; }
+        else if (md_bdst < 6.5) { md_xb = 1.0 - md_bval; }
+        else if (md_bdst < 7.5) { md_xb = 1.0; }
+        else { md_xb = 0.0; }
+        md_xr = clamp(md_xr, 0.0, 1.0);
+        md_xg = clamp(md_xg, 0.0, 1.0);
+        md_xb = clamp(md_xb, 0.0, 1.0);
+        md_outa = clamp(md_aacc, 0.0, 1.0);
+      }
+    }
+
+    // Output Color Space transform, optional linear -> sRGB encode, premultiplied output.
+    let md_or = clamp(md_cs_r(md_xr, md_xg, md_xb, md_ocs0), 0.0, 1.0);
+    let md_og = clamp(md_cs_g(md_xr, md_xg, md_xb, md_ocs0), 0.0, 1.0);
+    let md_ob = clamp(md_cs_b(md_xr, md_xg, md_xb, md_ocs0), 0.0, 1.0);
+    if (md_lin0) {
+      md_or = clamp(md_srgb(md_or), 0.0, 1.0);
+      md_og = clamp(md_srgb(md_og), 0.0, 1.0);
+      md_ob = clamp(md_srgb(md_ob), 0.0, 1.0);
+    }
+    let md_oa = clamp(md_outa, 0.0, 1.0);
+    r = clamp(md_or * md_oa, 0.0, 1.0);
+    g = clamp(md_og * md_oa, 0.0, 1.0);
+    b = clamp(md_ob * md_oa, 0.0, 1.0);
+    a = md_oa;
+
+    // Diagnostic Show Equations strip: bar lengths encode Blend Mode A, Blend Mode B and Custom Blend on/off.
+    if (param_bool("show_equations")) {
+      let md_band = max(height, 1.0) * 0.14;
+      if (y >= height - md_band) {
+        let md_u = (x + 0.5) / max(width, 1.0);
+        let md_barA = (md_ma0 + 1.0) / 21.0;
+        let md_barB = (md_mb0 + 1.0) / 21.0;
+        let md_barC = md_cust0 ? 1.0 : 0.0;
+        r = 0.04;
+        g = 0.04;
+        b = 0.05;
+        a = 1.0;
+        if (md_u > 0.04 && md_u < 0.04 + 0.28 * md_barA) {
+          r = 1.0;
+          g = 0.18;
+          b = 0.18;
+        }
+        if (md_u > 0.36 && md_u < 0.36 + 0.28 * md_barB) {
+          r = 0.18;
+          g = 1.0;
+          b = 0.25;
+        }
+        if (md_u > 0.68 && md_u < 0.68 + 0.28 * md_barC) {
+          r = 0.22;
+          g = 0.45;
+          b = 1.0;
+        }
+      }
+    }
+  }
+}

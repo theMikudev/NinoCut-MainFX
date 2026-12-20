@@ -1,0 +1,115 @@
+// KaleidoSquares - NinoCut MainFX (v3) - clean-room Sapphire 2027 S_Kaleido:Squares
+// Single-shader, single-nearest-sample kaleidoscope: axis-aligned square mirror lattice.
+output rgba8;
+
+fn ks_reflect_idx(q, n) = max(n - 1.0, 0.0001) - abs(mod(q, 2.0 * max(n - 1.0, 0.0001)) - max(n - 1.0, 0.0001));
+fn ks_wrap_axis(q, n, mode) = (mode > 1.5) ? ks_reflect_idx(q, n) : ((mode > 0.5) ? mod(q, max(n, 1.0)) : clamp(q, 0.0, max(n - 1.0, 0.0)));
+fn ks_ok_axis(q, n, mode) = (mode > 0.5) ? 1.0 : (((q >= -0.0001) && (q <= n - 1.0 + 0.0001)) ? 1.0 : 0.0);
+fn ks_luma(cr, cg, cb) = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
+fn ks_fold(q, t) = t * (0.5 - abs(mod(q / t + 0.5, 2.0) - 1.0));
+
+shader {
+  let ks_or = r;
+  let ks_og = g;
+  let ks_ob = b;
+  let ks_oa = a;
+  let ks_use_m = param_bool("use_mask");
+  let ks_mask = 1.0;
+  if (ks_use_m) {
+    let ks_alpha_mode = param_enum_is("mask_use", "Alpha");
+    let ks_blur = clamp(param("blur_mask"), 0.0, 8.0);
+    let ks_sig = ks_blur * 0.5 * min(width, height);
+    if (ks_sig < 0.001) {
+      if (ks_alpha_mode) {
+        ks_mask = clamp(input_a("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+      } else {
+        let ks_lr = clamp(input_r("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        let ks_lg = clamp(input_g("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        let ks_lb = clamp(input_b("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        ks_mask = ks_luma(ks_lr, ks_lg, ks_lb);
+      }
+    } else {
+      let ks_mw1 = exp(-0.5);
+      let ks_msum = 0.0;
+      let ks_mwsum = 0.0;
+      for (let ks_mi = 0.0; ks_mi < 5.0; ks_mi += 1.0) {
+        let ks_mox = 0.0;
+        let ks_moy = 0.0;
+        if (ks_mi == 1.0) { ks_mox = ks_sig; }
+        else if (ks_mi == 2.0) { ks_mox = -ks_sig; }
+        else if (ks_mi == 3.0) { ks_moy = ks_sig; }
+        else if (ks_mi == 4.0) { ks_moy = -ks_sig; }
+        let ks_mw = (ks_mi == 0.0) ? 1.0 : ks_mw1;
+        let ks_mv = 0.0;
+        if (ks_alpha_mode) {
+          ks_mv = clamp(input_a("matte", x + ks_mox, y + ks_moy, 0.0, 0.0), 0.0, 1.0);
+        } else {
+          let ks_mr = clamp(input_r("matte", x + ks_mox, y + ks_moy, 0.0, 0.0), 0.0, 1.0);
+          let ks_mg = clamp(input_g("matte", x + ks_mox, y + ks_moy, 0.0, 0.0), 0.0, 1.0);
+          let ks_mb = clamp(input_b("matte", x + ks_mox, y + ks_moy, 0.0, 0.0), 0.0, 1.0);
+          ks_mv = ks_luma(ks_mr, ks_mg, ks_mb);
+        }
+        ks_msum += ks_mv * ks_mw;
+        ks_mwsum += ks_mw;
+      }
+      ks_mask = ks_msum / ks_mwsum;
+    }
+    if (param_bool("invert_mask")) { ks_mask = 1.0 - ks_mask; }
+    ks_mask = clamp(ks_mask, 0.0, 1.0);
+  }
+  let ks_amt0 = clamp(param("kaleido_amount"), 0.0, 1.0);
+  // Early out: identity mapping is skipped without resampling the source.
+  if ((ks_amt0 > 0.00001) && (ks_mask > 0.00001)) {
+    let ks_cx = (width - 1.0) * 0.5 + param_x("center") * max(width, 1.0);
+    let ks_cy = (height - 1.0) * 0.5 + param_y("center") * max(width, 1.0);
+    let ks_zd = clamp(param("z_dist"), 0.001, 64.0);
+    // Larger Z Dist samples farther from Center, shrinking the pattern (zoom out).
+    let ks_qx = (x - ks_cx) * ks_zd;
+    let ks_qy = (y - ks_cy) * ks_zd;
+    // Rotate changes only the reflecting mirrors (positive = clockwise on screen).
+    let ks_ra = radians(param("rotate"));
+    let ks_rca = cos(ks_ra);
+    let ks_rsa = sin(ks_ra);
+    let ks_mx = ks_qx * ks_rca + ks_qy * ks_rsa;
+    let ks_my = -ks_qx * ks_rsa + ks_qy * ks_rca;
+    // Square lattice: triangle-fold mirror-space X and Y independently into one mirrored square cell.
+    let ks_tile = max(min(width, height) * 0.30, 0.001);
+    let ks_fu = ks_fold(ks_mx, ks_tile);
+    let ks_fv = ks_fold(ks_my, ks_tile);
+    let ks_ox = ks_fu;
+    let ks_oy = ks_fv;
+    // Inside transforms modify the source image before reflection (positive shift moves image right/down; positive rotate = clockwise).
+    let ks_iz = clamp(param("inside_z_dist"), 0.001, 64.0);
+    let ks_ia = radians(param("inside_rotate"));
+    let ks_ica = cos(ks_ia);
+    let ks_isa = sin(ks_ia);
+    let ks_zo_x = ks_ox * ks_iz;
+    let ks_zo_y = ks_oy * ks_iz;
+    let ks_irx = ks_zo_x * ks_ica + ks_zo_y * ks_isa;
+    let ks_iry = -ks_zo_x * ks_isa + ks_zo_y * ks_ica;
+    let ks_scx = (width - 1.0) * 0.5;
+    let ks_scy = (height - 1.0) * 0.5;
+    let ks_tx = ks_scx + ks_irx - param_x("inside_shift") * max(width, 1.0);
+    let ks_ty = ks_scy + ks_iry - param_y("inside_shift") * max(width, 1.0);
+    // Kaleido Amount interpolates the source coordinate from identity (0) to the kaleidoscope mapping (1); values above 1 saturate.
+    let ks_amt = clamp(param("kaleido_amount"), 0.0, 1.0);
+    let ks_fx = x + (ks_tx - x) * ks_amt;
+    let ks_fy = y + (ks_ty - y) * ks_amt;
+    let ks_wmx = param_enum("wrap_x");
+    let ks_wmy = param_enum("wrap_y");
+    let ks_wx = ks_wrap_axis(ks_fx, width, ks_wmx);
+    let ks_wy = ks_wrap_axis(ks_fy, height, ks_wmy);
+    let ks_ok = ks_ok_axis(ks_fx, width, ks_wmx) * ks_ok_axis(ks_fy, height, ks_wmy);
+    // Single nearest source sample (filter 0); wrap 0 (clamp) after manual XY wrapping, out-of-range No-wrap samples become black.
+    let ks_sr = clamp(input_r("source", ks_wx, ks_wy, 0.0, 0.0), 0.0, 1.0) * ks_ok;
+    let ks_sg = clamp(input_g("source", ks_wx, ks_wy, 0.0, 0.0), 0.0, 1.0) * ks_ok;
+    let ks_sb = clamp(input_b("source", ks_wx, ks_wy, 0.0, 0.0), 0.0, 1.0) * ks_ok;
+    let ks_sa = clamp(input_a("source", ks_wx, ks_wy, 0.0, 0.0), 0.0, 1.0) * ks_ok;
+    // Matte cross-fades between original source (0) and mapped result (1).
+    r = clamp(mix(ks_or, ks_sr, ks_mask), 0.0, 1.0);
+    g = clamp(mix(ks_og, ks_sg, ks_mask), 0.0, 1.0);
+    b = clamp(mix(ks_ob, ks_sb, ks_mask), 0.0, 1.0);
+    a = clamp(mix(ks_oa, ks_sa, ks_mask), 0.0, 1.0);
+  }
+  if (param_enum("opacity") < 0.5) { a = 1.0; }
+}

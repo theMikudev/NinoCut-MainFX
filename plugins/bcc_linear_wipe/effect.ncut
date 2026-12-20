@@ -1,0 +1,130 @@
+// BCC Linear Wipe - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 control descriptions.
+// Straight angled wipe with pixel feather, optional solid border, transition color grade and ease.
+output rgba8;
+
+shader {
+  let lw_craw = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  let lw_ei = clamp(param("ease_in"), 0.0, 100.0) / 100.0;
+  let lw_eo = clamp(param("ease_out"), 0.0, 100.0) / 100.0;
+  let lw_c1 = mix(lw_craw, lw_craw * lw_craw, lw_ei);
+  let lw_c = mix(lw_c1, 1.0 - (1.0 - lw_c1) * (1.0 - lw_c1), lw_eo);
+
+  if (lw_c <= 0.000001) {
+    r = r; g = g; b = b; a = a;
+  } else if (lw_c >= 0.999999) {
+    r = input_r("to", x, y, 1.0, 0.0);
+    g = input_g("to", x, y, 1.0, 0.0);
+    b = input_b("to", x, y, 1.0, 0.0);
+    a = input_a("to", x, y, 1.0, 0.0);
+  } else {
+    let lw_ang = radians(param("wipe_angle"));
+    let lw_dx = cos(lw_ang);
+    let lw_dy = sin(lw_ang);
+    let lw_pmin = min(0.0, (width - 1.0) * lw_dx) + min(0.0, (height - 1.0) * lw_dy);
+    let lw_pmax = max(0.0, (width - 1.0) * lw_dx) + max(0.0, (height - 1.0) * lw_dy);
+    let lw_span = max(lw_pmax - lw_pmin, 0.0001);
+    let lw_proj = x * lw_dx + y * lw_dy - lw_pmin;
+    let lw_t = clamp(lw_proj / lw_span, 0.0, 1.0);
+    let lw_fpx = clamp(param("feather"), 0.0, 1000.0);
+    let lw_hf = 0.5 * lw_fpx / lw_span;
+    let lw_m = 0.0;
+    if (lw_fpx <= 0.001) {
+      lw_m = (lw_t <= lw_c) ? 1.0 : 0.0;
+    } else {
+      lw_m = 1.0 - smoothstep(lw_c - lw_hf, lw_c + lw_hf, lw_t);
+    }
+
+    // Mix premultiplied source and to.
+    let lw_outr = mix(r, input_r("to", x, y, 1.0, 0.0), lw_m);
+    let lw_outg = mix(g, input_g("to", x, y, 1.0, 0.0), lw_m);
+    let lw_outb = mix(b, input_b("to", x, y, 1.0, 0.0), lw_m);
+    let lw_outa = mix(a, input_a("to", x, y, 1.0, 0.0), lw_m);
+
+    // Solid border centered on the wipe front (or shifted to the selected clip edge).
+    let lw_edge = (lw_t - lw_c) * lw_span;
+    let lw_bth = clamp(param("border_thickness"), 0.0, 500.0);
+    let lw_bop = clamp(param("border_opacity"), 0.0, 100.0) / 100.0;
+    let lw_bm = 0.0;
+    if (param_bool("enable_all") && lw_bth > 0.001 && lw_bop > 0.0001) {
+      let lw_shift = clamp(param("border_offset"), -500.0, 500.0);
+      if (param_enum_is("clip_edge", "Inside")) {
+        lw_shift = lw_shift + 0.5 * lw_bth;
+      } else if (param_enum_is("clip_edge", "Outside")) {
+        lw_shift = lw_shift - 0.5 * lw_bth;
+      }
+      let lw_bdist = abs(lw_edge - lw_shift);
+      let lw_bhalf = 0.5 * lw_bth;
+      let lw_bsoft = max(clamp(param("border_softness"), 0.0, 100.0), 0.5);
+      let lw_blo = max(lw_bhalf - 0.5 * lw_bsoft, 0.0);
+      let lw_bhi = lw_bhalf + 0.5 * lw_bsoft;
+      lw_bm = (1.0 - smoothstep(lw_blo, lw_bhi, lw_bdist)) * lw_bop;
+    }
+    if (lw_bm > 0.000001) {
+      let lw_bcr = param_r("border_color");
+      let lw_bcg = param_g("border_color");
+      let lw_bcb = param_b("border_color");
+      lw_outr = lw_outr * (1.0 - lw_bm) + lw_bcr * lw_bm;
+      lw_outg = lw_outg * (1.0 - lw_bm) + lw_bcg * lw_bm;
+      lw_outb = lw_outb * (1.0 - lw_bm) + lw_bcb * lw_bm;
+      lw_outa = lw_outa * (1.0 - lw_bm) + lw_bm;
+    }
+
+    // Color Correct group, applied to the active transition output only.
+    let lw_hue = clamp(param("hue"), -180.0, 180.0);
+    let lw_sat = clamp(param("saturation"), 0.0, 400.0) / 100.0;
+    let lw_bri = clamp(param("brightness"), -100.0, 100.0) / 100.0;
+    let lw_con = clamp(param("contrast"), 0.0, 400.0) / 100.0;
+    let lw_gam = clamp(param("gamma"), 0.1, 4.0);
+    let lw_tmp = clamp(param("temperature"), -100.0, 100.0) / 100.0;
+    let lw_cm = clamp(param("cyan_magenta"), -100.0, 100.0) / 100.0;
+    let lw_gr = clamp(param("red"), 0.0, 400.0) / 100.0;
+    let lw_gg = clamp(param("green"), 0.0, 400.0) / 100.0;
+    let lw_gb = clamp(param("blue"), 0.0, 400.0) / 100.0;
+    let lw_grade = (abs(lw_hue) > 0.0001) || (abs(lw_sat - 1.0) > 0.0001) || (abs(lw_bri) > 0.0001) || (abs(lw_con - 1.0) > 0.0001) || (abs(lw_gam - 1.0) > 0.0001) || (abs(lw_tmp) > 0.0001) || (abs(lw_cm) > 0.0001) || (abs(lw_gr - 1.0) > 0.0001) || (abs(lw_gg - 1.0) > 0.0001) || (abs(lw_gb - 1.0) > 0.0001);
+    if (lw_grade && lw_outa > 0.000001) {
+      let lw_inva = 1.0 / lw_outa;
+      let lw_cr = clamp(lw_outr * lw_inva, 0.0, 1.0);
+      let lw_cg = clamp(lw_outg * lw_inva, 0.0, 1.0);
+      let lw_cb = clamp(lw_outb * lw_inva, 0.0, 1.0);
+
+      let lw_xr = lw_cr * lw_gr * (1.0 + 0.20 * lw_tmp) + 0.10 * lw_cm;
+      let lw_xg = lw_cg * lw_gg - 0.10 * lw_cm;
+      let lw_xb = lw_cb * lw_gb * (1.0 - 0.20 * lw_tmp) + 0.10 * lw_cm;
+
+      let lw_luma = 0.213 * lw_xr + 0.715 * lw_xg + 0.072 * lw_xb;
+      lw_xr = mix(lw_luma, lw_xr, lw_sat);
+      lw_xg = mix(lw_luma, lw_xg, lw_sat);
+      lw_xb = mix(lw_luma, lw_xb, lw_sat);
+
+      if (abs(lw_hue) > 0.0001) {
+        let lw_ha = radians(lw_hue);
+        let lw_hc = cos(lw_ha);
+        let lw_hs = sin(lw_ha);
+        let lw_hr = (0.213 + lw_hc * 0.787 - lw_hs * 0.213) * lw_xr + (0.715 - lw_hc * 0.715 - lw_hs * 0.715) * lw_xg + (0.072 - lw_hc * 0.072 + lw_hs * 0.928) * lw_xb;
+        let lw_hg = (0.213 - lw_hc * 0.213 + lw_hs * 0.143) * lw_xr + (0.715 + lw_hc * 0.285 + lw_hs * 0.140) * lw_xg + (0.072 - lw_hc * 0.072 - lw_hs * 0.283) * lw_xb;
+        let lw_hb = (0.213 - lw_hc * 0.213 - lw_hs * 0.787) * lw_xr + (0.715 - lw_hc * 0.715 + lw_hs * 0.715) * lw_xg + (0.072 + lw_hc * 0.928 + lw_hs * 0.072) * lw_xb;
+        lw_xr = lw_hr;
+        lw_xg = lw_hg;
+        lw_xb = lw_hb;
+      }
+
+      lw_xr = (lw_xr + lw_bri - 0.5) * lw_con + 0.5;
+      lw_xg = (lw_xg + lw_bri - 0.5) * lw_con + 0.5;
+      lw_xb = (lw_xb + lw_bri - 0.5) * lw_con + 0.5;
+
+      lw_xr = pow(max(lw_xr, 0.0), 1.0 / lw_gam);
+      lw_xg = pow(max(lw_xg, 0.0), 1.0 / lw_gam);
+      lw_xb = pow(max(lw_xb, 0.0), 1.0 / lw_gam);
+
+      lw_outr = clamp(lw_xr, 0.0, 1.0) * lw_outa;
+      lw_outg = clamp(lw_xg, 0.0, 1.0) * lw_outa;
+      lw_outb = clamp(lw_xb, 0.0, 1.0) * lw_outa;
+    }
+
+    r = lw_outr;
+    g = lw_outg;
+    b = lw_outb;
+    a = lw_outa;
+  }
+}

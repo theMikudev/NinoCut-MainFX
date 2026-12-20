@@ -1,0 +1,293 @@
+// BCC Rays Radiant Edges - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 documentation.
+// Pass 1 detects channel edges; passes 2-3 bloom the edge map; the shader marches 14 (Detailed) or
+// 9 (Fat) golden-angle jittered radial taps of the bloomed edge light from the Light Source, with
+// gradient/palette colorization, edge tint, texture, thresholds, Apply Mode (incl. None) and mixes.
+output rgba8;
+
+fn re_lum(rr, gg, bb) = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
+
+// Channel picker: ch 0 Luma (straight RGB * alpha), 1 Red, 2 Green, 3 Blue, 4 Alpha.
+fn re_pick(rr, gg, bb, aa, ch) =
+  (ch < 0.5) ? (re_lum(rr * ((aa > 0.0001) ? (1.0 / aa) : 0.0), gg * ((aa > 0.0001) ? (1.0 / aa) : 0.0), bb * ((aa > 0.0001) ? (1.0 / aa) : 0.0)) * aa) :
+  ((ch < 1.5) ? rr : ((ch < 2.5) ? gg : ((ch < 3.5) ? bb : aa)));
+
+fn re_ch(px, py, ch) =
+  re_pick(input_r("source", px, py, 1.0, 0.0), input_g("source", px, py, 1.0, 0.0), input_b("source", px, py, 1.0, 0.0), input_a("source", px, py, 1.0, 0.0), ch);
+
+// Three-stop palette helper: a -> b over t 0..0.5, b -> c over 0.5..1.
+fn re_mix3(a, b, c, t) = (t < 0.5) ? mix(a, b, t * 2.0) : mix(b, c, (t - 0.5) * 2.0);
+
+// Apply Mode: 0 None, 1 Normal, 2 Multiply, 3 Screen, 4 Overlay, 5 Add, 6 Soft Light.
+fn re_apply(filt, base, m) =
+  (m < 1.5) ? filt :
+  (m < 2.5) ? (base * filt) :
+  (m < 3.5) ? (base + filt - base * filt) :
+  (m < 4.5) ? ((base < 0.5) ? (2.0 * base * filt) : (1.0 - 2.0 * (1.0 - base) * (1.0 - filt))) :
+  (m < 5.5) ? min(base + filt, 1.0) :
+  ((1.0 - 2.0 * filt) * base * base + 2.0 * filt * base);
+
+// Pass 1: gradient-magnitude edge map from the chosen Edges From channel.
+pass re_edge : rgba32f {
+  let ree_ch = param("edges_from");
+  let ree_step = 1.0 + clamp(param("smooth_details"), 0.0, 16.0);
+  let ree_gx = (re_ch(x + ree_step, y, ree_ch) - re_ch(x - ree_step, y, ree_ch)) * 0.5;
+  let ree_gy = (re_ch(x, y + ree_step, ree_ch) - re_ch(x, y - ree_step, ree_ch)) * 0.5;
+  let ree_mag = hypot(ree_gx, ree_gy) * 2.0 / (1.0 + ree_step);
+  let ree_int = clamp(param("edge_intensity"), 0.0, 400.0) / 100.0;
+  let ree_grit = clamp(param("reduce_grit"), 0.0, 100.0) / 100.0 * 0.4;
+  let ree_e = clamp((ree_mag * ree_int - ree_grit) * 4.0, 0.0, 1.0);
+  r = ree_e;
+  g = ree_e;
+  b = ree_e;
+  a = 1.0;
+}
+
+// Pass 2: horizontal Bloom blur of the edge map (5-tap Gaussian, sigma = Bloom / 2).
+pass re_bloom_h : rgba32f {
+  let reh_sig = clamp(param("bloom"), 0.0, 32.0) * 0.5;
+  let reh_e = 0.0;
+  if (reh_sig > 0.25) {
+    let reh_ws = 0.0;
+    for (let reh_i = -2.0; reh_i <= 2.0; reh_i += 1.0) {
+      let reh_w = exp(-0.5 * reh_i * reh_i);
+      reh_ws += reh_w;
+      reh_e += reh_w * pass_r("re_edge", reh_i * reh_sig, 0.0, 1.0, 0.0);
+    }
+    reh_e = reh_e / reh_ws;
+  } else {
+    reh_e = pass_r("re_edge", 0.0, 0.0, 0.0, 0.0);
+  }
+  r = reh_e;
+  g = reh_e;
+  b = reh_e;
+  a = 1.0;
+}
+
+// Pass 3: vertical Bloom blur of the edge map.
+pass re_bloom_v : rgba32f {
+  let rev_sig = clamp(param("bloom"), 0.0, 32.0) * 0.5;
+  let rev_e = 0.0;
+  if (rev_sig > 0.25) {
+    let rev_ws = 0.0;
+    for (let rev_i = -2.0; rev_i <= 2.0; rev_i += 1.0) {
+      let rev_w = exp(-0.5 * rev_i * rev_i);
+      rev_ws += rev_w;
+      rev_e += rev_w * pass_r("re_bloom_h", 0.0, rev_i * rev_sig, 1.0, 0.0);
+    }
+    rev_e = rev_e / rev_ws;
+  } else {
+    rev_e = pass_r("re_bloom_h", 0.0, 0.0, 0.0, 0.0);
+  }
+  r = rev_e;
+  g = rev_e;
+  b = rev_e;
+  a = 1.0;
+}
+
+shader {
+  let res_sa = clamp(a, 0.0, 1.0);
+  let res_inva = (res_sa > 0.00001) ? (1.0 / res_sa) : 0.0;
+  let res_sr = clamp(r * res_inva, 0.0, 1.0);
+  let res_sg = clamp(g * res_inva, 0.0, 1.0);
+  let res_sb = clamp(b * res_inva, 0.0, 1.0);
+
+  let res_sthr = clamp(param("source_threshold"), 0.0, 100.0) / 100.0;
+  let res_lthr = clamp(param("light_threshold"), 0.0, 100.0) / 100.0;
+  let res_sop = clamp(param("source_opacity"), 0.0, 200.0) / 100.0;
+  let res_lop = clamp(param("light_opacity"), 0.0, 200.0) / 100.0;
+  let res_mix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  let res_int = clamp(param("intensity"), 0.0, 400.0) / 100.0;
+  let res_mode = param("color");
+  let res_am = param("apply_mode");
+
+  let res_ecr = clamp(param_r("edge_color"), 0.0, 1.0) * clamp(param_a("edge_color"), 0.0, 1.0);
+  let res_ecg = clamp(param_g("edge_color"), 0.0, 1.0) * clamp(param_a("edge_color"), 0.0, 1.0);
+  let res_ecb = clamp(param_b("edge_color"), 0.0, 1.0) * clamp(param_a("edge_color"), 0.0, 1.0);
+  let res_eh = clamp(pass_r("re_bloom_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+
+  let res_sx = param_x("light_source") * width;
+  let res_sy = param_y("light_source") * height;
+  let res_dx = x - res_sx;
+  let res_dy = y - res_sy;
+  let res_dist = hypot(res_dx, res_dy);
+  let res_maxr = max(hypot(max(res_sx, width - res_sx), max(res_sy, height - res_sy)), 1.0);
+  let res_hold = clamp(param("holdout_radius"), -100.0, 100.0) / 100.0;
+  let res_hpos = max(res_hold, 0.0) * res_maxr;
+  let res_hneg = max(-res_hold, 0.0);
+
+  let res_light = 0.0;
+  let res_inside = (res_hpos > 0.0) && (res_dist <= res_hpos);
+  if (!res_inside && (res_int * res_lop > 0.0001) && (res_dist > 0.0001)) {
+    let res_theta = atan2(res_dy, res_dx);
+    let res_fat = param_enum_is("ray_style", "Fat");
+    let res_taps = res_fat ? 9.0 : 14.0;
+    let res_spread = res_fat ? 0.50 : 0.16;
+    let res_fall = res_fat ? 1.30 : 2.40;
+    let res_lookgain = 1.0;
+    if (param_enum_is("look", "Soft")) { res_fall = res_fall * 0.55; res_spread = res_spread * 1.25; }
+    if (param_enum_is("look", "Bright")) { res_lookgain = 1.5; res_fall = res_fall * 0.8; }
+    if (param_enum_is("look", "Tight")) { res_fall = res_fall * 1.6; res_spread = res_spread * 0.55; }
+    if (param_enum_is("look", "Wide")) { res_fall = res_fall * 1.2; res_spread = res_spread * 1.6; }
+
+    let res_len = clamp(param("ray_length"), 10.0, 400.0) / 100.0;
+    let res_reach = max(res_dist, res_hpos + 1.0) * res_len;
+    let res_s0 = clamp(res_hpos / res_reach, 0.0, 1.0);
+    res_s0 = max(res_s0, res_hneg * 0.6);
+    let res_contr = clamp(param("contract_rays"), 0.0, 100.0) / 100.0;
+    let res_ext = clamp(param("extend_rays"), 0.0, 100.0) / 100.0;
+
+    // Procedural Texture Group.
+    let res_ti = clamp(param("texture_intensity"), 0.0, 400.0) / 100.0;
+    let res_string = clamp(param("stringiness"), 0.0, 100.0) / 100.0;
+    let res_ssoft = clamp(param("string_softness"), 0.0, 100.0) / 100.0;
+    let res_sseed = param("string_seed");
+    let res_smorph = param("string_morph_rate") * time;
+    let res_shint = clamp(param("shimmer_intensity"), 0.0, 100.0) / 100.0;
+    let res_shdet = clamp(param("shimmer_detail"), 1.0, 20.0);
+    let res_shrot = radians(clamp(param("shimmer_rotate"), -360.0, 360.0));
+    let res_shseed = param("shimmer_seed");
+    let res_shmorph = param("shimmer_morph_rate") * time;
+    let res_tex = 1.0;
+    if (res_ti > 0.001) {
+      let res_sc = mix(26.0, 3.0, res_ssoft);
+      let res_sn = noise2(cos(res_theta) * 3.0 + res_sseed, sin(res_theta) * 3.0 + res_smorph, 7.0 + res_sseed);
+      let res_st = 0.5 + 0.5 * sin(res_theta * res_sc + res_sseed * 5.0 + res_sn * 4.0 + res_smorph);
+      let res_angr = res_theta + res_shrot;
+      let res_px = res_dist * 0.02 * res_shdet;
+      let res_sh1 = noise2(cos(res_angr) * res_px + res_shseed, sin(res_angr) * res_px + res_shmorph, 13.0 + res_shseed);
+      let res_sh2 = noise2(res_dist * 0.05 + res_shmorph * 0.7, res_theta * 2.0 + res_shseed, 29.0);
+      let res_sh = 0.6 * res_sh1 + 0.4 * res_sh2;
+      res_tex = 1.0 + res_ti * (res_string * (res_st - 0.5) * 1.6 + res_shint * (res_sh - 0.5) * 1.4);
+    }
+    let res_exp = 1.0 + clamp(param("expand_source"), 0.0, 100.0) / 100.0;
+    let res_acc = 0.0;
+    let res_ws = 0.0;
+    for (let res_k = 0.0; res_k < res_taps; res_k += 1.0) {
+      let res_f = (res_k + 0.5) / res_taps;
+      let res_fc = pow(res_f, 1.0 + 2.0 * res_contr);
+      let res_s = mix(res_s0, 1.0, res_fc);
+      let res_jit = (fract(res_k * 0.61803399 + 0.5) - 0.5) * 2.0 * res_spread;
+      let res_ang = res_theta + res_jit * (1.25 - 0.75 * res_s);
+      let res_radk = max(res_reach * res_s, 0.0) * res_exp;
+      let res_qx = res_sx + cos(res_ang) * res_radk;
+      let res_qy = res_sy + sin(res_ang) * res_radk;
+      let res_v = clamp(pass_r("re_bloom_v", res_qx - x, res_qy - y, 1.0, 0.0), 0.0, 1.0);
+      let res_vt = (res_sthr > 0.0) ? clamp((res_v - res_sthr) / max(1.0 - res_sthr, 0.0001), 0.0, 1.0) : res_v;
+      let res_w = pow(max(1.0 - res_f, 0.0), res_fall) + 0.0001;
+      let res_bias = mix(1.0, 0.15 + 1.85 * res_vt, res_ext);
+      res_acc += res_vt * res_w * res_bias;
+      res_ws += res_w;
+    }
+    res_light = (res_acc / max(res_ws, 0.0001)) * max(res_tex, 0.0) * res_lookgain;
+  }
+
+  let res_lval = clamp((max(res_light - res_lthr, 0.0)) * res_int * res_lop, 0.0, 8.0);
+  let res_cov = clamp(res_lval, 0.0, 1.0);
+
+  // Light color for composite modes (Colorize, Image, Alpha): palette or image pixels, tinted by Edge Color.
+  let res_lr = 0.0;
+  let res_lg = 0.0;
+  let res_lb = 0.0;
+  if (res_mode < 1.5 || (res_mode > 3.5 && res_mode < 4.5)) {
+    let res_t = clamp(res_lval, 0.0, 1.0);
+    let res_pr = gradient_r("gradient", res_t);
+    let res_pg = gradient_g("gradient", res_t);
+    let res_pb = gradient_b("gradient", res_t);
+    let res_pa = clamp(gradient_a("gradient", res_t), 0.0, 1.0);
+    let res_cp = param("color_preset");
+    if (res_cp > 0.5) {
+      res_pa = 1.0;
+      if (res_cp < 1.5) { res_pr = re_mix3(1.0, 1.0, 1.0, res_t); res_pg = re_mix3(0.35, 0.85, 1.0, res_t); res_pb = re_mix3(0.05, 0.5, 0.92, res_t); }
+      if (res_cp > 1.5 && res_cp < 2.5) { res_pr = re_mix3(0.15, 0.6, 1.0, res_t); res_pg = re_mix3(0.4, 0.88, 1.0, res_t); res_pb = re_mix3(1.0, 1.0, 1.0, res_t); }
+      if (res_cp > 2.5 && res_cp < 3.5) { res_pr = re_mix3(0.75, 1.0, 1.0, res_t); res_pg = re_mix3(0.42, 0.8, 0.96, res_t); res_pb = re_mix3(0.05, 0.3, 0.8, res_t); }
+      if (res_cp > 3.5 && res_cp < 4.5) { res_pr = re_mix3(0.4, 1.0, 1.0, res_t); res_pg = re_mix3(0.1, 0.4, 0.9, res_t); res_pb = re_mix3(0.8, 0.85, 1.0, res_t); }
+      if (res_cp > 4.5) { res_pr = re_mix3(0.05, 0.4, 0.9, res_t); res_pg = re_mix3(0.5, 1.0, 1.0, res_t); res_pb = re_mix3(0.25, 0.6, 0.9, res_t); }
+    }
+    res_lr = res_pr * res_pa * res_lval * res_ecr;
+    res_lg = res_pg * res_pa * res_lval * res_ecg;
+    res_lb = res_pb * res_pa * res_lval * res_ecb;
+    if (res_mode > 0.5 && res_mode < 1.5) {
+      // Image: optional color_source input, else the source layer's own straight color.
+      let res_ir = input_r("source", x, y, 0.0, 0.0);
+      let res_ig = input_g("source", x, y, 0.0, 0.0);
+      let res_ib = input_b("source", x, y, 0.0, 0.0);
+      let res_ia = clamp(input_a("source", x, y, 0.0, 0.0), 0.0, 1.0);
+      if (input_available("color_source")) {
+        res_ir = input_r("color_source", x, y, 0.0, 0.0);
+        res_ig = input_g("color_source", x, y, 0.0, 0.0);
+        res_ib = input_b("color_source", x, y, 0.0, 0.0);
+        res_ia = clamp(input_a("color_source", x, y, 0.0, 0.0), 0.0, 1.0);
+      }
+      let res_ii = (res_ia > 0.00001) ? (1.0 / res_ia) : 0.0;
+      res_lr = clamp(res_ir * res_ii, 0.0, 1.0) * res_lval * res_ecr;
+      res_lg = clamp(res_ig * res_ii, 0.0, 1.0) * res_lval * res_ecg;
+      res_lb = clamp(res_ib * res_ii, 0.0, 1.0) * res_lval * res_ecb;
+    }
+  }
+
+  let res_base_r = clamp(res_sr * res_sop, 0.0, 1.0);
+  let res_base_g = clamp(res_sg * res_sop, 0.0, 1.0);
+  let res_base_b = clamp(res_sb * res_sop, 0.0, 1.0);
+  if (param_bool("light_over_edges")) {
+    // Direct (bloomed) edge light composited under the rays.
+    res_base_r = clamp(res_base_r + res_ecr * res_eh * 0.75, 0.0, 1.0);
+    res_base_g = clamp(res_base_g + res_ecg * res_eh * 0.75, 0.0, 1.0);
+    res_base_b = clamp(res_base_b + res_ecb * res_eh * 0.75, 0.0, 1.0);
+  }
+  let res_fr = res_base_r + res_lr;
+  let res_fg = res_base_g + res_lg;
+  let res_fb = res_base_b + res_lb;
+  let res_or = clamp(re_apply(res_fr, res_base_r, res_am), 0.0, 1.0);
+  let res_og = clamp(re_apply(res_fg, res_base_g, res_am), 0.0, 1.0);
+  let res_ob = clamp(re_apply(res_fb, res_base_b, res_am), 0.0, 1.0);
+  let res_rr = mix(res_or, res_sr, res_mix);
+  let res_rg = mix(res_og, res_sg, res_mix);
+  let res_rb = mix(res_ob, res_sb, res_mix);
+  let res_oa = res_sa;
+  if (res_mode > 3.5 && res_mode < 4.5) {
+    // Alpha: the applied light modifies/creates the alpha channel used to composite the source.
+    res_oa = clamp(res_sa + res_cov * (1.0 - res_sa), 0.0, 1.0);
+  }
+
+  if (res_mode > 4.5) {
+    // View Source: chosen Edges From channel as premultiplied grayscale.
+    let res_vs = clamp(re_ch(x, y, param("edges_from")), 0.0, 1.0);
+    r = res_vs * res_sa;
+    g = res_vs * res_sa;
+    b = res_vs * res_sa;
+    a = res_sa;
+  } else {
+    if (res_mode > 1.5 && res_mode < 3.5) {
+      // Light Matte / Inverse Light Matte: opaque grayscale diagnostics.
+      let res_mt = (res_mode > 2.5) ? (1.0 - res_cov) : res_cov;
+      r = clamp(res_mt, 0.0, 1.0);
+      g = clamp(res_mt, 0.0, 1.0);
+      b = clamp(res_mt, 0.0, 1.0);
+      a = 1.0;
+    } else {
+      if (res_am < 0.5) {
+        // Apply Mode None: rays only, or rays + direct edge light (Light over Edges = In Front).
+        let res_nr = res_lr;
+        let res_ng = res_lg;
+        let res_nb = res_lb;
+        let res_na = res_cov;
+        if (param_bool("light_over_edges")) {
+          res_nr = res_nr + res_ecr * res_eh * 0.75;
+          res_ng = res_ng + res_ecg * res_eh * 0.75;
+          res_nb = res_nb + res_ecb * res_eh * 0.75;
+          res_na = clamp(max(res_eh, res_cov), 0.0, 1.0);
+        }
+        r = clamp(mix(res_nr, res_sr, res_mix), 0.0, 1.0);
+        g = clamp(mix(res_ng, res_sg, res_mix), 0.0, 1.0);
+        b = clamp(mix(res_nb, res_sb, res_mix), 0.0, 1.0);
+        a = clamp(mix(res_na, res_sa, res_mix), 0.0, 1.0);
+      } else {
+        r = clamp(res_rr * res_oa, 0.0, 1.0);
+        g = clamp(res_rg * res_oa, 0.0, 1.0);
+        b = clamp(res_rb * res_oa, 0.0, 1.0);
+        a = clamp(res_oa, 0.0, 1.0);
+      }
+    }
+  }
+}

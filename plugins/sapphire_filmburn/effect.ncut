@@ -1,0 +1,571 @@
+// FilmBurn - NinoCut MainFX (v3)
+// Clean-room implementation of the Boris FX Sapphire 2027 FilmBurn (S_FilmBurn) documented controls.
+// Pass fb_base: three procedural light-leak flashes (circle/polygon, stretch/rotation/softness, inner->outer colour,
+// noise, flicker, linear/wave motion) combined with the source. Final shader: leader, writing, sprocket edges,
+// scratch groups, hairs, stains, dust, tonal grain, optional mask blend. All geometry is hash-based and bounded.
+output rgba8;
+
+fn fb_fd(t) = t * t * (3.0 - 2.0 * t);
+fn fb_vn(ux, uy, ox, oy) =
+  mix(
+    mix(hash2(floor(ux) + ox, floor(uy) + oy), hash2(floor(ux) + 1.0 + ox, floor(uy) + oy), fb_fd(fract(ux))),
+    mix(hash2(floor(ux) + ox, floor(uy) + 1.0 + oy), hash2(floor(ux) + 1.0 + ox, floor(uy) + 1.0 + oy), fb_fd(fract(ux))),
+    fb_fd(fract(uy)));
+
+fn fb_motion(t, mstyle, mamt, mfreq, mdelay) =
+  (mstyle > 0.5)
+    ? (clamp(mamt, 0.0, 100.0) * 0.35 * sin(6.2831853 * clamp(mfreq, 0.0, 100.0) * max(t - mdelay, 0.0)))
+    : (clamp(mamt, 0.0, 100.0) * 0.35 * max(t - mdelay, 0.0));
+
+fn fb_q(ax, by, size, poly, sides) =
+  hypot(ax, by) / max(size, 0.0001)
+  / ((poly > 0.5)
+      ? (cos(3.14159265 / max(min(round(sides), 16.0), 3.0))
+         / cos(mod(atan2(by, ax) + 3.14159265 / max(min(round(sides), 16.0), 3.0), 6.2831853 / max(min(round(sides), 16.0), 3.0)) - 3.14159265 / max(min(round(sides), 16.0), 3.0)))
+      : 1.0);
+
+fn fb_ov(base, lay) = (base < 0.5) ? (2.0 * base * lay) : (1.0 - 2.0 * (1.0 - base) * (1.0 - lay));
+fn fb_bar(dx, dy, hw, hh) = max(abs(dx) - hw, abs(dy) - hh);
+fn fb_fill(d, aa) = 1.0 - smoothstep(-aa, aa, d);
+fn fb_rbox(dx, dy, hw, hh) =
+  min(max(abs(dx) - (hw - min(hw, hh) * 0.45), abs(dy) - (hh - min(hw, hh) * 0.45)), 0.0)
+  + hypot(max(abs(dx) - (hw - min(hw, hh) * 0.45), 0.0), max(abs(dy) - (hh - min(hw, hh) * 0.45), 0.0))
+  - min(hw, hh) * 0.45;
+
+// Mask pass 1: optional mask input -> monochrome matte. Outputs 1 when inactive.
+pass fb_mask_prep : rgba32f {
+  let fmp_m = 1.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    let fmp_ma = clamp(input_a("mask", x, y, 0.0, 0.0), 0.0, 1.0);
+    if (param_enum_is("mask_use", "Alpha")) {
+      fmp_m = fmp_ma;
+    } else {
+      let fmp_inv = (fmp_ma > 0.00001) ? 1.0 / fmp_ma : 0.0;
+      let fmp_r = clamp(input_r("mask", x, y, 0.0, 0.0) * fmp_inv, 0.0, 1.0);
+      let fmp_g = clamp(input_g("mask", x, y, 0.0, 0.0) * fmp_inv, 0.0, 1.0);
+      let fmp_b = clamp(input_b("mask", x, y, 0.0, 0.0) * fmp_inv, 0.0, 1.0);
+      fmp_m = clamp(0.2126 * fmp_r + 0.7152 * fmp_g + 0.0722 * fmp_b, 0.0, 1.0);
+    }
+    if (param_bool("invert_mask")) {
+      fmp_m = 1.0 - fmp_m;
+    }
+  }
+  r = fmp_m; g = fmp_m; b = fmp_m; a = 1.0;
+}
+
+// Mask pass 2: horizontal 5-tap Gaussian blur.
+pass fb_mask_blur_h : rgba32f {
+  let fmh_acc = 1.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    let fmh_sig = clamp(param("blur_mask"), 0.0, 100.0);
+    if (fmh_sig < 0.0001) {
+      fmh_acc = pass_r("fb_mask_prep", 0.0, 0.0, 1.0, 0.0);
+    } else {
+      let fmh_sum = 0.0;
+      let fmh_ws = 0.0;
+      for (let fmh_i = -2.0; fmh_i <= 2.0; fmh_i = fmh_i + 1.0) {
+        let fmh_w = exp(-0.5 * fmh_i * fmh_i);
+        fmh_ws = fmh_ws + fmh_w;
+        fmh_sum = fmh_sum + fmh_w * pass_r("fb_mask_prep", fmh_i * fmh_sig, 0.0, 1.0, 0.0);
+      }
+      fmh_acc = fmh_sum / fmh_ws;
+    }
+  }
+  r = fmh_acc; g = fmh_acc; b = fmh_acc; a = 1.0;
+}
+
+// Mask pass 3: vertical 5-tap Gaussian blur.
+pass fb_mask_blur_v : rgba32f {
+  let fmv_acc = 1.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    let fmv_sig = clamp(param("blur_mask"), 0.0, 100.0);
+    if (fmv_sig < 0.0001) {
+      fmv_acc = pass_r("fb_mask_blur_h", 0.0, 0.0, 1.0, 0.0);
+    } else {
+      let fmv_sum = 0.0;
+      let fmv_ws = 0.0;
+      for (let fmv_i = -2.0; fmv_i <= 2.0; fmv_i = fmv_i + 1.0) {
+        let fmv_w = exp(-0.5 * fmv_i * fmv_i);
+        fmv_ws = fmv_ws + fmv_w;
+        fmv_sum = fmv_sum + fmv_w * pass_r("fb_mask_blur_h", 0.0, fmv_i * fmv_sig, 1.0, 0.0);
+      }
+      fmv_acc = fmv_sum / fmv_ws;
+    }
+  }
+  r = fmv_acc; g = fmv_acc; b = fmv_acc; a = 1.0;
+}
+
+// Pass fb_base: source straight RGB + flash layer (3 flashes) combined -> straight RGB, source alpha.
+pass fb_base : rgba32f {
+  let fbb_w = max(width, 1.0);
+  let fbb_h = max(height, 1.0);
+  let fbb_min = min(fbb_w, fbb_h);
+  let fbb_px = x + 0.5;
+  let fbb_py = y + 0.5;
+  let fbb_ux = (fbb_px - fbb_w * 0.5) / fbb_min;
+  let fbb_uy = (fbb_py - fbb_h * 0.5) / fbb_min;
+  let fbb_t = time;
+  let fbb_sa = clamp(a, 0.0, 1.0);
+  let fbb_sinv = (fbb_sa > 0.00001) ? 1.0 / fbb_sa : 0.0;
+  let fbb_sr = clamp(r * fbb_sinv, 0.0, 1.0);
+  let fbb_sg = clamp(g * fbb_sinv, 0.0, 1.0);
+  let fbb_sb = clamp(b * fbb_sinv, 0.0, 1.0);
+  let fbb_fr = 0.0; let fbb_fg = 0.0; let fbb_fb = 0.0; let fbb_fa = 0.0;
+
+
+  // ---- Flash 1 ----
+  if (param_bool("f1_enable") && param("f1_brightness") > 0.0001) {
+    let f1_mv = fb_motion(fbb_t, param_enum("f1_motion_style"), param("f1_motion_amount"), param("f1_motion_freq"), param("f1_motion_delay"));
+    let f1_ma = radians(param("f1_motion_angle"));
+    let f1_dx = fbb_ux - (param_x("f1_center") + cos(f1_ma) * f1_mv);
+    let f1_dy = fbb_uy - (param_y("f1_center") + sin(f1_ma) * f1_mv);
+    let f1_rr = radians(param("f1_rotation"));
+    let f1_ax = (f1_dx * cos(f1_rr) + f1_dy * sin(f1_rr)) / max(param("f1_stretch"), 0.001);
+    let f1_by = -f1_dx * sin(f1_rr) + f1_dy * cos(f1_rr);
+    let f1_q = fb_q(f1_ax, f1_by, max(param("f1_size"), 0.0001), param_enum_is("f1_shape", "Polygon") ? 1.0 : 0.0, param("f1_num_sides"));
+    if (f1_q < 1.0) {
+      let f1_soft = clamp(param("f1_softness"), 0.01, 2.8);
+      let f1_al = 1.0 - smoothstep(1.0 - f1_soft * 0.35, 1.0, f1_q);
+      let f1_nf = clamp(param("f1_noise_freq"), 0.0, 200.0);
+      let f1_nv = (f1_nf > 0.0001)
+        ? (fb_vn(f1_ax * f1_nf + 7.3, f1_by * f1_nf * clamp(param("f1_noise_freq_rel_y"), 0.0, 200.0) + 3.1, 5.7 + 1.0, 9.2 + 1.0) * 2.0 - 1.0)
+        : (hash2(5.7 + 1.0, 9.2 + 1.0) * 2.0 - 1.0);
+      let f1_fl = 1.0 + clamp(param("f1_flicker_amp"), 0.0, 8.0) * 0.5 * sin(6.2831853 * fbb_t * clamp(param("f1_flicker_freq"), 0.0, 100.0) + 1.0 * 0.7);
+      let f1_em = f1_al * clamp(param("f1_brightness"), 0.0, 16.0) * (1.0 + clamp(param("f1_noise_amp"), 0.0, 8.0) * 0.5 * f1_nv) * max(f1_fl, 0.0);
+      let f1_mid = clamp(param("f1_midpoint"), 0.0, 1.0);
+      let f1_hw = 0.125 * f1_soft;
+      let f1_cm = smoothstep(f1_mid - f1_hw, f1_mid + f1_hw, f1_q);
+      fbb_fr += mix(clamp(param_r("f1_inner_color"), -4.0, 4.0), clamp(param_r("f1_outer_color"), -4.0, 4.0), f1_cm) * f1_em;
+      fbb_fg += mix(clamp(param_g("f1_inner_color"), -4.0, 4.0), clamp(param_g("f1_outer_color"), -4.0, 4.0), f1_cm) * f1_em;
+      fbb_fb += mix(clamp(param_b("f1_inner_color"), -4.0, 4.0), clamp(param_b("f1_outer_color"), -4.0, 4.0), f1_cm) * f1_em;
+      fbb_fa += f1_al;
+    }
+  }
+
+  // ---- Flash 2 ----
+  if (param_bool("f2_enable") && param("f2_brightness") > 0.0001) {
+    let f2_mv = fb_motion(fbb_t, param_enum("f2_motion_style"), param("f2_motion_amount"), param("f2_motion_freq"), param("f2_motion_delay"));
+    let f2_ma = radians(param("f2_motion_angle"));
+    let f2_dx = fbb_ux - (param_x("f2_center") + cos(f2_ma) * f2_mv);
+    let f2_dy = fbb_uy - (param_y("f2_center") + sin(f2_ma) * f2_mv);
+    let f2_rr = radians(param("f2_rotation"));
+    let f2_ax = (f2_dx * cos(f2_rr) + f2_dy * sin(f2_rr)) / max(param("f2_stretch"), 0.001);
+    let f2_by = -f2_dx * sin(f2_rr) + f2_dy * cos(f2_rr);
+    let f2_q = fb_q(f2_ax, f2_by, max(param("f2_size"), 0.0001), param_enum_is("f2_shape", "Polygon") ? 1.0 : 0.0, param("f2_num_sides"));
+    if (f2_q < 1.0) {
+      let f2_soft = clamp(param("f2_softness"), 0.01, 2.8);
+      let f2_al = 1.0 - smoothstep(1.0 - f2_soft * 0.35, 1.0, f2_q);
+      let f2_nf = clamp(param("f2_noise_freq"), 0.0, 200.0);
+      let f2_nv = (f2_nf > 0.0001)
+        ? (fb_vn(f2_ax * f2_nf + 7.3, f2_by * f2_nf * clamp(param("f2_noise_freq_rel_y"), 0.0, 200.0) + 3.1, 5.7 + 2.0, 9.2 + 2.0) * 2.0 - 1.0)
+        : (hash2(5.7 + 2.0, 9.2 + 2.0) * 2.0 - 1.0);
+      let f2_fl = 1.0 + clamp(param("f2_flicker_amp"), 0.0, 8.0) * 0.5 * sin(6.2831853 * fbb_t * clamp(param("f2_flicker_freq"), 0.0, 100.0) + 2.0 * 0.7);
+      let f2_em = f2_al * clamp(param("f2_brightness"), 0.0, 16.0) * (1.0 + clamp(param("f2_noise_amp"), 0.0, 8.0) * 0.5 * f2_nv) * max(f2_fl, 0.0);
+      let f2_mid = clamp(param("f2_midpoint"), 0.0, 1.0);
+      let f2_hw = 0.125 * f2_soft;
+      let f2_cm = smoothstep(f2_mid - f2_hw, f2_mid + f2_hw, f2_q);
+      fbb_fr += mix(clamp(param_r("f2_inner_color"), -4.0, 4.0), clamp(param_r("f2_outer_color"), -4.0, 4.0), f2_cm) * f2_em;
+      fbb_fg += mix(clamp(param_g("f2_inner_color"), -4.0, 4.0), clamp(param_g("f2_outer_color"), -4.0, 4.0), f2_cm) * f2_em;
+      fbb_fb += mix(clamp(param_b("f2_inner_color"), -4.0, 4.0), clamp(param_b("f2_outer_color"), -4.0, 4.0), f2_cm) * f2_em;
+      fbb_fa += f2_al;
+    }
+  }
+
+  // ---- Flash 3 ----
+  if (param_bool("f3_enable") && param("f3_brightness") > 0.0001) {
+    let f3_mv = fb_motion(fbb_t, param_enum("f3_motion_style"), param("f3_motion_amount"), param("f3_motion_freq"), param("f3_motion_delay"));
+    let f3_ma = radians(param("f3_motion_angle"));
+    let f3_dx = fbb_ux - (param_x("f3_center") + cos(f3_ma) * f3_mv);
+    let f3_dy = fbb_uy - (param_y("f3_center") + sin(f3_ma) * f3_mv);
+    let f3_rr = radians(param("f3_rotation"));
+    let f3_ax = (f3_dx * cos(f3_rr) + f3_dy * sin(f3_rr)) / max(param("f3_stretch"), 0.001);
+    let f3_by = -f3_dx * sin(f3_rr) + f3_dy * cos(f3_rr);
+    let f3_q = fb_q(f3_ax, f3_by, max(param("f3_size"), 0.0001), param_enum_is("f3_shape", "Polygon") ? 1.0 : 0.0, param("f3_num_sides"));
+    if (f3_q < 1.0) {
+      let f3_soft = clamp(param("f3_softness"), 0.01, 2.8);
+      let f3_al = 1.0 - smoothstep(1.0 - f3_soft * 0.35, 1.0, f3_q);
+      let f3_nf = clamp(param("f3_noise_freq"), 0.0, 200.0);
+      let f3_nv = (f3_nf > 0.0001)
+        ? (fb_vn(f3_ax * f3_nf + 7.3, f3_by * f3_nf * clamp(param("f3_noise_freq_rel_y"), 0.0, 200.0) + 3.1, 5.7 + 3.0, 9.2 + 3.0) * 2.0 - 1.0)
+        : (hash2(5.7 + 3.0, 9.2 + 3.0) * 2.0 - 1.0);
+      let f3_fl = 1.0 + clamp(param("f3_flicker_amp"), 0.0, 8.0) * 0.5 * sin(6.2831853 * fbb_t * clamp(param("f3_flicker_freq"), 0.0, 100.0) + 3.0 * 0.7);
+      let f3_em = f3_al * clamp(param("f3_brightness"), 0.0, 16.0) * (1.0 + clamp(param("f3_noise_amp"), 0.0, 8.0) * 0.5 * f3_nv) * max(f3_fl, 0.0);
+      let f3_mid = clamp(param("f3_midpoint"), 0.0, 1.0);
+      let f3_hw = 0.125 * f3_soft;
+      let f3_cm = smoothstep(f3_mid - f3_hw, f3_mid + f3_hw, f3_q);
+      fbb_fr += mix(clamp(param_r("f3_inner_color"), -4.0, 4.0), clamp(param_r("f3_outer_color"), -4.0, 4.0), f3_cm) * f3_em;
+      fbb_fg += mix(clamp(param_g("f3_inner_color"), -4.0, 4.0), clamp(param_g("f3_outer_color"), -4.0, 4.0), f3_cm) * f3_em;
+      fbb_fb += mix(clamp(param_b("f3_inner_color"), -4.0, 4.0), clamp(param_b("f3_outer_color"), -4.0, 4.0), f3_cm) * f3_em;
+      fbb_fa += f3_al;
+    }
+  }
+
+  // ---- Flashes Combine ----
+  let fbb_or = fbb_sr; let fbb_og = fbb_sg; let fbb_ob = fbb_sb;
+  if (fbb_fa > 0.00001) {
+    let fbb_mode = param_enum("flashes_combine");
+    let fbb_cov = clamp(fbb_fa, 0.0, 1.0);
+    let fbb_lcr = clamp(fbb_fr, 0.0, 1.0);
+    let fbb_lcg = clamp(fbb_fg, 0.0, 1.0);
+    let fbb_lcb = clamp(fbb_fb, 0.0, 1.0);
+    if (fbb_mode < 0.5) {
+      fbb_or = clamp(fbb_sr * (1.0 - fbb_cov) + fbb_fr, 0.0, 1.0);
+      fbb_og = clamp(fbb_sg * (1.0 - fbb_cov) + fbb_fg, 0.0, 1.0);
+      fbb_ob = clamp(fbb_sb * (1.0 - fbb_cov) + fbb_fb, 0.0, 1.0);
+    } else if (fbb_mode < 1.5) {
+      fbb_or = clamp(fbb_sr + fbb_fr, 0.0, 1.0);
+      fbb_og = clamp(fbb_sg + fbb_fg, 0.0, 1.0);
+      fbb_ob = clamp(fbb_sb + fbb_fb, 0.0, 1.0);
+    } else if (fbb_mode < 2.5) {
+      fbb_or = clamp(1.0 - (1.0 - fbb_sr) * (1.0 - fbb_lcr), 0.0, 1.0);
+      fbb_og = clamp(1.0 - (1.0 - fbb_sg) * (1.0 - fbb_lcg), 0.0, 1.0);
+      fbb_ob = clamp(1.0 - (1.0 - fbb_sb) * (1.0 - fbb_lcb), 0.0, 1.0);
+    } else if (fbb_mode < 3.5) {
+      fbb_or = clamp(fbb_sr * ((1.0 - fbb_cov) + fbb_fr), 0.0, 1.0);
+      fbb_og = clamp(fbb_sg * ((1.0 - fbb_cov) + fbb_fg), 0.0, 1.0);
+      fbb_ob = clamp(fbb_sb * ((1.0 - fbb_cov) + fbb_fb), 0.0, 1.0);
+    } else {
+      fbb_or = clamp(mix(fbb_sr, fb_ov(fbb_sr, fbb_lcr), fbb_cov), 0.0, 1.0);
+      fbb_og = clamp(mix(fbb_sg, fb_ov(fbb_sg, fbb_lcg), fbb_cov), 0.0, 1.0);
+      fbb_ob = clamp(mix(fbb_sb, fb_ov(fbb_sb, fbb_lcb), fbb_cov), 0.0, 1.0);
+    }
+  }
+  r = fbb_or;
+  g = fbb_og;
+  b = fbb_ob;
+  a = fbb_sa;
+}
+
+fn fb_band(d, hw, aa) = 1.0 - smoothstep(hw - aa, hw + aa, abs(d));
+fn fb_disk(r, rad, aa) = 1.0 - smoothstep(rad - aa, rad + aa, r);
+fn fb_seg(px, py, ax, ay, bx, by) =
+  hypot(px - mix(ax, bx, clamp(((px - ax) * (bx - ax) + (py - ay) * (by - ay)) / max((bx - ax) * (bx - ax) + (by - ay) * (by - ay), 0.000001), 0.0, 1.0)), py - mix(ay, by, clamp(((px - ax) * (bx - ax) + (py - ay) * (by - ay)) / max((bx - ax) * (bx - ax) + (by - ay) * (by - ay), 0.000001), 0.0, 1.0)));
+fn fb_comb(base, lay, cov, mode) =
+  (mode < 0.5) ? mix(base, lay, cov)
+  : ((mode < 1.5) ? clamp(base + lay * cov, 0.0, 1.0)
+  : ((mode < 2.5) ? (1.0 - (1.0 - base) * (1.0 - clamp(lay * cov, 0.0, 1.0)))
+  : ((mode < 3.5) ? clamp(base * (1.0 - cov + lay * cov), 0.0, 1.0)
+  : ((mode < 4.5) ? mix(base, fb_ov(base, lay), cov)
+  : clamp(base * (1.0 - cov * (1.0 - clamp(lay, 0.0, 1.0))), 0.0, 1.0)))));
+
+// Final pass: composites procedural leader/writing/sprocket edges/scratches/hairs/stains/dust/grain over fb_base,
+// then blends with the raw Source using the optional blurred mask (white = effect, black = Source).
+pass fb_finish : rgba32f {
+  let ff_w = max(width, 1.0);
+  let ff_h = max(height, 1.0);
+  let ff_min = min(ff_w, ff_h);
+  let ff_ra = clamp(a, 0.0, 1.0);
+  let ff_inva = (ff_ra > 0.00001) ? 1.0 / ff_ra : 0.0;
+  let ff_srcr = clamp(r * ff_inva, 0.0, 1.0);
+  let ff_srcg = clamp(g * ff_inva, 0.0, 1.0);
+  let ff_srcb = clamp(b * ff_inva, 0.0, 1.0);
+  let ff_or = pass_r("fb_base", 0.0, 0.0, 0.0, 0.0);
+  let ff_og = pass_g("fb_base", 0.0, 0.0, 0.0, 0.0);
+  let ff_ob = pass_b("fb_base", 0.0, 0.0, 0.0, 0.0);
+  let ff_seed = clamp(param("seed"), 0.0, 100000.0);
+  let ff_gw = max(clamp(param("glow_width"), 0.0, 10.0), 0.0001);
+  let ff_gwr = clamp(param("glow_width_red"), 0.0, 8.0) * ff_gw;
+  let ff_gwg = clamp(param("glow_width_green"), 0.0, 8.0) * ff_gw;
+  let ff_gwb = clamp(param("glow_width_blue"), 0.0, 8.0) * ff_gw;
+
+  // ---- Leader ----
+  if (param_bool("leader_enable")) {
+    let ld_seed = ff_seed * 0.37 + clamp(param("leader_seed"), 0.0, 100000.0) * 1.13;
+    let ld_op = clamp(param("leader_opacity"), 0.0, 1.0);
+    let ld_pers = max(round(param("leader_persistence")), 1.0);
+    let ld_ev = floor(frame / ld_pers);
+    let ld_prob = clamp(param("leader_amount"), 0.0, 1.0);
+    let ld_act = (ld_prob >= 0.99999) || (hash1(ld_ev * 1.713 + ld_seed * 2.17 + 0.37) < ld_prob);
+    if (ld_act && (ld_op > 0.0001)) {
+      let ld_rh = hash2(ld_ev * 2.31 + 4.7, ld_seed * 1.31 + 1.9);
+      let ld_rv = hash2(ld_ev * 1.67 + 8.1, ld_seed * 0.73 + 6.3);
+      let ld_sz = max(clamp(param("leader_size"), 0.001, 20.0), 0.001) * (1.0 + clamp(param("vary_leader_size"), 0.0, 10.0) * (ld_rh - 0.5));
+      let ld_scale = max(ff_min * 0.22 * max(ld_sz, 0.01), 0.001);
+      let ld_cx = (param_x("leader_center") + param_x("vary_leader_pos") * (hash2(ld_ev + 9.1, ld_seed + 2.2) - 0.5)) * 0.5 * ff_w;
+      let ld_cy = (param_y("leader_center") + param_y("vary_leader_pos") * (ld_rv - 0.5)) * 0.5 * ff_h;
+      let ld_x = (x + 0.5 - ff_w * 0.5 - ld_cx) / ld_scale;
+      let ld_y = (y + 0.5 - ff_h * 0.5 - ld_cy) / ld_scale;
+      let ld_r = hypot(ld_x, ld_y);
+      let ld_ring = fb_band(ld_r - 1.0, 0.065, 0.045);
+      let ld_in = 1.0 - smoothstep(0.86, 0.92, ld_r);
+      let ld_dot = fb_disk(ld_r, 0.16, 0.05);
+      let ld_shape = 0.0;
+      let ld_gd = abs(ld_r - 1.0);
+      if (param_enum_is("leader_style", "Countdown")) {
+        let ld_num = 1.0 + mod(floor(hash1(ld_ev * 3.71 + ld_seed * 1.13) * 8.0), 8.0);
+        let ld_ha = 6.2831853 * ld_num / 8.0;
+        let ld_hand = fb_band(fb_seg(ld_x, ld_y, 0.0, 0.0, 0.62 * cos(ld_ha), 0.62 * sin(ld_ha)), 0.065, 0.045);
+        ld_shape = max(ld_ring, max(ld_hand, ld_dot));
+      } else if (param_enum_is("leader_style", "Text")) {
+        let ld_cross = max(fb_band(ld_y - ld_x, 0.065, 0.045), fb_band(ld_y + ld_x, 0.065, 0.045)) * ld_in;
+        let ld_bar = fb_band(ld_y - 0.72, 0.065, 0.045) * (1.0 - smoothstep(0.55, 0.62, abs(ld_x)));
+        ld_shape = max(ld_cross, ld_bar);
+      } else {
+        let ld_cross = max(fb_band(ld_y, 0.055, 0.045), fb_band(ld_x, 0.055, 0.045)) * ld_in;
+        ld_shape = max(ld_ring, max(ld_cross, ld_dot));
+      }
+      let ld_gl = exp(-max(ld_gd - 0.05, 0.0) / max(ff_gw * 0.25, 0.001)) * clamp(param("leader_glow_brightness"), 0.0, 8.0) * 0.35 * ld_op;
+      let ld_mode = param_enum("leader_combine");
+      let ld_cr = clamp(ld_shape * ld_op + ld_gl * ff_gwr / ff_gw, 0.0, 1.0);
+      let ld_cg = clamp(ld_shape * ld_op + ld_gl * ff_gwg / ff_gw, 0.0, 1.0);
+      let ld_cb = clamp(ld_shape * ld_op + ld_gl * ff_gwb / ff_gw, 0.0, 1.0);
+      ff_or = fb_comb(ff_or, param_r("leader_color"), ld_cr, ld_mode);
+      ff_og = fb_comb(ff_og, param_g("leader_color"), ld_cg, ld_mode);
+      ff_ob = fb_comb(ff_ob, param_b("leader_color"), ld_cb, ld_mode);
+    }
+  }
+
+  // ---- Writing ----
+  if (param_bool("writing_enable")) {
+    let wr_seed = ff_seed * 0.41 + clamp(param("writing_seed"), 0.0, 100000.0) * 1.29;
+    let wr_op = clamp(param("writing_opacity"), 0.0, 1.0);
+    let wr_pers = max(round(param("writing_persistence")), 1.0);
+    let wr_ev = floor(frame / wr_pers);
+    let wr_prob = clamp(param("writing_amount"), 0.0, 1.0);
+    let wr_act = (wr_prob >= 0.99999) || (hash1(wr_ev * 2.39 + wr_seed * 1.07 + 5.3) < wr_prob);
+    if (wr_act && (wr_op > 0.0001)) {
+      let wr_sz = max(clamp(param("writing_size"), 0.001, 20.0), 0.001) * (1.0 + clamp(param("vary_writing_size"), 0.0, 10.0) * (hash2(wr_ev + 2.7, wr_seed + 4.1) - 0.5));
+      let wr_scale = max(ff_h * 0.09 * max(wr_sz, 0.01), 0.001);
+      let wr_cx = (param_x("writing_center") + param_x("vary_writing_pos") * (hash2(wr_ev + 4.1, wr_seed + 8.7) - 0.5)) * 0.5 * ff_w;
+      let wr_cy = (param_y("writing_center") + param_y("vary_writing_pos") * (hash2(wr_ev + 6.3, wr_seed + 1.3) - 0.5)) * 0.5 * ff_h;
+      let wr_x = (x + 0.5 - ff_w * 0.5 - wr_cx) / wr_scale;
+      let wr_y = (y + 0.5 - ff_h * 0.5 - wr_cy) / wr_scale;
+      let wr_ph = hash1(wr_ev * 3.17 + wr_seed * 0.93 + 2.1) * 6.2831853;
+      let wr_shape = 0.0;
+      let wr_gd = 1.0;
+      if (param_enum_is("writing_style", "Horizontal Text")) {
+        let wr_rowf = (wr_y + 0.9) / 0.62;
+        let wr_row = floor(wr_rowf);
+        let wr_ly = fract(wr_rowf) - 0.5;
+        let wr_xr = wr_x + 1.2;
+        let wr_ln = 1.6 + 0.8 * hash1(wr_row * 7.3 + wr_ph * 1.7 + wr_seed);
+        let wr_col = wr_xr * 1.25 + 0.23 * hash1(wr_row * 3.1 + wr_ph * 2.3 + wr_seed);
+        let wr_glyph = smoothstep(0.16, 0.22, fract(wr_col)) * (1.0 - smoothstep(0.78, 0.84, fract(wr_col)));
+        wr_shape = step(0.0, wr_row) * step(wr_row, 2.0) * fb_fill(wr_ly - 0.21, 0.045) * fb_fill(-wr_ly - 0.21, 0.045) * fb_fill(wr_xr - wr_ln, 0.04) * fb_fill(-wr_xr, 0.04) * wr_glyph;
+        wr_gd = abs(wr_ly) * 0.62;
+      } else if (param_enum_is("writing_style", "Vertical Text")) {
+        let wr_colf = (wr_x + 1.0) / 0.52;
+        let wr_coli = floor(wr_colf);
+        let wr_lx = fract(wr_colf) - 0.5;
+        let wr_yr = wr_y + 1.15;
+        let wr_ln = 1.5 + 0.8 * hash1(wr_coli * 5.7 + wr_ph * 1.9 + wr_seed);
+        let wr_rowv = wr_yr * 1.25 + 0.23 * hash1(wr_coli * 2.3 + wr_ph * 2.9 + wr_seed);
+        let wr_glyph = smoothstep(0.16, 0.22, fract(wr_rowv)) * (1.0 - smoothstep(0.78, 0.84, fract(wr_rowv)));
+        wr_shape = step(0.0, wr_coli) * step(wr_coli, 4.0) * fb_fill(wr_lx - 0.21, 0.045) * fb_fill(-wr_lx - 0.21, 0.045) * fb_fill(wr_yr - wr_ln, 0.04) * fb_fill(-wr_yr, 0.04) * wr_glyph;
+        wr_gd = abs(wr_lx) * 0.52;
+      } else {
+        let wr_c1 = 0.30 * sin(wr_x * 1.9 + wr_ph) + 0.12 * sin(wr_x * 4.7 + 1.3);
+        let wr_c2 = 0.42 + 0.24 * sin(wr_x * 1.4 + wr_ph * 0.7 + 1.0);
+        let wr_l1 = fb_band(wr_y - wr_c1, 0.065, 0.045) * (1.0 - smoothstep(1.7, 2.05, abs(wr_x)));
+        let wr_l2 = fb_band(wr_y - wr_c2, 0.060, 0.045) * (1.0 - smoothstep(1.5, 1.85, abs(wr_x + 0.15)));
+        wr_shape = max(wr_l1, wr_l2 * step(0.0, wr_x + 1.65));
+        wr_gd = min(abs(wr_y - wr_c1), abs(wr_y - wr_c2));
+      }
+      wr_shape = clamp(wr_shape, 0.0, 1.0);
+      let wr_gl = exp(-wr_gd / max(ff_gw * 0.25, 0.001)) * clamp(param("writing_glow_brightness"), 0.0, 8.0) * 0.25 * wr_op * wr_shape;
+      let wr_mode = param_enum("writing_combine");
+      let wr_cr = clamp(wr_shape * wr_op + wr_gl * ff_gwr / ff_gw, 0.0, 1.0);
+      let wr_cg = clamp(wr_shape * wr_op + wr_gl * ff_gwg / ff_gw, 0.0, 1.0);
+      let wr_cb = clamp(wr_shape * wr_op + wr_gl * ff_gwb / ff_gw, 0.0, 1.0);
+      ff_or = fb_comb(ff_or, param_r("writing_color"), wr_cr, wr_mode);
+      ff_og = fb_comb(ff_og, param_g("writing_color"), wr_cg, wr_mode);
+      ff_ob = fb_comb(ff_ob, param_b("writing_color"), wr_cb, wr_mode);
+    }
+  }
+
+  // ---- Sprocket edges ----
+  if (param_bool("edges_enable")) {
+    let ed_sz = max(clamp(param("edges_size"), 0.001, 20.0), 0.001);
+    let ed_cx = param_x("edges_center") * 0.5 * ff_w;
+    let ed_cy = param_y("edges_center") * 0.5 * ff_h;
+    let ed_x = ((x + 0.5 - ff_w * 0.5 - ed_cx) / max(ff_w * 0.5, 1.0)) / ed_sz;
+    let ed_y = ((y + 0.5 - ff_h * 0.5 - ed_cy) / max(ff_h * 0.5, 1.0)) / ed_sz;
+    let ed_vx = clamp(param_x("vary_edges_pos"), -2.0, 2.0);
+    let ed_vy = clamp(param_y("vary_edges_pos"), -2.0, 2.0);
+    let ed_sdf = 0.0;
+    if (param_enum_is("edges_style", "Single Vertical Sprocket")) {
+      ed_sdf = fb_rbox(ed_x, ed_y, 0.10, 0.24);
+    } else {
+      let ed_n = param_enum_is("edges_style", "Sprockets Vertical A") ? 6.0 : 10.0;
+      let ed_eyc = ed_y * ed_n * 0.5;
+      let ed_ci = floor(ed_eyc + 0.5);
+      let ed_jy = ed_vy * (hash2(ed_ci + 3.1, ff_seed + 1.7) - 0.5) * (2.0 / ed_n);
+      let ed_jx = ed_vx * (hash2(ed_ci + 5.3, ff_seed + 2.1) - 0.5) * 0.15;
+      let ed_ly = (ed_eyc - ed_ci) * (2.0 / ed_n) + ed_jy;
+      ed_sdf = fb_rbox(abs(ed_x) - 0.84 + ed_jx, ed_ly, 0.055, 0.30 * (2.0 / ed_n));
+    }
+    let ed_inner = fb_fill(ed_sdf + 0.012, 0.008);
+    let ed_outer = fb_fill(ed_sdf - 0.014, 0.008);
+    let ed_out = clamp(ed_outer - ed_inner, 0.0, 1.0);
+    let ed_gl = exp(-max(ed_sdf, 0.0) / max(ff_gw * 0.25, 0.001)) * clamp(param("edges_glow_brightness"), 0.0, 8.0) * 0.35;
+    let ed_oc = param_enum("edges_outline_combine");
+    let ed_cc = param_enum("edges_center_combine");
+    ff_or = fb_comb(ff_or, param_r("edges_outline_color"), clamp(ed_out + ed_gl * ff_gwr / ff_gw, 0.0, 1.0), ed_oc);
+    ff_og = fb_comb(ff_og, param_g("edges_outline_color"), clamp(ed_out + ed_gl * ff_gwg / ff_gw, 0.0, 1.0), ed_oc);
+    ff_ob = fb_comb(ff_ob, param_b("edges_outline_color"), clamp(ed_out + ed_gl * ff_gwb / ff_gw, 0.0, 1.0), ed_oc);
+    ff_or = fb_comb(ff_or, param_r("edges_center_color"), clamp(ed_inner, 0.0, 1.0), ed_cc);
+    ff_og = fb_comb(ff_og, param_g("edges_center_color"), clamp(ed_inner, 0.0, 1.0), ed_cc);
+    ff_ob = fb_comb(ff_ob, param_b("edges_center_color"), clamp(ed_inner, 0.0, 1.0), ed_cc);
+  }
+
+  // ---- Scratches (two groups) ----
+  if (param_bool("scratches_enable")) {
+    let sc_sop = clamp(param("scratches_opacity"), 0.0, 1.0);
+    if (sc_sop > 0.0001) {
+      for (let sc_g = 0.0; sc_g < 2.0; sc_g += 1.0) {
+        let sc_amt = (sc_g < 0.5) ? clamp(param("scratches1_amount"), 0.0, 20.0) : clamp(param("scratches2_amount"), 0.0, 20.0);
+        let sc_len = (sc_g < 0.5) ? clamp(param("scratches1_length"), 0.0, 100.0) : clamp(param("scratches2_length"), 0.0, 100.0);
+        let sc_cr = (sc_g < 0.5) ? param_r("scratches1_color") : param_r("scratches2_color");
+        let sc_cg = (sc_g < 0.5) ? param_g("scratches1_color") : param_g("scratches2_color");
+        let sc_cb = (sc_g < 0.5) ? param_b("scratches1_color") : param_b("scratches2_color");
+        let sc_md = param_enum("scratches_combine");
+        let sc_cnt = clamp(round(sc_amt * 4.0), 0.0, 6.0);
+        let sc_lenv = clamp(0.2 + 0.8 * sc_len / 12.0, 0.04, 1.0);
+        let sc_aw = clamp(param("scratches_area_width"), 0.0, 4.0);
+        let sc_ac = clamp(param("scratches_area_center"), -4.0, 4.0);
+        let sc_wv = clamp(param("weave_amount"), 0.0, 4.0);
+        let sc_wf = max(param("weave_frequency"), 0.01);
+        let sc_wd = max(clamp(param("scratches_width"), 0.0, 10.0) * ff_w * 0.06, 0.5);
+        let sc_vw = clamp(param("vary_scratches_width"), 0.0, 1.0);
+        let sc_rg = clamp(param("scratches_roughness"), 0.0, 20.0);
+        let sc_rf = max(param("scratches_rough_freq"), 0.01);
+        let sc_gp = clamp(param("gaps"), 0.0, 1.0);
+        let sc_gf = max(param("gaps_frequency"), 0.01);
+        for (let sc_i = 0.0; sc_i < sc_cnt; sc_i += 1.0) {
+          let sc_h1 = hash2(sc_i * 2.37 + sc_g * 13.7 + 1.1, ff_seed * 0.713 + 3.7);
+          let sc_h2 = hash2(sc_i * 4.91 + sc_g * 7.3 + 5.1, ff_seed * 0.317 + 9.1);
+          let sc_x0 = (sc_h1 * 2.0 - 1.0) * sc_aw + sc_ac;
+          let sc_weave = sc_wv * (noise1((y / ff_h) * sc_wf * 16.0 + sc_i * 3.1, ff_seed + sc_g * 5.0 + frame * 0.07) * 2.0 - 1.0);
+          let sc_rough = sc_rg * 0.006 * (noise1((y / ff_h) * sc_rf * 16.0 + sc_i * 7.1, ff_seed + sc_g * 3.3 + frame * 0.27) * 2.0 - 1.0);
+          let sc_xp = ff_w * 0.5 + (sc_x0 + sc_weave * 0.55 + sc_rough) * ff_w * 0.5;
+          let sc_wpx = max(sc_wd * (1.0 - sc_vw * 0.82 * sc_h2), 0.4);
+          let sc_line = fb_band(x + 0.5 - sc_xp, sc_wpx * 0.5, 0.6);
+          let sc_sp = fract((y / ff_h) * (1.0 + floor(sc_h2 * 2.0)) + sc_h1 + frame * 0.013);
+          let sc_seg = 1.0 - smoothstep(sc_lenv, sc_lenv + 0.005, sc_sp);
+          let sc_gapv = noise1((y / ff_h) * sc_gf * 16.0 + sc_i * 5.3 + sc_g * 9.1, ff_seed + sc_g * 2.7 + frame * 0.11);
+          let sc_gap = smoothstep(sc_gp * 0.75, sc_gp * 0.75 + 0.04, sc_gapv);
+          let sc_a = clamp(sc_line * sc_seg * sc_gap * sc_sop, 0.0, 1.0);
+          ff_or = fb_comb(ff_or, sc_cr, sc_a, sc_md);
+          ff_og = fb_comb(ff_og, sc_cg, sc_a, sc_md);
+          ff_ob = fb_comb(ff_ob, sc_cb, sc_a, sc_md);
+        }
+      }
+    }
+  }
+
+  // ---- Hairs and stains ----
+  if (param_bool("hairs_stains_enable")) {
+    let ha_op = clamp(param("hairs_opacity"), 0.0, 1.0);
+    let ha_cnt = clamp(round(clamp(param("hairs_amount"), 0.0, 20.0) * 2.0), 0.0, 6.0);
+    let ha_hev = floor(frame / max(clamp(param("hairs_persistence"), 0.1, 100.0), 0.1));
+    let ha_mode = param_enum("hairs_combine");
+    for (let ha_i = 0.0; ha_i < ha_cnt; ha_i += 1.0) {
+      let ha_key = ha_hev * 1.71 + ha_i * 5.13 + ff_seed * 0.037;
+      let ha_cx = ff_w * 0.5 + (hash2(ha_key, 1.3) - 0.5) * ff_w * 1.1;
+      let ha_cy = ff_h * 0.5 + (hash2(ha_key, 2.7) - 0.5) * ff_h * 1.1;
+      let ha_r = max(ff_min * 0.16 * clamp(param("hairs_size"), 0.01, 10.0) * (1.0 + clamp(param("vary_hairs_size"), 0.0, 5.0) * (hash2(ha_key, 4.1) - 0.5) * 1.2), 0.5);
+      let ha_u = (x + 0.5 - ha_cx) / ha_r;
+      let ha_v = (y + 0.5 - ha_cy) / ha_r;
+      let ha_ph = hash2(ha_key, 6.1) * 6.2831853 + time * clamp(param("hairs_wiggle_freq"), 0.0, 100.0) * 2.1 + ha_i;
+      let ha_wa = clamp(param("hairs_wiggle_amp"), 0.0, 10.0);
+      let ha_cv = 0.38 * sin(ha_u * 2.6 + ha_ph) * (1.0 + 0.2 * ha_wa * sin(ha_ph * 0.7)) + 0.16 * ha_wa * sin(ha_u * 6.3 + ha_ph * 1.9) + 0.12 * sin(ha_u * 11.0 + ha_ph * 0.5);
+      let ha_m = fb_band(ha_v - ha_cv, 0.055, 0.04) * fb_fill(abs(ha_u) - 0.95, 0.08);
+      let ha_a = clamp(ha_m * ha_op, 0.0, 1.0);
+      ff_or = fb_comb(ff_or, param_r("hairs_color"), ha_a, ha_mode);
+      ff_og = fb_comb(ff_og, param_g("hairs_color"), ha_a, ha_mode);
+      ff_ob = fb_comb(ff_ob, param_b("hairs_color"), ha_a, ha_mode);
+    }
+
+    let st_den = clamp(param("stains_density"), 0.0, 30.0);
+    let st_op = clamp(param("stains_opacity"), 0.0, 1.0);
+    if ((st_den > 0.0001) && (st_op > 0.0001)) {
+      let st_grid = clamp(ceil(sqrt(max(st_den, 1.0))), 1.0, 7.0);
+      let st_gx = ((x + 0.5) / ff_w) * st_grid;
+      let st_gy = ((y + 0.5) / ff_h) * st_grid;
+      let st_i = floor(st_gx);
+      let st_j = floor(st_gy);
+      let st_key = st_i * 1.713 + st_j * 3.371 + ff_seed * 0.19 + 4.7;
+      let st_cx = ((st_i + 0.18 + 0.64 * hash2(st_key, 1.7)) / st_grid) * ff_w;
+      let st_cy = ((st_j + 0.18 + 0.64 * hash2(st_key, 3.1)) / st_grid) * ff_h;
+      let st_rad = max(ff_min * 0.045 * clamp(param("stains_size"), 0.0, 10.0) * (1.0 + clamp(param("vary_stains_size"), 0.0, 5.0) * (hash2(st_key, 7.3) - 0.5)) / st_grid, 0.5);
+      let st_pres = (st_den >= 1.0) ? 1.0 : step(hash2(st_key, 11.3), st_den);
+      let st_t = hash2(st_key, 5.3);
+      let st_cr = mix(param_r("stains_color1"), param_r("stains_color2"), st_t);
+      let st_cg = mix(param_g("stains_color1"), param_g("stains_color2"), st_t);
+      let st_cb = mix(param_b("stains_color1"), param_b("stains_color2"), st_t);
+      let st_cov = fb_disk(hypot(x + 0.5 - st_cx, y + 0.5 - st_cy) / st_rad, 1.0, 0.08) * st_op * st_pres;
+      let st_mode = param_enum("stains_combine");
+      ff_or = fb_comb(ff_or, st_cr, clamp(st_cov, 0.0, 1.0), st_mode);
+      ff_og = fb_comb(ff_og, st_cg, clamp(st_cov, 0.0, 1.0), st_mode);
+      ff_ob = fb_comb(ff_ob, st_cb, clamp(st_cov, 0.0, 1.0), st_mode);
+    }
+  }
+
+  // ---- Dust ----
+  if (param_bool("dust_enable")) {
+    let du_den = clamp(param("dust_density"), 0.0, 2000.0);
+    let du_op = clamp(param("dust_opacity"), 0.0, 1.0);
+    if ((du_den > 0.0001) && (du_op > 0.0001)) {
+      let du_grid = clamp(ceil(sqrt(max(du_den, 1.0))), 1.0, 64.0);
+      let du_gx = ((x + 0.5) / ff_w) * du_grid;
+      let du_gy = ((y + 0.5) / ff_h) * du_grid;
+      let du_i = floor(du_gx);
+      let du_j = floor(du_gy);
+      let du_fx = fract(du_gx);
+      let du_fy = fract(du_gy);
+      let du_key = du_i * 1.713 + du_j * 3.371 + ff_seed * 0.17 + 17.3;
+      let du_cx = 0.16 + 0.68 * hash2(du_key, 1.3);
+      let du_cy = 0.16 + 0.68 * hash2(du_key, 2.9);
+      let du_pres = (du_den >= 1.0) ? 1.0 : step(hash2(du_key, 13.7), du_den);
+      let du_px = ((du_fx - du_cx) / du_grid) * ff_w;
+      let du_py = ((du_fy - du_cy) / du_grid) * ff_h;
+      let du_rad = max(ff_min * 0.006 * clamp(param("dust_size"), 0.0, 10.0) * (1.0 + clamp(param("vary_dust_size"), 0.0, 5.0) * 0.5 * (hash2(du_key, 7.7) - 0.5)), 0.35);
+      let du_cov = fb_disk(hypot(du_px, du_py) / du_rad, 1.0, 0.22) * du_op * du_pres;
+      let du_t = hash2(du_key, 5.1);
+      let du_cr = mix(param_r("dust_color1"), param_r("dust_color2"), du_t);
+      let du_cg = mix(param_g("dust_color1"), param_g("dust_color2"), du_t);
+      let du_cb = mix(param_b("dust_color1"), param_b("dust_color2"), du_t);
+      let du_mode = param_enum("dust_combine");
+      ff_or = fb_comb(ff_or, du_cr, clamp(du_cov, 0.0, 1.0), du_mode);
+      ff_og = fb_comb(ff_og, du_cg, clamp(du_cov, 0.0, 1.0), du_mode);
+      ff_ob = fb_comb(ff_ob, du_cb, clamp(du_cov, 0.0, 1.0), du_mode);
+    }
+  }
+
+  // ---- Grain ----
+  if (param_bool("grain_enable")) {
+    let gr_amp = clamp(param("grain_amp"), 0.0, 2.0);
+    if (gr_amp > 0.00001) {
+      let gr_sz = max(clamp(param("grain_size"), 0.001, 100.0), 0.001);
+      let gr_x = x / gr_sz;
+      let gr_y = y / gr_sz;
+      let gr_ix = floor(gr_x);
+      let gr_iy = floor(gr_y);
+      let gr_br = clamp(param("grain_blur") * 300.0, 0.0, 1.0);
+      let gr_mono = param_bool("grain_mono");
+      let gr_fn = hash3(gr_ix, gr_iy, ff_seed + 1.7) * 2.0 - 1.0;
+      let gr_sn = noise2(gr_x, gr_y, ff_seed + 3.1) * 2.0 - 1.0;
+      let gr_cn = noise2(gr_x * 0.5, gr_y * 0.5, ff_seed + 5.3) * 2.0 - 1.0;
+      let gr_nm = mix(gr_fn, mix(gr_sn, gr_cn, 0.5), gr_br);
+      let gr_nr = gr_mono ? gr_nm : mix(hash3(gr_ix + 17.3, gr_iy + 5.1, ff_seed + 7.1) * 2.0 - 1.0, noise2(gr_x, gr_y, ff_seed + 9.1) * 2.0 - 1.0, gr_br);
+      let gr_ng = gr_mono ? gr_nm : mix(hash3(gr_ix + 29.7, gr_iy + 11.3, ff_seed + 8.3) * 2.0 - 1.0, noise2(gr_x + 19.3, gr_y + 7.7, ff_seed + 10.1) * 2.0 - 1.0, gr_br);
+      let gr_nb = gr_mono ? gr_nm : mix(hash3(gr_ix + 43.1, gr_iy + 23.9, ff_seed + 9.7) * 2.0 - 1.0, noise2(gr_x + 31.1, gr_y + 13.7, ff_seed + 11.3) * 2.0 - 1.0, gr_br);
+      let gr_lu = 0.2126 * clamp(ff_or, 0.0, 1.0) + 0.7152 * clamp(ff_og, 0.0, 1.0) + 0.0722 * clamp(ff_ob, 0.0, 1.0);
+      let gr_w = clamp(param("grain_amp_darks"), 0.0, 2.0) * (1.0 - gr_lu) + clamp(param("grain_amp_mids"), 0.0, 2.0) * 4.0 * gr_lu * (1.0 - gr_lu) + clamp(param("grain_amp_brights"), 0.0, 2.0) * gr_lu;
+      let gr_k = gr_amp * 0.16 * gr_w;
+      ff_or = clamp(ff_or + gr_nr * gr_k, 0.0, 1.0);
+      ff_og = clamp(ff_og + gr_ng * gr_k, 0.0, 1.0);
+      ff_ob = clamp(ff_ob + gr_nb * gr_k, 0.0, 1.0);
+    }
+  }
+
+  // ---- Optional mask blend with the Source input ----
+  let ff_mv = clamp(pass_r("fb_mask_blur_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+  let ff_mr = mix(ff_srcr, clamp(ff_or, 0.0, 1.0), ff_mv);
+  let ff_mg = mix(ff_srcg, clamp(ff_og, 0.0, 1.0), ff_mv);
+  let ff_mb = mix(ff_srcb, clamp(ff_ob, 0.0, 1.0), ff_mv);
+  r = ff_mr * ff_ra;
+  g = ff_mg * ff_ra;
+  b = ff_mb * ff_ra;
+  a = ff_ra;
+}

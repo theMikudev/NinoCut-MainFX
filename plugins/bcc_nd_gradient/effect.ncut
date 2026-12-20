@@ -1,0 +1,118 @@
+// BCC+ ND Gradient - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 documentation.
+// Neutral-density graduated filter: selective luminance attenuation, no colour shift.
+output rgba8;
+
+shader {
+  // Unpremultiply source colour; alpha is copied unchanged and re-applied at the end.
+  let nd_sa = clamp(a, 0.0, 1.0);
+  let nd_inva = (nd_sa > 0.000001) ? 1.0 / nd_sa : 0.0;
+  let nd_sr = clamp(r * nd_inva, 0.0, 1.0);
+  let nd_sg = clamp(g * nd_inva, 0.0, 1.0);
+  let nd_sb = clamp(b * nd_inva, 0.0, 1.0);
+
+  let nd_stops = clamp(param("exposure"), 0.0, 4.0);
+  let nd_ph = clamp(param("preserve_highlights"), 0.0, 100.0) / 100.0;
+  let nd_mix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  let nd_sizf = clamp(param("size"), 0.0, 100.0) / 100.0;
+
+  // Neutral early-out for Output: zero exposure, zero size or full Mix with Original leaves the source untouched.
+  let nd_neutral = (nd_stops <= 0.000001) || (nd_sizf <= 0.000001) || (nd_mix >= 0.999999);
+  if (param_enum_is("view", "Output") && nd_neutral) {
+    r = clamp(r, 0.0, 1.0);
+    g = clamp(g, 0.0, 1.0);
+    b = clamp(b, 0.0, 1.0);
+    a = nd_sa;
+  } else {
+    // Normalised pixel centre in layer coordinates (0..1, y down).
+    let nd_pu = (x + 0.5) / max(width, 1.0);
+    let nd_pv = (y + 0.5) / max(height, 1.0);
+
+    // Corner pin: inverse bilinear map layer -> gradient quad space; identity skips the solve.
+    let nd_ulu = param_x("upper_left");
+    let nd_ulv = param_y("upper_left");
+    let nd_uru = param_x("upper_right");
+    let nd_urv = param_y("upper_right");
+    let nd_lru = param_x("lower_right");
+    let nd_lrv = param_y("lower_right");
+    let nd_llu = param_x("lower_left");
+    let nd_llv = param_y("lower_left");
+    let nd_pind = abs(nd_ulu) + abs(nd_ulv) + abs(nd_uru - 1.0) + abs(nd_urv) + abs(nd_lru - 1.0) + abs(nd_lrv - 1.0) + abs(nd_llu) + abs(nd_llv - 1.0);
+    let nd_lu = nd_pu;
+    let nd_lv = nd_pv;
+    if (nd_pind > 0.00001) {
+      let nd_ax = nd_uru - nd_ulu;
+      let nd_ay = nd_urv - nd_ulv;
+      let nd_bx = nd_llu - nd_ulu;
+      let nd_by = nd_llv - nd_ulv;
+      let nd_cx = nd_lru - nd_uru - nd_llu + nd_ulu;
+      let nd_cy = nd_lrv - nd_urv - nd_llv + nd_ulv;
+      let nd_gs = nd_pu;
+      let nd_gt = nd_pv;
+      for (let nd_it = 0.0; nd_it < 3.0; nd_it += 1.0) {
+        let nd_fx = nd_ulu + nd_gs * nd_ax + nd_gt * nd_bx + nd_gs * nd_gt * nd_cx - nd_pu;
+        let nd_fy = nd_ulv + nd_gs * nd_ay + nd_gt * nd_by + nd_gs * nd_gt * nd_cy - nd_pv;
+        let nd_j00 = nd_ax + nd_gt * nd_cx;
+        let nd_j01 = nd_bx + nd_gs * nd_cx;
+        let nd_j10 = nd_ay + nd_gt * nd_cy;
+        let nd_j11 = nd_by + nd_gs * nd_cy;
+        let nd_det = nd_j00 * nd_j11 - nd_j01 * nd_j10;
+        if (abs(nd_det) > 0.000001) {
+          nd_gs -= (nd_fx * nd_j11 - nd_fy * nd_j01) / nd_det;
+          nd_gt -= (nd_fy * nd_j00 - nd_fx * nd_j10) / nd_det;
+        }
+      }
+      nd_lu = nd_gs;
+      nd_lv = nd_gt;
+    }
+
+    // Base direction vector and optional symmetric strip flag.
+    let nd_basex = 0.0;
+    let nd_basey = 1.0;
+    let nd_strip = 0.0;
+    if (param_enum_is("type", "Bottom-to-top")) { nd_basex = 0.0; nd_basey = -1.0; }
+    if (param_enum_is("type", "Left-to-right")) { nd_basex = 1.0; nd_basey = 0.0; }
+    if (param_enum_is("type", "Right-to-left")) { nd_basex = -1.0; nd_basey = 0.0; }
+    if (param_enum_is("type", "Horizontal Strip")) { nd_basex = 0.0; nd_basey = 1.0; nd_strip = 1.0; }
+    if (param_enum_is("type", "Vertical Strip")) { nd_basex = 1.0; nd_basey = 0.0; nd_strip = 1.0; }
+    let nd_ang = radians(clamp(param("angle"), -180.0, 180.0));
+    let nd_ca = cos(nd_ang);
+    let nd_sa2 = sin(nd_ang);
+    let nd_dirx = nd_basex * nd_ca - nd_basey * nd_sa2;
+    let nd_diry = nd_basex * nd_sa2 + nd_basey * nd_ca;
+    let nd_ext = 0.5 * (abs(nd_dirx) + abs(nd_diry));
+    let nd_proj = (nd_lu - 0.5) * nd_dirx + (nd_lv - 0.5) * nd_diry;
+    let nd_coord = clamp(0.5 + nd_proj / max(2.0 * nd_ext, 0.0001), 0.0, 1.0);
+    if (nd_strip > 0.5) {
+      nd_coord = clamp(abs(nd_proj) / max(nd_ext, 0.0001), 0.0, 1.0);
+    }
+
+    // Smooth graduated mask: 1 at the darkened edge/centre line, fading to 0 at Size.
+    let nd_gm = 0.0;
+    if (nd_sizf > 0.000001) {
+      nd_gm = 1.0 - smoothstep(0.0, nd_sizf, nd_coord);
+    }
+
+    // Highlight protection reduces density smoothly on bright straight-RGB luma 0.5..1.0.
+    let nd_luma = clamp(0.2126 * nd_sr + 0.7152 * nd_sg + 0.0722 * nd_sb, 0.0, 1.0);
+    let nd_hp = 1.0 - nd_ph * smoothstep(0.5, 1.0, nd_luma);
+    let nd_gw = nd_gm * nd_hp;
+
+    if (param_enum_is("view", "Grad")) {
+      // Diagnostic neutral-density layer: white clear areas, darker where density is applied.
+      let nd_layer = clamp(exp2(-nd_stops * nd_gw), 0.0, 1.0);
+      r = nd_layer * nd_sa;
+      g = nd_layer * nd_sa;
+      b = nd_layer * nd_sa;
+      a = nd_sa;
+    } else {
+      // Neutral-density attenuation: multiply straight RGB by 2^(-stops * weight); hue stays unchanged.
+      let nd_w = nd_gw * (1.0 - nd_mix);
+      let nd_mul = exp2(-nd_stops * nd_w);
+      r = clamp(nd_sr * nd_mul, 0.0, 1.0) * nd_sa;
+      g = clamp(nd_sg * nd_mul, 0.0, 1.0) * nd_sa;
+      b = clamp(nd_sb * nd_mul, 0.0, 1.0) * nd_sa;
+      a = nd_sa;
+    }
+  }
+}

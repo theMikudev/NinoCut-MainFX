@@ -1,0 +1,176 @@
+// DissolveBlur - NinoCut MainFX (v3)
+// Clean-room remake of the documented Boris FX Sapphire 2027 DissolveBlur (S_DissolveBlur) transition.
+// Bounded 5-tap cross blur per clip (3 taps on an axis with zero width); no passes or wide blur loops.
+output rgba8;
+
+fn db_center_w(filt) =
+  (filt < 0.5) ? 1.0 :
+  ((filt < 1.5) ? 2.0 : 1.0);
+
+fn db_side_w(filt) =
+  (filt < 0.5) ? 1.0 :
+  ((filt < 1.5) ? 1.0 : 0.40656966);
+
+shader {
+  let db_prog = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let db_tot = duration * fps;
+    db_prog = (db_tot > 1.000001) ? clamp(frame / (db_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let db_c = db_prog;
+  if (param_enum_is("transition_dir", "Dissolve On from Bg")) {
+    db_c = 1.0 - db_prog;
+  }
+
+  if (db_c <= 0.000001) {
+    r = r;
+    g = g;
+    b = b;
+    a = a;
+  } else if (db_c >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    let db_amt = clamp(param("blur_amount"), 0.0, 10.0);
+    let db_rx = clamp(param_x("blur_rel"), 0.0, 4.0);
+    let db_ry = clamp(param_y("blur_rel"), 0.0, 4.0);
+    let db_rf = clamp(param("blur_rel_from"), 0.0, 4.0);
+    let db_rt = clamp(param("blur_rel_to"), 0.0, 4.0);
+
+    // Outgoing source blurs proportionally to c; incoming to unblurs proportionally to 1-c.
+    let db_rxa = 0.01 * min(db_amt * db_rx * db_rf * db_c, 10.0);
+    let db_rya = 0.01 * min(db_amt * db_ry * db_rf * db_c, 10.0);
+    let db_rxb = 0.01 * min(db_amt * db_rx * db_rt * (1.0 - db_c), 10.0);
+    let db_ryb = 0.01 * min(db_amt * db_ry * db_rt * (1.0 - db_c), 10.0);
+
+    let db_filt = param_enum("blur_filter");
+    let db_all = param_enum_is("opacity", "All Opaque");
+    let db_pre = param_enum_is("opacity", "As Premult");
+    let db_w0 = db_center_w(db_filt);
+    let db_w1 = db_side_w(db_filt);
+
+    let db_xoa = (db_rxa > 0.000001) ? 1.0 : 0.0;
+    let db_yoa = (db_rya > 0.000001) ? 1.0 : 0.0;
+    let db_ws_a = db_w0 * (db_w0 + 2.0 * db_w1 * (db_xoa + db_yoa));
+    let db_xob = (db_rxb > 0.000001) ? 1.0 : 0.0;
+    let db_yob = (db_ryb > 0.000001) ? 1.0 : 0.0;
+    let db_ws_b = db_w0 * (db_w0 + 2.0 * db_w1 * (db_xob + db_yob));
+    let db_wc = db_w0 * db_w0;
+    let db_ws = db_w0 * db_w1;
+
+    // Blur the outgoing source (first clip) in the selected opacity workspace.
+    let db_ar = 0.0;
+    let db_ag = 0.0;
+    let db_ab = 0.0;
+    let db_aa = 0.0;
+    for (let db_k = 0.0; db_k <= 4.0; db_k = db_k + 1.0) {
+      let db_ox = 0.0;
+      let db_oy = 0.0;
+      let db_tw = 0.0;
+      if (db_k < 0.5) {
+        db_tw = db_wc / db_ws_a;
+      } else if (db_k < 1.5) {
+        if (db_xoa > 0.5) { db_ox = -db_rxa; db_tw = db_ws / db_ws_a; }
+      } else if (db_k < 2.5) {
+        if (db_xoa > 0.5) { db_ox = db_rxa; db_tw = db_ws / db_ws_a; }
+      } else if (db_k < 3.5) {
+        if (db_yoa > 0.5) { db_oy = -db_rya; db_tw = db_ws / db_ws_a; }
+      } else {
+        if (db_yoa > 0.5) { db_oy = db_rya; db_tw = db_ws / db_ws_a; }
+      }
+      if (db_tw > 0.0000001) {
+        let db_qx = x + db_ox * width;
+        let db_qy = y + db_oy * height;
+        let db_pa = clamp(input_a("source", db_qx, db_qy, 0.0, 0.0), 0.0, 1.0);
+        let db_pr = input_r("source", db_qx, db_qy, 0.0, 0.0);
+        let db_pg = input_g("source", db_qx, db_qy, 0.0, 0.0);
+        let db_pb = input_b("source", db_qx, db_qy, 0.0, 0.0);
+        let db_cr = db_pr;
+        let db_cg = db_pg;
+        let db_cb = db_pb;
+        let db_ca = db_pa;
+        if (!db_pre) {
+          let db_ia = (db_pa > 0.00001) ? (1.0 / db_pa) : 0.0;
+          db_cr = clamp(db_pr * db_ia, 0.0, 1.0);
+          db_cg = clamp(db_pg * db_ia, 0.0, 1.0);
+          db_cb = clamp(db_pb * db_ia, 0.0, 1.0);
+          if (db_all) { db_ca = 1.0; }
+        }
+        db_ar = db_ar + db_tw * db_cr;
+        db_ag = db_ag + db_tw * db_cg;
+        db_ab = db_ab + db_tw * db_cb;
+        db_aa = db_aa + db_tw * db_ca;
+      }
+    }
+
+    // Blur the incoming to (second clip) in the selected opacity workspace.
+    let db_br = 0.0;
+    let db_bg = 0.0;
+    let db_bb = 0.0;
+    let db_bal = 0.0;
+    for (let db_j = 0.0; db_j <= 4.0; db_j = db_j + 1.0) {
+      let db_box = 0.0;
+      let db_boy = 0.0;
+      let db_btw = 0.0;
+      if (db_j < 0.5) {
+        db_btw = db_wc / db_ws_b;
+      } else if (db_j < 1.5) {
+        if (db_xob > 0.5) { db_box = -db_rxb; db_btw = db_ws / db_ws_b; }
+      } else if (db_j < 2.5) {
+        if (db_xob > 0.5) { db_box = db_rxb; db_btw = db_ws / db_ws_b; }
+      } else if (db_j < 3.5) {
+        if (db_yob > 0.5) { db_boy = -db_ryb; db_btw = db_ws / db_ws_b; }
+      } else {
+        if (db_yob > 0.5) { db_boy = db_ryb; db_btw = db_ws / db_ws_b; }
+      }
+      if (db_btw > 0.0000001) {
+        let db_bqx = x + db_box * width;
+        let db_bqy = y + db_boy * height;
+        let db_bqa = clamp(input_a("to", db_bqx, db_bqy, 0.0, 0.0), 0.0, 1.0);
+        let db_bqr = input_r("to", db_bqx, db_bqy, 0.0, 0.0);
+        let db_bqg = input_g("to", db_bqx, db_bqy, 0.0, 0.0);
+        let db_bqb = input_b("to", db_bqx, db_bqy, 0.0, 0.0);
+        let db_dcr = db_bqr;
+        let db_dcg = db_bqg;
+        let db_dcb = db_bqb;
+        let db_dca = db_bqa;
+        if (!db_pre) {
+          let db_ib = (db_bqa > 0.00001) ? (1.0 / db_bqa) : 0.0;
+          db_dcr = clamp(db_bqr * db_ib, 0.0, 1.0);
+          db_dcg = clamp(db_bqg * db_ib, 0.0, 1.0);
+          db_dcb = clamp(db_bqb * db_ib, 0.0, 1.0);
+          if (db_all) { db_dca = 1.0; }
+        }
+        db_br = db_br + db_btw * db_dcr;
+        db_bg = db_bg + db_btw * db_dcg;
+        db_bb = db_bb + db_btw * db_dcb;
+        db_bal = db_bal + db_btw * db_dca;
+      }
+    }
+
+    let db_wr = mix(db_ar, db_br, db_c);
+    let db_wg = mix(db_ag, db_bg, db_c);
+    let db_wb = mix(db_ab, db_bb, db_c);
+    let db_wa = mix(db_aa, db_bal, db_c);
+    if (db_all) {
+      r = clamp(db_wr, 0.0, 1.0);
+      g = clamp(db_wg, 0.0, 1.0);
+      b = clamp(db_wb, 0.0, 1.0);
+      a = 1.0;
+    } else if (db_pre) {
+      let db_aout = clamp(db_wa, 0.0, 1.0);
+      r = clamp(db_wr, 0.0, db_aout);
+      g = clamp(db_wg, 0.0, db_aout);
+      b = clamp(db_wb, 0.0, db_aout);
+      a = db_aout;
+    } else {
+      let db_aout2 = clamp(db_wa, 0.0, 1.0);
+      r = clamp(db_wr * db_aout2, 0.0, 1.0);
+      g = clamp(db_wg * db_aout2, 0.0, 1.0);
+      b = clamp(db_wb * db_aout2, 0.0, 1.0);
+      a = db_aout2;
+    }
+  }
+}

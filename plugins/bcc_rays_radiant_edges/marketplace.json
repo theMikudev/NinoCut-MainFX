@@ -1,0 +1,625 @@
+{
+  "schema": "ninocut.plugin/v3",
+  "id": "com.themikudev.mainfx.bcc_rays_radiant_edges",
+  "name": "BCC Rays Radiant Edges",
+  "type": "effect",
+  "description": "Clean-room BCC Rays Radiant Edges: detects edges from Luma/RGB/Alpha, blooms them, and radiates them as light rays from a Light Source with Ray Length, Detailed/Fat style, Look presets, Extend/Contract/Holdout, gradient Colorize/Image/Matte/Alpha modes, string/shimmer textures and Apply Mode/Mix controls.",
+  "author": "theMikudev",
+  "license": "MIT",
+  "skills": [
+    "SKILL.md"
+  ],
+  "effect": {
+    "name": "BCC Rays Radiant Edges",
+    "description": "Four passes: channel edge detection pass (Edge Intensity, Smooth Details, Reduce Grit), horizontal and vertical 5-tap Bloom blur of the edge map, and a closed-form radial ray shader accumulating 14 (Detailed) or 9 (Fat) puffy taps of the blurred edge light with holdout, contract/extend weighting, procedural textures, gradient/palette colorization and edge-light tinting. Output premultiplied RGBA8.",
+    "params": [
+      {
+        "name": "edges_from",
+        "type": "enum",
+        "default": "Luma",
+        "options": [
+          "Luma",
+          "Red",
+          "Green",
+          "Blue",
+          "Alpha"
+        ],
+        "label": "Edges From",
+        "group": "Edges & Rays",
+        "animatable": true,
+        "description": "Source channel used to create the edges and ray intensities: Luma/Red/Green/Blue (multiplied by source alpha) or Alpha (use for text and cutouts)."
+      },
+      {
+        "name": "edge_intensity",
+        "type": "float",
+        "default": 150,
+        "min": 0,
+        "max": 400,
+        "label": "Edge Intensity",
+        "group": "Edges & Rays",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Adjusts the intensity of the edges before the filter searches for edges (scales gradient magnitude)."
+      },
+      {
+        "name": "smooth_details",
+        "type": "float",
+        "default": 1,
+        "min": 0,
+        "max": 16,
+        "label": "Smooth Details",
+        "group": "Edges & Rays",
+        "unit": "px",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Softens the source before edge detection by widening the gradient sample spacing; this blur does not appear in the output."
+      },
+      {
+        "name": "bloom",
+        "type": "float",
+        "default": 6,
+        "min": 0,
+        "max": 32,
+        "label": "Bloom",
+        "group": "Edges & Rays",
+        "unit": "px",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Blurs the detected edges (separable 5-tap Gaussian, sigma = Bloom/2) before they are used to create the applied light."
+      },
+      {
+        "name": "reduce_grit",
+        "type": "float",
+        "default": 10,
+        "min": 0,
+        "max": 100,
+        "label": "Reduce Grit",
+        "group": "Edges & Rays",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Suppresses noise by ignoring edge magnitudes below the grit threshold before ray generation."
+      },
+      {
+        "name": "light_over_edges",
+        "type": "bool",
+        "default": true,
+        "label": "Light over Edges",
+        "group": "Edges & Rays",
+        "animatable": true,
+        "description": "Composites the direct edge light over the edges: adds the tinted edge map under the rays, and with Apply Mode None treats the mode as In Front instead of rays-only."
+      },
+      {
+        "name": "edge_color",
+        "type": "color",
+        "default": "#ffffff",
+        "label": "Edge Color",
+        "group": "Edges & Rays",
+        "animatable": true,
+        "description": "Edge light color: tints the ray light in every color mode and colors the direct edge layer when Light over Edges is enabled."
+      },
+      {
+        "name": "light_source",
+        "type": "vec2",
+        "default": [
+          0.5,
+          0.45
+        ],
+        "label": "Light Source",
+        "group": "Edges & Rays",
+        "animatable": true,
+        "description": "Location of the simulated light source on the X and Y axis in normalized image coordinates (0..1); rays spread radially from this point."
+      },
+      {
+        "name": "intensity",
+        "type": "float",
+        "default": 160,
+        "min": 0,
+        "max": 400,
+        "label": "Intensity",
+        "group": "Edges & Rays",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Adjusts the intensity of the light source (scales the accumulated ray light)."
+      },
+      {
+        "name": "ray_length",
+        "type": "float",
+        "default": 150,
+        "min": 10,
+        "max": 400,
+        "label": "Ray Length",
+        "group": "Edges & Rays",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Controls the length of the rays of light that emanate from the source: the radial march reach past the pixel radius."
+      },
+      {
+        "name": "ray_style",
+        "type": "enum",
+        "default": "Detailed",
+        "options": [
+          "Detailed",
+          "Fat"
+        ],
+        "label": "Ray Style",
+        "group": "Edges & Rays",
+        "animatable": true,
+        "description": "Detailed retains edge detail (14 narrow taps); Fat produces less distinct, wide radiant rays (9 wide taps)."
+      },
+      {
+        "name": "look",
+        "type": "enum",
+        "default": "Custom",
+        "options": [
+          "Custom",
+          "Soft",
+          "Bright",
+          "Tight",
+          "Wide"
+        ],
+        "label": "Look",
+        "group": "Edges & Rays",
+        "animatable": true,
+        "description": "Preset ray look: Custom uses the controls as-is; Soft widens and softens; Bright raises gain; Tight narrows; Wide spreads and extends."
+      },
+      {
+        "name": "extend_rays",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 100,
+        "label": "Extend Rays",
+        "group": "Custom Look",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Extends the rays by favoring bright edge samples over dark ones when accumulating taps."
+      },
+      {
+        "name": "contract_rays",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 100,
+        "label": "Contract Rays",
+        "group": "Custom Look",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Contracts the rays by remapping radial sampling toward the light source (power-law radial compression)."
+      },
+      {
+        "name": "holdout_radius",
+        "type": "float",
+        "default": 0,
+        "min": -100,
+        "max": 100,
+        "label": "Holdout Radius",
+        "group": "Custom Look",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Positive values create a circular holdout around the light source from which rays start; negative values start attenuation closer to the source. Percent of the maximum source-to-corner distance."
+      },
+      {
+        "name": "color",
+        "type": "enum",
+        "default": "Colorize",
+        "options": [
+          "Colorize",
+          "Image",
+          "Light Matte",
+          "Inverse Light Matte",
+          "Alpha",
+          "View Source"
+        ],
+        "label": "Color",
+        "group": "Custom Look",
+        "animatable": true,
+        "description": "How the light affects the image: Colorize (Gradient / Color Preset), Image (colored by color_source input or source pixels), Light Matte / Inverse Light Matte (opaque grayscale diagnostics), Alpha (light modifies/creates alpha), View Source (chosen Edges From channel)."
+      },
+      {
+        "name": "gradient",
+        "type": "gradient",
+        "default": [
+          {
+            "position": 0,
+            "color": "#2a6bff"
+          },
+          {
+            "position": 0.5,
+            "color": "#8fe8ff"
+          },
+          {
+            "position": 1,
+            "color": "#ffffff"
+          }
+        ],
+        "label": "Gradient",
+        "group": "Custom Look",
+        "animatable": false,
+        "description": "Multi-color gradient used to colorize the light in Colorize mode; sampled at the local light intensity (0..1)."
+      },
+      {
+        "name": "color_preset",
+        "type": "enum",
+        "default": "Custom",
+        "options": [
+          "Custom",
+          "Warm Fire",
+          "Cool Ice",
+          "Gold",
+          "Magenta Dream",
+          "Emerald"
+        ],
+        "label": "Color Preset",
+        "group": "Custom Look",
+        "animatable": true,
+        "description": "Colorize preset palette; Custom uses the Gradient parameter, named presets override it with built-in palettes."
+      },
+      {
+        "name": "apply_mode",
+        "type": "enum",
+        "default": "Normal",
+        "options": [
+          "None",
+          "Normal",
+          "Multiply",
+          "Screen",
+          "Overlay",
+          "Add",
+          "Soft Light"
+        ],
+        "label": "Apply Mode",
+        "group": "Custom Look",
+        "animatable": true,
+        "description": "How the lit result is composited: None shows only the light (and direct edges when Light over Edges is on), Normal F = base + light, Multiply, Screen, Overlay, Add, Soft Light."
+      },
+      {
+        "name": "source_threshold",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 100,
+        "label": "Source Threshold",
+        "group": "Composite",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Subtracts the threshold from each sampled edge value when computing the light."
+      },
+      {
+        "name": "light_threshold",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 100,
+        "label": "Light Threshold",
+        "group": "Composite",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Subtracts the threshold from the accumulated light at each pixel before it is applied."
+      },
+      {
+        "name": "source_opacity",
+        "type": "float",
+        "default": 100,
+        "min": 0,
+        "max": 200,
+        "label": "Source Opacity",
+        "group": "Composite",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Adjusts the opacity of the source image in the final composite."
+      },
+      {
+        "name": "light_opacity",
+        "type": "float",
+        "default": 100,
+        "min": 0,
+        "max": 200,
+        "label": "Light Opacity",
+        "group": "Composite",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Controls the opacity of the light as it is composited over the source image."
+      },
+      {
+        "name": "reduce_flicker",
+        "type": "enum",
+        "default": "Off",
+        "options": [
+          "Off",
+          "1-2-1",
+          "2-3-2",
+          "1-1-1"
+        ],
+        "label": "Reduce Flicker",
+        "group": "Composite",
+        "animatable": false,
+        "description": "Parity-only field-render flicker reduction selector; NinoCut renders full frames and always behaves as Off."
+      },
+      {
+        "name": "mix_with_original",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 100,
+        "label": "Mix With Original",
+        "group": "Composite",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Blends the source and filtered images (0 = full effect, 100 = original source color)."
+      },
+      {
+        "name": "texture_intensity",
+        "type": "float",
+        "default": 100,
+        "min": 0,
+        "max": 400,
+        "label": "Texture Intensity",
+        "group": "Texture",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Scales the selected string and shimmer textures applied to the rays."
+      },
+      {
+        "name": "stringiness",
+        "type": "float",
+        "default": 20,
+        "min": 0,
+        "max": 100,
+        "label": "Stringiness",
+        "group": "Texture",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Intensity of the angular string texture modulating ray brightness around the source."
+      },
+      {
+        "name": "string_softness",
+        "type": "float",
+        "default": 35,
+        "min": 0,
+        "max": 100,
+        "label": "String Softness",
+        "group": "Texture",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Softness of the string texture: higher values lower the angular frequency."
+      },
+      {
+        "name": "string_seed",
+        "type": "float",
+        "default": 5,
+        "min": 0,
+        "max": 999,
+        "label": "String Seed",
+        "group": "Texture",
+        "unit": "",
+        "ui": "number",
+        "animatable": true,
+        "description": "Random seed for the string texture."
+      },
+      {
+        "name": "string_morph_rate",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 4,
+        "label": "String Morph Rate",
+        "group": "Texture",
+        "unit": "x",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Rate at which the string texture evolves over time."
+      },
+      {
+        "name": "shimmer_intensity",
+        "type": "float",
+        "default": 15,
+        "min": 0,
+        "max": 100,
+        "label": "Shimmer Intensity",
+        "group": "Texture",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Intensity of the procedural shimmer texture."
+      },
+      {
+        "name": "shimmer_detail",
+        "type": "float",
+        "default": 5,
+        "min": 1,
+        "max": 20,
+        "label": "Shimmer Detail",
+        "group": "Texture",
+        "unit": "x",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Spatial frequency/detail of the shimmer noise pattern."
+      },
+      {
+        "name": "shimmer_rotate",
+        "type": "float",
+        "default": 0,
+        "min": -360,
+        "max": 360,
+        "label": "Shimmer Rotate",
+        "group": "Texture",
+        "unit": "deg",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Rotates the shimmer pattern around the light source."
+      },
+      {
+        "name": "shimmer_seed",
+        "type": "float",
+        "default": 11,
+        "min": 0,
+        "max": 999,
+        "label": "Shimmer Seed",
+        "group": "Texture",
+        "unit": "",
+        "ui": "number",
+        "animatable": true,
+        "description": "Random seed for the shimmer pattern."
+      },
+      {
+        "name": "shimmer_morph_rate",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 4,
+        "label": "Shimmer Morph Rate",
+        "group": "Texture",
+        "unit": "x",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Rate at which the shimmer pattern evolves over time."
+      },
+      {
+        "name": "expand_source",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 100,
+        "label": "Expand Source",
+        "group": "Texture",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Pushes the ray reach outward toward and past the source edges; output dimensions stay unchanged."
+      },
+      {
+        "name": "gpu_rendering",
+        "type": "enum",
+        "default": "Default",
+        "options": [
+          "Default",
+          "16 Bit Float",
+          "32 Bit Float",
+          "Disabled"
+        ],
+        "label": "GPU Rendering",
+        "group": "Composite",
+        "animatable": false,
+        "description": "Parity-only Continuum GPU rendering selector; NinoCut always runs the deterministic WASM path."
+      }
+    ],
+    "inputs": [
+      {
+        "name": "color_source",
+        "role": "image",
+        "required": false,
+        "description": "Optional Color Source layer used when Color = Image; sampled nearest at the current pixel. When omitted, the source layer's own straight color is used."
+      }
+    ],
+    "output": {
+      "formats": [
+        "rgba8"
+      ],
+      "dimensions": "same"
+    },
+    "presets": [
+      {
+        "name": "radiant_blue",
+        "description": "Default detailed radiant edge rays with a cool ice colorize palette.",
+        "params": {
+          "color_preset": "Cool Ice",
+          "intensity": 160,
+          "bloom": 6
+        }
+      },
+      {
+        "name": "neon_edges",
+        "description": "Crisp magenta-to-blue neon edge rays with tight bloom and higher edge intensity.",
+        "params": {
+          "edge_intensity": 260,
+          "smooth_details": 0,
+          "bloom": 3,
+          "reduce_grit": 20,
+          "color_preset": "Magenta Dream",
+          "intensity": 180
+        }
+      },
+      {
+        "name": "soft_bloom_edges",
+        "description": "Wide, soft fat golden rays from heavily bloomed edges.",
+        "params": {
+          "ray_style": "Fat",
+          "look": "Soft",
+          "bloom": 16,
+          "edge_intensity": 120,
+          "intensity": 140,
+          "color_preset": "Warm Fire"
+        }
+      },
+      {
+        "name": "text_alpha_glow",
+        "description": "Radiant edge glow from source alpha for titles and cutout layers.",
+        "params": {
+          "edges_from": "Alpha",
+          "edge_intensity": 200,
+          "smooth_details": 0,
+          "bloom": 8,
+          "reduce_grit": 5,
+          "intensity": 170,
+          "color_preset": "Cool Ice"
+        }
+      },
+      {
+        "name": "gritty_comic",
+        "description": "High-grit ink-like edges screened over the source with gold light.",
+        "params": {
+          "reduce_grit": 50,
+          "edge_intensity": 300,
+          "smooth_details": 2,
+          "apply_mode": "Screen",
+          "color_preset": "Gold"
+        }
+      },
+      {
+        "name": "image_edge_colors",
+        "description": "Radial edge light colored by the source or optional color_source pixels.",
+        "params": {
+          "color": "Image",
+          "edges_from": "Luma",
+          "edge_intensity": 180,
+          "intensity": 150
+        }
+      },
+      {
+        "name": "light_only_edges",
+        "description": "Transparent rays and direct edges only, for compositing over other layers.",
+        "params": {
+          "apply_mode": "None",
+          "light_over_edges": true,
+          "color_preset": "Cool Ice",
+          "intensity": 170
+        }
+      },
+      {
+        "name": "edge_matte",
+        "description": "Opaque grayscale light matte diagnostic of the radiant edges.",
+        "params": {
+          "color": "Light Matte",
+          "apply_mode": "None",
+          "bloom": 4,
+          "intensity": 180
+        }
+      }
+    ]
+  }
+}

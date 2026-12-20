@@ -1,0 +1,140 @@
+// WarpPerspective - NinoCut MainFX (v3) - clean-room Sapphire 2027 S_WarpPerspective
+// Single-shader 3D plane pitch (Latitude) + Swing/Roll/Shift projection, one nearest source tap per pixel.
+output rgba8;
+
+fn pr_wrap(v, size, mode) =
+  (mode < 0.5) ? clamp(v, 0.0, size - 1.0) :
+  ((mode < 1.5) ? clamp(mod(v + 0.5, size) - 0.5, 0.0, size - 1.0) :
+  clamp((((mod(v + 0.5, 2.0 * size) < size) ? mod(v + 0.5, 2.0 * size) : 2.0 * size - mod(v + 0.5, 2.0 * size)) - 0.5), 0.0, size - 1.0));
+
+shader {
+  let pr_use_m = param_bool("use_mask");
+  let pr_mask = 1.0;
+  if (pr_use_m) {
+    let pr_am = param_enum_is("mask_use", "Alpha");
+    let pr_sig = clamp(param("blur_mask"), 0.0, 8.0) * 0.5 * min(width, height);
+    if (pr_sig < 0.001) {
+      if (pr_am) {
+        pr_mask = clamp(input_a("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+      } else {
+        let pr_lr = clamp(input_r("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        let pr_lg = clamp(input_g("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        let pr_lb = clamp(input_b("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        pr_mask = 0.2126 * pr_lr + 0.7152 * pr_lg + 0.0722 * pr_lb;
+      }
+    } else {
+      let pr_mw1 = exp(-0.5);
+      let pr_msum = 0.0;
+      let pr_mwsum = 0.0;
+      for (let pr_mi = 0.0; pr_mi < 5.0; pr_mi += 1.0) {
+        let pr_mox = 0.0;
+        let pr_moy = 0.0;
+        if (pr_mi == 1.0) { pr_mox = pr_sig; }
+        else if (pr_mi == 2.0) { pr_mox = -pr_sig; }
+        else if (pr_mi == 3.0) { pr_moy = pr_sig; }
+        else if (pr_mi == 4.0) { pr_moy = -pr_sig; }
+        let pr_mw = (pr_mi == 0.0) ? 1.0 : pr_mw1;
+        let pr_mv = 0.0;
+        if (pr_am) {
+          pr_mv = clamp(input_a("matte", x + pr_mox, y + pr_moy, 0.0, 0.0), 0.0, 1.0);
+        } else {
+          let pr_mr = clamp(input_r("matte", x + pr_mox, y + pr_moy, 0.0, 0.0), 0.0, 1.0);
+          let pr_mg = clamp(input_g("matte", x + pr_mox, y + pr_moy, 0.0, 0.0), 0.0, 1.0);
+          let pr_mb = clamp(input_b("matte", x + pr_mox, y + pr_moy, 0.0, 0.0), 0.0, 1.0);
+          pr_mv = 0.2126 * pr_mr + 0.7152 * pr_mg + 0.0722 * pr_mb;
+        }
+        pr_msum += pr_mv * pr_mw;
+        pr_mwsum += pr_mw;
+      }
+      pr_mask = pr_msum / pr_mwsum;
+    }
+    if (param_bool("invert_mask")) { pr_mask = 1.0 - pr_mask; }
+    pr_mask = clamp(pr_mask, 0.0, 1.0);
+  }
+  if (pr_use_m && (pr_mask < 0.00001)) {
+    r = clamp(input_r("source", x, y, 0.0, 0.0), 0.0, 1.0);
+    g = clamp(input_g("source", x, y, 0.0, 0.0), 0.0, 1.0);
+    b = clamp(input_b("source", x, y, 0.0, 0.0), 0.0, 1.0);
+    a = clamp(input_a("source", x, y, 0.0, 0.0), 0.0, 1.0);
+  } else {
+    let pr_cx = (width - 1.0) * 0.5;
+    let pr_cy = (height - 1.0) * 0.5;
+    let pr_lat = clamp(param("latitude"), -89.0, 89.0);
+    let pr_sw = clamp(param("swing"), -3600.0, 3600.0);
+    let pr_roll = clamp(param("roll"), -3600.0, 3600.0);
+    let pr_zd = clamp(param("z_dist"), 0.001, 64.0);
+    let pr_tel = clamp(param("tele_lens_width"), 0.2, 3.0);
+    let pr_shx = clamp(param_x("shift_orig"), -8.0, 8.0);
+    let pr_shy = clamp(param_y("shift_orig"), -8.0, 8.0);
+    let pr_fx = x;
+    let pr_fy = y;
+    let pr_invalid = (0.0 > 1.0);
+    let pr_ident = (abs(pr_lat) < 0.00001) && (abs(pr_sw) < 0.00001) && (abs(pr_roll) < 0.00001) && (abs(pr_shx) < 0.00001) && (abs(pr_shy) < 0.00001) && (abs(pr_tel - 1.0) < 0.00001) && (abs(pr_zd - 1.0) < 0.00001);
+    if (!pr_ident) {
+      let pr_w = max(width, 1.0);
+      let pr_X = (x - pr_cx) / pr_w;
+      let pr_Y = (y - pr_cy) / pr_w;
+      let pr_cr = cos(radians(pr_roll));
+      let pr_sr = sin(radians(pr_roll));
+      let pr_Xt = pr_X * pr_cr + pr_Y * pr_sr;
+      let pr_Yt = -pr_X * pr_sr + pr_Y * pr_cr;
+      let pr_la = radians(pr_lat);
+      let pr_cl = cos(pr_la);
+      let pr_sl = sin(pr_la);
+      let pr_t2 = pr_tel * pr_tel;
+      let pr_deff = pr_zd * pr_tel;
+      let pr_deny = pr_t2 * pr_cl + pr_Yt * pr_sl;
+      if (abs(pr_deny) > 0.00000001) {
+        let pr_qy = pr_Yt * pr_deff / pr_deny;
+        let pr_den = pr_deff - pr_qy * pr_sl;
+        if (pr_den <= 0.000001) {
+          if (param_bool("wrap_above_horizon")) {
+            pr_den = abs(pr_den);
+            if (pr_den < 0.000001) { pr_den = 0.000001; }
+          } else {
+            pr_invalid = (1.0 > 0.0);
+          }
+        }
+        if (!pr_invalid) {
+          let pr_qx = pr_Xt * pr_den / pr_t2;
+          let pr_swr = radians(pr_sw);
+          let pr_cw = cos(pr_swr);
+          let pr_sws = sin(pr_swr);
+          let pr_ux = pr_qx - pr_shx;
+          let pr_uy = pr_qy - pr_shy * (height / pr_w);
+          let pr_sx = pr_ux * pr_cw + pr_uy * pr_sws;
+          let pr_sy = -pr_ux * pr_sws + pr_uy * pr_cw;
+          pr_fx = pr_cx + pr_sx * pr_w;
+          pr_fy = pr_cy + pr_sy * pr_w;
+          if ((abs(pr_fx) > 100000000.0) || (abs(pr_fy) > 100000000.0)) { pr_invalid = (1.0 > 0.0); }
+        }
+      } else {
+        pr_invalid = (1.0 > 0.0);
+      }
+    }
+    let pr_qx2 = x + (pr_fx - x) * pr_mask;
+    let pr_qy2 = y + (pr_fy - y) * pr_mask;
+    let pr_wx = param("wrap_x");
+    let pr_wy = param("wrap_y");
+    if (pr_wx < 0.5) {
+      if ((pr_qx2 < -0.5) || (pr_qx2 > width - 0.5)) { pr_invalid = (1.0 > 0.0); }
+    }
+    if (pr_wy < 0.5) {
+      if ((pr_qy2 < -0.5) || (pr_qy2 > height - 0.5)) { pr_invalid = (1.0 > 0.0); }
+    }
+    if (pr_invalid) {
+      r = 0.0;
+      g = 0.0;
+      b = 0.0;
+      a = 0.0;
+    } else {
+      let pr_ax = pr_wrap(pr_qx2, width, pr_wx);
+      let pr_ay = pr_wrap(pr_qy2, height, pr_wy);
+      r = clamp(input_r("source", pr_ax, pr_ay, 0.0, 0.0), 0.0, 1.0);
+      g = clamp(input_g("source", pr_ax, pr_ay, 0.0, 0.0), 0.0, 1.0);
+      b = clamp(input_b("source", pr_ax, pr_ay, 0.0, 0.0), 0.0, 1.0);
+      a = clamp(input_a("source", pr_ax, pr_ay, 0.0, 0.0), 0.0, 1.0);
+    }
+  }
+  if (param_enum_is("opacity", "All Opaque")) { a = 1.0; }
+}

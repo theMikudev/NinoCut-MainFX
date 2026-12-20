@@ -1,0 +1,167 @@
+// BCC Light Wipe - NinoCut MainFX (v3, clean-room)
+// Expanding geometric wipe (Radial / Rectangular / Doors) with an edge light and optional drop shadow.
+output rgba8;
+
+fn lw_cheb(dx, dy, ca, sa) = max(abs(dx * ca + dy * sa), abs(-dx * sa + dy * ca));
+fn lw_absx(dx, dy, ca, sa) = abs(dx * ca + dy * sa);
+
+shader {
+  let lw_raw = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  if (param_enum_is("animation", "Auto")) {
+    let lw_tot = duration * fps;
+    lw_raw = (lw_tot > 1.000001) ? clamp(frame / (lw_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let lw_ein = clamp(param("ease_in"), 0.0, 100.0) / 100.0;
+  let lw_eout = clamp(param("ease_out"), 0.0, 100.0) / 100.0;
+  let lw_c = lw_raw;
+  if (lw_ein > 0.000001) { lw_c = pow(lw_c, 1.0 + 2.0 * lw_ein); }
+  if (lw_eout > 0.000001) { lw_c = 1.0 - pow(1.0 - lw_c, 1.0 + 2.0 * lw_eout); }
+
+  if (lw_c <= 0.000001) {
+    r = r;
+    g = g;
+    b = b;
+    a = a;
+  } else if (lw_c >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    let lw_cx = param_x("center") * (width - 1.0);
+    let lw_cy = param_y("center") * (height - 1.0);
+    let lw_dx0 = -lw_cx;
+    let lw_dx1 = (width - 1.0) - lw_cx;
+    let lw_dy0 = -lw_cy;
+    let lw_dy1 = (height - 1.0) - lw_cy;
+    let lw_ang = radians(clamp(param("orientation"), -180.0, 180.0));
+    let lw_ca = cos(lw_ang);
+    let lw_sa = sin(lw_ang);
+    let lw_px = x - lw_cx;
+    let lw_py = y - lw_cy;
+    let lw_rx = lw_px * lw_ca + lw_py * lw_sa;
+    let lw_ry = -lw_px * lw_sa + lw_py * lw_ca;
+
+    let lw_rmax = max(max(hypot(lw_dx0, lw_dy0), hypot(lw_dx1, lw_dy0)), max(hypot(lw_dx0, lw_dy1), hypot(lw_dx1, lw_dy1)));
+    let lw_cm = max(max(lw_cheb(lw_dx0, lw_dy0, lw_ca, lw_sa), lw_cheb(lw_dx1, lw_dy0, lw_ca, lw_sa)), max(lw_cheb(lw_dx0, lw_dy1, lw_ca, lw_sa), lw_cheb(lw_dx1, lw_dy1, lw_ca, lw_sa)));
+    let lw_xm = max(max(lw_absx(lw_dx0, lw_dy0, lw_ca, lw_sa), lw_absx(lw_dx1, lw_dy0, lw_ca, lw_sa)), max(lw_absx(lw_dx0, lw_dy1, lw_ca, lw_sa), lw_absx(lw_dx1, lw_dy1, lw_ca, lw_sa)));
+    lw_rmax = max(lw_rmax, 0.0001);
+    lw_cm = max(lw_cm, 0.0001);
+    lw_xm = max(lw_xm, 0.0001);
+
+    let lw_den = lw_rmax;
+    let lw_graw = hypot(lw_rx, lw_ry) / lw_rmax;
+    if (param_enum_is("shape", "Rectangular")) {
+      lw_den = lw_cm;
+      lw_graw = max(abs(lw_rx), abs(lw_ry)) / lw_cm;
+    } else if (param_enum_is("shape", "Doors")) {
+      lw_den = lw_xm;
+      lw_graw = abs(lw_rx) / lw_xm;
+    }
+    let lw_inv = param_bool("invert_wipe");
+    let lw_g = lw_inv ? (1.0 - lw_graw) : lw_graw;
+
+    let lw_sp = clamp(clamp(param("softness"), 0.0, 500.0) / lw_den, 0.0, 0.5);
+    let lw_m = 0.0;
+    if (lw_sp <= 0.000001) {
+      lw_m = (lw_g <= lw_c) ? 1.0 : 0.0;
+    } else {
+      lw_m = 1.0 - smoothstep(lw_c - lw_sp, lw_c + lw_sp, lw_g);
+    }
+
+    // Drop shadow: upper-layer coverage sampled at a point shifted opposite the shadow offset.
+    let lw_sha = 0.0;
+    if (param_bool("drop_shadow")) {
+      let lw_sstr = clamp(param("shadow_strength"), 0.0, 100.0) / 100.0;
+      let lw_sdist = clamp(param("shadow_distance"), 0.0, 200.0);
+      let lw_sdir = radians(clamp(param("shadow_direction"), -180.0, 180.0));
+      let lw_ox = cos(lw_sdir) * lw_sdist;
+      let lw_oy = sin(lw_sdir) * lw_sdist;
+      let lw_oxr = lw_ox * lw_ca + lw_oy * lw_sa;
+      let lw_oyr = -lw_ox * lw_sa + lw_oy * lw_ca;
+      let lw_rxs = lw_rx - lw_oxr;
+      let lw_rys = lw_ry - lw_oyr;
+      let lw_gsraw = hypot(lw_rxs, lw_rys) / lw_rmax;
+      if (param_enum_is("shape", "Rectangular")) {
+        lw_gsraw = max(abs(lw_rxs), abs(lw_rys)) / lw_cm;
+      } else if (param_enum_is("shape", "Doors")) {
+        lw_gsraw = abs(lw_rxs) / lw_xm;
+      }
+      let lw_gs = lw_inv ? (1.0 - lw_gsraw) : lw_gsraw;
+      let lw_shp = clamp(clamp(param("shadow_softness"), 0.0, 200.0) / lw_den, 0.0001, 0.5);
+      let lw_shm = smoothstep(lw_c - lw_shp, lw_c + lw_shp, lw_gs);
+      lw_sha = clamp(lw_sstr * lw_shm, 0.0, 1.0);
+    }
+
+    let lw_tr = input_r("to", x, y, 0.0, 0.0);
+    let lw_tg = input_g("to", x, y, 0.0, 0.0);
+    let lw_tb = input_b("to", x, y, 0.0, 0.0);
+    let lw_ta = input_a("to", x, y, 0.0, 0.0);
+    let lw_opq = param_bool("opaque_sources");
+    let lw_or = mix(r, lw_tr, lw_m);
+    let lw_og = mix(g, lw_tg, lw_m);
+    let lw_ob = mix(b, lw_tb, lw_m);
+    let lw_oa = mix(a, lw_ta, lw_m);
+    if (lw_opq) {
+      let lw_sa0 = clamp(a, 0.0, 1.0);
+      let lw_ta0 = clamp(lw_ta, 0.0, 1.0);
+      let lw_si = (lw_sa0 > 0.00001) ? (1.0 / lw_sa0) : 0.0;
+      let lw_ti = (lw_ta0 > 0.00001) ? (1.0 / lw_ta0) : 0.0;
+      let lw_ssr = clamp(r * lw_si, 0.0, 1.0);
+      let lw_ssg = clamp(g * lw_si, 0.0, 1.0);
+      let lw_ssb = clamp(b * lw_si, 0.0, 1.0);
+      let lw_ttr = clamp(lw_tr * lw_ti, 0.0, 1.0);
+      let lw_ttg = clamp(lw_tg * lw_ti, 0.0, 1.0);
+      let lw_ttb = clamp(lw_tb * lw_ti, 0.0, 1.0);
+      lw_or = mix(lw_ssr, lw_ttr, lw_m);
+      lw_og = mix(lw_ssg, lw_ttg, lw_m);
+      lw_ob = mix(lw_ssb, lw_ttb, lw_m);
+      lw_oa = 1.0;
+    }
+
+    if (lw_sha > 0.000001) {
+      lw_or = param_r("shadow_color") * lw_sha + lw_or * (1.0 - lw_sha);
+      lw_og = param_g("shadow_color") * lw_sha + lw_og * (1.0 - lw_sha);
+      lw_ob = param_b("shadow_color") * lw_sha + lw_ob * (1.0 - lw_sha);
+      lw_oa = lw_sha * param_a("shadow_color") + lw_oa * (1.0 - lw_sha * param_a("shadow_color"));
+    }
+
+    // Light emanates from the expanding geometric boundary.
+    let lw_bw = max(lw_sp * 1.5 + 0.018, 0.018);
+    let lw_band = 1.0 - smoothstep(0.0, lw_bw, abs(lw_g - lw_c));
+    let lw_amt = lw_band * lw_band * clamp(param("intensity"), 0.0, 400.0) / 100.0;
+    if (lw_amt > 0.000001) {
+      let lw_lr = param_r("color");
+      let lw_lg = param_g("color");
+      let lw_lb = param_b("color");
+      if (param_bool("color_from_source")) {
+        let lw_edge_raw = lw_inv ? (1.0 - lw_c) : lw_c;
+        let lw_proj = clamp(lw_edge_raw / max(lw_graw, 0.0001), 0.0, 1.0);
+        let lw_sx = clamp(lw_cx + lw_px * lw_proj, 0.0, width - 1.0);
+        let lw_sy = clamp(lw_cy + lw_py * lw_proj, 0.0, height - 1.0);
+        lw_lr = input_r("source", lw_sx, lw_sy, 0.0, 0.0);
+        lw_lg = input_g("source", lw_sx, lw_sy, 0.0, 0.0);
+        lw_lb = input_b("source", lw_sx, lw_sy, 0.0, 0.0);
+      }
+      lw_or = lw_or + lw_lr * lw_amt;
+      lw_og = lw_og + lw_lg * lw_amt;
+      lw_ob = lw_ob + lw_lb * lw_amt;
+    }
+
+    let lw_fr = clamp(lw_or, 0.0, 1.0);
+    let lw_fg = clamp(lw_og, 0.0, 1.0);
+    let lw_fb = clamp(lw_ob, 0.0, 1.0);
+    if (lw_opq) {
+      r = lw_fr;
+      g = lw_fg;
+      b = lw_fb;
+      a = 1.0;
+    } else {
+      let lw_fa = clamp(max(lw_oa, max(lw_fr, max(lw_fg, lw_fb))), 0.0, 1.0);
+      r = clamp(lw_fr, 0.0, lw_fa);
+      g = clamp(lw_fg, 0.0, lw_fa);
+      b = clamp(lw_fb, 0.0, lw_fa);
+      a = lw_fa;
+    }
+  }
+}

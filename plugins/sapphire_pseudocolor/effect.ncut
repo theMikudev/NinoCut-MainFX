@@ -1,0 +1,108 @@
+// PseudoColor - NinoCut MainFX (v3)
+// Clean-room remake of the documented Boris FX Sapphire 2027 PseudoColor controls.
+// Two capped 3-tap Gaussian mask passes, then the colorization shader.
+output rgba8;
+
+// Rainbow channel helper: triangular hue wave in [0, 1] with phase offset.
+fn pc_rain(h, off) = clamp(abs(mod(h * 6.0 + off, 6.0) - 3.0) - 1.0, 0.0, 1.0);
+
+pass pc_mask_h : rgba32f {
+  let ph_sig = max(param("blur_mask"), 0.0);
+  let ph_alpha = param_enum_is("mask_use", "Alpha");
+  r = 0.0;
+  g = 0.0;
+  b = 0.0;
+  a = 1.0;
+  if (input_available("mask")) {
+    if (ph_sig > 0.0001) {
+      for (let ph_i = -1.0; ph_i <= 1.0; ph_i += 1.0) {
+        let ph_w = exp(-0.5 * ph_i * ph_i) / 2.2130613;
+        let ph_px = clamp(x + ph_i * ph_sig, 0.0, width - 1.0);
+        let ph_mr = input_r("mask", ph_px, y, 1.0, 0.0);
+        let ph_mg = input_g("mask", ph_px, y, 1.0, 0.0);
+        let ph_mb = input_b("mask", ph_px, y, 1.0, 0.0);
+        let ph_ma = input_a("mask", ph_px, y, 1.0, 0.0);
+        let ph_inv = (ph_ma > 0.00001) ? (1.0 / ph_ma) : 0.0;
+        let ph_lum = 0.2126 * clamp(ph_mr * ph_inv, 0.0, 1.0) + 0.7152 * clamp(ph_mg * ph_inv, 0.0, 1.0) + 0.0722 * clamp(ph_mb * ph_inv, 0.0, 1.0);
+        let ph_val = ph_alpha ? clamp(ph_ma, 0.0, 1.0) : ph_lum;
+        r += ph_val * ph_w;
+        g += max(max(ph_mr, ph_mg), max(ph_mb, ph_ma)) * ph_w;
+      }
+    } else {
+      let ph_er = input_r("mask", x, y, 0.0, 0.0);
+      let ph_eg = input_g("mask", x, y, 0.0, 0.0);
+      let ph_eb = input_b("mask", x, y, 0.0, 0.0);
+      let ph_ea = input_a("mask", x, y, 0.0, 0.0);
+      let ph_einv = (ph_ea > 0.00001) ? (1.0 / ph_ea) : 0.0;
+      let ph_elum = 0.2126 * clamp(ph_er * ph_einv, 0.0, 1.0) + 0.7152 * clamp(ph_eg * ph_einv, 0.0, 1.0) + 0.0722 * clamp(ph_eb * ph_einv, 0.0, 1.0);
+      r = ph_alpha ? clamp(ph_ea, 0.0, 1.0) : ph_elum;
+      g = max(max(ph_er, ph_eg), max(ph_eb, ph_ea));
+    }
+  }
+}
+
+pass pc_mask_v : rgba32f {
+  let pv_sig = max(param("blur_mask"), 0.0);
+  r = 0.0;
+  g = 0.0;
+  b = 0.0;
+  a = 1.0;
+  if (input_available("mask")) {
+    if (pv_sig > 0.0001) {
+      for (let pv_i = -1.0; pv_i <= 1.0; pv_i += 1.0) {
+        let pv_w = exp(-0.5 * pv_i * pv_i) / 2.2130613;
+        let pv_py = clamp(y + pv_i * pv_sig, 0.0, height - 1.0) - y;
+        r += pass_r("pc_mask_h", 0.0, pv_py, 1.0, 0.0) * pv_w;
+        g += pass_g("pc_mask_h", 0.0, pv_py, 1.0, 0.0) * pv_w;
+      }
+    } else {
+      r = pass_r("pc_mask_h", 0.0, 0.0, 0.0, 0.0);
+      g = pass_g("pc_mask_h", 0.0, 0.0, 0.0, 0.0);
+    }
+  }
+}
+
+shader {
+  let ps_alpha = clamp(a, 0.0, 1.0);
+  let ps_unp = (ps_alpha > 0.00001) ? (1.0 / ps_alpha) : 0.0;
+  let ps_sr = clamp(r * ps_unp, 0.0, 1.0);
+  let ps_sg = clamp(g * ps_unp, 0.0, 1.0);
+  let ps_sb = clamp(b * ps_unp, 0.0, 1.0);
+  let ps_luma = 0.2126 * ps_sr + 0.7152 * ps_sg + 0.0722 * ps_sb;
+
+  // Hue is determined by source brightness; Frequency sets cycles across 0..1.
+  let ps_hue = ps_luma * max(param("frequency"), 0.0) + param("hue_shift");
+  let ps_sat = clamp(param("saturation"), 0.0, 8.0);
+  let ps_base = 1.0 - ps_sat;
+  let ps_cr = clamp(ps_base + ps_sat * pc_rain(ps_hue, 0.0), 0.0, 1.0);
+  let ps_cg = clamp(ps_base + ps_sat * pc_rain(ps_hue, 4.0), 0.0, 1.0);
+  let ps_cb = clamp(ps_base + ps_sat * pc_rain(ps_hue, 2.0), 0.0, 1.0);
+
+  let ps_bright = max(param("brightness"), 0.0);
+  let ps_sbs = clamp(param("scale_by_source"), 0.0, 1.0);
+  let ps_srcf = 1.0;
+  if (ps_sbs > 0.0001) {
+    let ps_ampv = clamp(ps_luma * max(param("scale_by_src_amp"), 0.0), 0.0, 1.0);
+    ps_srcf = pow(ps_ampv, ps_sbs);
+  }
+  let ps_gain = ps_bright * ps_srcf;
+  let ps_gr = clamp(ps_cr * ps_gain, 0.0, 1.0) * ps_alpha;
+  let ps_gg = clamp(ps_cg * ps_gain, 0.0, 1.0) * ps_alpha;
+  let ps_gb = clamp(ps_cb * ps_gain, 0.0, 1.0) * ps_alpha;
+
+  let ps_mixs = clamp(param("mix_with_source"), 0.0, 1.0);
+  let ps_or = clamp(mix(ps_gr, r, ps_mixs), 0.0, 1.0);
+  let ps_og = clamp(mix(ps_gg, g, ps_mixs), 0.0, 1.0);
+  let ps_ob = clamp(mix(ps_gb, b, ps_mixs), 0.0, 1.0);
+
+  // Optional mask: white = effect, black = source; absent mask = full effect.
+  let ps_mpres = pass_g("pc_mask_v", 0.0, 0.0, 0.0, 0.0);
+  let ps_mval = clamp(pass_r("pc_mask_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+  if (param_bool("invert_mask")) { ps_mval = 1.0 - ps_mval; }
+  if (ps_mpres <= 0.001) { ps_mval = 1.0; }
+
+  r = clamp(mix(r, ps_or, ps_mval), 0.0, 1.0);
+  g = clamp(mix(g, ps_og, ps_mval), 0.0, 1.0);
+  b = clamp(mix(b, ps_ob, ps_mval), 0.0, 1.0);
+  a = ps_alpha;
+}

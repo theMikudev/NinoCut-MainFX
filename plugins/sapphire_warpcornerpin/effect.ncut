@@ -1,0 +1,98 @@
+// WarpCornerPin - NinoCut MainFX (v3) - clean-room Sapphire 2027 S_WarpCornerPin
+// Single-shader closed-form inverse homography from four corner pins, one nearest source sample per pixel.
+output rgba8;
+
+fn wk_wrap(v, size, mode) =
+  (mode < 0.5) ? clamp(v, 0.0, size - 1.0) :
+  ((mode < 1.5) ? clamp(mod(v + 0.5, size) - 0.5, 0.0, size - 1.0) :
+  clamp((((mod(v + 0.5, 2.0 * size) < size) ? mod(v + 0.5, 2.0 * size) : 2.0 * size - mod(v + 0.5, 2.0 * size)) - 0.5), 0.0, size - 1.0));
+
+shader {
+  let wk_wx = param("wrap_x");
+  let wk_wy = param("wrap_y");
+  let wk_d0x = clamp(param_x("corner4"), -16.0, 16.0);
+  let wk_d0y = clamp(param_y("corner4"), -16.0, 16.0);
+  let wk_d1x = clamp(param_x("corner3"), -16.0, 16.0);
+  let wk_d1y = clamp(param_y("corner3"), -16.0, 16.0);
+  let wk_d2x = clamp(param_x("corner2"), -16.0, 16.0);
+  let wk_d2y = clamp(param_y("corner2"), -16.0, 16.0);
+  let wk_d3x = clamp(param_x("corner1"), -16.0, 16.0);
+  let wk_d3y = clamp(param_y("corner1"), -16.0, 16.0);
+  let wk_x1 = wk_d1x - wk_d2x;
+  let wk_x2 = wk_d3x - wk_d2x;
+  let wk_x3 = wk_d0x - wk_d1x + wk_d2x - wk_d3x;
+  let wk_y1 = wk_d1y - wk_d2y;
+  let wk_y2 = wk_d3y - wk_d2y;
+  let wk_y3 = wk_d0y - wk_d1y + wk_d2y - wk_d3y;
+  let wk_den = wk_x1 * wk_y2 - wk_x2 * wk_y1;
+  let wk_valid = abs(wk_den) > 0.000000001;
+  let wk_a = 0.0;
+  let wk_b = 0.0;
+  let wk_c = 0.0;
+  let wk_d = 0.0;
+  let wk_e = 0.0;
+  let wk_f = 0.0;
+  let wk_g = 0.0;
+  let wk_h = 0.0;
+  if (wk_valid) {
+    wk_g = (wk_x3 * wk_y2 - wk_x2 * wk_y3) / wk_den;
+    wk_h = (wk_x1 * wk_y3 - wk_x3 * wk_y1) / wk_den;
+    wk_a = wk_d1x - wk_d0x + wk_g * wk_d1x;
+    wk_b = wk_d3x - wk_d0x + wk_h * wk_d3x;
+    wk_c = wk_d0x;
+    wk_d = wk_d1y - wk_d0y + wk_g * wk_d1y;
+    wk_e = wk_d3y - wk_d0y + wk_h * wk_d3y;
+    wk_f = wk_d0y;
+  }
+  let wk_c00 = wk_e - wk_f * wk_h;
+  let wk_c01 = wk_f * wk_g - wk_d;
+  let wk_c02 = wk_d * wk_h - wk_e * wk_g;
+  let wk_c10 = wk_c * wk_h - wk_b;
+  let wk_c11 = wk_a - wk_c * wk_g;
+  let wk_c12 = wk_b * wk_g - wk_a * wk_h;
+  let wk_c20 = wk_b * wk_f - wk_c * wk_e;
+  let wk_c21 = wk_c * wk_d - wk_a * wk_f;
+  let wk_c22 = wk_a * wk_e - wk_b * wk_d;
+  let wk_det = wk_a * wk_c00 + wk_b * wk_c01 + wk_c * wk_c02;
+  wk_valid = wk_valid && (abs(wk_det) > 0.0000000001);
+  r = 0.0;
+  g = 0.0;
+  b = 0.0;
+  a = 0.0;
+  if (wk_valid) {
+    let wk_dx0 = (x - (width - 1.0) * 0.5) / max(width - 1.0, 1.0);
+    let wk_dy0 = (y - (height - 1.0) * 0.5) / max(height - 1.0, 1.0);
+    let wk_dx = wk_dx0;
+    let wk_dy = wk_dy0;
+    let wk_bx = clamp(param_x("bulge"), -1.0, 1.0);
+    let wk_by = clamp(param_y("bulge"), -1.0, 1.0);
+    if ((abs(wk_bx) > 0.00001) || (abs(wk_by) > 0.00001)) {
+      let wk_r2 = wk_dx0 * wk_dx0 + wk_dy0 * wk_dy0;
+      wk_dx = wk_dx0 + wk_bx * 0.8 * wk_dx0 * wk_r2;
+      wk_dy = wk_dy0 + wk_by * 0.8 * wk_dy0 * wk_r2;
+    }
+    let wk_wd = wk_c02 * wk_dx + wk_c12 * wk_dy + wk_c22;
+    if (abs(wk_wd) > 0.000000001) {
+      let wk_u = (wk_c00 * wk_dx + wk_c10 * wk_dy + wk_c20) / wk_wd;
+      let wk_v = (wk_c01 * wk_dx + wk_c11 * wk_dy + wk_c21) / wk_wd;
+      let wk_sx = wk_u * (width - 1.0);
+      let wk_sy = wk_v * (height - 1.0);
+      let wk_oob = (0.0 > 1.0);
+      if (wk_wx < 0.5) {
+        if ((wk_sx < -0.5) || (wk_sx > width - 0.5)) { wk_oob = (1.0 > 0.0); }
+      }
+      if (wk_wy < 0.5) {
+        if ((wk_sy < -0.5) || (wk_sy > height - 0.5)) { wk_oob = (1.0 > 0.0); }
+      }
+      if (!wk_oob) {
+        let wk_ax = wk_wrap(wk_sx, width, wk_wx);
+        let wk_ay = wk_wrap(wk_sy, height, wk_wy);
+        r = clamp(input_r("source", wk_ax, wk_ay, 0.0, 0.0), 0.0, 1.0);
+        g = clamp(input_g("source", wk_ax, wk_ay, 0.0, 0.0), 0.0, 1.0);
+        b = clamp(input_b("source", wk_ax, wk_ay, 0.0, 0.0), 0.0, 1.0);
+        a = clamp(input_a("source", wk_ax, wk_ay, 0.0, 0.0), 0.0, 1.0);
+      }
+    }
+  }
+  if (param_enum_is("opacity", "All Opaque")) { a = 1.0; }
+}

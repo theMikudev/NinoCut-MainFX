@@ -1,0 +1,220 @@
+// BCC Light Sweep - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 documentation of the controls.
+// Directional edge pass (+ post blur) and a single-pass beam shader: linear beam along Direction through
+// Light Center, flat-top Cone Width with Center % and Shape falloff, Falloff Distance along the beam,
+// Ambient Light, edge light with Edge Color Mode, optional Gel-Matte input, Apply Mode/Apply Mix,
+// Shadow Transparent, View Edges Only and Mix with Original.
+output rgba8;
+
+fn ls_lum(rr, gg, bb) = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
+
+// Channel picker: ch 0 = Luma (straight RGB), 1 = Alpha, 2 = Red, 3 = Green, 4 = Blue.
+fn ls_pick(rr, gg, bb, aa, ch) =
+  (ch < 0.5) ? ls_lum(rr * ((aa > 0.0001) ? (1.0 / aa) : 0.0), gg * ((aa > 0.0001) ? (1.0 / aa) : 0.0), bb * ((aa > 0.0001) ? (1.0 / aa) : 0.0)) :
+  ((ch < 1.5) ? aa : ((ch < 2.5) ? rr : ((ch < 3.5) ? gg : bb)));
+
+fn ls_ch(px, py, ch) =
+  ls_pick(input_r("source", px, py, 1.0, 0.0), input_g("source", px, py, 1.0, 0.0), input_b("source", px, py, 1.0, 0.0), input_a("source", px, py, 1.0, 0.0), ch);
+
+// Apply Mode: 0 Normal (filtered result), 1 Multiply, 2 Screen, 3 Overlay, 4 Add, 5 Soft Light.
+fn mfx_apply(filt, base, m) =
+  (m < 0.5) ? filt :
+  (m < 1.5) ? (base * filt) :
+  (m < 2.5) ? (base + filt - base * filt) :
+  (m < 3.5) ? ((base < 0.5) ? (2.0 * base * filt) : (1.0 - 2.0 * (1.0 - base) * (1.0 - filt))) :
+  (m < 4.5) ? min(base + filt, 1.0) :
+  ((1.0 - 2.0 * filt) * base * base + 2.0 * filt * base);
+
+// Pass 1: directional edge map along the beam Direction (positive derivative only).
+pass ls_edge : rgba32f {
+  let lse_ch = param("edges_from");
+  let lse_d = max(clamp(param("edge_pre_blur"), 0.0, 20.0), 1.0);
+  let lse_gx = (ls_ch(x + lse_d, y, lse_ch) - ls_ch(x - lse_d, y, lse_ch)) * 0.5;
+  let lse_gy = (ls_ch(x, y + lse_d, lse_ch) - ls_ch(x, y - lse_d, lse_ch)) * 0.5;
+  let lse_ang = radians(clamp(param("direction"), -180.0, 180.0));
+  let lse_dot = lse_gx * cos(lse_ang) + lse_gy * sin(lse_ang);
+  let lse_thr = clamp(param("edge_threshold"), 0.0, 100.0) / 100.0 * 0.6;
+  let lse_e = clamp((lse_dot - lse_thr) * 4.0, 0.0, 1.0);
+  r = lse_e;
+  g = lse_e;
+  b = lse_e;
+  a = 1.0;
+}
+
+// Pass 2: horizontal edge post blur (5-tap Gaussian, sigma = Edge Post Blur / 2).
+pass ls_eb_h : rgba32f {
+  let lsh_sig = clamp(param("edge_post_blur"), 0.0, 64.0) * 0.5;
+  let lsh_e = 0.0;
+  if (lsh_sig > 0.25) {
+    let lsh_ws = 0.0;
+    for (let lsh_i = -2.0; lsh_i <= 2.0; lsh_i += 1.0) {
+      let lsh_w = exp(-0.5 * lsh_i * lsh_i);
+      lsh_ws += lsh_w;
+      lsh_e += lsh_w * pass_r("ls_edge", lsh_i * lsh_sig, 0.0, 1.0, 0.0);
+    }
+    lsh_e = lsh_e / lsh_ws;
+  } else {
+    lsh_e = pass_r("ls_edge", 0.0, 0.0, 0.0, 0.0);
+  }
+  r = lsh_e;
+  g = lsh_e;
+  b = lsh_e;
+  a = 1.0;
+}
+
+// Pass 3: vertical edge post blur (5-tap Gaussian, sigma = Edge Post Blur / 2).
+pass ls_eb_v : rgba32f {
+  let lsv_sig = clamp(param("edge_post_blur"), 0.0, 64.0) * 0.5;
+  let lsv_e = 0.0;
+  if (lsv_sig > 0.25) {
+    let lsv_ws = 0.0;
+    for (let lsv_i = -2.0; lsv_i <= 2.0; lsv_i += 1.0) {
+      let lsv_w = exp(-0.5 * lsv_i * lsv_i);
+      lsv_ws += lsv_w;
+      lsv_e += lsv_w * pass_r("ls_eb_h", 0.0, lsv_i * lsv_sig, 1.0, 0.0);
+    }
+    lsv_e = lsv_e / lsv_ws;
+  } else {
+    lsv_e = pass_r("ls_eb_h", 0.0, 0.0, 0.0, 0.0);
+  }
+  r = lsv_e;
+  g = lsv_e;
+  b = lsv_e;
+  a = 1.0;
+}
+
+shader {
+  let lss_inva = (a > 0.00001) ? (1.0 / a) : 0.0;
+  let lss_sa = clamp(a, 0.0, 1.0);
+  let lss_sr = clamp(r * lss_inva, 0.0, 1.0);
+  let lss_sg = clamp(g * lss_inva, 0.0, 1.0);
+  let lss_sb = clamp(b * lss_inva, 0.0, 1.0);
+  let lss_em = clamp(pass_r("ls_eb_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+
+  if (param_bool("view_edges_only")) {
+    r = lss_em * lss_sa;
+    g = lss_em * lss_sa;
+    b = lss_em * lss_sa;
+    a = lss_sa;
+  } else {
+    // Beam frame: axis u along Direction, perpendicular n; distances in pixels from Light Center.
+    let lss_ang = radians(clamp(param("direction"), -180.0, 180.0));
+    let lss_ux = cos(lss_ang);
+    let lss_uy = sin(lss_ang);
+    let lss_px = x - param_x("light_center") * width;
+    let lss_py = y - param_y("light_center") * height;
+    let lss_dperp = abs(lss_px * (-lss_uy) + lss_py * lss_ux);
+    let lss_daxis = lss_px * lss_ux + lss_py * lss_uy;
+
+    // Cone profile across the beam: flat core (Center % of Cone Width), then Shape power falloff.
+    let lss_halfw = clamp(param("cone_width"), 1.0, 2000.0) * 0.5;
+    let lss_core = clamp(param("center_percent"), 0.0, 100.0) / 100.0 * lss_halfw;
+    let lss_prof = 0.0;
+    if (lss_dperp <= lss_core) {
+      lss_prof = 1.0;
+    } else if (lss_dperp < lss_halfw) {
+      let lss_t = (lss_dperp - lss_core) / max(lss_halfw - lss_core, 0.0001);
+      let lss_shp = 1.0 + 5.0 * clamp(param("shape"), 0.0, 100.0) / 100.0;
+      lss_prof = pow(clamp(1.0 - lss_t, 0.0, 1.0), lss_shp);
+    }
+
+    // Falloff Distance: full strength up to the center plane, smooth falloff along +Direction.
+    let lss_fd = max(clamp(param("falloff_distance"), 1.0, 2000.0), 1.0);
+    let lss_af = 1.0 - smoothstep(0.0, 1.0, clamp(lss_daxis / lss_fd, 0.0, 1.0));
+    let lss_beam = lss_prof * lss_af;
+
+    // Light Group.
+    let lss_int = clamp(param("intensity"), 0.0, 400.0) / 100.0;
+    let lss_lca = clamp(param_a("light_color"), 0.0, 1.0);
+    let lss_lr0 = clamp(param_r("light_color"), 0.0, 1.0) * lss_lca * lss_int * lss_beam;
+    let lss_lg0 = clamp(param_g("light_color"), 0.0, 1.0) * lss_lca * lss_int * lss_beam;
+    let lss_lb0 = clamp(param_b("light_color"), 0.0, 1.0) * lss_lca * lss_int * lss_beam;
+
+    // Edges Group: directional edge light gated by the beam, colored by Edge Color Mode.
+    let lss_ei = clamp(param("edge_intensity"), 0.0, 300.0) / 100.0;
+    let lss_ea = lss_em * lss_ei * lss_beam;
+    let lss_ecr = clamp(param_r("edge_color"), 0.0, 1.0) * clamp(param_a("edge_color"), 0.0, 1.0);
+    let lss_ecg = clamp(param_g("edge_color"), 0.0, 1.0) * clamp(param_a("edge_color"), 0.0, 1.0);
+    let lss_ecb = clamp(param_b("edge_color"), 0.0, 1.0) * clamp(param_a("edge_color"), 0.0, 1.0);
+    let lss_lcr = clamp(param_r("light_color"), 0.0, 1.0) * lss_lca;
+    let lss_lcg = clamp(param_g("light_color"), 0.0, 1.0) * lss_lca;
+    let lss_lcb = clamp(param_b("light_color"), 0.0, 1.0) * lss_lca;
+    let lss_emr = lss_ecr;
+    let lss_emg = lss_ecg;
+    let lss_emb = lss_ecb;
+    if (param_enum_is("edge_color_mode", "Ignore")) {
+      lss_emr = lss_lcr;
+      lss_emg = lss_lcg;
+      lss_emb = lss_lcb;
+    }
+    if (param_enum_is("edge_color_mode", "Mix")) {
+      lss_emr = 0.5 * (lss_ecr + lss_lcr);
+      lss_emg = 0.5 * (lss_ecg + lss_lcg);
+      lss_emb = 0.5 * (lss_ecb + lss_lcb);
+    }
+    if (param_enum_is("edge_color_mode", "Prefer")) {
+      lss_emr = mix(lss_lcr, lss_ecr, lss_em);
+      lss_emg = mix(lss_lcg, lss_ecg, lss_em);
+      lss_emb = mix(lss_lcb, lss_ecb, lss_em);
+    }
+    let lss_lr = lss_lr0 + lss_emr * lss_ea;
+    let lss_lg = lss_lg0 + lss_emg * lss_ea;
+    let lss_lb = lss_lb0 + lss_emb * lss_ea;
+
+    // Gel-Matte input: Gel multiplies by layer color, Matte by alpha, Luma Matte by luminance.
+    if (input_available("gel_matte") && !param_enum_is("gel_matte", "None")) {
+      let lss_ga = clamp(input_a("gel_matte", x, y, 0.0, 0.0), 0.0, 1.0);
+      let lss_gi = (lss_ga > 0.00001) ? (1.0 / lss_ga) : 0.0;
+      let lss_gr = clamp(input_r("gel_matte", x, y, 0.0, 0.0) * lss_gi, 0.0, 1.0);
+      let lss_gg = clamp(input_g("gel_matte", x, y, 0.0, 0.0) * lss_gi, 0.0, 1.0);
+      let lss_gb = clamp(input_b("gel_matte", x, y, 0.0, 0.0) * lss_gi, 0.0, 1.0);
+      if (param_enum_is("gel_matte", "Gel")) {
+        lss_lr = lss_lr * lss_gr;
+        lss_lg = lss_lg * lss_gg;
+        lss_lb = lss_lb * lss_gb;
+      }
+      if (param_enum_is("gel_matte", "Matte")) {
+        lss_lr = lss_lr * lss_ga;
+        lss_lg = lss_lg * lss_ga;
+        lss_lb = lss_lb * lss_ga;
+      }
+      if (param_enum_is("gel_matte", "Luma Matte")) {
+        let lss_gl = ls_lum(lss_gr, lss_gg, lss_gb) * lss_ga;
+        lss_lr = lss_lr * lss_gl;
+        lss_lg = lss_lg * lss_gl;
+        lss_lb = lss_lb * lss_gl;
+      }
+    }
+    let lss_lt = clamp(max(lss_lr, max(lss_lg, lss_lb)), 0.0, 1.0);
+
+    // Common Group: Ambient Light scales the source; the light is added, then Apply Mode/Apply Mix.
+    let lss_amb = clamp(param("ambient_light"), 0.0, 200.0) / 100.0;
+    let lss_br = clamp(lss_sr * lss_amb, 0.0, 1.0);
+    let lss_bg = clamp(lss_sg * lss_amb, 0.0, 1.0);
+    let lss_bb = clamp(lss_sb * lss_amb, 0.0, 1.0);
+    let lss_fr = lss_br + lss_lr;
+    let lss_fg = lss_bg + lss_lg;
+    let lss_fb = lss_bb + lss_lb;
+    let lss_am = param("apply_mode");
+    let lss_ax = clamp(param("apply_mix"), 0.0, 100.0) / 100.0;
+    let lss_or = clamp(mix(lss_fr, mfx_apply(lss_fr, lss_br, lss_am), lss_ax), 0.0, 1.0);
+    let lss_og = clamp(mix(lss_fg, mfx_apply(lss_fg, lss_bg, lss_am), lss_ax), 0.0, 1.0);
+    let lss_ob = clamp(mix(lss_fb, mfx_apply(lss_fb, lss_bb, lss_am), lss_ax), 0.0, 1.0);
+
+    // Mix with Original (0 = full effect, 100 = original source color).
+    let lss_mx = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+    let lss_rr = mix(lss_or, lss_sr, lss_mx);
+    let lss_rg = mix(lss_og, lss_sg, lss_mx);
+    let lss_rb = mix(lss_ob, lss_sb, lss_mx);
+
+    // Shadow Transparent: unlit regions of the image become transparent.
+    let lss_oa = lss_sa;
+    if (param_bool("shadow_transparent")) {
+      lss_oa = lss_sa * lss_lt;
+    }
+    r = clamp(lss_rr * lss_oa, 0.0, 1.0);
+    g = clamp(lss_rg * lss_oa, 0.0, 1.0);
+    b = clamp(lss_rb * lss_oa, 0.0, 1.0);
+    a = clamp(lss_oa, 0.0, 1.0);
+  }
+}

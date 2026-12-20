@@ -1,0 +1,279 @@
+// GlowOrthicon - NinoCut MainFX (v3)
+// Clean-room implementation of the Boris FX Sapphire 2027 GlowOrthicon documented controls; no vendor code or internals used.
+// Orthicon dark glow: bright source regions above Threshold are blurred into a density field (Darks Width, per-channel width, 5-tap Gaussian) with an inner protection field (Protect Width/Amount); the resulting dark halo is composited over/under Source, Background.
+output rgba8;
+
+fn go_luma(cr, cg, cb) = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
+
+// Pass go_prep: thresholded glow-emission map. rgb = glow color * weight e; a = local threshold weight e (used for edge direction).
+// Opacity mode defines working colors; optional Matte (inverted by Invert Matte) scales glow colors before generation.
+// Threshold Add Color raises the local threshold for pixels containing that color; Glow From Alpha blends RGB thresholding/colors toward alpha.
+pass go_prep : rgba32f {
+  let go_all = param_enum_is("opacity", "All Opaque");
+  let go_pre = param_enum_is("opacity", "As Premult");
+  let go_sa0 = clamp(a, 0.0, 1.0);
+  let go_sa = go_all ? 1.0 : go_sa0;
+  let go_sinv = (go_sa0 > 0.00001) ? (1.0 / go_sa0) : 0.0;
+  let go_sr = clamp(r, 0.0, 1.0);
+  let go_sg = clamp(g, 0.0, 1.0);
+  let go_sb = clamp(b, 0.0, 1.0);
+  if (!go_all && !go_pre) {
+    go_sr = clamp(r * go_sinv, 0.0, 1.0);
+    go_sg = clamp(g * go_sinv, 0.0, 1.0);
+    go_sb = clamp(b * go_sinv, 0.0, 1.0);
+  }
+
+  let go_mr = 1.0;
+  let go_mg = 1.0;
+  let go_mb = 1.0;
+  if (input_available("matte")) {
+    let go_m0r = clamp(input_r("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+    let go_m0g = clamp(input_g("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+    let go_m0b = clamp(input_b("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+    if (param_bool("invert_matte")) {
+      go_mr = 1.0 - go_m0r;
+      go_mg = 1.0 - go_m0g;
+      go_mb = 1.0 - go_m0b;
+    } else {
+      go_mr = go_m0r;
+      go_mg = go_m0g;
+      go_mb = go_m0b;
+    }
+  }
+  let go_ml = 0.2126 * go_mr + 0.7152 * go_mg + 0.0722 * go_mb;
+
+  let go_thr = clamp(param("threshold"), 0.0, 4.0);
+  let go_adr = max(param_r("threshold_add_color"), 0.0);
+  let go_adg = max(param_g("threshold_add_color"), 0.0);
+  let go_adb = max(param_b("threshold_add_color"), 0.0);
+  let go_extra = max(0.0, go_sr * go_adr + go_sg * go_adg + go_sb * go_adb);
+  let go_te = go_thr + go_extra;
+  let go_den = max(1.0 - min(go_te, 1.0), 0.001);
+  let go_v = max(go_sr, max(go_sg, go_sb));
+  let go_er = clamp((go_v - go_te) / go_den, 0.0, 1.0);
+  let go_ea = clamp((go_sa - go_te) / go_den, 0.0, 1.0);
+  let go_gfa = clamp(param("glow_from_alpha"), 0.0, 1.0);
+  let go_e = mix(go_er, go_ea, go_gfa);
+  let go_ae = go_ea * go_ml;
+
+  r = clamp(mix(go_sr * go_mr * go_er, go_ae, go_gfa), 0.0, 1.0);
+  g = clamp(mix(go_sg * go_mg * go_er, go_ae, go_gfa), 0.0, 1.0);
+  b = clamp(mix(go_sb * go_mb * go_er, go_ae, go_gfa), 0.0, 1.0);
+  a = clamp(go_e, 0.0, 1.0);
+}
+
+// Pass go_dh: horizontal 5-tap Gaussian blur of the thresholded emission map (RGBA: color * weight, weight) at Darks Width spacing.
+pass go_dh : rgba32f {
+  let go_sp = clamp(param("darks_width"), 0.0, 4.0) * 0.25 * max(width, height) * clamp(param("width_x"), 0.0, 8.0);
+  let go_sub = param_bool("subpixel");
+  let go_ar = 0.0;
+  let go_ag = 0.0;
+  let go_ab = 0.0;
+  let go_aa = 0.0;
+  if (go_sp > 0.01) {
+    for (let go_k = -2.0; go_k <= 2.0; go_k += 1.0) {
+      let go_o = go_k * go_sp;
+      if (!go_sub) {
+        go_o = round(go_o);
+      }
+      let go_w = exp(-0.5 * go_k * go_k) / 2.4837319;
+      go_ar = go_ar + go_w * pass_r("go_prep", go_o, 0.0, 1.0, 0.0);
+      go_ag = go_ag + go_w * pass_g("go_prep", go_o, 0.0, 1.0, 0.0);
+      go_ab = go_ab + go_w * pass_b("go_prep", go_o, 0.0, 1.0, 0.0);
+      go_aa = go_aa + go_w * pass_a("go_prep", go_o, 0.0, 1.0, 0.0);
+    }
+  } else {
+    go_ar = pass_r("go_prep", 0.0, 0.0, 1.0, 0.0);
+    go_ag = pass_g("go_prep", 0.0, 0.0, 1.0, 0.0);
+    go_ab = pass_b("go_prep", 0.0, 0.0, 1.0, 0.0);
+    go_aa = pass_a("go_prep", 0.0, 0.0, 1.0, 0.0);
+  }
+  r = go_ar;
+  g = go_ag;
+  b = go_ab;
+  a = go_aa;
+}
+
+// Pass go_dv: vertical 5-tap Gaussian blur at Darks Width * Width Y spacing. RGB = blurred color*weight, alpha = dark density D.
+pass go_dv : rgba32f {
+  let go_sp = clamp(param("darks_width"), 0.0, 4.0) * 0.25 * max(width, height) * clamp(param("width_y"), 0.0, 8.0);
+  let go_sub = param_bool("subpixel");
+  let go_ar = 0.0;
+  let go_ag = 0.0;
+  let go_ab = 0.0;
+  let go_aa = 0.0;
+  if (go_sp > 0.01) {
+    for (let go_k = -2.0; go_k <= 2.0; go_k += 1.0) {
+      let go_o = go_k * go_sp;
+      if (!go_sub) {
+        go_o = round(go_o);
+      }
+      let go_w = exp(-0.5 * go_k * go_k) / 2.4837319;
+      go_ar = go_ar + go_w * pass_r("go_dh", 0.0, go_o, 1.0, 0.0);
+      go_ag = go_ag + go_w * pass_g("go_dh", 0.0, go_o, 1.0, 0.0);
+      go_ab = go_ab + go_w * pass_b("go_dh", 0.0, go_o, 1.0, 0.0);
+      go_aa = go_aa + go_w * pass_a("go_dh", 0.0, go_o, 1.0, 0.0);
+    }
+  } else {
+    go_ar = pass_r("go_dh", 0.0, 0.0, 1.0, 0.0);
+    go_ag = pass_g("go_dh", 0.0, 0.0, 1.0, 0.0);
+    go_ab = pass_b("go_dh", 0.0, 0.0, 1.0, 0.0);
+    go_aa = pass_a("go_dh", 0.0, 0.0, 1.0, 0.0);
+  }
+  r = go_ar;
+  g = go_ag;
+  b = go_ab;
+  a = go_aa;
+}
+
+// Pass go_ph: horizontal 5-tap Gaussian blur of the threshold weight at Protect Width * Width X spacing (protection field).
+pass go_ph : rgba32f {
+  let go_psp = clamp(param("protect_width"), 0.0, 4.0) * 0.25 * max(width, height) * clamp(param("width_x"), 0.0, 8.0);
+  let go_psub = param_bool("subpixel");
+  let go_acc = 0.0;
+  if (go_psp > 0.01) {
+    for (let go_pk = -2.0; go_pk <= 2.0; go_pk += 1.0) {
+      let go_po = go_pk * go_psp;
+      if (!go_psub) {
+        go_po = round(go_po);
+      }
+      go_acc = go_acc + (exp(-0.5 * go_pk * go_pk) / 2.4837319) * pass_a("go_prep", go_po, 0.0, 1.0, 0.0);
+    }
+  } else {
+    go_acc = pass_a("go_prep", 0.0, 0.0, 1.0, 0.0);
+  }
+  r = go_acc;
+  g = go_acc;
+  b = go_acc;
+  a = 1.0;
+}
+
+// Pass go_pv: vertical 5-tap Gaussian blur at Protect Width * Width Y spacing (protection field P).
+pass go_pv : rgba32f {
+  let go_psp = clamp(param("protect_width"), 0.0, 4.0) * 0.25 * max(width, height) * clamp(param("width_y"), 0.0, 8.0);
+  let go_psub = param_bool("subpixel");
+  let go_acc = 0.0;
+  if (go_psp > 0.01) {
+    for (let go_pk = -2.0; go_pk <= 2.0; go_pk += 1.0) {
+      let go_po = go_pk * go_psp;
+      if (!go_psub) {
+        go_po = round(go_po);
+      }
+      go_acc = go_acc + (exp(-0.5 * go_pk * go_pk) / 2.4837319) * pass_r("go_ph", 0.0, go_po, 1.0, 0.0);
+    }
+  } else {
+    go_acc = pass_r("go_ph", 0.0, 0.0, 1.0, 0.0);
+  }
+  r = go_acc;
+  g = go_acc;
+  b = go_acc;
+  a = 1.0;
+}
+
+shader {
+  if (param_enum_is("show", "Threshold")) {
+    r = clamp(pass_r("go_prep", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    g = clamp(pass_g("go_prep", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    b = clamp(pass_b("go_prep", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    a = 1.0;
+  } else {
+    // Average bright-region color T = blurred color*weight / blurred weight, scaled by Color -> dark glow layer color.
+    let go_dens = clamp(pass_a("go_dv", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    let go_dinv = (go_dens > 0.00001) ? (1.0 / go_dens) : 0.0;
+    let go_tcr = clamp(pass_r("go_dv", 0.0, 0.0, 0.0, 0.0) * go_dinv, 0.0, 1.0);
+    let go_tcg = clamp(pass_g("go_dv", 0.0, 0.0, 0.0, 0.0) * go_dinv, 0.0, 1.0);
+    let go_tcb = clamp(pass_b("go_dv", 0.0, 0.0, 0.0, 0.0) * go_dinv, 0.0, 1.0);
+    let go_lcr = clamp(go_tcr * max(param_r("color"), 0.0), 0.0, 1.0);
+    let go_lcg = clamp(go_tcg * max(param_g("color"), 0.0), 0.0, 1.0);
+    let go_lcb = clamp(go_tcb * max(param_b("color"), 0.0), 0.0, 1.0);
+
+    // Darkening amount: blur density * Darkness * (1 - protected fraction).
+    let go_prot = clamp(pass_r("go_pv", 0.0, 0.0, 0.0, 0.0) * clamp(param("protect_amount"), 0.0, 8.0), 0.0, 1.0);
+    let go_dk = clamp(pass_a("go_dv", 0.0, 0.0, 0.0, 0.0) * clamp(param("darkness"), 0.0, 8.0) * (1.0 - go_prot), 0.0, 1.0);
+    let go_dl_r = go_lcr * go_dk;
+    let go_dl_g = go_lcg * go_dk;
+    let go_dl_b = go_lcb * go_dk;
+
+    // Source layer (Opacity mode + Source Opacity).
+    let go_all = param_enum_is("opacity", "All Opaque");
+    let go_pre = param_enum_is("opacity", "As Premult");
+    let go_sa0 = clamp(a, 0.0, 1.0);
+    let go_sinv = (go_sa0 > 0.00001) ? (1.0 / go_sa0) : 0.0;
+    let go_sr = clamp(r, 0.0, 1.0);
+    let go_sg = clamp(g, 0.0, 1.0);
+    let go_sb = clamp(b, 0.0, 1.0);
+    if (!go_all && !go_pre) {
+      go_sr = clamp(r * go_sinv, 0.0, 1.0);
+      go_sg = clamp(g * go_sinv, 0.0, 1.0);
+      go_sb = clamp(b * go_sinv, 0.0, 1.0);
+    }
+    let go_sop = clamp(param("source_opacity"), 0.0, 1.0);
+    let go_ta = clamp((go_all ? 1.0 : go_sa0) * go_sop, 0.0, 1.0);
+    let go_topr = go_pre ? clamp(go_sr * go_sop, 0.0, 1.0) : clamp(go_sr * go_ta, 0.0, 1.0);
+    let go_topg = go_pre ? clamp(go_sg * go_sop, 0.0, 1.0) : clamp(go_sg * go_ta, 0.0, 1.0);
+    let go_topb = go_pre ? clamp(go_sb * go_sop, 0.0, 1.0) : clamp(go_sb * go_ta, 0.0, 1.0);
+
+    // Optional Background layer (absent = transparent black), scaled by Bg Brightness.
+    let go_hasbg = input_available("background");
+    let go_b0r = 0.0;
+    let go_b0g = 0.0;
+    let go_b0b = 0.0;
+    let go_b0a = 0.0;
+    if (go_hasbg) {
+      go_b0r = clamp(input_r("background", x, y, 1.0, 0.0), 0.0, 1.0);
+      go_b0g = clamp(input_g("background", x, y, 1.0, 0.0), 0.0, 1.0);
+      go_b0b = clamp(input_b("background", x, y, 1.0, 0.0), 0.0, 1.0);
+      go_b0a = clamp(input_a("background", x, y, 1.0, 0.0), 0.0, 1.0);
+    }
+    let go_bain = clamp(go_b0a, 0.0, 1.0);
+    let go_binv = (go_bain > 0.00001) ? (1.0 / go_bain) : 0.0;
+    let go_bsr = clamp(go_b0r * go_binv, 0.0, 1.0);
+    let go_bsg = clamp(go_b0g * go_binv, 0.0, 1.0);
+    let go_bsb = clamp(go_b0b * go_binv, 0.0, 1.0);
+    if (go_all) {
+      go_bsr = go_b0r;
+      go_bsg = go_b0g;
+      go_bsb = go_b0b;
+    }
+    let go_ba = go_all ? 1.0 : go_bain;
+    let go_bgb = clamp(param("bg_brightness"), 0.0, 8.0);
+    let go_bcr = clamp(go_bsr * go_bgb, 0.0, 1.0);
+    let go_bcg = clamp(go_bsg * go_bgb, 0.0, 1.0);
+    let go_bcb = clamp(go_bsb * go_bgb, 0.0, 1.0);
+    let go_bgr = go_pre ? clamp(go_b0r * go_bgb, 0.0, 1.0) : go_bcr * go_ba;
+    let go_bgg = go_pre ? clamp(go_b0g * go_bgb, 0.0, 1.0) : go_bcg * go_ba;
+    let go_bgb2 = go_pre ? clamp(go_b0b * go_bgb, 0.0, 1.0) : go_bcb * go_ba;
+
+    // Base = Source over Background (premultiplied).
+    let go_bp_r = go_topr + go_bgr * (1.0 - go_ta);
+    let go_bp_g = go_topg + go_bgg * (1.0 - go_ta);
+    let go_bp_b = go_topb + go_bgb2 * (1.0 - go_ta);
+    let go_basea = clamp(go_ta + go_ba * (1.0 - go_ta), 0.0, 1.0);
+
+    // Path A (Glow Under Source = 0): dark glow layer over the base.
+    let go_pa_r = go_dl_r + go_bp_r * (1.0 - go_dk);
+    let go_pa_g = go_dl_g + go_bp_g * (1.0 - go_dk);
+    let go_pa_b = go_dl_b + go_bp_b * (1.0 - go_dk);
+    let go_pa_a = clamp(go_dk + go_basea * (1.0 - go_dk), 0.0, 1.0);
+
+    // Path B (Glow Under Source = 1): dark glow layer over Background, then Source over it.
+    let go_bo_r = go_dl_r + go_bgr * (1.0 - go_dk);
+    let go_bo_g = go_dl_g + go_bgg * (1.0 - go_dk);
+    let go_bo_b = go_dl_b + go_bgb2 * (1.0 - go_dk);
+    let go_bo_a = clamp(go_dk + go_ba * (1.0 - go_dk), 0.0, 1.0);
+    let go_pb_r = go_topr + go_bo_r * (1.0 - go_ta);
+    let go_pb_g = go_topg + go_bo_g * (1.0 - go_ta);
+    let go_pb_b = go_topb + go_bo_b * (1.0 - go_ta);
+    let go_pb_a = clamp(go_ta + go_bo_a * (1.0 - go_ta), 0.0, 1.0);
+
+    let go_gu = clamp(param("glow_under_source"), 0.0, 1.0);
+    let go_or = mix(go_pa_r, go_pb_r, go_gu);
+    let go_og = mix(go_pa_g, go_pb_g, go_gu);
+    let go_ob = mix(go_pa_b, go_pb_b, go_gu);
+    let go_oa = go_all ? 1.0 : clamp(mix(go_pa_a, go_pb_a, go_gu), 0.0, 1.0);
+    r = clamp(go_or, 0.0, go_oa);
+    g = clamp(go_og, 0.0, go_oa);
+    b = clamp(go_ob, 0.0, go_oa);
+    a = go_oa;
+  }
+}

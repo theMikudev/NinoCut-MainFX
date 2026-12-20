@@ -1,0 +1,67 @@
+// BCC+ Low Contrast - NinoCut MainFX (v3)
+// Clean-room single-pass implementation from public Boris FX Continuum 2027 documentation.
+output rgba8;
+
+shader {
+  let lc_is_out = param_enum_is("view", "Output");
+  let lc_light = clamp(param("light_brightness"), 0.0, 100.0) / 100.0;
+  let lc_spread = clamp(param("light_spread"), 0.0, 100.0) / 100.0;
+  let lc_shadow = clamp(param("shadow_brightness"), -100.0, 100.0) / 100.0;
+  let lc_mix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+
+  // Neutral early-out for Output view: no light and no shadow offset leaves source untouched.
+  if (!lc_is_out || lc_light > 0.000001 || abs(lc_shadow) > 0.000001) {
+    let lc_sa = clamp(a, 0.0, 1.0);
+    let lc_inva = (lc_sa > 0.000001) ? 1.0 / lc_sa : 0.0;
+    let lc_sr = clamp(r * lc_inva, 0.0, 1.0);
+    let lc_sg = clamp(g * lc_inva, 0.0, 1.0);
+    let lc_sb = clamp(b * lc_inva, 0.0, 1.0);
+    let lc_luma = clamp(0.2126 * lc_sr + 0.7152 * lc_sg + 0.0722 * lc_sb, 0.0, 1.0);
+
+    // Matte Group: luma-keyed highlight matte (softened by Range and Blur as transition width).
+    let lc_pos = clamp(param("matte_position"), 0.0, 100.0) / 100.0;
+    let lc_rng = clamp(param("matte_range"), 0.0, 100.0) / 100.0;
+    let lc_blur = clamp(param("matte_blur"), 0.0, 100.0) / 100.0;
+    let lc_half = max(lc_rng * 0.5 + lc_blur * 0.25, 0.001);
+    let lc_matte = smoothstep(lc_pos - lc_half, lc_pos + lc_half, lc_luma);
+
+    // Light Spread: reach into darker tones; higher Spread lifts deeper shadows.
+    let lc_exp = 1.0 + (1.0 - lc_spread) * 2.0;
+    let lc_reach = pow(clamp(1.0 - lc_luma, 0.0, 1.0), lc_exp);
+    let lc_gate = max(lc_matte, (1.0 - lc_matte) * lc_reach);
+
+    let lc_res_r = 0.0;
+    let lc_res_g = 0.0;
+    let lc_res_b = 0.0;
+
+    if (param_enum_is("view", "Matte")) {
+      // Diagnostic: grayscale highlight matte.
+      lc_res_r = lc_matte;
+      lc_res_g = lc_matte;
+      lc_res_b = lc_matte;
+    } else if (param_enum_is("view", "Spread")) {
+      // Diagnostic: grayscale light-spread contrast gradient.
+      let lc_diag = clamp(lc_gate * (1.0 - lc_luma), 0.0, 1.0);
+      lc_res_r = lc_diag;
+      lc_res_g = lc_diag;
+      lc_res_b = lc_diag;
+    } else {
+      // Output: screen a soft highlight lift into darker tones; add shadow-only offset.
+      let lc_lift = lc_light * lc_gate * (1.0 - lc_luma) * 0.6;
+      let lc_soff = lc_shadow * 0.35 * (1.0 - lc_matte) * (1.0 - lc_luma);
+      lc_res_r = clamp((1.0 - (1.0 - lc_sr) * (1.0 - lc_lift)) + lc_soff, 0.0, 1.0);
+      lc_res_g = clamp((1.0 - (1.0 - lc_sg) * (1.0 - lc_lift)) + lc_soff, 0.0, 1.0);
+      lc_res_b = clamp((1.0 - (1.0 - lc_sb) * (1.0 - lc_lift)) + lc_soff, 0.0, 1.0);
+    }
+
+    // Mix with Original: 0 = full result, 100 = original source.
+    let lc_w = 1.0 - lc_mix;
+    let lc_fr = clamp(mix(lc_sr, lc_res_r, lc_w), 0.0, 1.0);
+    let lc_fg = clamp(mix(lc_sg, lc_res_g, lc_w), 0.0, 1.0);
+    let lc_fb = clamp(mix(lc_sb, lc_res_b, lc_w), 0.0, 1.0);
+
+    r = lc_fr * lc_sa;
+    g = lc_fg * lc_sa;
+    b = lc_fb * lc_sa;
+  }
+}
