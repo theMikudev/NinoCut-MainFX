@@ -1,0 +1,190 @@
+// Streaks - NinoCut MainFX (v3, clean-room)
+// Vendor reference: Boris FX Sapphire 2027, Light Beams (S_Streaks).
+// Clean-room: motion-blurs bright regions along a From->To spatial transform path.
+output rgba8;
+
+shader {
+  let st_alpha = clamp(a, 0.0, 1.0);
+  let st_all = param_enum_is("opacity", "All Opaque");
+  let st_apm = param_enum_is("opacity", "As Premult");
+  let st_stored = st_all || st_apm;
+  let st_inv0 = (st_stored || st_alpha <= 0.00001) ? 0.0 : 1.0 / st_alpha;
+  let st_sr = clamp(st_stored ? r : r * st_inv0, 0.0, 1.0);
+  let st_sg = clamp(st_stored ? g : g * st_inv0, 0.0, 1.0);
+  let st_sb = clamp(st_stored ? b : b * st_inv0, 0.0, 1.0);
+
+  // Original-pixel bright/dark decomposition for the Mix Source controls.
+  let st_thr = max(param("threshold"), 0.0);
+  let st_tar = param_r("threshold_add_color");
+  let st_tag = param_g("threshold_add_color");
+  let st_tab = param_b("threshold_add_color");
+  let st_l0 = 0.2126 * st_sr + 0.7152 * st_sg + 0.0722 * st_sb;
+  let st_th0 = st_thr + st_sr * st_tar + st_sg * st_tag + st_sb * st_tab;
+  let st_gate0 = clamp(st_l0 - st_th0, 0.0, 1.0) / max(st_l0, 0.00001);
+  let st_br0_r = st_sr * st_gate0;
+  let st_br0_g = st_sg * st_gate0;
+  let st_br0_b = st_sb * st_gate0;
+  let st_dk0_r = max(st_sr - st_br0_r, 0.0);
+  let st_dk0_g = max(st_sg - st_br0_g, 0.0);
+  let st_dk0_b = max(st_sb - st_br0_b, 0.0);
+
+  // Transform path setup.
+  let st_cx = (width - 1.0) * 0.5 + param_x("center") * width;
+  let st_cy = (height - 1.0) * 0.5 + param_y("center") * height;
+  let st_px = x - st_cx;
+  let st_py = y - st_cy;
+  let st_fz = max(param("from_z_dist"), 0.001);
+  let st_tz = max(param("to_z_dist"), 0.001);
+  let st_fr = param("from_rotate");
+  let st_tr = param("to_rotate");
+  let st_fsx = param_x("from_shift") * width;
+  let st_fsy = param_y("from_shift") * height;
+  let st_tsx = param_x("to_shift") * width;
+  let st_tsy = param_y("to_shift") * height;
+  let st_bias = clamp(param("exposure_bias"), 0.0, 1.0);
+
+  // Sampling controls.
+  let st_taps = 8.0;
+  if (param_enum_is("streaks_res", "Half")) {
+    st_taps = 6.0;
+  } else if (param_enum_is("streaks_res", "Quarter")) {
+    st_taps = 4.0;
+  }
+  let st_filter = param_bool("subpixel") ? 1.0 : 0.0;
+  let st_wrapm = 0.0;
+  if (param_enum_is("wrap", "Tile")) {
+    st_wrapm = 1.0;
+  } else if (param_enum_is("wrap", "Reflect")) {
+    st_wrapm = 2.0;
+  }
+
+  // Optional matte setup.
+  let st_has_mat = input_available("matte");
+  let st_blur = clamp(param("blur_matte"), 0.0, 200.0);
+  let st_mat_luma = param_enum_is("matte_type", "Luma");
+  let st_mat_alpha = param_enum_is("matte_type", "Alpha");
+  let st_mat_inv = param_bool("invert_matte");
+
+  // Accumulate weighted thresholded bright energy along the transform path.
+  let st_ar = 0.0;
+  let st_ag = 0.0;
+  let st_ab = 0.0;
+  let st_ws = 0.0;
+  for (let st_k = 0.0; st_k < st_taps; st_k += 1.0) {
+    let st_t = st_k / (st_taps - 1.0);
+    let st_z = max(mix(st_fz, st_tz, st_t), 0.001);
+    let st_rot = radians(mix(st_fr, st_tr, st_t));
+    let st_shx = mix(st_fsx, st_tsx, st_t);
+    let st_shy = mix(st_fsy, st_tsy, st_t);
+    let st_cr = cos(-st_rot);
+    let st_sr2 = sin(-st_rot);
+    let st_qxr = (st_px - st_shx) * st_z;
+    let st_qyr = (st_py - st_shy) * st_z;
+    let st_qx = st_cx + st_qxr * st_cr - st_qyr * st_sr2;
+    let st_qy = st_cy + st_qxr * st_sr2 + st_qyr * st_cr;
+    let st_inside = (st_qx >= 0.0 && st_qx <= width - 1.0 && st_qy >= 0.0 && st_qy <= height - 1.0);
+    if (st_inside || st_wrapm > 0.5) {
+      // Source sample at transformed position.
+      let st_sr0 = input_r("source", st_qx, st_qy, st_filter, st_wrapm);
+      let st_sg0 = input_g("source", st_qx, st_qy, st_filter, st_wrapm);
+      let st_sb0 = input_b("source", st_qx, st_qy, st_filter, st_wrapm);
+      let st_sa0 = input_a("source", st_qx, st_qy, st_filter, st_wrapm);
+      let st_sa1 = clamp(st_sa0, 0.0, 1.0);
+      let st_sinv = (st_stored || st_sa1 <= 0.00001) ? 0.0 : 1.0 / st_sa1;
+      let st_wr = clamp(st_stored ? st_sr0 : st_sr0 * st_sinv, 0.0, 1.0);
+      let st_wg = clamp(st_stored ? st_sg0 : st_sg0 * st_sinv, 0.0, 1.0);
+      let st_wb = clamp(st_stored ? st_sb0 : st_sb0 * st_sinv, 0.0, 1.0);
+
+      // Optional matte scales the sampled source before thresholding.
+      if (st_has_mat) {
+        let st_mar = input_r("matte", st_qx, st_qy, st_filter, st_wrapm);
+        let st_mag = input_g("matte", st_qx, st_qy, st_filter, st_wrapm);
+        let st_mab = input_b("matte", st_qx, st_qy, st_filter, st_wrapm);
+        let st_maa = input_a("matte", st_qx, st_qy, st_filter, st_wrapm);
+        if (st_blur > 0.02) {
+          st_mar = 0.25 * (input_r("matte", st_qx - st_blur, st_qy - st_blur, st_filter, st_wrapm) + input_r("matte", st_qx + st_blur, st_qy - st_blur, st_filter, st_wrapm) + input_r("matte", st_qx - st_blur, st_qy + st_blur, st_filter, st_wrapm) + input_r("matte", st_qx + st_blur, st_qy + st_blur, st_filter, st_wrapm));
+          st_mag = 0.25 * (input_g("matte", st_qx - st_blur, st_qy - st_blur, st_filter, st_wrapm) + input_g("matte", st_qx + st_blur, st_qy - st_blur, st_filter, st_wrapm) + input_g("matte", st_qx - st_blur, st_qy + st_blur, st_filter, st_wrapm) + input_g("matte", st_qx + st_blur, st_qy + st_blur, st_filter, st_wrapm));
+          st_mab = 0.25 * (input_b("matte", st_qx - st_blur, st_qy - st_blur, st_filter, st_wrapm) + input_b("matte", st_qx + st_blur, st_qy - st_blur, st_filter, st_wrapm) + input_b("matte", st_qx - st_blur, st_qy + st_blur, st_filter, st_wrapm) + input_b("matte", st_qx + st_blur, st_qy + st_blur, st_filter, st_wrapm));
+          st_maa = 0.25 * (input_a("matte", st_qx - st_blur, st_qy - st_blur, st_filter, st_wrapm) + input_a("matte", st_qx + st_blur, st_qy - st_blur, st_filter, st_wrapm) + input_a("matte", st_qx - st_blur, st_qy + st_blur, st_filter, st_wrapm) + input_a("matte", st_qx + st_blur, st_qy + st_blur, st_filter, st_wrapm));
+        }
+        if (st_mat_luma || st_mat_alpha) {
+          let st_mv = 0.0;
+          if (st_mat_alpha) {
+            st_mv = clamp(st_maa, 0.0, 1.0);
+          } else {
+            let st_maa1 = clamp(st_maa, 0.0, 1.0);
+            let st_mainv = (st_maa1 > 0.00001) ? 1.0 / st_maa1 : 0.0;
+            st_mv = 0.2126 * clamp(st_mar * st_mainv, 0.0, 1.0) + 0.7152 * clamp(st_mag * st_mainv, 0.0, 1.0) + 0.0722 * clamp(st_mab * st_mainv, 0.0, 1.0);
+          }
+          if (st_mat_inv) {
+            st_mv = 1.0 - st_mv;
+          }
+          st_wr *= st_mv;
+          st_wg *= st_mv;
+          st_wb *= st_mv;
+        } else {
+          let st_mcr = clamp(st_mar, 0.0, 1.0);
+          let st_mcg = clamp(st_mag, 0.0, 1.0);
+          let st_mcb = clamp(st_mab, 0.0, 1.0);
+          if (st_mat_inv) {
+            st_mcr = 1.0 - st_mcr;
+            st_mcg = 1.0 - st_mcg;
+            st_mcb = 1.0 - st_mcb;
+          }
+          st_wr *= st_mcr;
+          st_wg *= st_mcg;
+          st_wb *= st_mcb;
+        }
+      }
+
+      // Soft luminance threshold with optional Threshold Add Color.
+      let st_lum = 0.2126 * st_wr + 0.7152 * st_wg + 0.0722 * st_wb;
+      let st_thr2 = st_thr + st_wr * st_tar + st_wg * st_tag + st_wb * st_tab;
+      let st_gate = clamp(st_lum - st_thr2, 0.0, 1.0) / max(st_lum, 0.00001);
+      let st_wt = mix(1.0 - st_t, st_t, st_bias) + 0.02;
+      st_ar += st_wr * st_gate * st_wt;
+      st_ag += st_wg * st_gate * st_wt;
+      st_ab += st_wb * st_gate * st_wt;
+      st_ws += st_wt;
+    }
+  }
+  let st_wsafe = max(st_ws, 0.00001);
+  let st_skr = max(st_ar / st_wsafe, 0.0);
+  let st_skg = max(st_ag / st_wsafe, 0.0);
+  let st_skb = max(st_ab / st_wsafe, 0.0);
+
+  // Base = dark and/or bright original source components.
+  let st_md = clamp(param("mix_source_darks"), 0.0, 1.0);
+  let st_mb = clamp(param("mix_source_brights"), 0.0, 1.0);
+  let st_baser = st_dk0_r * st_md + st_br0_r * st_mb;
+  let st_baseg = st_dk0_g * st_md + st_br0_g * st_mb;
+  let st_baseb = st_dk0_b * st_md + st_br0_b * st_mb;
+
+  // Scale streak light and combine with base (Add or Screen).
+  let st_sbri = max(param("streaks_brightness"), 0.0);
+  let st_sr3 = st_skr * st_sbri;
+  let st_sg3 = st_skg * st_sbri;
+  let st_sb3 = st_skb * st_sbri;
+  let st_outr = st_baser + st_sr3;
+  let st_outg = st_baseg + st_sg3;
+  let st_outb = st_baseb + st_sb3;
+  if (param_enum_is("combine", "Screen")) {
+    st_outr = st_baser + st_sr3 - st_baser * st_sr3;
+    st_outg = st_baseg + st_sg3 - st_baseg * st_sg3;
+    st_outb = st_baseb + st_sb3 - st_baseb * st_sb3;
+  }
+  let st_rbri = max(param("result_brightness"), 0.0);
+  st_outr *= st_rbri;
+  st_outg *= st_rbri;
+  st_outb *= st_rbri;
+
+  // Alpha: streak brightness adds opacity on top of source alpha; affect_alpha scales it.
+  let st_smax = max(st_sr3, max(st_sg3, st_sb3));
+  let st_aextra = clamp(st_smax * max(param("affect_alpha"), 0.0), 0.0, 1.0);
+  let st_oa = st_all ? 1.0 : clamp(st_alpha + st_aextra * (1.0 - st_alpha), 0.0, 1.0);
+  let st_pmf = (st_all || st_apm) ? 1.0 : st_oa;
+  r = clamp(st_outr, 0.0, 1.0) * st_pmf;
+  g = clamp(st_outg, 0.0, 1.0) * st_pmf;
+  b = clamp(st_outb, 0.0, 1.0) * st_pmf;
+  a = st_oa;
+}

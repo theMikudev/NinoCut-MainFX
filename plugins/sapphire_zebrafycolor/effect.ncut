@@ -1,0 +1,97 @@
+// ZebrafyColor - NinoCut MainFX (v3, clean-room)
+// Vendor reference: Boris FX Sapphire 2027, Other Stylize (S_ZebrafyColor).
+// Clean-room: per-channel luminance-driven sinusoids produce colored zebra stripes.
+output rgba8;
+
+shader {
+  let zc_alpha_src = clamp(a, 0.0, 1.0);
+  let zc_all = param_enum_is("opacity", "All Opaque");
+  let zc_apm = param_enum_is("opacity", "As Premult");
+  let zc_stored = zc_all || zc_apm;
+  let zc_inv0 = (zc_stored || zc_alpha_src <= 0.000001) ? 0.0 : 1.0 / zc_alpha_src;
+  let zc_src_r = clamp(zc_stored ? r : r * zc_inv0, 0.0, 1.0);
+  let zc_src_g = clamp(zc_stored ? g : g * zc_inv0, 0.0, 1.0);
+  let zc_src_b = clamp(zc_stored ? b : b * zc_inv0, 0.0, 1.0);
+
+  // Source Blur: 4-tap bilinear box at (+-r, +-r) pixels.
+  let zc_sb = clamp(param("source_blur"), 0.0, 100.0);
+  let zc_bl_r = r;
+  let zc_bl_g = g;
+  let zc_bl_b = b;
+  let zc_bl_a = a;
+  if (zc_sb > 0.0001) {
+    zc_bl_r = 0.25 * (input_r("source", x - zc_sb, y - zc_sb, 1.0, 0.0) + input_r("source", x + zc_sb, y - zc_sb, 1.0, 0.0) + input_r("source", x - zc_sb, y + zc_sb, 1.0, 0.0) + input_r("source", x + zc_sb, y + zc_sb, 1.0, 0.0));
+    zc_bl_g = 0.25 * (input_g("source", x - zc_sb, y - zc_sb, 1.0, 0.0) + input_g("source", x + zc_sb, y - zc_sb, 1.0, 0.0) + input_g("source", x - zc_sb, y + zc_sb, 1.0, 0.0) + input_g("source", x + zc_sb, y + zc_sb, 1.0, 0.0));
+    zc_bl_b = 0.25 * (input_b("source", x - zc_sb, y - zc_sb, 1.0, 0.0) + input_b("source", x + zc_sb, y - zc_sb, 1.0, 0.0) + input_b("source", x - zc_sb, y + zc_sb, 1.0, 0.0) + input_b("source", x + zc_sb, y + zc_sb, 1.0, 0.0));
+    zc_bl_a = 0.25 * (input_a("source", x - zc_sb, y - zc_sb, 1.0, 0.0) + input_a("source", x + zc_sb, y - zc_sb, 1.0, 0.0) + input_a("source", x - zc_sb, y + zc_sb, 1.0, 0.0) + input_a("source", x + zc_sb, y + zc_sb, 1.0, 0.0));
+  }
+  let zc_bla = clamp(zc_bl_a, 0.0, 1.0);
+  let zc_inv1 = (zc_stored || zc_bla <= 0.000001) ? 0.0 : 1.0 / zc_bla;
+  let zc_f_r = clamp(zc_stored ? zc_bl_r : zc_bl_r * zc_inv1, 0.0, 1.0);
+  let zc_f_g = clamp(zc_stored ? zc_bl_g : zc_bl_g * zc_inv1, 0.0, 1.0);
+  let zc_f_b = clamp(zc_stored ? zc_bl_b : zc_bl_b * zc_inv1, 0.0, 1.0);
+  let zc_lum = clamp(0.2126 * zc_f_r + 0.7152 * zc_f_g + 0.0722 * zc_f_b, 0.0, 1.0);
+
+  // Per-channel sinusoid phases.
+  let zc_cycles = max(param("frequency"), 0.01) * zc_lum + param("phase_start") + param("phase_speed") * time;
+  let zc_wr = 0.5 + 0.5 * sin(6.28318530718 * (zc_cycles * max(param("freq_red"), 0.0) + param("phase_red")));
+  let zc_wg = 0.5 + 0.5 * sin(6.28318530718 * (zc_cycles * max(param("freq_green"), 0.0) + param("phase_green")));
+  let zc_wb = 0.5 + 0.5 * sin(6.28318530718 * (zc_cycles * max(param("freq_blue"), 0.0) + param("phase_blue")));
+
+  // Scale By Source.
+  let zc_sbs = clamp(param("scale_by_source"), 0.0, 1.0);
+  let zc_amp = max(param("scale_by_src_amp"), 0.0);
+  let zc_scale = mix(1.0, clamp(zc_lum * zc_amp, 0.0, 1.0), zc_sbs);
+
+  // Brightness / Color / Offset trim.
+  let zc_mod = zc_scale * max(param("brightness"), 0.0);
+  let zc_off = param("offset");
+  let zc_res_r = zc_wr * zc_mod * param_r("color") + zc_off;
+  let zc_res_g = zc_wg * zc_mod * param_g("color") + zc_off;
+  let zc_res_b = zc_wb * zc_mod * param_b("color") + zc_off;
+
+  // Saturation around Rec.709 luma.
+  let zc_sat = max(param("saturation"), 0.0);
+  let zc_l = 0.2126 * zc_res_r + 0.7152 * zc_res_g + 0.0722 * zc_res_b;
+  zc_res_r = zc_l + (zc_res_r - zc_l) * zc_sat;
+  zc_res_g = zc_l + (zc_res_g - zc_l) * zc_sat;
+  zc_res_b = zc_l + (zc_res_b - zc_l) * zc_sat;
+
+  // Mix With Source (0 = effect, 1 = original).
+  let zc_mix = clamp(param("mix_with_source"), 0.0, 1.0);
+  let zc_out_r = mix(zc_res_r, zc_src_r, zc_mix);
+  let zc_out_g = mix(zc_res_g, zc_src_g, zc_mix);
+  let zc_out_b = mix(zc_res_b, zc_src_b, zc_mix);
+
+  // Optional mask input (4-tap box blur when blur_mask > 0).
+  if (input_available("mask")) {
+    let zc_mb = clamp(param("blur_mask"), 0.0, 100.0);
+    let zc_mr = input_r("mask", x, y, 1.0, 0.0);
+    let zc_mg = input_g("mask", x, y, 1.0, 0.0);
+    let zc_mb0 = input_b("mask", x, y, 1.0, 0.0);
+    let zc_ma = input_a("mask", x, y, 1.0, 0.0);
+    if (zc_mb > 0.0001) {
+      zc_mr = 0.25 * (input_r("mask", x - zc_mb, y - zc_mb, 1.0, 0.0) + input_r("mask", x + zc_mb, y - zc_mb, 1.0, 0.0) + input_r("mask", x - zc_mb, y + zc_mb, 1.0, 0.0) + input_r("mask", x + zc_mb, y + zc_mb, 1.0, 0.0));
+      zc_mg = 0.25 * (input_g("mask", x - zc_mb, y - zc_mb, 1.0, 0.0) + input_g("mask", x + zc_mb, y - zc_mb, 1.0, 0.0) + input_g("mask", x - zc_mb, y + zc_mb, 1.0, 0.0) + input_g("mask", x + zc_mb, y + zc_mb, 1.0, 0.0));
+      zc_mb0 = 0.25 * (input_b("mask", x - zc_mb, y - zc_mb, 1.0, 0.0) + input_b("mask", x + zc_mb, y - zc_mb, 1.0, 0.0) + input_b("mask", x - zc_mb, y + zc_mb, 1.0, 0.0) + input_b("mask", x + zc_mb, y + zc_mb, 1.0, 0.0));
+      zc_ma = 0.25 * (input_a("mask", x - zc_mb, y - zc_mb, 1.0, 0.0) + input_a("mask", x + zc_mb, y - zc_mb, 1.0, 0.0) + input_a("mask", x - zc_mb, y + zc_mb, 1.0, 0.0) + input_a("mask", x + zc_mb, y + zc_mb, 1.0, 0.0));
+    }
+    let zc_ma1 = clamp(zc_ma, 0.0, 1.0);
+    let zc_minv = (zc_ma1 > 0.00001) ? 1.0 / zc_ma1 : 0.0;
+    let zc_ml = 0.2126 * clamp(zc_mr * zc_minv, 0.0, 1.0) + 0.7152 * clamp(zc_mg * zc_minv, 0.0, 1.0) + 0.0722 * clamp(zc_mb0 * zc_minv, 0.0, 1.0);
+    let zc_msk = param_enum_is("mask_use", "Alpha") ? zc_ma1 : zc_ml;
+    if (param_bool("invert_mask")) {
+      zc_msk = 1.0 - zc_msk;
+    }
+    zc_out_r = mix(zc_src_r, zc_out_r, zc_msk);
+    zc_out_g = mix(zc_src_g, zc_out_g, zc_msk);
+    zc_out_b = mix(zc_src_b, zc_out_b, zc_msk);
+  }
+
+  let zc_out_a = zc_all ? 1.0 : zc_alpha_src;
+  let zc_pm = (zc_all || zc_apm) ? 1.0 : zc_alpha_src;
+  r = clamp(zc_out_r, 0.0, 1.0) * zc_pm;
+  g = clamp(zc_out_g, 0.0, 1.0) * zc_pm;
+  b = clamp(zc_out_b, 0.0, 1.0) * zc_pm;
+  a = zc_out_a;
+}

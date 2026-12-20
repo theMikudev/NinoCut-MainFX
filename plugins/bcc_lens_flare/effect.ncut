@@ -1,0 +1,207 @@
+// BCC Lens Flare - NinoCut MainFX (v3, clean-room)
+// Analytic lens flare built from BCC-style elements: rotating hot spot, anamorphic
+// streak, radial spikes, rainbow chroma ring/conic lines, axis ghosts (soft discs,
+// hollow rings, polygon blobs), plus flicker and screen-space noise.
+output rgba8;
+
+fn lf_hue_r(h) = clamp(0.5 + 0.5 * cos(6.28318530718 * h), 0.0, 1.0);
+fn lf_hue_g(h) = clamp(0.5 + 0.5 * cos(6.28318530718 * (h - 0.3333333333)), 0.0, 1.0);
+fn lf_hue_b(h) = clamp(0.5 + 0.5 * cos(6.28318530718 * (h - 0.6666666667)), 0.0, 1.0);
+fn lf_gfac(i) = (i < 0.5) ? 0.55 : (i < 1.5) ? 0.95 : (i < 2.5) ? 1.35 : (i < 3.5) ? 1.75 : (i < 4.5) ? 2.15 : (i < 5.5) ? 2.55 : (i < 6.5) ? 2.95 : 3.40;
+
+shader {
+  let lf_bright = clamp(param("brightness"), 0.0, 400.0) / 100.0;
+  let lf_mix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  // Early-out: black flare or zero mix copies the source before any element work.
+  if ((lf_bright <= 0.0001) || (lf_mix <= 0.0001)) {
+    r = r; g = g; b = b; a = a;
+  } else {
+    let lf_cx = param_x("position") * width;
+    let lf_cy = param_y("position") * height;
+    let lf_short = max(min(width, height), 1.0);
+    let lf_scale = clamp(param("scale"), 0.1, 4.0);
+    let lf_aspect = clamp(param("aspect"), 0.25, 4.0);
+    let lf_rot = radians(clamp(param("angle"), -180.0, 180.0));
+    let lf_cr = cos(lf_rot);
+    let lf_sr = sin(lf_rot);
+    let lf_soft = clamp(param("softness"), 0.0, 100.0) / 100.0;
+    let lf_tint_r = clamp(param_r("color"), 0.0, 1.0) * clamp(param_a("color"), 0.0, 1.0);
+    let lf_tint_g = clamp(param_g("color"), 0.0, 1.0) * clamp(param_a("color"), 0.0, 1.0);
+    let lf_tint_b = clamp(param_b("color"), 0.0, 1.0) * clamp(param_a("color"), 0.0, 1.0);
+
+    // Source-to-pixel vector normalized by the short side, then rotated and scaled.
+    let lf_px = x - lf_cx;
+    let lf_py = y - lf_cy;
+    let lf_rx = lf_px / lf_short;
+    let lf_ry = lf_py / lf_short;
+    let lf_lx = (lf_rx * lf_cr + lf_ry * lf_sr) / lf_scale;
+    let lf_ly = (-lf_rx * lf_sr + lf_ry * lf_cr) / lf_scale;
+    let lf_gx = lf_lx / lf_aspect;
+    let lf_gy = lf_ly;
+    let lf_r = hypot(lf_gx, lf_gy);
+    let lf_ang = atan2(lf_gy, lf_gx);
+
+    // Hot Spot: tight core + wide soft veil, shaped by hot_spot_size and Softness.
+    let lf_hs_size = clamp(param("hot_spot_size"), 0.0, 100.0) / 100.0;
+    let lf_hs_b = clamp(param("hot_spot_brightness"), 0.0, 300.0) / 100.0;
+    let lf_hs_sig = (0.010 + 0.115 * lf_hs_size) * (1.0 + 1.6 * lf_soft);
+    let lf_hs_q = lf_r / max(lf_hs_sig, 0.001);
+    let lf_core = (0.82 * exp(-0.5 * lf_hs_q * lf_hs_q) + 0.34 * exp(-0.07 * lf_hs_q * lf_hs_q)) * lf_hs_b;
+
+    // Anamorphic tapered Stripe across the hot spot.
+    let lf_st_b = clamp(param("streak_brightness"), 0.0, 300.0) / 100.0;
+    let lf_st_l = clamp(param("streak_length"), 0.0, 200.0) / 100.0;
+    let lf_st_w = max((0.004 + 0.024 * lf_soft) / (0.75 + 0.25 * lf_aspect), 0.0015);
+    let lf_st_len = 0.07 + 0.55 * lf_st_l;
+    let lf_streak = exp(-0.5 * (lf_gy / lf_st_w) * (lf_gy / lf_st_w)) * exp(-abs(lf_gx) / max(lf_st_len, 0.001)) * lf_st_b;
+
+    // Spikes: up to 12 long radial rays with deterministic per-spoke length/brightness variation.
+    let lf_sp_n = clamp(round(param("spikes_count")), 0.0, 12.0);
+    let lf_sp_b = clamp(param("spikes_brightness"), 0.0, 300.0) / 100.0;
+    let lf_sp_l = clamp(param("spikes_length"), 0.0, 200.0) / 100.0;
+    let lf_sp_acc = 0.0;
+    if ((lf_sp_n > 0.5) && (lf_sp_b > 0.0001)) {
+      for (let lf_sk = 0.0; lf_sk < lf_sp_n; lf_sk += 1.0) {
+        let lf_sa = lf_sk * 3.14159265359 / lf_sp_n;
+        let lf_sdx = cos(lf_sa);
+        let lf_sdy = sin(lf_sa);
+        let lf_alon = abs(lf_lx * lf_sdx + lf_ly * lf_sdy);
+        let lf_perp = abs(-lf_lx * lf_sdy + lf_ly * lf_sdx);
+        let lf_sh1 = hash1(lf_sk * 3.17 + 2.3);
+        let lf_sh2 = hash1(lf_sk * 7.41 + 5.7);
+        let lf_slen = (0.14 + 0.50 * lf_sp_l) * (0.66 + 0.52 * lf_sh1);
+        let lf_swid = (0.0028 + 0.011 * lf_soft) * (0.8 + 0.4 * lf_sh2) + 0.0012;
+        if (lf_alon < lf_slen) {
+          let lf_sfall = pow(max(1.0 - lf_alon / max(lf_slen, 0.001), 0.0), 1.6);
+          lf_sp_acc += exp(-0.5 * (lf_perp / lf_swid) * (lf_perp / lf_swid)) * lf_sfall * (0.75 + 0.5 * lf_sh2);
+        }
+      }
+      lf_sp_acc = lf_sp_acc / lf_sp_n * 1.5 * lf_sp_b;
+    }
+
+    // Chroma Ring + radial rainbow conic lines; Chroma blends between Color and full hue wheel.
+    let lf_ch_b = clamp(param("chroma_ring_brightness"), 0.0, 300.0) / 100.0;
+    let lf_chroma = clamp(param("chroma"), 0.0, 100.0) / 100.0;
+    let lf_ring_r = 0.34;
+    let lf_ring_w = max(0.014 + 0.075 * lf_soft, 0.003);
+    let lf_ring_d = (lf_r - lf_ring_r) / lf_ring_w;
+    let lf_band = exp(-0.5 * lf_ring_d * lf_ring_d);
+    let lf_lines = pow(0.5 + 0.5 * cos(lf_ang * 10.0 + 3.0 * lf_r), 3.0);
+    let lf_ch_amt = lf_ch_b * (lf_band * (0.78 + 0.22 * lf_lines) + 0.25 * exp(-lf_r * 3.7) * lf_lines);
+    let lf_hue = lf_ang / 6.28318530718 + 0.5 + 0.18 * lf_r + 0.07 * sin(lf_r * 12.0);
+    let lf_ch_r = lf_ch_amt * mix(lf_tint_r, lf_hue_r(lf_hue), lf_chroma);
+    let lf_ch_g = lf_ch_amt * mix(lf_tint_g, lf_hue_g(lf_hue), lf_chroma);
+    let lf_ch_bcol = lf_ch_amt * mix(lf_tint_b, lf_hue_b(lf_hue), lf_chroma);
+
+    // Ghosts: up to 8 soft discs, hollow rings and polygon blobs along the Position->Pivot axis.
+    let lf_gh_n = clamp(round(param("ghosts_count")), 0.0, 8.0);
+    let lf_gh_b = clamp(param("ghosts_brightness"), 0.0, 300.0) / 100.0;
+    let lf_gh_sp = clamp(param("ghost_spacing"), 0.25, 2.5);
+    let lf_gh_r = 0.0;
+    let lf_gh_g = 0.0;
+    let lf_gh_bl = 0.0;
+    if ((lf_gh_n > 0.5) && (lf_gh_b > 0.0001)) {
+      let lf_pvx = param_x("pivot") * width;
+      let lf_pvy = param_y("pivot") * height;
+      let lf_ax = lf_pvx - lf_cx;
+      let lf_ay = lf_pvy - lf_cy;
+      for (let lf_gi = 0.0; lf_gi < lf_gh_n; lf_gi += 1.0) {
+        let lf_gfacv = lf_gfac(lf_gi) * lf_gh_sp;
+        let lf_gcx = lf_cx + lf_ax * lf_gfacv;
+        let lf_gcy = lf_cy + lf_ay * lf_gfacv;
+        let lf_gpx = (x - lf_gcx) / lf_short;
+        let lf_gpy = (y - lf_gcy) / lf_short;
+        let lf_qx = (lf_gpx * lf_cr + lf_gpy * lf_sr) / lf_scale;
+        let lf_qy = (-lf_gpx * lf_sr + lf_gpy * lf_cr) / lf_scale;
+        let lf_qr = hypot(lf_qx, lf_qy);
+        let lf_qang = atan2(lf_qy, lf_qx);
+        let lf_h1 = hash1(lf_gi * 5.31 + 1.77);
+        let lf_h2 = hash1(lf_gi * 8.17 + 3.11);
+        let lf_h3 = hash1(lf_gi * 2.63 + 9.29);
+        let lf_gr = 0.032 + 0.085 * lf_h1;
+        let lf_kind = mod(lf_gi, 3.0);
+        let lf_gmask = 0.0;
+        if (lf_kind < 0.5) {
+          let lf_ge = lf_gr * (0.85 + 0.25 * lf_soft);
+          let lf_gin = lf_gr * max(0.45 - 0.25 * lf_soft, 0.05);
+          lf_gmask = 1.0 - smoothstep(lf_gin, max(lf_ge, lf_gin + 0.0001), lf_qr);
+        } else if (lf_kind < 1.5) {
+          let lf_grw = lf_gr * (0.13 + 0.22 * lf_soft) + 0.002;
+          let lf_grg = (lf_qr - lf_gr) / lf_grw;
+          lf_gmask = exp(-0.5 * lf_grg * lf_grg);
+        } else {
+          let lf_poly = 0.80 + 0.20 * cos(6.0 * lf_qang + 0.3 * lf_h1);
+          let lf_qp = lf_qr / max(lf_poly, 0.45);
+          lf_gmask = 1.0 - smoothstep(lf_gr * (0.80 - 0.20 * lf_soft), lf_gr * (1.0 + 0.25 * lf_soft), lf_qp);
+        }
+        let lf_gw = (1.0 - 0.055 * lf_gi) * (0.62 + 0.5 * lf_h2);
+        let lf_ghue = 0.12 + 0.13 * lf_gi + 0.35 * lf_h3;
+        let lf_gca = lf_gmask * lf_gw;
+        lf_gh_r += lf_gca * mix(lf_tint_r, lf_hue_r(lf_ghue), lf_chroma * 0.9);
+        lf_gh_g += lf_gca * mix(lf_tint_g, lf_hue_g(lf_ghue), lf_chroma * 0.9);
+        lf_gh_bl += lf_gca * mix(lf_tint_b, lf_hue_b(lf_ghue), lf_chroma * 0.9);
+      }
+      lf_gh_r *= lf_gh_b;
+      lf_gh_g *= lf_gh_b;
+      lf_gh_bl *= lf_gh_b;
+    }
+
+    // Flicker Group and Noise Group modulate every element.
+    let lf_fa = clamp(param("flicker_amount"), 0.0, 100.0) / 100.0;
+    let lf_fs = clamp(param("flicker_speed"), 0.0, 20.0);
+    let lf_flick = 1.0;
+    if (lf_fa > 0.0001) {
+      let lf_fwave = sin(time * lf_fs * 6.28318530718);
+      let lf_frand = noise1(time * lf_fs * 3.7 + 4.2, 19.0) * 2.0 - 1.0;
+      lf_flick = max(1.0 + lf_fa * 0.55 * mix(lf_fwave, lf_frand, 0.45), 0.0);
+    }
+    let lf_na = clamp(param("noise_amount"), 0.0, 100.0) / 100.0;
+    let lf_ns = clamp(param("noise_scale"), 1.0, 20.0);
+    let lf_ntex = 1.0;
+    if (lf_na > 0.0001) {
+      let lf_n1 = noise2(x / (lf_ns * 7.0) + time * 0.11, y / (lf_ns * 7.0), 11.0);
+      let lf_n2 = noise2(x / (lf_ns * 2.5) - time * 0.07, y / (lf_ns * 2.5) + 9.1, 23.0);
+      lf_ntex = max(1.0 + lf_na * ((0.65 * lf_n1 + 0.35 * lf_n2) * 2.0 - 1.0) * 1.5, 0.0);
+    }
+
+    // Combine elements: hot spot, streak and spikes share the tinted Color; chroma and ghosts use hue palette.
+    let lf_mod = lf_bright * lf_flick * lf_ntex;
+    let lf_core_sum = lf_core + lf_streak + lf_sp_acc;
+    let lf_rr = (lf_tint_r * lf_core_sum + lf_ch_r + lf_gh_r) * lf_mod;
+    let lf_rg = (lf_tint_g * lf_core_sum + lf_ch_g + lf_gh_g) * lf_mod;
+    let lf_rb = (lf_tint_b * lf_core_sum + lf_ch_bcol + lf_gh_bl) * lf_mod;
+    let lf_la = clamp(max(lf_rr, max(lf_rg, lf_rb)), 0.0, 1.0);
+    let lf_li = (lf_la > 0.00001) ? (1.0 / lf_la) : 0.0;
+    let lf_lsr = clamp(lf_rr * lf_li, 0.0, 1.0);
+    let lf_lsg = clamp(lf_rg * lf_li, 0.0, 1.0);
+    let lf_lsb = clamp(lf_rb * lf_li, 0.0, 1.0);
+
+    // Source-over with Add or Screen blend function.
+    let lf_sa = clamp(a, 0.0, 1.0);
+    let lf_safe = max(lf_sa, 0.00001);
+    let lf_br = clamp(r / lf_safe, 0.0, 1.0);
+    let lf_bg = clamp(g / lf_safe, 0.0, 1.0);
+    let lf_bb = clamp(b / lf_safe, 0.0, 1.0);
+    let lf_bl_r = 0.0;
+    let lf_bl_g = 0.0;
+    let lf_bl_b = 0.0;
+    if (param_enum_is("blend", "Add")) {
+      lf_bl_r = min(1.0, lf_br + lf_lsr);
+      lf_bl_g = min(1.0, lf_bg + lf_lsg);
+      lf_bl_b = min(1.0, lf_bb + lf_lsb);
+    } else {
+      lf_bl_r = lf_br + lf_lsr - lf_br * lf_lsr;
+      lf_bl_g = lf_bg + lf_lsg - lf_bg * lf_lsg;
+      lf_bl_b = lf_bb + lf_lsb - lf_bb * lf_lsb;
+    }
+    let lf_oa = clamp(lf_la + lf_sa * (1.0 - lf_la), 0.0, 1.0);
+    let lf_or = clamp(lf_la * (1.0 - lf_sa) * lf_lsr + lf_sa * (1.0 - lf_la) * lf_br + lf_la * lf_sa * lf_bl_r, 0.0, 1.0);
+    let lf_og = clamp(lf_la * (1.0 - lf_sa) * lf_lsg + lf_sa * (1.0 - lf_la) * lf_bg + lf_la * lf_sa * lf_bl_g, 0.0, 1.0);
+    let lf_ob = clamp(lf_la * (1.0 - lf_sa) * lf_lsb + lf_sa * (1.0 - lf_la) * lf_bb + lf_la * lf_sa * lf_bl_b, 0.0, 1.0);
+
+    r = clamp(mix(r, lf_or, lf_mix), 0.0, lf_oa);
+    g = clamp(mix(g, lf_og, lf_mix), 0.0, lf_oa);
+    b = clamp(mix(b, lf_ob, lf_mix), 0.0, lf_oa);
+    a = clamp(mix(lf_sa, lf_oa, lf_mix), 0.0, 1.0);
+  }
+}

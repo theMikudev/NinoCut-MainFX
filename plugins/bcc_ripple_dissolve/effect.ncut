@@ -1,0 +1,191 @@
+// BCC Ripple Dissolve - NinoCut MainFX (v3, clean-room)
+// Two-input ripple distortion dissolve. Direct analytic wave model; nearest sampling; bounded 8-tap branch; exact 0/1 early-outs.
+output rgba8;
+
+fn rd_lblend(fb, fs, fm) = (fm < 0.5) ? min(1.0, fb + fs) : ((fm < 1.5) ? (1.0 - (1.0 - fb) * (1.0 - fs)) : ((fm < 2.5) ? (fb * fs) : ((fm < 3.5) ? ((fb < 0.5) ? (2.0 * fb * fs) : (1.0 - 2.0 * (1.0 - fb) * (1.0 - fs))) : ((fm < 4.5) ? ((fs < 0.5) ? (fb - (1.0 - 2.0 * fs) * fb * (1.0 - fb)) : (fb + (2.0 * fs - 1.0) * (sqrt(max(fb, 0.0)) - fb))) : ((fs < 0.5) ? (2.0 * fb * fs) : (1.0 - 2.0 * (1.0 - fb) * (1.0 - fs)))))));
+
+shader {
+  let rd_raw = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  if (param_enum_is("animation", "Auto")) {
+    let rd_tot = duration * fps;
+    rd_raw = (rd_tot > 1.000001) ? clamp(frame / (rd_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  if (rd_raw <= 0.000001) {
+    r = r; g = g; b = b; a = a;
+  } else if (rd_raw >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    // Envelope (ease in/out) and underlying timed dissolve.
+    let rd_ei = clamp(param("ease_in"), 0.0, 100.0) / 100.0;
+    let rd_eo = clamp(param("ease_out"), 0.0, 100.0) / 100.0;
+    let rd_u = mix(rd_raw, rd_raw * rd_raw, rd_ei);
+    rd_u = mix(rd_u, 1.0 - (1.0 - rd_u) * (1.0 - rd_u), rd_eo);
+    let rd_env = max(4.0 * rd_u * (1.0 - rd_u), 0.0);
+    let rd_dd = max(clamp(param("dissolve_duration"), 0.0, 100.0) / 100.0, 0.0001);
+    let rd_d = clamp(0.5 + (rd_raw - 0.5) / rd_dd, 0.0, 1.0);
+
+    // Ripple geometry from Center.
+    let rd_cx = clamp(param_x("center"), 0.0, 1.0) * (width - 1.0);
+    let rd_cy = clamp(param_y("center"), 0.0, 1.0) * (height - 1.0);
+    let rd_rmax = max(max(hypot(rd_cx, rd_cy), hypot((width - 1.0) - rd_cx, rd_cy)), max(hypot(rd_cx, (height - 1.0) - rd_cy), hypot((width - 1.0) - rd_cx, (height - 1.0) - rd_cy)));
+    rd_rmax = max(rd_rmax, 1.0);
+    let rd_dx = x - rd_cx;
+    let rd_dy = y - rd_cy;
+    let rd_r = hypot(rd_dx, rd_dy);
+    let rd_ux = (rd_r > 0.0001) ? (rd_dx / rd_r) : 0.0;
+    let rd_uy = (rd_r > 0.0001) ? (rd_dy / rd_r) : 0.0;
+    let rd_sc = max(min(width, height), 1.0);
+    let rd_peak = max(rd_rmax * clamp(param("radius_peak"), 1.0, 300.0) / 100.0, 1.0);
+    let rd_front = rd_peak * clamp(rd_u * 2.0, 0.0, 1.0);
+    let rd_inr = clamp(param("inside_radius"), 0.0, 100.0) / 100.0 * rd_front;
+    let rd_fo = clamp(param("falloff"), 0.0, 100.0) / 100.0;
+    let rd_fade = max(rd_front - rd_inr, 0.25 * rd_front) * (0.06 + 0.55 * rd_fo);
+    let rd_inner = 1.0;
+    if (rd_inr > 0.0001) {
+      rd_inner = smoothstep(rd_inr - rd_fade, rd_inr + rd_fade, rd_r);
+    }
+    let rd_outer = 1.0 - smoothstep(rd_front - rd_fade, rd_front + rd_fade, rd_r);
+    let rd_region = clamp(rd_inner * rd_outer, 0.0, 1.0);
+    let rd_pinpx = clamp(param("pin_width"), 0.0, 100.0) / 100.0 * 0.22 * rd_sc;
+    let rd_pin = 1.0;
+    if (rd_pinpx > 0.0001) {
+      rd_pin = smoothstep(0.0, rd_pinpx, x) * smoothstep(0.0, rd_pinpx, (width - 1.0) - x) * smoothstep(0.0, rd_pinpx, y) * smoothstep(0.0, rd_pinpx, (height - 1.0) - y);
+    }
+    let rd_ampw = clamp(param("wave_width"), 1.0, 200.0) / 100.0 * 0.30 * rd_sc;
+    rd_ampw = max(2.0, rd_ampw);
+    let rd_wgrow = 1.0 + clamp(param("width_pct_increase"), 0.0, 300.0) / 100.0 * rd_raw;
+    let rd_wl = max(2.0, rd_ampw * rd_wgrow);
+    let rd_spd = clamp(param("speed"), -300.0, 300.0) / 100.0;
+    let rd_dec = clamp(param("speed_decel"), 0.0, 100.0) / 100.0;
+    let rd_travel = rd_raw * rd_spd * (1.0 - 0.5 * rd_dec * rd_raw);
+    let rd_ph0 = radians(clamp(param("phase"), -360.0, 360.0));
+    let rd_phase = 6.28318530718 * (rd_r / rd_wl - rd_travel) + rd_ph0;
+    let rd_wave = sin(rd_phase);
+    let rd_crest = clamp(0.5 + 0.5 * rd_wave, 0.0, 1.0);
+    let rd_hgt = clamp(param("height"), 0.0, 300.0) / 100.0;
+    let rd_hgtp = clamp(param("perpendicular_height"), 0.0, 300.0) / 100.0;
+    let rd_maxoff = 0.12 * rd_sc;
+
+    // Master displacement (Dissolve mode).
+    let rd_mar = rd_hgt * rd_wl * 0.55 * rd_env * rd_region * rd_pin;
+    let rd_map = rd_hgtp * rd_wl * 0.35 * rd_env * rd_region * rd_pin;
+    let rd_sin = sin(rd_phase);
+    let rd_cos = cos(rd_phase);
+    let rd_ddx = clamp(rd_ux * rd_sin * rd_mar - rd_uy * rd_cos * rd_map, -rd_maxoff, rd_maxoff);
+    let rd_ddy = clamp(rd_uy * rd_sin * rd_mar + rd_ux * rd_cos * rd_map, -rd_maxoff, rd_maxoff);
+
+    // Source-layer displacement (A scales).
+    let rd_awl = max(2.0, rd_wl * clamp(param("a_width_scale"), 10.0, 300.0) / 100.0);
+    let rd_aph = 6.28318530718 * (rd_r / rd_awl - rd_travel * clamp(param("a_speed_scale"), 0.0, 300.0) / 100.0) + rd_ph0;
+    let rd_aar = rd_hgt * rd_awl * 0.55 * clamp(param("a_height_scale"), 0.0, 300.0) / 100.0 * rd_env * rd_region * rd_pin;
+    let rd_aap = rd_hgtp * rd_awl * 0.35 * clamp(param("a_height_scale"), 0.0, 300.0) / 100.0 * rd_env * rd_region * rd_pin;
+    let rd_adx = clamp(rd_ux * sin(rd_aph) * rd_aar - rd_uy * cos(rd_aph) * rd_aap, -rd_maxoff, rd_maxoff);
+    let rd_ady = clamp(rd_uy * sin(rd_aph) * rd_aar + rd_ux * cos(rd_aph) * rd_aap, -rd_maxoff, rd_maxoff);
+
+    // Reveal-layer displacement (B scales).
+    let rd_bwl = max(2.0, rd_wl * clamp(param("b_width_scale"), 10.0, 300.0) / 100.0);
+    let rd_bph = 6.28318530718 * (rd_r / rd_bwl - rd_travel * clamp(param("b_speed_scale"), 0.0, 300.0) / 100.0) + rd_ph0;
+    let rd_bar = rd_hgt * rd_bwl * 0.55 * clamp(param("b_height_scale"), 0.0, 300.0) / 100.0 * rd_env * rd_region * rd_pin;
+    let rd_bap = rd_hgtp * rd_bwl * 0.35 * clamp(param("b_height_scale"), 0.0, 300.0) / 100.0 * rd_env * rd_region * rd_pin;
+    let rd_bdx = clamp(rd_ux * sin(rd_bph) * rd_bar - rd_uy * cos(rd_bph) * rd_bap, -rd_maxoff, rd_maxoff);
+    let rd_bdy = clamp(rd_uy * sin(rd_bph) * rd_bar + rd_ux * cos(rd_bph) * rd_bap, -rd_maxoff, rd_maxoff);
+
+    // Apply Ripple To: exactly one bounded nearest-sampling branch (8 channel taps total).
+    let rd_sar = 0.0; let rd_sag = 0.0; let rd_sab = 0.0; let rd_saa = 0.0;
+    let rd_tar = 0.0; let rd_tag = 0.0; let rd_tab = 0.0; let rd_taa = 0.0;
+    let rd_mode = param_enum("apply_ripple_to");
+    if (rd_mode < 0.5) {
+      rd_sar = input_r("source", x + rd_ddx, y + rd_ddy, 0.0, 0.0);
+      rd_sag = input_g("source", x + rd_ddx, y + rd_ddy, 0.0, 0.0);
+      rd_sab = input_b("source", x + rd_ddx, y + rd_ddy, 0.0, 0.0);
+      rd_saa = input_a("source", x + rd_ddx, y + rd_ddy, 0.0, 0.0);
+      rd_tar = input_r("to", x + rd_ddx, y + rd_ddy, 0.0, 0.0);
+      rd_tag = input_g("to", x + rd_ddx, y + rd_ddy, 0.0, 0.0);
+      rd_tab = input_b("to", x + rd_ddx, y + rd_ddy, 0.0, 0.0);
+      rd_taa = input_a("to", x + rd_ddx, y + rd_ddy, 0.0, 0.0);
+    } else if (rd_mode < 1.5) {
+      rd_sar = input_r("source", x + rd_adx, y + rd_ady, 0.0, 0.0);
+      rd_sag = input_g("source", x + rd_adx, y + rd_ady, 0.0, 0.0);
+      rd_sab = input_b("source", x + rd_adx, y + rd_ady, 0.0, 0.0);
+      rd_saa = input_a("source", x + rd_adx, y + rd_ady, 0.0, 0.0);
+      rd_tar = input_r("to", x, y, 0.0, 0.0);
+      rd_tag = input_g("to", x, y, 0.0, 0.0);
+      rd_tab = input_b("to", x, y, 0.0, 0.0);
+      rd_taa = input_a("to", x, y, 0.0, 0.0);
+    } else if (rd_mode < 2.5) {
+      rd_sar = input_r("source", x, y, 0.0, 0.0);
+      rd_sag = input_g("source", x, y, 0.0, 0.0);
+      rd_sab = input_b("source", x, y, 0.0, 0.0);
+      rd_saa = input_a("source", x, y, 0.0, 0.0);
+      rd_tar = input_r("to", x + rd_bdx, y + rd_bdy, 0.0, 0.0);
+      rd_tag = input_g("to", x + rd_bdx, y + rd_bdy, 0.0, 0.0);
+      rd_tab = input_b("to", x + rd_bdx, y + rd_bdy, 0.0, 0.0);
+      rd_taa = input_a("to", x + rd_bdx, y + rd_bdy, 0.0, 0.0);
+    } else if (rd_mode < 3.5) {
+      rd_sar = input_r("source", x + rd_adx, y + rd_ady, 0.0, 0.0);
+      rd_sag = input_g("source", x + rd_adx, y + rd_ady, 0.0, 0.0);
+      rd_sab = input_b("source", x + rd_adx, y + rd_ady, 0.0, 0.0);
+      rd_saa = input_a("source", x + rd_adx, y + rd_ady, 0.0, 0.0);
+      rd_tar = input_r("to", x + rd_bdx, y + rd_bdy, 0.0, 0.0);
+      rd_tag = input_g("to", x + rd_bdx, y + rd_bdy, 0.0, 0.0);
+      rd_tab = input_b("to", x + rd_bdx, y + rd_bdy, 0.0, 0.0);
+      rd_taa = input_a("to", x + rd_bdx, y + rd_bdy, 0.0, 0.0);
+    } else {
+      rd_sar = input_r("source", x, y, 0.0, 0.0);
+      rd_sag = input_g("source", x, y, 0.0, 0.0);
+      rd_sab = input_b("source", x, y, 0.0, 0.0);
+      rd_saa = input_a("source", x, y, 0.0, 0.0);
+      rd_tar = input_r("to", x, y, 0.0, 0.0);
+      rd_tag = input_g("to", x, y, 0.0, 0.0);
+      rd_tab = input_b("to", x, y, 0.0, 0.0);
+      rd_taa = input_a("to", x, y, 0.0, 0.0);
+    }
+
+    // Underlying timed dissolve, then Color Group peaks at mid-transition.
+    let rd_br = mix(rd_sar, rd_tar, rd_d);
+    let rd_bg = mix(rd_sag, rd_tag, rd_d);
+    let rd_bb = mix(rd_sab, rd_tab, rd_d);
+    let rd_oa = clamp(mix(rd_saa, rd_taa, rd_d), 0.0, 1.0);
+    let rd_bp = 1.0 + (clamp(param("brightness_peak"), 0.0, 200.0) / 100.0 - 1.0) * rd_env;
+    let rd_cp = 1.0 + (clamp(param("contrast_peak"), 0.0, 200.0) / 100.0 - 1.0) * rd_env;
+    let rd_gr = ((rd_br - 0.5) * rd_cp + 0.5) * rd_bp;
+    let rd_gg = ((rd_bg - 0.5) * rd_cp + 0.5) * rd_bp;
+    let rd_gb = ((rd_bb - 0.5) * rd_cp + 0.5) * rd_bp;
+
+    // Crest lighting.
+    let rd_ll = clamp(param("light_level"), 0.0, 400.0) / 100.0;
+    let rd_lr = rd_gr;
+    let rd_lg = rd_gg;
+    let rd_lb = rd_gb;
+    if (rd_ll > 0.0001) {
+      let rd_lang = radians(clamp(param("light_angle"), -360.0, 360.0));
+      let rd_elev = clamp(param("light_elevation"), 0.0, 200.0) / 100.0;
+      let rd_lw = mix(0.18, 0.62, clamp(param("light_width"), 0.0, 100.0) / 100.0) * mix(0.7, 1.5, clamp(param("light_focus"), 0.0, 100.0) / 100.0) * mix(0.55, 1.7, clamp(rd_elev * 0.5, 0.0, 1.0));
+      let rd_bd = (rd_crest - 1.0) / max(rd_lw, 0.01);
+      let rd_bump = exp(-rd_bd * rd_bd);
+      let rd_align = clamp(0.55 + 0.45 * (rd_ux * cos(rd_lang) + rd_uy * sin(rd_lang)), 0.05, 1.2);
+      let rd_lamt = clamp(rd_ll * rd_env * rd_bump * rd_align * (0.55 + 0.45 * rd_elev) * rd_region * rd_pin, 0.0, 2.0);
+      let rd_lcr = param_r("light_color");
+      let rd_lcg = param_g("light_color");
+      let rd_lcb = param_b("light_color");
+      let rd_lmode = param_enum("apply_mode");
+      let rd_lam1 = clamp(rd_lamt, 0.0, 1.0);
+      if (rd_lmode < 0.5) {
+        rd_lr = clamp(rd_gr + rd_lcr * rd_lamt, 0.0, 1.0);
+        rd_lg = clamp(rd_gg + rd_lcg * rd_lamt, 0.0, 1.0);
+        rd_lb = clamp(rd_gb + rd_lcb * rd_lamt, 0.0, 1.0);
+      } else {
+        rd_lr = mix(clamp(rd_gr, 0.0, 1.0), rd_lblend(clamp(rd_gr, 0.0, 1.0), clamp(rd_lcr, 0.0, 1.0), rd_lmode), rd_lam1);
+        rd_lg = mix(clamp(rd_gg, 0.0, 1.0), rd_lblend(clamp(rd_gg, 0.0, 1.0), clamp(rd_lcg, 0.0, 1.0), rd_lmode), rd_lam1);
+        rd_lb = mix(clamp(rd_gb, 0.0, 1.0), rd_lblend(clamp(rd_gb, 0.0, 1.0), clamp(rd_lcb, 0.0, 1.0), rd_lmode), rd_lam1);
+      }
+    }
+    r = clamp(rd_lr, 0.0, rd_oa);
+    g = clamp(rd_lg, 0.0, rd_oa);
+    b = clamp(rd_lb, 0.0, rd_oa);
+    a = rd_oa;
+  }
+}

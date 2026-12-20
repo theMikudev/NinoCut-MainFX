@@ -1,0 +1,325 @@
+// BCC+ Film Stocks - NinoCut MainFX clean-room remake (v3)
+// Clean-room stock-family looks from public Boris FX Continuum 2027 control documentation.
+// 3 rgba32f passes (diffusion source + separable 5-tap blur) plus final RGBA8 shader.
+output rgba8;
+
+fn fs_lum(rr, gg, bb) = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
+fn fs_pow(v, g) = pow(clamp(v, 0.0, 1.0), g);
+fn fs_scurve(t, con) = (con >= 1.0)
+  ? mix(t, t * t * (3.0 - 2.0 * t), clamp((con - 1.0) * 2.5, 0.0, 1.0))
+  : mix(t, 0.5 + (t - 0.5) * clamp(con, 0.1, 1.0), clamp((1.0 - con) * 2.0, 0.0, 1.0));
+
+// Clean-room stock profiles:
+// 0 Kodachrome 64, 1 Portra 400, 2 Ektar 100, 3 Velvia 50, 4 Cinestill 800T,
+// 5 Tri-X 400, 6 HP5 Plus 400, 7 Superia 400, 8 Agfa Vista 200,
+// 9 Ilford Delta 100, 10 Kodak Gold 200, 11 Polaroid 600.
+fn fs_isbw(s) = (s == 5.0 || s == 6.0 || s == 9.0) ? 1.0 : 0.0;
+fn fs_sat(s) = (s == 0.0) ? 1.12 : (s == 1.0) ? 0.95 : (s == 2.0) ? 1.25 : (s == 3.0) ? 1.42 : (s == 4.0) ? 1.05 : (s == 7.0) ? 1.12 : (s == 8.0) ? 1.15 : (s == 10.0) ? 1.08 : (s == 11.0) ? 0.82 : 1.0;
+fn fs_con(s) = (s == 0.0) ? 1.15 : (s == 1.0) ? 0.96 : (s == 2.0) ? 1.12 : (s == 3.0) ? 1.25 : (s == 4.0) ? 1.08 : (s == 5.0) ? 1.28 : (s == 6.0) ? 1.12 : (s == 7.0) ? 1.08 : (s == 8.0) ? 1.10 : (s == 9.0) ? 1.16 : (s == 10.0) ? 1.02 : (s == 11.0) ? 0.86 : 1.0;
+fn fs_gam(s) = (s == 0.0) ? 0.95 : (s == 1.0) ? 1.02 : (s == 2.0) ? 0.98 : (s == 3.0) ? 0.92 : (s == 4.0) ? 1.06 : (s == 5.0) ? 0.95 : (s == 6.0) ? 1.04 : (s == 7.0) ? 1.00 : (s == 8.0) ? 0.98 : (s == 9.0) ? 1.00 : (s == 10.0) ? 1.00 : (s == 11.0) ? 1.12 : 1.0;
+fn fs_lift(s) = (s == 1.0) ? 0.010 : (s == 4.0) ? 0.020 : (s == 6.0) ? 0.015 : (s == 11.0) ? 0.075 : 0.0;
+fn fs_cr(s) = (s == 0.0) ? 1.04 : (s == 1.0) ? 1.03 : (s == 2.0) ? 1.00 : (s == 3.0) ? 1.02 : (s == 4.0) ? 0.90 : (s == 7.0) ? 0.97 : (s == 8.0) ? 1.04 : (s == 10.0) ? 1.06 : (s == 11.0) ? 0.96 : 1.0;
+fn fs_cg(s) = (s == 4.0) ? 0.98 : (s == 7.0) ? 1.03 : 1.0;
+fn fs_cb(s) = (s == 0.0) ? 0.92 : (s == 1.0) ? 0.96 : (s == 2.0) ? 1.03 : (s == 3.0) ? 0.98 : (s == 4.0) ? 1.14 : (s == 8.0) ? 0.97 : (s == 10.0) ? 0.88 : (s == 11.0) ? 1.05 : 1.0;
+fn fs_hal(s) = (s == 4.0) ? 1.0 : 0.0;
+
+pass fs_prep : rgba32f {
+  let fp_a = clamp(a, 0.0, 1.0);
+  let fp_inva = (fp_a > 0.000001) ? 1.0 / fp_a : 0.0;
+  let fp_r = clamp(r * fp_inva, 0.0, 1.0);
+  let fp_g = clamp(g * fp_inva, 0.0, 1.0);
+  let fp_b = clamp(b * fp_inva, 0.0, 1.0);
+  let fp_l = fs_lum(fp_r, fp_g, fp_b);
+  let fp_pos = clamp(param("diffusion_position"), 0.0, 100.0) / 100.0;
+  let fp_rng = 0.03 + 0.45 * clamp(param("diffusion_range"), 0.0, 100.0) / 100.0;
+  let fp_w = smoothstep(fp_pos - fp_rng, fp_pos + fp_rng, fp_l);
+  r = fp_r * fp_a * fp_w;
+  g = fp_g * fp_a * fp_w;
+  b = fp_b * fp_a * fp_w;
+  a = 0.0;
+}
+
+pass fs_blur_h : rgba32f {
+  let fh_smin = max(min(width, height), 1.0);
+  let fh_sig = max((0.0015 + 0.022 * clamp(param("diffusion_blur"), 0.0, 100.0) / 100.0) * fh_smin, 0.35);
+  let fh_r = 0.0;
+  let fh_g = 0.0;
+  let fh_b = 0.0;
+  let fh_ws = 0.0;
+  for (let k = -2.0; k <= 2.0; k += 1.0) {
+    let fh_off = k * fh_sig;
+    let fh_wt = exp(-0.5 * k * k);
+    fh_ws += fh_wt;
+    fh_r += fh_wt * pass_r("fs_prep", fh_off, 0.0, 1.0, 0.0);
+    fh_g += fh_wt * pass_g("fs_prep", fh_off, 0.0, 1.0, 0.0);
+    fh_b += fh_wt * pass_b("fs_prep", fh_off, 0.0, 1.0, 0.0);
+  }
+  r = fh_r / fh_ws;
+  g = fh_g / fh_ws;
+  b = fh_b / fh_ws;
+  a = 0.0;
+}
+
+pass fs_blur_v : rgba32f {
+  let fv_smin = max(min(width, height), 1.0);
+  let fv_sig = max((0.0015 + 0.022 * clamp(param("diffusion_blur"), 0.0, 100.0) / 100.0) * fv_smin, 0.35);
+  let fv_r = 0.0;
+  let fv_g = 0.0;
+  let fv_b = 0.0;
+  let fv_ws = 0.0;
+  for (let k = -2.0; k <= 2.0; k += 1.0) {
+    let fv_off = k * fv_sig;
+    let fv_wt = exp(-0.5 * k * k);
+    fv_ws += fv_wt;
+    fv_r += fv_wt * pass_r("fs_blur_h", 0.0, fv_off, 1.0, 0.0);
+    fv_g += fv_wt * pass_g("fs_blur_h", 0.0, fv_off, 1.0, 0.0);
+    fv_b += fv_wt * pass_b("fs_blur_h", 0.0, fv_off, 1.0, 0.0);
+  }
+  r = fv_r / fv_ws;
+  g = fv_g / fv_ws;
+  b = fv_b / fv_ws;
+  a = 0.0;
+}
+
+shader {
+  let fs_view = param_enum("view");
+  let fs_sa = clamp(a, 0.0, 1.0);
+  let fs_inva = (fs_sa > 0.000001) ? 1.0 / fs_sa : 0.0;
+  let fs_sr0 = clamp(r * fs_inva, 0.0, 1.0);
+  let fs_sg0 = clamp(g * fs_inva, 0.0, 1.0);
+  let fs_sb0 = clamp(b * fs_inva, 0.0, 1.0);
+  let fs_stock = param_enum("stock");
+  let fs_amt = clamp(param("amount"), 0.0, 100.0) / 100.0;
+  let fs_mx = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  let fs_mask = input_available("matte") ? clamp(input_a("matte", x, y, 1.0, 0.0), 0.0, 1.0) : 1.0;
+  let fs_eff = fs_amt * fs_mask;
+
+  // Vignette distance field and mask (shared by Output and Vignette Matte view).
+  let fs_vun = ((x + 0.5) / width) * 2.0 - 1.0;
+  let fs_vvn = ((y + 0.5) / height) * 2.0 - 1.0;
+  let fs_vasp = clamp(param("vignette_aspect"), -100.0, 100.0) / 100.0;
+  let fs_vux = fs_vun * (1.0 + 0.35 * fs_vasp);
+  let fs_vvy = fs_vvn * (1.0 - 0.35 * fs_vasp);
+  let fs_vrot = radians(clamp(param("vignette_rotation"), -180.0, 180.0));
+  let fs_vrc = cos(fs_vrot);
+  let fs_vrs = sin(fs_vrot);
+  let fs_vur = fs_vux * fs_vrc - fs_vvy * fs_vrs;
+  let fs_vvr = fs_vux * fs_vrs + fs_vvy * fs_vrc;
+  let fs_vround = clamp(param("vignette_roundness"), 0.0, 100.0) / 100.0;
+  let fs_vd = mix(sqrt(fs_vur * fs_vur + fs_vvr * fs_vvr), max(abs(fs_vur), abs(fs_vvr)), fs_vround);
+  let fs_vsize = 0.25 + 0.95 * clamp(param("vignette_size"), 0.0, 100.0) / 100.0;
+  let fs_vhw = 0.04 + 0.85 * clamp(param("vignette_blur"), 0.0, 100.0) / 100.0;
+  let fs_vig = smoothstep(fs_vsize - fs_vhw, fs_vsize + fs_vhw, fs_vd);
+
+  if (fs_view == 1.0) {
+    // Diffusion Matte view: blurred highlight-weighted energy, premultiplied grayscale.
+    let fs_dm = clamp(pass_r("fs_blur_v", 0.0, 0.0, 0.0, 0.0) * 0.2126 + pass_g("fs_blur_v", 0.0, 0.0, 0.0, 0.0) * 0.7152 + pass_b("fs_blur_v", 0.0, 0.0, 0.0, 0.0) * 0.0722, 0.0, 1.0);
+    r = fs_dm * fs_sa;
+    g = fs_dm * fs_sa;
+    b = fs_dm * fs_sa;
+    a = fs_sa;
+  } else if (fs_view == 2.0) {
+    // Vignette Matte view: grayscale mask, premultiplied.
+    r = fs_vig * fs_sa;
+    g = fs_vig * fs_sa;
+    b = fs_vig * fs_sa;
+    a = fs_sa;
+  } else if (fs_sa <= 0.000001 || fs_eff <= 0.000001 || fs_mx >= 0.999999) {
+    // Neutral early-out: source unchanged.
+    r = clamp(sample_r(0.0, 0.0), 0.0, 1.0);
+    g = clamp(sample_g(0.0, 0.0), 0.0, 1.0);
+    b = clamp(sample_b(0.0, 0.0), 0.0, 1.0);
+    a = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+  } else {
+    let fs_sr = fs_sr0;
+    let fs_sg = fs_sg0;
+    let fs_sb = fs_sb0;
+
+    // ---- Sharpen on source RGB (only when enabled). ----
+    let fs_sh = clamp(param("sharpen_amount"), 0.0, 100.0) / 100.0 * fs_eff;
+    if (fs_sh > 0.000001) {
+      let fs_rad = round(clamp(param("sharpen_radius"), 1.0, 8.0));
+      let fs_thr = clamp(param("sharpen_threshold"), 0.0, 100.0);
+      let fs_nbr = 0.25 * (sample_r(fs_rad, 0.0) + sample_r(-fs_rad, 0.0) + sample_r(0.0, fs_rad) + sample_r(0.0, -fs_rad));
+      let fs_nbg = 0.25 * (sample_g(fs_rad, 0.0) + sample_g(-fs_rad, 0.0) + sample_g(0.0, fs_rad) + sample_g(0.0, -fs_rad));
+      let fs_nbb = 0.25 * (sample_b(fs_rad, 0.0) + sample_b(-fs_rad, 0.0) + sample_b(0.0, fs_rad) + sample_b(0.0, -fs_rad));
+      let fs_nl = fs_lum(fs_nbr, fs_nbg, fs_nbb);
+      let fs_cl = fs_lum(fs_sr, fs_sg, fs_sb);
+      if (abs(fs_cl - fs_nl) * 100.0 >= fs_thr) {
+        fs_sr = clamp(fs_sr + (fs_sr - fs_nbr) * fs_sh * 2.0, 0.0, 1.0);
+        fs_sg = clamp(fs_sg + (fs_sg - fs_nbg) * fs_sh * 2.0, 0.0, 1.0);
+        fs_sb = clamp(fs_sb + (fs_sb - fs_nbb) * fs_sh * 2.0, 0.0, 1.0);
+      }
+    }
+
+    // ---- Film response: per-channel gamma skew, stock S-curve, stock lift, scaled by RGB Response. ----
+    let fs_rsp = clamp(param("response"), 0.0, 100.0) / 100.0;
+    let fs_rr = clamp(param("response_red"), -100.0, 100.0) * fs_rsp;
+    let fs_rg = clamp(param("response_green"), -100.0, 100.0) * fs_rsp;
+    let fs_rb = clamp(param("response_blue"), -100.0, 100.0) * fs_rsp;
+    let fs_gbase = fs_gam(fs_stock);
+    let fs_gr = 1.0 + (fs_gbase * (1.0 - 0.004 * fs_rr) - 1.0) * fs_rsp;
+    let fs_gg = 1.0 + (fs_gbase * (1.0 - 0.004 * fs_rg) - 1.0) * fs_rsp;
+    let fs_gb = 1.0 + (fs_gbase * (1.0 - 0.004 * fs_rb) - 1.0) * fs_rsp;
+    let fs_csc = 1.0 + (fs_con(fs_stock) - 1.0) * fs_rsp;
+    let fs_tr = fs_scurve(fs_pow(fs_sr, fs_gr), fs_csc);
+    let fs_tg = fs_scurve(fs_pow(fs_sg, fs_gg), fs_csc);
+    let fs_tb = fs_scurve(fs_pow(fs_sb, fs_gb), fs_csc);
+    let fs_lf = fs_lift(fs_stock) * fs_rsp;
+    let fs_ur = clamp(fs_lf + (1.0 - fs_lf) * fs_tr, 0.0, 1.0);
+    let fs_ug = clamp(fs_lf + (1.0 - fs_lf) * fs_tg, 0.0, 1.0);
+    let fs_ub = clamp(fs_lf + (1.0 - fs_lf) * fs_tb, 0.0, 1.0);
+
+    // ---- Color stock saturation/cast, or B&W channel-mixer conversion. ----
+    let fs_bwmode = param_enum("black_and_white");
+    let fs_bw_on = (fs_bwmode == 2.0) || ((fs_bwmode == 0.0) && (fs_isbw(fs_stock) > 0.5));
+    if (!fs_bw_on) {
+      let fs_cl0 = fs_lum(fs_ur, fs_ug, fs_ub);
+      let fs_sv = fs_sat(fs_stock);
+      fs_ur = clamp(mix(fs_cl0, fs_ur, fs_sv) * fs_cr(fs_stock), 0.0, 1.0);
+      fs_ug = clamp(mix(fs_cl0, fs_ug, fs_sv) * fs_cg(fs_stock), 0.0, 1.0);
+      fs_ub = clamp(mix(fs_cl0, fs_ub, fs_sv) * fs_cb(fs_stock), 0.0, 1.0);
+    } else {
+      let fs_bwr = clamp(param("bw_red"), 0.0, 100.0);
+      let fs_bwg = clamp(param("bw_green"), 0.0, 100.0);
+      let fs_bwb = clamp(param("bw_blue"), 0.0, 100.0);
+      let fs_bwl = clamp((fs_ur * fs_bwr + fs_ug * fs_bwg + fs_ub * fs_bwb) / max(fs_bwr + fs_bwg + fs_bwb, 0.0001), 0.0, 1.0);
+      fs_ur = fs_bwl;
+      fs_ug = fs_bwl;
+      fs_ub = fs_bwl;
+    }
+
+    // Blend the stock profile (response + color/B&W) with the source by effective Amount.
+    let fs_pr = clamp(mix(fs_sr0, fs_ur, fs_eff), 0.0, 1.0);
+    let fs_pg = clamp(mix(fs_sg0, fs_ug, fs_eff), 0.0, 1.0);
+    let fs_pb = clamp(mix(fs_sb0, fs_ub, fs_eff), 0.0, 1.0);
+    fs_ur = fs_pr;
+    fs_ug = fs_pg;
+    fs_ub = fs_pb;
+
+    // ---- Color Correct. ----
+    let fs_tmp = clamp(param("temperature"), -100.0, 100.0) / 100.0 * fs_eff;
+    fs_ur = clamp(fs_ur * (1.0 - 0.22 * fs_tmp), 0.0, 1.0);
+    fs_ug = clamp(fs_ug * (1.0 - 0.04 * fs_tmp), 0.0, 1.0);
+    fs_ub = clamp(fs_ub * (1.0 + 0.22 * fs_tmp), 0.0, 1.0);
+    let fs_cm = clamp(param("cyan_magenta"), -100.0, 100.0) / 100.0 * fs_eff;
+    fs_ur = clamp(fs_ur * (1.0 + 0.12 * fs_cm), 0.0, 1.0);
+    fs_ug = clamp(fs_ug * (1.0 - 0.18 * fs_cm), 0.0, 1.0);
+    fs_ub = clamp(fs_ub * (1.0 + 0.12 * fs_cm), 0.0, 1.0);
+    fs_ur = clamp(fs_ur + 0.25 * clamp(param("cc_red"), -100.0, 100.0) / 100.0 * fs_eff, 0.0, 1.0);
+    fs_ug = clamp(fs_ug + 0.25 * clamp(param("cc_green"), -100.0, 100.0) / 100.0 * fs_eff, 0.0, 1.0);
+    fs_ub = clamp(fs_ub + 0.25 * clamp(param("cc_blue"), -100.0, 100.0) / 100.0 * fs_eff, 0.0, 1.0);
+
+    // ---- Tonal: brightness, contrast, shadows/midtones/highlights. ----
+    let fs_bri = clamp(param("brightness"), -100.0, 100.0) / 100.0 * fs_eff;
+    fs_ur = clamp(fs_ur + 0.35 * fs_bri, 0.0, 1.0);
+    fs_ug = clamp(fs_ug + 0.35 * fs_bri, 0.0, 1.0);
+    fs_ub = clamp(fs_ub + 0.35 * fs_bri, 0.0, 1.0);
+    let fs_cp = clamp(param("contrast"), -100.0, 100.0) / 100.0 * fs_eff;
+    let fs_cgvar = 1.0 + ((fs_cp >= 0.0) ? (1.2 * fs_cp) : (0.8 * fs_cp));
+    fs_ur = clamp((fs_ur - 0.5) * fs_cgvar + 0.5, 0.0, 1.0);
+    fs_ug = clamp((fs_ug - 0.5) * fs_cgvar + 0.5, 0.0, 1.0);
+    fs_ub = clamp((fs_ub - 0.5) * fs_cgvar + 0.5, 0.0, 1.0);
+    let fs_shp = clamp(param("shadows"), -100.0, 100.0) / 100.0 * fs_eff;
+    let fs_mdp = clamp(param("midtones"), -100.0, 100.0) / 100.0 * fs_eff;
+    let fs_hlp = clamp(param("highlights"), -100.0, 100.0) / 100.0 * fs_eff;
+    let fs_tl = clamp(fs_lum(fs_ur, fs_ug, fs_ub), 0.0, 1.0);
+    let fs_wsh = 1.0 - smoothstep(0.0, 0.5, fs_tl);
+    let fs_whl = smoothstep(0.5, 1.0, fs_tl);
+    let fs_wmd = max(0.0, 1.0 - fs_wsh - fs_whl);
+    let fs_tshift = 0.30 * (fs_shp * fs_wsh + fs_mdp * fs_wmd + fs_hlp * fs_whl);
+    fs_ur = clamp(fs_ur + fs_tshift, 0.0, 1.0);
+    fs_ug = clamp(fs_ug + fs_tshift, 0.0, 1.0);
+    fs_ub = clamp(fs_ub + fs_tshift, 0.0, 1.0);
+
+    // ---- Vignette. ----
+    let fs_vop = clamp(param("vignette_opacity"), 0.0, 100.0) / 100.0 * fs_eff * fs_vig;
+    if (fs_vop > 0.000001) {
+      let fs_vcr = clamp(param_r("vignette_color"), 0.0, 1.0);
+      let fs_vcg = clamp(param_g("vignette_color"), 0.0, 1.0);
+      let fs_vcb = clamp(param_b("vignette_color"), 0.0, 1.0);
+      fs_ur = clamp(mix(fs_ur, fs_vcr, fs_vop), 0.0, 1.0);
+      fs_ug = clamp(mix(fs_ug, fs_vcg, fs_vop), 0.0, 1.0);
+      fs_ub = clamp(mix(fs_ub, fs_vcb, fs_vop), 0.0, 1.0);
+    }
+
+    // ---- Cinestill 800T halation and highlight diffusion. ----
+    let fs_damt = clamp(param("diffusion_amount"), 0.0, 100.0) / 100.0 * fs_eff;
+    let fs_halo = fs_hal(fs_stock) * fs_eff;
+    if (fs_damt > 0.000001 || fs_halo > 0.000001) {
+      let fs_bgr = pass_r("fs_blur_v", 0.0, 0.0, 0.0, 0.0);
+      let fs_bgg = pass_g("fs_blur_v", 0.0, 0.0, 0.0, 0.0);
+      let fs_bgb = pass_b("fs_blur_v", 0.0, 0.0, 0.0, 0.0);
+      if (fs_halo > 0.000001) {
+        // Cinestill 800T red-orange halation from blurred highlight energy.
+        fs_ur = clamp(fs_ur + fs_bgr * 0.55 * fs_halo, 0.0, 1.0);
+        fs_ug = clamp(fs_ug + fs_bgg * 0.16 * fs_halo, 0.0, 1.0);
+        fs_ub = clamp(fs_ub + fs_bgb * 0.07 * fs_halo, 0.0, 1.0);
+      }
+      if (fs_damt > 0.000001) {
+        let fs_dcr = clamp(param_r("diffusion_color"), 0.0, 1.0);
+        let fs_dcg = clamp(param_g("diffusion_color"), 0.0, 1.0);
+        let fs_dcb = clamp(param_b("diffusion_color"), 0.0, 1.0);
+        let fs_glr = fs_bgr * fs_dcr * 1.35 * fs_damt;
+        let fs_glg = fs_bgg * fs_dcg * 1.35 * fs_damt;
+        let fs_glb = fs_bgb * fs_dcb * 1.35 * fs_damt;
+        let fs_gla = clamp(fs_lum(fs_bgr * fs_dcr, fs_bgg * fs_dcg, fs_bgb * fs_dcb) * 1.35, 0.0, 1.0) * fs_damt;
+        let fs_bm = param_enum("diffusion_blend");
+        let fs_add_r = fs_ur + fs_glr;
+        let fs_add_g = fs_ug + fs_glg;
+        let fs_add_b = fs_ub + fs_glb;
+        let fs_nor_r = fs_glr + fs_ur * (1.0 - fs_gla);
+        let fs_nor_g = fs_glg + fs_ug * (1.0 - fs_gla);
+        let fs_nor_b = fs_glb + fs_ub * (1.0 - fs_gla);
+        let fs_scr_r = 1.0 - (1.0 - fs_ur) * (1.0 - clamp(fs_glr, 0.0, 1.0));
+        let fs_scr_g = 1.0 - (1.0 - fs_ug) * (1.0 - clamp(fs_glg, 0.0, 1.0));
+        let fs_scr_b = 1.0 - (1.0 - fs_ub) * (1.0 - clamp(fs_glb, 0.0, 1.0));
+        fs_ur = clamp((fs_bm == 0.0) ? fs_add_r : ((fs_bm == 1.0) ? fs_nor_r : fs_scr_r), 0.0, 1.0);
+        fs_ug = clamp((fs_bm == 0.0) ? fs_add_g : ((fs_bm == 1.0) ? fs_nor_g : fs_scr_g), 0.0, 1.0);
+        fs_ub = clamp((fs_bm == 0.0) ? fs_add_b : ((fs_bm == 1.0) ? fs_nor_b : fs_scr_b), 0.0, 1.0);
+      }
+    }
+
+    // ---- Procedural grain with tonal Response Position/Range/Minimum. ----
+    let fs_gpos = clamp(param("grain_response_position"), 0.0, 100.0) / 100.0;
+    let fs_grng = 0.05 + 0.95 * clamp(param("grain_response_range"), 0.0, 100.0) / 100.0;
+    let fs_gluma = clamp(fs_lum(fs_ur, fs_ug, fs_ub), 0.0, 1.0);
+    let fs_gdist = abs(fs_gluma - fs_gpos);
+    let fs_gwr = 1.0 - smoothstep(fs_grng * 0.5, fs_grng, fs_gdist);
+    let fs_gmin = clamp(param("grain_response_minimum"), 0.0, 100.0) / 100.0;
+    let fs_gw = max(fs_gmin, fs_gwr) * fs_eff;
+    if (fs_gw > 0.000001) {
+      let fs_gsize = 1.0 + 0.14 * clamp(param("grain_size"), 0.0, 100.0);
+      let fs_gx = x / fs_gsize;
+      let fs_gy = y / fs_gsize;
+      let fs_gsoft = clamp(param("grain_softness"), 0.0, 100.0) / 100.0;
+      let fs_gseed = 13.0 + mod(frame, 31.0) * 1.37;
+      let fs_gra = clamp(param("grain_red_amount"), 0.0, 100.0) / 100.0;
+      let fs_gga = clamp(param("grain_green_amount"), 0.0, 100.0) / 100.0;
+      let fs_gba = clamp(param("grain_blue_amount"), 0.0, 100.0) / 100.0;
+      if (param_bool("grain_monochrome")) {
+        let fs_gm = mix(hash2(floor(fs_gx) + fs_gseed * 17.13, floor(fs_gy) + fs_gseed * 29.71), noise2(fs_gx, fs_gy, fs_gseed), fs_gsoft);
+        let fs_ga = 0.14 * fs_gra * fs_gw * (fs_gm - 0.5) * 2.0;
+        fs_ur = clamp(fs_ur + fs_ga, 0.0, 1.0);
+        fs_ug = clamp(fs_ug + fs_ga, 0.0, 1.0);
+        fs_ub = clamp(fs_ub + fs_ga, 0.0, 1.0);
+      } else {
+        let fs_grn = mix(hash2(floor(fs_gx) + fs_gseed * 17.13, floor(fs_gy) + fs_gseed * 29.71), noise2(fs_gx, fs_gy, fs_gseed), fs_gsoft);
+        let fs_ggn = mix(hash2(floor(fs_gx) + (fs_gseed + 17.0) * 17.13, floor(fs_gy) + (fs_gseed + 17.0) * 29.71), noise2(fs_gx, fs_gy, fs_gseed + 17.0), fs_gsoft);
+        let fs_gbn = mix(hash2(floor(fs_gx) + (fs_gseed + 29.0) * 17.13, floor(fs_gy) + (fs_gseed + 29.0) * 29.71), noise2(fs_gx, fs_gy, fs_gseed + 29.0), fs_gsoft);
+        fs_ur = clamp(fs_ur + (fs_grn - 0.5) * 2.0 * 0.14 * fs_gra * fs_gw, 0.0, 1.0);
+        fs_ug = clamp(fs_ug + (fs_ggn - 0.5) * 2.0 * 0.14 * fs_gga * fs_gw, 0.0, 1.0);
+        fs_ub = clamp(fs_ub + (fs_gbn - 0.5) * 2.0 * 0.14 * fs_gba * fs_gw, 0.0, 1.0);
+      }
+    }
+
+    // ---- Mix with Original, clamp, premultiply by untouched alpha. ----
+    let fs_orr = clamp(mix(fs_ur, fs_sr0, fs_mx), 0.0, 1.0);
+    let fs_org = clamp(mix(fs_ug, fs_sg0, fs_mx), 0.0, 1.0);
+    let fs_orb = clamp(mix(fs_ub, fs_sb0, fs_mx), 0.0, 1.0);
+    r = fs_orr * fs_sa;
+    g = fs_org * fs_sa;
+    b = fs_orb * fs_sa;
+    a = fs_sa;
+  }
+}

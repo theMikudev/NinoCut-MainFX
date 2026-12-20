@@ -1,0 +1,299 @@
+// CardFlip - NinoCut MainFX (v3)
+// Clean-room remake of the documented Boris FX Sapphire 2027 CardFlip (S_CardFlip) transition.
+// Single pass, no loops. Nearest input sampling only: at most 8 reads/pixel (source card RGBA + to background RGBA).
+output rgba8;
+
+fn cf_shape(p, si, so) =
+  clamp((p * p * p - 2.0 * p * p + p) * (1.0 - si) + (-2.0 * p * p * p + 3.0 * p * p) + (p * p * p - p * p) * (1.0 - so), 0.0, 1.0);
+
+shader {
+  let cf_raw = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let cf_tot = duration * fps;
+    cf_raw = (cf_tot > 1.000001) ? clamp(frame / (cf_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let cf_p = cf_shape(cf_raw, clamp(param("slow_in"), 0.0, 1.0), clamp(param("slow_out"), 0.0, 1.0));
+  if (param_enum_is("transition_dir", "Wipe On from Bg")) {
+    cf_p = 1.0 - cf_p;
+  }
+
+  if (cf_p <= 0.000001) {
+    r = r;
+    g = g;
+    b = b;
+    a = a;
+  } else if (cf_p >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    let cf_w = max(width, 1.0);
+    let cf_h = max(height, 1.0);
+    let cf_tw = max(input_width("to"), 1.0);
+    let cf_th = max(input_height("to"), 1.0);
+    let cf_all = param_enum_is("opacity", "All Opaque");
+    let cf_pre = param_enum_is("opacity", "As Premult");
+    let cf_st = !cf_pre;
+
+    // ----- Mid-transition slide/shift (sinusoidal, zero at endpoints) -----
+    let cf_env = sin(3.14159265359 * cf_p);
+    let cf_shift = max(param("shift"), 0.0) * 0.5 * cf_env;
+    let cf_sdx = 0.0;
+    let cf_sdy = 0.0;
+    let cf_bdx = 0.0;
+    let cf_bdy = 0.0;
+    if (param_enum_is("shift_dir", "Left")) {
+      cf_sdx = -cf_shift * cf_w;
+      cf_bdx = cf_shift * cf_w;
+    } else if (param_enum_is("shift_dir", "Right")) {
+      cf_sdx = cf_shift * cf_w;
+      cf_bdx = -cf_shift * cf_w;
+    } else if (param_enum_is("shift_dir", "Up")) {
+      cf_sdy = -cf_shift * cf_h;
+      cf_bdy = cf_shift * cf_h;
+    } else {
+      cf_sdy = cf_shift * cf_h;
+      cf_bdy = -cf_shift * cf_h;
+    }
+
+    // ----- Background (to) at its shifted position -----
+    let cf_bx = x - cf_bdx;
+    let cf_by = y - cf_bdy;
+    let cf_bin = (cf_bx >= 0.0) && (cf_bx <= cf_tw - 1.0) && (cf_by >= 0.0) && (cf_by <= cf_th - 1.0);
+    let cf_bpr = 0.0;
+    let cf_bpg = 0.0;
+    let cf_bpb = 0.0;
+    let cf_bpa = 0.0;
+    if (cf_bin) {
+      cf_bpr = input_r("to", cf_bx, cf_by, 0.0, 0.0);
+      cf_bpg = input_g("to", cf_bx, cf_by, 0.0, 0.0);
+      cf_bpb = input_b("to", cf_bx, cf_by, 0.0, 0.0);
+      cf_bpa = clamp(input_a("to", cf_bx, cf_by, 0.0, 0.0), 0.0, 1.0);
+    }
+
+    // ----- Card geometry -----
+    let cf_px = x - cf_sdx;
+    let cf_py = y - cf_sdy;
+    let cf_rev = clamp(floor(param_int("revolutions") + 0.0001), 0.0, 12.0);
+    let cf_horiz = param_enum_is("spin_dir", "Left") || param_enum_is("spin_dir", "Right");
+    let cf_sgn = (param_enum_is("spin_dir", "Right") || param_enum_is("spin_dir", "Down")) ? 1.0 : -1.0;
+    let cf_scx = (cf_w - 1.0) * 0.5;
+    let cf_scy = (cf_h - 1.0) * 0.5;
+    let cf_hwx = max((cf_w - 1.0) * 0.5, 0.0);
+    let cf_hwy = max((cf_h - 1.0) * 0.5, 0.0);
+
+    let cf_slide_x = 0.0;
+    let cf_slide_y = 0.0;
+    if (cf_rev < 0.5) {
+      if (param_enum_is("spin_dir", "Left")) {
+        cf_slide_x = cf_p * cf_w;
+      } else if (param_enum_is("spin_dir", "Right")) {
+        cf_slide_x = -cf_p * cf_w;
+      } else if (param_enum_is("spin_dir", "Up")) {
+        cf_slide_y = cf_p * cf_h;
+      } else {
+        cf_slide_y = -cf_p * cf_h;
+      }
+    }
+    let cf_apx = cf_px + cf_slide_x;
+    let cf_apy = cf_py + cf_slide_y;
+
+    let cf_c = 1.0;
+    let cf_sn = 0.0;
+    let cf_depth = 1.0;
+    let cf_den = 1.0;
+    let cf_u = 0.0;
+    let cf_v = 0.0;
+    let cf_hit = (cf_p < 0.0);
+    let cf_back = (cf_p < 0.0);
+    if (cf_rev < 0.5) {
+      if ((cf_apx >= 0.0) && (cf_apx <= cf_w - 1.0) && (cf_apy >= 0.0) && (cf_apy <= cf_h - 1.0)) {
+        cf_hit = (cf_p > -1.0);
+      }
+    } else {
+      let cf_persp = clamp(param("perspective"), 0.25, 4.0);
+      cf_depth = 2.0 / cf_persp;
+      let cf_ss = sin(3.14159265359 * cf_p);
+      let cf_theta = 3.14159265359 * cf_p + 6.28318530718 * max(cf_rev - 1.0, 0.0) * cf_ss * cf_ss;
+      cf_c = cos(cf_theta);
+      cf_sn = sin(cf_theta) * cf_sgn;
+      let cf_xn = (cf_px - cf_scx) / (cf_w * 0.5);
+      let cf_yn = (cf_py - cf_scy) / (cf_h * 0.5);
+      if (cf_horiz) {
+        cf_den = cf_c - cf_xn * cf_sn / cf_depth;
+        if (abs(cf_den) > 0.05) {
+          cf_u = cf_xn / cf_den;
+          cf_v = cf_yn * (1.0 + cf_u * cf_sn / cf_depth);
+        }
+      } else {
+        cf_den = cf_c - cf_yn * cf_sn / cf_depth;
+        if (abs(cf_den) > 0.05) {
+          cf_v = cf_yn / cf_den;
+          cf_u = cf_xn * (1.0 + cf_v * cf_sn / cf_depth);
+        }
+      }
+      if ((abs(cf_c) > 0.012) && (abs(cf_den) > 0.05) && (abs(cf_u) <= 1.0) && (abs(cf_v) <= 1.0)) {
+        cf_hit = (cf_p > -1.0);
+        cf_back = (cf_c < 0.0);
+      }
+    }
+
+    // ----- Foreground card sample: outgoing source on front, incoming to on back -----
+    let cf_fpr = 0.0;
+    let cf_fpg = 0.0;
+    let cf_fpb = 0.0;
+    let cf_fpa = 0.0;
+    if (cf_hit) {
+      if (cf_rev < 0.5) {
+        cf_fpr = input_r("source", cf_apx, cf_apy, 0.0, 0.0);
+        cf_fpg = input_g("source", cf_apx, cf_apy, 0.0, 0.0);
+        cf_fpb = input_b("source", cf_apx, cf_apy, 0.0, 0.0);
+        cf_fpa = clamp(input_a("source", cf_apx, cf_apy, 0.0, 0.0), 0.0, 1.0);
+      } else if (!cf_back) {
+        let cf_sxa = cf_scx + cf_u * cf_hwx;
+        let cf_sya = cf_scy + cf_v * cf_hwy;
+        cf_fpr = input_r("source", cf_sxa, cf_sya, 0.0, 0.0);
+        cf_fpg = input_g("source", cf_sxa, cf_sya, 0.0, 0.0);
+        cf_fpb = input_b("source", cf_sxa, cf_sya, 0.0, 0.0);
+        cf_fpa = clamp(input_a("source", cf_sxa, cf_sya, 0.0, 0.0), 0.0, 1.0);
+      } else {
+        let cf_tcx = (cf_tw - 1.0) * 0.5;
+        let cf_tcy = (cf_th - 1.0) * 0.5;
+        let cf_bxa = cf_tcx + cf_u * max((cf_tw - 1.0) * 0.5, 0.0);
+        let cf_bya = cf_tcy + cf_v * max((cf_th - 1.0) * 0.5, 0.0);
+        cf_fpr = input_r("to", cf_bxa, cf_bya, 0.0, 0.0);
+        cf_fpg = input_g("to", cf_bxa, cf_bya, 0.0, 0.0);
+        cf_fpb = input_b("to", cf_bxa, cf_bya, 0.0, 0.0);
+        cf_fpa = clamp(input_a("to", cf_bxa, cf_bya, 0.0, 0.0), 0.0, 1.0);
+      }
+    }
+
+    // ----- Analytic drop shadow cast by the card silhouette onto the background -----
+    let cf_sha = 0.0;
+    let cf_sh_op = clamp(param("shadow_opacity"), 0.0, 4.0);
+    if ((cf_sh_op > 0.00001) && cf_bin) {
+      let cf_shx = param_x("shadow_shift") * cf_w;
+      let cf_shy = param_y("shadow_shift") * cf_h;
+      let cf_sblur = clamp(param("shadow_blur"), 0.0, 4.0) * 0.5;
+      let cf_cov = 0.0;
+      if (cf_rev < 0.5) {
+        let cf_hx = cf_apx - cf_shx;
+        let cf_hy = cf_apy - cf_shy;
+        let cf_edx = min(cf_hx, (cf_w - 1.0) - cf_hx);
+        let cf_edy = min(cf_hy, (cf_h - 1.0) - cf_hy);
+        let cf_ed = min(cf_edx, cf_edy);
+        let cf_softpx = cf_sblur * max(min(cf_w, cf_h) * 0.5, 1.0);
+        if (cf_softpx > 0.0001) {
+          cf_cov = smoothstep(-cf_softpx, cf_softpx, cf_ed);
+        } else {
+          cf_cov = (cf_ed >= 0.0) ? 1.0 : 0.0;
+        }
+      } else {
+        let cf_hxn = (cf_px - cf_shx - cf_scx) / (cf_w * 0.5);
+        let cf_hyn = (cf_py - cf_shy - cf_scy) / (cf_h * 0.5);
+        let cf_hden = 1.0;
+        let cf_hu = 0.0;
+        let cf_hv = 0.0;
+        if (cf_horiz) {
+          cf_hden = cf_c - cf_hxn * cf_sn / cf_depth;
+          if (abs(cf_hden) > 0.05) {
+            cf_hu = cf_hxn / cf_hden;
+            cf_hv = cf_hyn * (1.0 + cf_hu * cf_sn / cf_depth);
+          }
+        } else {
+          cf_hden = cf_c - cf_hyn * cf_sn / cf_depth;
+          if (abs(cf_hden) > 0.05) {
+            cf_hv = cf_hyn / cf_hden;
+            cf_hu = cf_hxn * (1.0 + cf_hv * cf_sn / cf_depth);
+          }
+        }
+        if ((abs(cf_c) > 0.012) && (abs(cf_hden) > 0.05)) {
+          let cf_hedge = max(abs(cf_hu), abs(cf_hv));
+          if (cf_sblur > 0.0001) {
+            cf_cov = 1.0 - smoothstep(1.0 - cf_sblur, 1.0 + cf_sblur, cf_hedge);
+          } else {
+            cf_cov = (cf_hedge <= 1.0) ? 1.0 : 0.0;
+          }
+        }
+      }
+      cf_sha = clamp(cf_sh_op * cf_cov, 0.0, 1.0);
+    }
+
+    // ----- Color normalization, shadow and compositing -----
+    let cf_shr = clamp(param_r("shadow_color"), 0.0, 1.0);
+    let cf_shg = clamp(param_g("shadow_color"), 0.0, 1.0);
+    let cf_shb = clamp(param_b("shadow_color"), 0.0, 1.0);
+    let cf_br = cf_bpr;
+    let cf_bg = cf_bpg;
+    let cf_bb = cf_bpb;
+    let cf_ba = cf_bpa;
+    if (cf_st) {
+      let cf_bu = (cf_ba > 0.00001) ? (1.0 / cf_ba) : 0.0;
+      cf_br = clamp(cf_br * cf_bu, 0.0, 1.0);
+      cf_bg = clamp(cf_bg * cf_bu, 0.0, 1.0);
+      cf_bb = clamp(cf_bb * cf_bu, 0.0, 1.0);
+      cf_br = mix(cf_br, cf_shr, cf_sha);
+      cf_bg = mix(cf_bg, cf_shg, cf_sha);
+      cf_bb = mix(cf_bb, cf_shb, cf_sha);
+      if (cf_all) {
+        cf_ba = 1.0;
+      }
+    } else {
+      cf_br = clamp(cf_br, 0.0, cf_ba);
+      cf_bg = clamp(cf_bg, 0.0, cf_ba);
+      cf_bb = clamp(cf_bb, 0.0, cf_ba);
+      cf_br = mix(cf_br, cf_ba * cf_shr, cf_sha);
+      cf_bg = mix(cf_bg, cf_ba * cf_shg, cf_sha);
+      cf_bb = mix(cf_bb, cf_ba * cf_shb, cf_sha);
+    }
+
+    let cf_fr = cf_fpr;
+    let cf_fg = cf_fpg;
+    let cf_fb = cf_fpb;
+    let cf_fa = cf_fpa;
+    if (cf_st) {
+      let cf_fu = (cf_fa > 0.00001) ? (1.0 / cf_fa) : 0.0;
+      cf_fr = clamp(cf_fr * cf_fu, 0.0, 1.0);
+      cf_fg = clamp(cf_fg * cf_fu, 0.0, 1.0);
+      cf_fb = clamp(cf_fb * cf_fu, 0.0, 1.0);
+      if (cf_all) {
+        cf_fa = cf_hit ? 1.0 : 0.0;
+      } else {
+        cf_fa = cf_hit ? cf_fa : 0.0;
+      }
+    } else {
+      cf_fr = clamp(cf_fr, 0.0, cf_fa);
+      cf_fg = clamp(cf_fg, 0.0, cf_fa);
+      cf_fb = clamp(cf_fb, 0.0, cf_fa);
+    }
+
+    if (cf_all) {
+      let cf_mr = mix(cf_br, cf_fr, cf_fa);
+      let cf_mg = mix(cf_bg, cf_fg, cf_fa);
+      let cf_mb = mix(cf_bb, cf_fb, cf_fa);
+      r = clamp(cf_mr, 0.0, 1.0);
+      g = clamp(cf_mg, 0.0, 1.0);
+      b = clamp(cf_mb, 0.0, 1.0);
+      a = 1.0;
+    } else if (cf_pre) {
+      let cf_pa = clamp(cf_fa + cf_ba * (1.0 - cf_fa), 0.0, 1.0);
+      let cf_pr = cf_fr + cf_br * (1.0 - cf_fa);
+      let cf_pg = cf_fg + cf_bg * (1.0 - cf_fa);
+      let cf_pb = cf_fb + cf_bb * (1.0 - cf_fa);
+      r = clamp(cf_pr, 0.0, cf_pa);
+      g = clamp(cf_pg, 0.0, cf_pa);
+      b = clamp(cf_pb, 0.0, cf_pa);
+      a = cf_pa;
+    } else {
+      let cf_na = clamp(cf_fa + cf_ba * (1.0 - cf_fa), 0.0, 1.0);
+      let cf_nr = cf_fr * cf_fa + cf_br * cf_ba * (1.0 - cf_fa);
+      let cf_ng = cf_fg * cf_fa + cf_bg * cf_ba * (1.0 - cf_fa);
+      let cf_nb = cf_fb * cf_fa + cf_bb * cf_ba * (1.0 - cf_fa);
+      r = clamp(cf_nr, 0.0, cf_na);
+      g = clamp(cf_ng, 0.0, cf_na);
+      b = clamp(cf_nb, 0.0, cf_na);
+      a = cf_na;
+    }
+  }
+}

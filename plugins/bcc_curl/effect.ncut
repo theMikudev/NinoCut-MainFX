@@ -1,0 +1,205 @@
+// BCC+ Curl - NinoCut MainFX (v3, clean-room)
+// Vendor reference: Boris FX Continuum 2027, BCC Warp category.
+// Procedural animated warp regions: bounded 3x3 cell search (hash2 only, no
+// lookups), then exactly one nearest-neighbour source lookup per moved pixel
+// (filter 0, edge-mode wrap); neutral/transparent/Grid pixels skip the lookup.
+output rgba8;
+
+shader {
+  let cl_dens = clamp(round(param("density")), 1.0, 24.0);
+  let cl_cell = max(width, max(height, 1.0)) / cl_dens;
+  let cl_gx = x / max(cl_cell, 0.0001);
+  let cl_gy = y / max(cl_cell, 0.0001);
+  let cl_cix = floor(cl_gx);
+  let cl_ciy = floor(cl_gy);
+  let cl_seed = clamp(round(param("random_seed")), 0.0, 9999.0);
+  let cl_seedx = cl_seed * 0.137 + 1.7;
+  let cl_seedy = cl_seed * 0.293 + 3.1;
+  let cl_fbase = 0.0;
+  if (param_enum_is("flow_direction", "Left")) { cl_fbase = 3.14159265359; }
+  else if (param_enum_is("flow_direction", "Up")) { cl_fbase = -1.57079632679; }
+  else if (param_enum_is("flow_direction", "Down")) { cl_fbase = 1.57079632679; }
+  let cl_fdirr = clamp(param("flow_direction_randomizer"), 0.0, 100.0) / 100.0;
+  let cl_fspeed = clamp(param("flow_speed"), 0.0, 10.0);
+  let cl_fspr = clamp(param("flow_speed_randomizer"), 0.0, 100.0) / 100.0;
+  let cl_ampr = clamp(param("warp_amplitude_randomizer"), 0.0, 100.0) / 100.0;
+  let cl_dirr = clamp(param("warp_direction_randomizer"), 0.0, 100.0) / 100.0;
+  let cl_radr = clamp(param("radius_randomizer"), 0.0, 100.0) / 100.0;
+  let cl_radpx = clamp(param("radius"), 1.0, 100.0) / 100.0 * min(width, height) * 0.5;
+  let cl_radc = clamp(cl_radpx / max(cl_cell, 0.0001), 0.03, 2.5);
+  let cl_tm = time;
+
+  // Bounded 3x3 cell neighborhood search for the strongest animated warp region.
+  let cl_best = 0.0;
+  let cl_bvx = 0.0;
+  let cl_bvy = 0.0;
+  let cl_bdist = 1.0;
+  let cl_bang = 0.0;
+  let cl_baf = 1.0;
+  let cl_brad = 1.0;
+  for (let cl_oy = -1.0; cl_oy <= 1.0; cl_oy += 1.0) {
+    for (let cl_ox = -1.0; cl_ox <= 1.0; cl_ox += 1.0) {
+      let cl_cx = cl_cix + cl_ox;
+      let cl_cy = cl_ciy + cl_oy;
+      let cl_a = hash2(cl_cx * 1.37 + cl_seedx, cl_cy * 1.73 + cl_seedy);
+      let cl_b = hash2(cl_cx * 2.11 - cl_seedy + 9.1, cl_cy * 0.83 + cl_seedx - 4.7);
+      let cl_r1 = fract(cl_a * 17.31 + 0.11);
+      let cl_r2 = fract(cl_a * 31.73 + cl_b * 7.17 + 0.37);
+      let cl_r3 = fract(cl_b * 13.91 + cl_a * 3.37 + 0.59);
+      let cl_r4 = fract(cl_a * 7.13 + cl_b * 19.31 + 0.71);
+      let cl_r5 = fract(cl_b * 23.71 + cl_a * 1.93 + 0.29);
+      let cl_r6 = fract(cl_a * 11.17 + cl_b * 5.31 + 0.47);
+      let cl_r7 = fract(cl_b * 17.87 + cl_a * 9.13 + 0.83);
+      let cl_fang = cl_fbase + (cl_r2 - 0.5) * 6.2831853 * cl_fdirr;
+      let cl_fspd = cl_fspeed * mix(1.0, 0.25 + 1.5 * cl_r6, cl_fspr);
+      let cl_fdrift = 0.45 * sin(cl_fspd * cl_tm * 1.6 + 6.2831853 * cl_r5);
+      let cl_px = cl_cx + 0.25 + 0.5 * cl_r1 + cos(cl_fang) * cl_fdrift;
+      let cl_py = cl_cy + 0.25 + 0.5 * cl_r3 + sin(cl_fang) * cl_fdrift;
+      let cl_rr = max(cl_radc * mix(1.0, 0.35 + 1.3 * cl_r7, cl_radr), 0.03);
+      let cl_vx = cl_gx - cl_px;
+      let cl_vy = cl_gy - cl_py;
+      let cl_dist = hypot(cl_vx, cl_vy);
+      let cl_q = cl_dist / cl_rr;
+      let cl_fall = 0.0;
+      if (cl_q < 1.0) {
+        cl_fall = 1.0 - cl_q;
+        cl_fall = cl_fall * cl_fall * (3.0 - 2.0 * cl_fall);
+      }
+      if (cl_fall > cl_best) {
+        cl_best = cl_fall;
+        cl_bvx = cl_vx;
+        cl_bvy = cl_vy;
+        cl_bdist = cl_dist;
+        cl_bang = (cl_r4 - 0.5) * 6.2831853 * cl_dirr;
+        cl_baf = mix(1.0, 0.3 + 1.4 * cl_r5, cl_ampr);
+        cl_brad = cl_rr;
+      }
+    }
+  }
+
+  // Displacement in pixels for the selected region (falloff x per-region randomizers).
+  let cl_dx = 0.0;
+  let cl_dy = 0.0;
+  let cl_qsel = 0.0;
+  let cl_urx = 0.0;
+  let cl_ury = 0.0;
+  if ((cl_best > 0.00001) && (cl_bdist > 0.00001)) {
+    cl_urx = cl_bvx / cl_bdist;
+    cl_ury = cl_bvy / cl_bdist;
+    let cl_tnx = -cl_ury;
+    let cl_tny = cl_urx;
+    let cl_rca = cos(cl_bang);
+    let cl_rsa = sin(cl_bang);
+    let cl_rtx = cl_tnx * cl_rca - cl_tny * cl_rsa;
+    let cl_rty = cl_tnx * cl_rsa + cl_tny * cl_rca;
+    let cl_amp = clamp(param("warp_amplitude"), 0.0, 200.0) * cl_baf * cl_best;
+    cl_qsel = clamp(cl_bdist / max(cl_brad * cl_cell, 0.0001), 0.0, 1.0);
+    if (param_enum_is("warp_type", "Bulge")) {
+      cl_dx = cl_urx * cl_amp;
+      cl_dy = cl_ury * cl_amp;
+    } else if (param_enum_is("warp_type", "Spherize")) {
+      let cl_sph = (cl_qsel > 0.0001) ? ((0.6366197723675814 * asin(cl_qsel)) / cl_qsel) : 1.0;
+      let cl_sd = cl_amp * (cl_sph - 1.0) * cl_qsel;
+      cl_dx = cl_urx * cl_sd;
+      cl_dy = cl_ury * cl_sd;
+    } else {
+      cl_dx = cl_rtx * cl_amp * 1.1;
+      cl_dy = cl_rty * cl_amp * 1.1;
+    }
+  }
+
+  // Edge Mode + Grid diagnostics.
+  let cl_wrap = 0.0;
+  if (param_enum_is("edge_mode", "Reflect")) { cl_wrap = 2.0; }
+  else if (param_enum_is("edge_mode", "Wrap")) { cl_wrap = 1.0; }
+  let cl_trans = param_enum_is("edge_mode", "Transparent");
+  let cl_sx = x + cl_dx;
+  let cl_sy = y + cl_dy;
+  let cl_inb = (cl_sx >= -0.0005) && (cl_sx <= width - 1.0 + 0.0005) && (cl_sy >= -0.0005) && (cl_sy <= height - 1.0 + 0.0005);
+  let cl_grid = param_enum_is("view", "Grid");
+  let cl_gover = param_enum_is("view", "Grid over Source");
+  let cl_gcell = max(cl_cell / 4.0, 8.0);
+  let cl_glw = max(cl_gcell * 0.05, 0.75);
+  let cl_gl = (abs(fract(cl_sx / cl_gcell + 0.5) - 0.5) * cl_gcell < cl_glw) || (abs(fract(cl_sy / cl_gcell + 0.5) - 0.5) * cl_gcell < cl_glw);
+
+  if (cl_grid) {
+    let cl_gv = cl_gl ? 1.0 : 0.06;
+    r = cl_gv;
+    g = cl_gv;
+    b = cl_gv;
+    a = 1.0;
+  } else if (cl_trans && !cl_inb) {
+    r = 0.0;
+    g = 0.0;
+    b = 0.0;
+    a = 0.0;
+  } else {
+    let cl_nz = abs(cl_dx) + abs(cl_dy);
+    if (cl_nz > 0.0001) {
+      r = input_r("source", cl_sx, cl_sy, 0.0, cl_wrap);
+      g = input_g("source", cl_sx, cl_sy, 0.0, cl_wrap);
+      b = input_b("source", cl_sx, cl_sy, 0.0, cl_wrap);
+      a = input_a("source", cl_sx, cl_sy, 0.0, cl_wrap);
+    }
+
+    // Analytic Bulge / Spherize lighting: dome pseudo-normal from the selected region (no extra lookups).
+    let cl_ll = clamp(param("light_level"), 0.0, 200.0) / 100.0;
+    let cl_sl = clamp(param("shade_level"), 0.0, 100.0) / 100.0;
+    let cl_pl = clamp(param("specular_level"), 0.0, 100.0) / 100.0;
+    if (((cl_ll + cl_sl + cl_pl) > 0.0001) && (cl_best > 0.00001) && (cl_qsel < 0.9999)) {
+      let cl_h = sqrt(max(1.0 - cl_qsel * cl_qsel, 0.0));
+      let cl_kk = cl_qsel / max(cl_h, 0.06) * 0.55;
+      let cl_nx = cl_urx * cl_kk;
+      let cl_ny = cl_ury * cl_kk;
+      let cl_in = 1.0 / sqrt(cl_nx * cl_nx + cl_ny * cl_ny + 1.0);
+      cl_nx = cl_nx * cl_in;
+      cl_ny = cl_ny * cl_in;
+      let cl_nzz = cl_in;
+      let cl_az = radians(param("light_direction"));
+      let cl_el = radians(clamp(param("light_elevation"), 0.0, 90.0));
+      let cl_lx = cos(cl_el) * cos(cl_az);
+      let cl_ly = cos(cl_el) * sin(cl_az);
+      let cl_lz = sin(cl_el);
+      let cl_dif = clamp(cl_nx * cl_lx + cl_ny * cl_ly + cl_nzz * cl_lz, 0.0, 1.0);
+      let cl_lw = clamp(param("light_width"), 0.0, 100.0) / 100.0;
+      let cl_lo = clamp(1.0 - cl_lw * 0.85, 0.0, 1.0);
+      let cl_lit = smoothstep(cl_lo, clamp(cl_lo + 0.35, 0.01, 1.2), cl_dif);
+      let cl_amt = cl_ll * cl_lit;
+      let cl_lr = clamp(param_r("light_color") * cl_amt, 0.0, 1.0);
+      let cl_lg = clamp(param_g("light_color") * cl_amt, 0.0, 1.0);
+      let cl_lb = clamp(param_b("light_color") * cl_amt, 0.0, 1.0);
+      r = 1.0 - (1.0 - r) * (1.0 - cl_lr);
+      g = 1.0 - (1.0 - g) * (1.0 - cl_lg);
+      b = 1.0 - (1.0 - b) * (1.0 - cl_lb);
+      if (cl_sl > 0.0001) {
+        let cl_shf = cl_sl * (1.0 - smoothstep(0.0, 0.6, cl_dif));
+        let cl_shr = clamp(param_r("shade_color"), 0.0, 1.0);
+        let cl_shg = clamp(param_g("shade_color"), 0.0, 1.0);
+        let cl_shb = clamp(param_b("shade_color"), 0.0, 1.0);
+        r = mix(r, r * cl_shr, cl_shf);
+        g = mix(g, g * cl_shg, cl_shf);
+        b = mix(b, b * cl_shb, cl_shf);
+      }
+      if (cl_pl > 0.0001) {
+        let cl_sp = cl_pl * pow(cl_dif, 16.0);
+        r = clamp(r + param_r("specular_color") * cl_sp, 0.0, 1.0);
+        g = clamp(g + param_g("specular_color") * cl_sp, 0.0, 1.0);
+        b = clamp(b + param_b("specular_color") * cl_sp, 0.0, 1.0);
+      }
+    }
+    if (cl_gover && cl_gl) {
+      r = mix(r, 1.0, 0.85);
+      g = mix(g, 1.0, 0.85);
+      b = mix(b, 1.0, 0.85);
+    }
+  }
+
+  // Clean-room Mix with Original (0 = warped, 100 = source); skipped for Grid view.
+  let cl_mix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  if ((cl_mix > 0.0001) && !cl_grid) {
+    r = mix(r, sample_r(0.0, 0.0), cl_mix);
+    g = mix(g, sample_g(0.0, 0.0), cl_mix);
+    b = mix(b, sample_b(0.0, 0.0), cl_mix);
+    a = mix(a, sample_a(0.0, 0.0), cl_mix);
+  }
+}

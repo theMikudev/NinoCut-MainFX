@@ -1,0 +1,156 @@
+// BCC Matte Cleanup - NinoCut MainFX (v3, clean-room)
+// Stage 1 (pass bmc_level): local level remap. 5 nearest matte taps at Spread radius -> local min/max;
+//   variance weight w = (gain/100) * clamp(2*(max-min), 0, 1); b_loc = mix(black, min, w);
+//   w_loc = mix(white, max, w); level = clamp((m - b_loc) / max(w_loc - b_loc, 1e-4), 0, 1).
+// Stage 2 (passes bmc_choke_h, bmc_choke_v): bounded separable min/max morphology:
+//   positive choke expands opaque (dilation, max), negative contracts (erosion, min);
+//   3 bilinear taps per axis for |choke| < 2, else 5 bilinear taps spaced |choke|/2.
+// Stage 3 (passes bmc_blur_h, bmc_blur_v): separable 3-tap bilinear blur (0.25, 0.5, 0.25),
+//   step = max(0.5, blend*0.5), skipped when blend < 0.25.
+// Shader: ROI gate vs original matte -> Show Matte or premultiply source + Mix with Original.
+output rgba8;
+
+pass bmc_level : rgba32f {
+  let bmc_use = input_available("matte");
+  let bmc_m = bmc_use ? clamp(input_a("matte", x, y, 0.0, 0.0), 0.0, 1.0) : clamp(input_a("source", x, y, 0.0, 0.0), 0.0, 1.0);
+  let bmc_sp = clamp(param("spread"), 0.0, 10.0);
+  let bmc_mn = bmc_m;
+  let bmc_mx = bmc_m;
+  if (bmc_sp >= 0.5) {
+    let bmc_l = bmc_use ? input_a("matte", x - bmc_sp, y, 0.0, 0.0) : input_a("source", x - bmc_sp, y, 0.0, 0.0);
+    let bmc_r = bmc_use ? input_a("matte", x + bmc_sp, y, 0.0, 0.0) : input_a("source", x + bmc_sp, y, 0.0, 0.0);
+    let bmc_u = bmc_use ? input_a("matte", x, y - bmc_sp, 0.0, 0.0) : input_a("source", x, y - bmc_sp, 0.0, 0.0);
+    let bmc_d = bmc_use ? input_a("matte", x, y + bmc_sp, 0.0, 0.0) : input_a("source", x, y + bmc_sp, 0.0, 0.0);
+    bmc_mn = min(bmc_m, min(min(bmc_l, bmc_r), min(bmc_u, bmc_d)));
+    bmc_mx = max(bmc_m, max(max(bmc_l, bmc_r), max(bmc_u, bmc_d)));
+  }
+  let bmc_b = clamp(param("black"), 0.0, 100.0) / 100.0;
+  let bmc_w = clamp(param("white"), 0.0, 100.0) / 100.0;
+  if (bmc_w <= bmc_b + 0.0001) {
+    bmc_w = bmc_b + 0.004;
+  }
+  let bmc_g = clamp(param("gain"), 0.0, 100.0) / 100.0;
+  let bmc_v = clamp(2.0 * (bmc_mx - bmc_mn), 0.0, 1.0);
+  let bmc_ge = bmc_g * bmc_v;
+  let bmc_bl = mix(bmc_b, bmc_mn, bmc_ge);
+  let bmc_wl = mix(bmc_w, bmc_mx, bmc_ge);
+  let bmc_lev = clamp((bmc_m - bmc_bl) / max(bmc_wl - bmc_bl, 0.0001), 0.0, 1.0);
+  r = bmc_lev;
+  g = bmc_lev;
+  b = bmc_lev;
+  a = 1.0;
+}
+
+pass bmc_choke_h : rgba32f {
+  let bmc_c = clamp(param("choke"), -20.0, 20.0);
+  let bmc_rc = abs(bmc_c);
+  let bmc_v = clamp(pass_r("bmc_level", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+  if (bmc_rc >= 0.5) {
+    let bmc_a = pass_r("bmc_level", -bmc_rc, 0.0, 1.0, 0.0);
+    let bmc_b = pass_r("bmc_level", bmc_rc, 0.0, 1.0, 0.0);
+    if (bmc_rc < 2.0) {
+      bmc_v = (bmc_c > 0.0) ? max(bmc_v, max(bmc_a, bmc_b)) : min(bmc_v, min(bmc_a, bmc_b));
+    } else {
+      let bmc_s = bmc_rc * 0.25;
+      let bmc_2 = pass_r("bmc_level", -2.0 * bmc_s, 0.0, 1.0, 0.0);
+      let bmc_3 = pass_r("bmc_level", 2.0 * bmc_s, 0.0, 1.0, 0.0);
+      bmc_v = (bmc_c > 0.0) ? max(max(bmc_v, bmc_2), max(max(bmc_a, bmc_b), bmc_3)) : min(min(bmc_v, bmc_2), min(min(bmc_a, bmc_b), bmc_3));
+    }
+  }
+  bmc_v = clamp(bmc_v, 0.0, 1.0);
+  r = bmc_v;
+  g = bmc_v;
+  b = bmc_v;
+  a = 1.0;
+}
+
+pass bmc_choke_v : rgba32f {
+  let bmc_c = clamp(param("choke"), -20.0, 20.0);
+  let bmc_rc = abs(bmc_c);
+  let bmc_v = clamp(pass_r("bmc_choke_h", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+  if (bmc_rc >= 0.5) {
+    let bmc_a = pass_r("bmc_choke_h", 0.0, -bmc_rc, 1.0, 0.0);
+    let bmc_b = pass_r("bmc_choke_h", 0.0, bmc_rc, 1.0, 0.0);
+    if (bmc_rc < 2.0) {
+      bmc_v = (bmc_c > 0.0) ? max(bmc_v, max(bmc_a, bmc_b)) : min(bmc_v, min(bmc_a, bmc_b));
+    } else {
+      let bmc_s = bmc_rc * 0.25;
+      let bmc_2 = pass_r("bmc_choke_h", 0.0, -2.0 * bmc_s, 1.0, 0.0);
+      let bmc_3 = pass_r("bmc_choke_h", 0.0, 2.0 * bmc_s, 1.0, 0.0);
+      bmc_v = (bmc_c > 0.0) ? max(max(bmc_v, bmc_2), max(max(bmc_a, bmc_b), bmc_3)) : min(min(bmc_v, bmc_2), min(min(bmc_a, bmc_b), bmc_3));
+    }
+  }
+  bmc_v = clamp(bmc_v, 0.0, 1.0);
+  r = bmc_v;
+  g = bmc_v;
+  b = bmc_v;
+  a = 1.0;
+}
+
+pass bmc_blur_h : rgba32f {
+  let bmc_bl = clamp(param("blend"), 0.0, 20.0);
+  let bmc_v = clamp(pass_r("bmc_choke_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+  if (bmc_bl >= 0.25) {
+    let bmc_s = max(0.5, bmc_bl * 0.5);
+    bmc_v = 0.25 * pass_r("bmc_choke_v", -bmc_s, 0.0, 1.0, 0.0) + 0.5 * bmc_v + 0.25 * pass_r("bmc_choke_v", bmc_s, 0.0, 1.0, 0.0);
+  }
+  bmc_v = clamp(bmc_v, 0.0, 1.0);
+  r = bmc_v;
+  g = bmc_v;
+  b = bmc_v;
+  a = 1.0;
+}
+
+pass bmc_blur_v : rgba32f {
+  let bmc_bl = clamp(param("blend"), 0.0, 20.0);
+  let bmc_v = clamp(pass_r("bmc_blur_h", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+  if (bmc_bl >= 0.25) {
+    let bmc_s = max(0.5, bmc_bl * 0.5);
+    bmc_v = 0.25 * pass_r("bmc_blur_h", 0.0, -bmc_s, 1.0, 0.0) + 0.5 * bmc_v + 0.25 * pass_r("bmc_blur_h", 0.0, bmc_s, 1.0, 0.0);
+  }
+  bmc_v = clamp(bmc_v, 0.0, 1.0);
+  r = bmc_v;
+  g = bmc_v;
+  b = bmc_v;
+  a = 1.0;
+}
+
+shader {
+  let bmc_adj = clamp(pass_r("bmc_blur_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+  let bmc_sa = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+  let bmc_om = input_available("matte") ? clamp(input_a("matte", x, y, 0.0, 0.0), 0.0, 1.0) : bmc_sa;
+
+  // Region of Interest: hard normalized rectangle, pixel-center test.
+  let bmc_tlx = clamp(param_x("region_of_interest_top_left"), 0.0, 1.0);
+  let bmc_tly = clamp(param_y("region_of_interest_top_left"), 0.0, 1.0);
+  let bmc_brx = clamp(param_x("region_of_interest_bot_right"), 0.0, 1.0);
+  let bmc_bry = clamp(param_y("region_of_interest_bot_right"), 0.0, 1.0);
+  let bmc_x0 = min(bmc_tlx, bmc_brx);
+  let bmc_x1 = max(bmc_tlx, bmc_brx);
+  let bmc_y0 = min(bmc_tly, bmc_bry);
+  let bmc_y1 = max(bmc_tly, bmc_bry);
+  let bmc_px = (x + 0.5) / max(width, 1.0);
+  let bmc_py = (y + 0.5) / max(height, 1.0);
+  let bmc_gate = ((bmc_px >= bmc_x0) && (bmc_px <= bmc_x1) && (bmc_py >= bmc_y0) && (bmc_py <= bmc_y1)) ? 1.0 : 0.0;
+  let bmc_matte = clamp(mix(bmc_om, bmc_adj, bmc_gate), 0.0, 1.0);
+
+  if (param_enum_is("output", "Show Matte")) {
+    r = bmc_matte;
+    g = bmc_matte;
+    b = bmc_matte;
+    a = 1.0;
+  } else {
+    let bmc_pr = sample_r(0.0, 0.0);
+    let bmc_pg = sample_g(0.0, 0.0);
+    let bmc_pb = sample_b(0.0, 0.0);
+    let bmc_inv = (bmc_sa > 0.0) ? (1.0 / bmc_sa) : 0.0;
+    let bmc_sr = clamp(bmc_pr * bmc_inv, 0.0, 1.0);
+    let bmc_sg = clamp(bmc_pg * bmc_inv, 0.0, 1.0);
+    let bmc_sb = clamp(bmc_pb * bmc_inv, 0.0, 1.0);
+    let bmc_mx = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+    r = clamp(mix(bmc_sr * bmc_matte, bmc_pr, bmc_mx), 0.0, 1.0);
+    g = clamp(mix(bmc_sg * bmc_matte, bmc_pg, bmc_mx), 0.0, 1.0);
+    b = clamp(mix(bmc_sb * bmc_matte, bmc_pb, bmc_mx), 0.0, 1.0);
+    a = clamp(mix(bmc_matte, bmc_sa, bmc_mx), 0.0, 1.0);
+  }
+}

@@ -1,0 +1,124 @@
+// DissolveVortex - NinoCut MainFX (v3)
+// Clean-room remake of the documented Boris FX Sapphire 2027 DissolveVortex (S_DissolveVortex) transition.
+// Single shader: Hermite-eased dissolve + radius-weighted vortex twist for source (ramping in) and to (unwinding),
+// optional added rotation, explicit No/Tile/Reflect wrap, nearest single-sample lookups and exact 0/1 early-outs.
+output rgba8;
+
+fn dv_wrapc(c, size, mode) =
+  (size <= 1.0) ? 0.0 :
+  ((mode < 0.5) ? clamp(c, 0.0, size - 1.0) :
+  ((mode < 1.5) ? mod(c, size) :
+  ((mod(c, 2.0 * (size - 1.0)) <= (size - 1.0)) ? mod(c, 2.0 * (size - 1.0)) : (2.0 * (size - 1.0)) - mod(c, 2.0 * (size - 1.0)))));
+
+shader {
+  let dv_prog = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let dv_tot = duration * fps;
+    dv_prog = (dv_tot > 1.000001) ? clamp(frame / (dv_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let dv_m0 = 1.0 - clamp(param("slow_in"), 0.0, 1.0);
+  let dv_m1 = 1.0 - clamp(param("slow_out"), 0.0, 1.0);
+  let dv_p2 = dv_prog * dv_prog;
+  let dv_p3 = dv_p2 * dv_prog;
+  let dv_p = clamp((dv_p3 - 2.0 * dv_p2 + dv_prog) * dv_m0 + (-2.0 * dv_p3 + 3.0 * dv_p2) + (dv_p3 - dv_p2) * dv_m1, 0.0, 1.0);
+  if (param_enum_is("transition_dir", "Dissolve On from Bg")) {
+    dv_p = 1.0 - dv_p;
+  }
+
+  if (dv_p <= 0.0) {
+    r = r;
+    g = g;
+    b = b;
+    a = a;
+  } else if (dv_p >= 1.0) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    let dv_env = clamp(sin(3.14159265359 * dv_p), 0.0, 1.0);
+    let dv_cx = (width - 1.0) * 0.5 + clamp(param_x("center"), -8.0, 8.0) * width;
+    let dv_cy = (height - 1.0) * 0.5 + clamp(param_y("center"), -8.0, 8.0) * height;
+    let dv_dx = x - dv_cx;
+    let dv_dy = y - dv_cy;
+    let dv_minwh = max(min(width, height), 1.0);
+    let dv_rho = hypot(dv_dx, dv_dy) / max(0.5 * dv_minwh, 0.001);
+    let dv_ir = clamp(param("inner_radius"), 0.0, 8.0);
+    let dv_phase = (dv_ir > 0.0001) ? smoothstep(0.0, dv_ir, dv_rho) : 1.0;
+    let dv_den = max(dv_rho, 0.08);
+    let dv_vam = clamp(param("vortex_amount"), -1440.0, 1440.0);
+    let dv_ram = clamp(param("rel_amount2"), -16.0, 16.0);
+    let dv_rot = clamp(param("rotate_amount"), -1440.0, 1440.0);
+
+    // Outgoing source twist ramps in with progress; incoming to twist starts at vortex*rel_amount2 and unwinds to 0.
+    let dv_as = radians(dv_vam * dv_p * dv_phase / dv_den + dv_rot * dv_env);
+    let dv_at = radians(dv_vam * dv_ram * (1.0 - dv_p) * dv_phase / dv_den + dv_rot * dv_env);
+    let dv_cs = cos(dv_as);
+    let dv_ss = sin(dv_as);
+    let dv_ct = cos(dv_at);
+    let dv_st = sin(dv_at);
+    let dv_sx = dv_cx + dv_dx * dv_cs + dv_dy * dv_ss;
+    let dv_sy = dv_cy - dv_dx * dv_ss + dv_dy * dv_cs;
+    let dv_tx = dv_cx + dv_dx * dv_ct + dv_dy * dv_st;
+    let dv_ty = dv_cy - dv_dx * dv_st + dv_dy * dv_ct;
+
+    let dv_mx = param_enum("wrap_x");
+    let dv_my = param_enum("wrap_y");
+    let dv_w = max(width, 1.0);
+    let dv_h = max(height, 1.0);
+    let dv_twi = max(input_width("to"), 1.0);
+    let dv_thi = max(input_height("to"), 1.0);
+    let dv_qsx = dv_wrapc(dv_sx, dv_w, dv_mx);
+    let dv_qsy = dv_wrapc(dv_sy, dv_h, dv_my);
+    let dv_qtx = dv_wrapc(dv_tx, dv_twi, dv_mx);
+    let dv_qty = dv_wrapc(dv_ty, dv_thi, dv_my);
+    let dv_ins = ((dv_mx > 0.5) || ((dv_sx >= 0.0) && (dv_sx <= dv_w - 1.0))) && ((dv_my > 0.5) || ((dv_sy >= 0.0) && (dv_sy <= dv_h - 1.0)));
+    let dv_int = ((dv_mx > 0.5) || ((dv_tx >= 0.0) && (dv_tx <= dv_twi - 1.0))) && ((dv_my > 0.5) || ((dv_ty >= 0.0) && (dv_ty <= dv_thi - 1.0)));
+    let dv_ms = dv_ins ? 1.0 : 0.0;
+    let dv_mt = dv_int ? 1.0 : 0.0;
+
+    // Nearest-neighbour lookups (filter 0).
+    let dv_sr = input_r("source", dv_qsx, dv_qsy, 0.0, 0.0) * dv_ms;
+    let dv_sg = input_g("source", dv_qsx, dv_qsy, 0.0, 0.0) * dv_ms;
+    let dv_sb = input_b("source", dv_qsx, dv_qsy, 0.0, 0.0) * dv_ms;
+    let dv_sa = clamp(input_a("source", dv_qsx, dv_qsy, 0.0, 0.0) * dv_ms, 0.0, 1.0);
+    let dv_tr = input_r("to", dv_qtx, dv_qty, 0.0, 0.0) * dv_mt;
+    let dv_tg = input_g("to", dv_qtx, dv_qty, 0.0, 0.0) * dv_mt;
+    let dv_tb = input_b("to", dv_qtx, dv_qty, 0.0, 0.0) * dv_mt;
+    let dv_ta = clamp(input_a("to", dv_qtx, dv_qty, 0.0, 0.0) * dv_mt, 0.0, 1.0);
+
+    let dv_all = param_enum_is("opacity", "All Opaque");
+    let dv_pre = param_enum_is("opacity", "As Premult");
+    if (dv_pre) {
+      let dv_aop = clamp(mix(dv_sa, dv_ta, dv_p), 0.0, 1.0);
+      r = clamp(mix(dv_sr, dv_tr, dv_p), 0.0, dv_aop);
+      g = clamp(mix(dv_sg, dv_tg, dv_p), 0.0, dv_aop);
+      b = clamp(mix(dv_sb, dv_tb, dv_p), 0.0, dv_aop);
+      a = dv_aop;
+    } else {
+      let dv_su = dv_all ? 1.0 : ((dv_sa > 0.00001) ? (1.0 / dv_sa) : 0.0);
+      let dv_tu = dv_all ? 1.0 : ((dv_ta > 0.00001) ? (1.0 / dv_ta) : 0.0);
+      let dv_bsr = clamp(dv_sr * dv_su, 0.0, 1.0);
+      let dv_bsg = clamp(dv_sg * dv_su, 0.0, 1.0);
+      let dv_bsb = clamp(dv_sb * dv_su, 0.0, 1.0);
+      let dv_btr = clamp(dv_tr * dv_tu, 0.0, 1.0);
+      let dv_btg = clamp(dv_tg * dv_tu, 0.0, 1.0);
+      let dv_btb = clamp(dv_tb * dv_tu, 0.0, 1.0);
+      let dv_mr = mix(dv_bsr, dv_btr, dv_p);
+      let dv_mg = mix(dv_bsg, dv_btg, dv_p);
+      let dv_mb = mix(dv_bsb, dv_btb, dv_p);
+      if (dv_all) {
+        r = clamp(dv_mr, 0.0, 1.0);
+        g = clamp(dv_mg, 0.0, 1.0);
+        b = clamp(dv_mb, 0.0, 1.0);
+        a = 1.0;
+      } else {
+        let dv_aon = clamp(mix(dv_sa, dv_ta, dv_p), 0.0, 1.0);
+        r = clamp(dv_mr * dv_aon, 0.0, dv_aon);
+        g = clamp(dv_mg * dv_aon, 0.0, dv_aon);
+        b = clamp(dv_mb * dv_aon, 0.0, dv_aon);
+        a = dv_aon;
+      }
+    }
+  }
+}

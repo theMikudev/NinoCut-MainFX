@@ -1,0 +1,92 @@
+// BCC Tile Mosaic - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 documentation of the controls.
+// Single compact shader: one nearest source tap per pixel at the tile centre, analytic grout
+// mask, edge-bevel emboss, deterministic surface grit, ragged seam noise when Shape > 0.
+output rgba8;
+
+shader {
+  let tm_sa = clamp(a, 0.0, 1.0);
+  let tm_keep = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  let tm_tx = clamp(param("tile_size_x"), 4.0, 512.0);
+  let tm_ty = param_bool("lock_to_scale_x") ? tm_tx : clamp(param("tile_size_y"), 4.0, 512.0);
+  let tm_seed = param("seed");
+  let tm_shape = clamp(param("shape"), 0.0, 100.0) / 100.0;
+
+  // Grid coordinates in cell units.
+  let tm_u = (x + 0.5) / tm_tx;
+  let tm_v = (y + 0.5) / tm_ty;
+  let tm_du = 0.0;
+  let tm_dv = 0.0;
+  if (tm_shape > 0.0001) {
+    // Ragged seams: vertical seams shift with y, horizontal seams shift with x.
+    let tm_rag = tm_shape * 0.62;
+    tm_du = tm_rag * ((noise2(tm_v * 1.15 + tm_seed * 0.37 + 3.1, 2.7, tm_seed + 1.0) - 0.5) * 0.8
+      + (noise2(tm_v * 3.9 + 9.1, 5.3, tm_seed + 2.0) - 0.5) * 0.35);
+    tm_dv = tm_rag * ((noise2(tm_u * 1.15 + tm_seed * 0.53 + 7.7, 8.9, tm_seed + 3.0) - 0.5) * 0.8
+      + (noise2(tm_u * 3.9 + 4.3, 1.9, tm_seed + 4.0) - 0.5) * 0.35);
+  }
+  let tm_uu = tm_u + tm_du;
+  let tm_vv = tm_v + tm_dv;
+  let tm_ci = floor(tm_uu);
+  let tm_cj = floor(tm_vv);
+  let tm_fu = fract(tm_uu) - 0.5;
+  let tm_fv = fract(tm_vv) - 0.5;
+
+  // Tile centre in source pixel coordinates (compensated for the seam shift): one nearest tap.
+  let tm_sx = (tm_ci + 0.5 - tm_du) * tm_tx - 0.5;
+  let tm_sy = (tm_cj + 0.5 - tm_dv) * tm_ty - 0.5;
+  let tm_ta = clamp(input_a("source", tm_sx, tm_sy, 0.0, 0.0), 0.0, 1.0);
+  let tm_ti = (tm_ta > 0.00001) ? 1.0 / tm_ta : 0.0;
+  let tm_tr = clamp(input_r("source", tm_sx, tm_sy, 0.0, 0.0) * tm_ti, 0.0, 1.0);
+  let tm_tg = clamp(input_g("source", tm_sx, tm_sy, 0.0, 0.0) * tm_ti, 0.0, 1.0);
+  let tm_tb = clamp(input_b("source", tm_sx, tm_sy, 0.0, 0.0) * tm_ti, 0.0, 1.0);
+
+  // Grout: distance to the nearest tile edge in pixels vs Tile Gap Width.
+  let tm_ex = (0.5 - abs(tm_fu)) * tm_tx;
+  let tm_ey = (0.5 - abs(tm_fv)) * tm_ty;
+  let tm_ed = min(tm_ex, tm_ey);
+  let tm_gap = clamp(param("tile_gap_width"), 0.0, 64.0);
+  let tm_tilem = 1.0;
+  if (tm_gap > 0.0001) {
+    tm_tilem = smoothstep(tm_gap * 0.5 - 0.75, tm_gap * 0.5 + 0.75, tm_ed);
+  }
+  let tm_gr = clamp(param_r("tile_gap_color"), 0.0, 1.0);
+  let tm_gg = clamp(param_g("tile_gap_color"), 0.0, 1.0);
+  let tm_gb = clamp(param_b("tile_gap_color"), 0.0, 1.0);
+  let tm_or = mix(tm_gr, tm_tr, tm_tilem);
+  let tm_og = mix(tm_gg, tm_tg, tm_tilem);
+  let tm_ob = mix(tm_gb, tm_tb, tm_tilem);
+
+  // Emboss: bevel inside tile faces, lit from Direction (degrees, y-down space).
+  let tm_rel = clamp(param("relief"), 0.0, 100.0) / 100.0;
+  if (param_bool("emboss_on") && tm_rel > 0.0001 && tm_tilem > 0.0005) {
+    let tm_bw = clamp(0.14 * min(tm_tx, tm_ty), 1.0, 24.0);
+    let tm_dir = radians(clamp(param("direction"), 0.0, 360.0));
+    let tm_lx = cos(tm_dir);
+    let tm_ly = sin(tm_dir);
+    let tm_bev = clamp(1.0 - tm_ed / tm_bw, 0.0, 1.0);
+    let tm_nrm = (tm_ex < tm_ey) ? sign(tm_fu) * tm_lx : sign(tm_fv) * tm_ly;
+    let tm_con = clamp(param("contrast"), 0.0, 100.0) / 100.0;
+    let tm_del = tm_nrm * tm_bev * tm_rel * (0.25 + 1.25 * tm_con) * tm_tilem;
+    tm_or = clamp(tm_or * (1.0 + 0.9 * tm_del) + 0.18 * tm_del, 0.0, 1.0);
+    tm_og = clamp(tm_og * (1.0 + 0.9 * tm_del) + 0.18 * tm_del, 0.0, 1.0);
+    tm_ob = clamp(tm_ob * (1.0 + 0.9 * tm_del) + 0.18 * tm_del, 0.0, 1.0);
+  }
+
+  // Surface grit: deterministic value noise over tile faces only.
+  let tm_na = clamp(param("noise_amount"), 0.0, 100.0) / 100.0;
+  if (tm_na > 0.0001 && tm_tilem > 0.0005) {
+    let tm_ns = max(clamp(param("noise_size"), 0.25, 64.0), 0.25);
+    let tm_gn = noise2(x / tm_ns * 0.9 + tm_seed * 3.1, y / tm_ns * 0.9 + tm_seed * 5.7, tm_seed * 1.9 + 11.0) - 0.5;
+    let tm_ga = tm_gn * tm_na * 0.6 * tm_tilem;
+    tm_or = clamp(tm_or + tm_ga, 0.0, 1.0);
+    tm_og = clamp(tm_og + tm_ga, 0.0, 1.0);
+    tm_ob = clamp(tm_ob + tm_ga, 0.0, 1.0);
+  }
+
+  // Premultiply by preserved source alpha, then Mix With Original.
+  r = clamp(mix(tm_or * tm_sa, r, tm_keep), 0.0, 1.0);
+  g = clamp(mix(tm_og * tm_sa, g, tm_keep), 0.0, 1.0);
+  b = clamp(mix(tm_ob * tm_sa, b, tm_keep), 0.0, 1.0);
+  a = tm_sa;
+}

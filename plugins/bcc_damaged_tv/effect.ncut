@@ -1,0 +1,206 @@
+// BCC Damaged TV - NinoCut MainFX (v3)
+// Clean-room implementation from the public Boris FX Continuum 2027 control list.
+// Compact single-shader CRT damage: wrap sampling at base / RBG gun taps + at most 2 ghost taps (5 sample positions max).
+output rgba8;
+
+shader {
+  let auto_mode = param("control_type") < 0.5;
+  let seed = clamp(param("seed"), 0.0, 9999.0);
+  let t = time;
+  let ss = clamp(param("signal_strength"), 0.0, 100.0) / 100.0;
+  let bf = clamp(param("breaking_frequency"), 0.0, 100.0) / 100.0;
+
+  // Reception quality: Auto oscillates between Min/Max thresholds over time; Manual uses Signal Strength alone.
+  let qual_auto = 1.0;
+  if (auto_mode) {
+    let mn = clamp(param("min_signal_threshold"), 0.0, 100.0) / 100.0;
+    let mx = clamp(param("max_signal_threshold"), 0.0, 100.0) / 100.0;
+    let ph = 0.5 + 0.5 * sin(t * (1.0 + bf * 5.0) + seed * 0.37);
+    qual_auto = mix(min(mn, mx), max(mn, mx), ph);
+  }
+  let sev = clamp(1.0 - ss * qual_auto, 0.0, 1.0);
+
+  // Rolling offsets (speeds ignored in Manual).
+  let roll_x = clamp(param("h_rolling_offset"), -512.0, 512.0);
+  let roll_y = clamp(param("v_rolling_offset"), -512.0, 512.0);
+  if (auto_mode) {
+    roll_x = roll_x + clamp(param("h_rolling_speed"), -200.0, 200.0) * t;
+    roll_y = roll_y + clamp(param("v_rolling_speed"), -200.0, 200.0) * t;
+  }
+
+  // Distorted picture edge: top/bottom weighted waveform Noise / Triangle / Sawtooth.
+  let u = x / max(width, 1.0);
+  let v = y / max(height, 1.0);
+  let ew = max(1.0 - smoothstep(0.0, 0.22, v), smoothstep(0.78, 1.0, v));
+  let jag = clamp(param("edge_jaggedness"), 0.0, 100.0) / 100.0;
+  let dist_amt = clamp(param("distorted_amount"), 0.0, 100.0) / 100.0;
+  let sh = 0.0;
+  if (ew > 0.001) {
+    let es = param("edge_shapes");
+    if (es < 0.5) {
+      let row = floor(y + (auto_mode ? floor(t * 12.0) : 0.0));
+      let col = floor(u * (4.0 + 60.0 * jag));
+      sh = hash2(row * 0.713 + col * 0.137 + seed * 1.17, col * 0.417 + seed * 0.31) * 2.0 - 1.0;
+    } else if (es < 1.5) {
+      let f = fract((u * (2.0 + 8.0 * (1.0 - jag)) + (auto_mode ? t * 0.6 : 0.0)) * (1.0 + jag));
+      sh = 1.0 - 4.0 * abs(f - 0.5);
+    } else {
+      let f = fract((u * (2.0 + 8.0 * (1.0 - jag)) + (auto_mode ? t * 0.6 : 0.0)) * (1.0 + jag));
+      sh = f * 2.0 - 1.0;
+    }
+  }
+  let dx_edge = sh * ew * dist_amt * sev * (24.0 + 40.0 * jag);
+  let dy_edge = sh * ew * dist_amt * sev * 5.0;
+
+  // Breaking Frequency tear bands: hash-selected horizontal bands shift in x.
+  let dx_tear = 0.0;
+  if (bf > 0.0001) {
+    let bh = 6.0 + 26.0 * (1.0 - bf);
+    let bi = floor(y / bh);
+    let th = hash2(bi * 0.731 + (auto_mode ? floor(t * 18.0) * 0.173 : 0.0), seed * 1.31 + 5.0);
+    if (th > 0.55) {
+      dx_tear = (th - 0.775) * 2.0 * bf * dist_amt * sev * 90.0;
+    }
+  }
+
+  // Sampling coords subtract picture displacements so positive roll/edge/tear moves the picture right/down.
+  let qx = x - roll_x - dx_edge - dx_tear;
+  let qy = y - roll_y - dy_edge;
+
+  // Color gun offsets (positive moves that gun right/down), clamped -64..64 px.
+  let rx = clamp(param_x("red_offset"), -64.0, 64.0);
+  let ry = clamp(param_y("red_offset"), -64.0, 64.0);
+  let gx = clamp(param_x("green_offset"), -64.0, 64.0);
+  let gy = clamp(param_y("green_offset"), -64.0, 64.0);
+  let bx = clamp(param_x("blue_offset"), -64.0, 64.0);
+  let by = clamp(param_y("blue_offset"), -64.0, 64.0);
+
+  // 3 gun taps + alpha at the red gun tap (subtract gun offset so positive moves that gun right/down).
+  let colr = input_r("source", qx - rx, qy - ry, 0.0, 1.0);
+  let colg = input_g("source", qx - gx, qy - gy, 0.0, 1.0);
+  let colb = input_b("source", qx - bx, qy - by, 0.0, 1.0);
+  let aa = clamp(input_a("source", qx - rx, qy - ry, 0.0, 1.0), 0.0, 1.0);
+
+  // Ghosting: up to 2 luma echoes offset along +x/+0.35y.
+  let gs = clamp(param("ghost_strength"), 0.0, 100.0) / 100.0 * sev;
+  let gcount = clamp(param("ghost_count"), 0.0, 2.0);
+  if (gs > 0.001 && gcount >= 0.5) {
+    let gd = clamp(param("ghost_distance"), 0.0, 64.0);
+    let w1 = gs * 0.65;
+    let o1 = gd;
+    let p1 = 0.2126 * input_r("source", qx - o1, qy - o1 * 0.35, 0.0, 1.0)
+           + 0.7152 * input_g("source", qx - o1, qy - o1 * 0.35, 0.0, 1.0)
+           + 0.0722 * input_b("source", qx - o1, qy - o1 * 0.35, 0.0, 1.0);
+    let acc = p1 * w1;
+    let wt = w1;
+    if (gcount >= 1.5) {
+      let w2 = gs * 0.40;
+      let o2 = gd * 2.1;
+      let p2 = 0.2126 * input_r("source", qx - o2, qy - o2 * 0.35, 0.0, 1.0)
+             + 0.7152 * input_g("source", qx - o2, qy - o2 * 0.35, 0.0, 1.0)
+             + 0.0722 * input_b("source", qx - o2, qy - o2 * 0.35, 0.0, 1.0);
+      acc = acc + p2 * w2;
+      wt = wt + w2;
+    }
+    let gm = clamp(wt, 0.0, 0.85);
+    let keep = 1.0 - gm;
+    colr = colr * keep + acc;
+    colg = colg * keep + acc;
+    colb = colb * keep + acc;
+  }
+
+  // Degraded Color: Black and White or Tint overlay.
+  let deg = clamp(param("degraded_amount"), 0.0, 100.0) / 100.0 * sev;
+  if (deg > 0.001) {
+    let lum = 0.2126 * colr + 0.7152 * colg + 0.0722 * colb;
+    if (param("degraded_to") > 0.5) {
+      let tr = clamp(param_r("degraded_color"), 0.0, 1.0) * lum;
+      let tg = clamp(param_g("degraded_color"), 0.0, 1.0) * lum;
+      let tb = clamp(param_b("degraded_color"), 0.0, 1.0) * lum;
+      colr = mix(colr, tr, deg);
+      colg = mix(colg, tg, deg);
+      colb = mix(colb, tb, deg);
+    } else {
+      colr = mix(colr, lum, deg);
+      colg = mix(colg, lum, deg);
+      colb = mix(colb, lum, deg);
+    }
+  }
+
+  // Noise: blocky colored grain (animated in Auto, static in Manual).
+  let namt = clamp(param("noise_amount"), 0.0, 100.0) / 100.0 * sev;
+  if (namt > 0.001) {
+    let ns = clamp(param("noise_size"), 0.5, 16.0);
+    let nx = floor(x / ns);
+    let ny = floor(y / ns);
+    let fseed = auto_mode ? floor(t * 24.0) : 0.0;
+    let nr = hash3(nx * 0.731 + seed * 1.13, ny * 0.613 + seed * 0.37, fseed + 1.0) * 2.0 - 1.0;
+    let ng = hash3(nx * 0.731 + 13.9 + seed * 0.51, ny * 0.613 + 2.3, fseed + 5.0) * 2.0 - 1.0;
+    let nb = hash3(nx * 0.731 + 29.7 + seed * 0.89, ny * 0.613 + 19.1, fseed + 9.0) * 2.0 - 1.0;
+    let nw = namt * 0.6;
+    colr = colr + nr * nw;
+    colg = colg + ng * nw;
+    colb = colb + nb * nw;
+  }
+
+  // Scanlines: darken a soft band of Thickness every Spacing pixels.
+  let sla = clamp(param("scanline_alpha"), 0.0, 100.0) / 100.0 * sev;
+  let scan_sp = clamp(param("scanline_spacing"), 2.0, 64.0);
+  let scan_th = min(clamp(param("scanline_thickness"), 0.25, 16.0), scan_sp * 0.9);
+  if (sla > 0.001) {
+    let phase = auto_mode ? t * (scan_sp * 2.0 + 1.0) : 0.0;
+    let sm = mod(y + phase, scan_sp);
+    let d = min(sm, scan_sp - sm);
+    let ht = scan_th * 0.5;
+    let sw = max(0.5, clamp(param("scanline_smoothness"), 0.0, 100.0) / 100.0 * scan_th);
+    let cov = 1.0 - smoothstep(max(0.0, ht - sw * 0.5), ht + sw * 0.5, d);
+    let dark = 1.0 - cov * sla;
+    colr = colr * dark;
+    colg = colg * dark;
+    colb = colb * dark;
+  }
+
+  // Lines Group: slanted bright stripes with hashed line brightness.
+  let lstr = clamp(param("line_strength"), 0.0, 100.0) / 100.0 * sev;
+  if (lstr > 0.001) {
+    let ang = clamp(param("line_direction"), -180.0, 180.0) * 0.0174532925;
+    let lsp = clamp(param("line_spacing"), 2.0, 64.0);
+    let lth = min(clamp(param("line_thickness"), 0.25, 16.0), lsp * 0.9);
+    let p = -x * sin(ang) + y * cos(ang);
+    let mov = auto_mode ? t * (20.0 + 30.0 * lstr) : 0.0;
+    let lm = mod(p + mov, lsp);
+    let ld = min(lm, lsp - lm);
+    let lcov = 1.0 - smoothstep(lth * 0.5, lth * 0.5 + 1.0, ld);
+    let li = floor((p + mov) / lsp);
+    let lh = hash2(li * 0.731 + seed * 0.19, (auto_mode ? floor(t * 12.0) : 0.0) + seed * 0.43);
+    let la = lcov * lstr * (0.35 + 0.65 * lh) * 0.65;
+    colr = colr + la;
+    colg = colg + la;
+    colb = colb + la;
+  }
+
+  // Interference: bright horizontal hash-selected streaks.
+  let ia = clamp(param("interference"), 0.0, 100.0) / 100.0 * sev;
+  if (ia > 0.001) {
+    let isp = max(6.0, clamp(param("line_spacing"), 2.0, 64.0) * 1.5);
+    let mov2 = auto_mode ? floor(t * 30.0) : 0.0;
+    let bi = floor((y + mov2) / isp);
+    let ih = hash2(bi * 1.37 + seed * 0.71, (auto_mode ? floor(t * 7.0) : 3.0) + seed * 0.13);
+    if (ih > 0.78) {
+      let ib = (ih - 0.78) / 0.22 * ia;
+      colr = colr + ib * (0.5 + 0.5 * ih);
+      colg = colg + ib * 0.5;
+      colb = colb + ib * 0.5;
+    }
+  }
+
+  // Clamp damaged premultiplied RGBA and mix with the original.
+  let er = clamp(colr, 0.0, aa);
+  let eg = clamp(colg, 0.0, aa);
+  let eb = clamp(colb, 0.0, aa);
+  let mx = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  r = clamp(mix(er, clamp(r, 0.0, 1.0), mx), 0.0, 1.0);
+  g = clamp(mix(eg, clamp(g, 0.0, 1.0), mx), 0.0, 1.0);
+  b = clamp(mix(eb, clamp(b, 0.0, 1.0), mx), 0.0, 1.0);
+  a = clamp(mix(aa, clamp(a, 0.0, 1.0), mx), 0.0, 1.0);
+}

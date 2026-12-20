@@ -1,0 +1,466 @@
+{
+  "schema": "ninocut.plugin/v3",
+  "id": "com.themikudev.mainfx.sapphire_convolvecomp",
+  "name": "ConvolveComp",
+  "type": "effect",
+  "description": "Clean-room remake of Sapphire ConvolveComp: 9-probe stencil convolution of Front (source) and optional Back (background) with optional kernel image or built-in 9-point Gaussian-ring stamp, per-clip kernel sizes, autoscale modes, gamma/highlight boost, thresholds, Premult compositing and Convolve Only/Screen/Add/Difference combines.",
+  "author": "theMikudev",
+  "license": "MIT",
+  "skills": [
+    "SKILL.md"
+  ],
+  "effect": {
+    "name": "ConvolveComp",
+    "description": "Convolves Front (source) and Back (optional background) images with a kernel and composites them using a matte. Nine probes (center + 4 axial + 4 diagonal) sample the optional kernel image nearest (or use a normalized 9-point Gaussian-ring stamp without a kernel input) with kernel threshold, kernel crop, color/mono kernel weights and autoscale (Max Channel, Luma, Indep Channels, Count Nonzero, Kernel Size). Front and Back use their own probe radius (Size Front / Size Back, Size Rel X/Y). Front threshold/Threshold Add Color, highlight boost, Use Gamma, Matte Gamma, Comp Premult, Front/Back Brightness, Front Opacity, Combine (Convolve Only, Screen, Add, Difference), Edge Mode (Transparent/Repeat/Reflect), Soft Borders and Normal/All Opaque/As Premult opacity are applied; optional Matte input (Luma/Alpha, Invert Matte) defines Foreground opacity.",
+    "params": [
+      {
+        "name": "size_front",
+        "type": "float",
+        "default": 1,
+        "min": 0,
+        "max": 8,
+        "label": "Size Front",
+        "group": "Kernel",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Resizes the kernel when convolving the Foreground (source) clip; 1 = original size. Probe radius = 0.5*kernel_size*Size Front*Rel with a kernel image, or 4 px*Size Front*Rel without one (capped at 32 px)."
+      },
+      {
+        "name": "size_back",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 8,
+        "label": "Size Back",
+        "group": "Kernel",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Resizes the kernel when convolving the Back (background) clip; 0 = no back blur (probes collapse to the pixel). Same radius model as Size Front."
+      },
+      {
+        "name": "size_rel_x",
+        "type": "float",
+        "default": 1,
+        "min": 0,
+        "max": 8,
+        "label": "Size Rel X",
+        "group": "Kernel",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Makes the kernel fatter/wider horizontally without changing its height."
+      },
+      {
+        "name": "size_rel_y",
+        "type": "float",
+        "default": 1,
+        "min": 0,
+        "max": 8,
+        "label": "Size Rel Y",
+        "group": "Kernel",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Makes the kernel taller vertically without changing its width."
+      },
+      {
+        "name": "kernel_center",
+        "type": "vec2",
+        "default": [
+          0,
+          0
+        ],
+        "label": "Kernel Center",
+        "group": "Kernel",
+        "description": "Kernel center offset in normalized kernel units (added to the image center); ignored when Autocenter is on."
+      },
+      {
+        "name": "autocenter",
+        "type": "bool",
+        "default": true,
+        "label": "Autocenter",
+        "group": "Kernel",
+        "animatable": false,
+        "description": "Automatically uses the kernel image center and ignores Kernel Center."
+      },
+      {
+        "name": "use_color_kernel",
+        "type": "bool",
+        "default": false,
+        "label": "Use Color Kernel",
+        "group": "Kernel",
+        "animatable": false,
+        "description": "On: each color channel of the kernel image is used as an independent weight. Off: kernel pixels become Rec.709 luma applied to all channels (faster)."
+      },
+      {
+        "name": "show_kernel",
+        "type": "bool",
+        "default": false,
+        "label": "Show Kernel",
+        "group": "Kernel",
+        "animatable": false,
+        "description": "Host diagnostic overlay toggle stored for parity; no pixel effect in NinoCut."
+      },
+      {
+        "name": "use_gamma",
+        "type": "float",
+        "default": 1,
+        "min": 0.1,
+        "max": 4,
+        "label": "Use Gamma",
+        "group": "Color",
+        "unit": "gamma",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Gamma exponent around the convolution (working value^gamma accumulated, result^1/gamma); values above 1 keep highlights bright after convolution."
+      },
+      {
+        "name": "matte_gamma",
+        "type": "float",
+        "default": 1,
+        "min": 0.1,
+        "max": 4,
+        "label": "Matte Gamma",
+        "group": "Color",
+        "unit": "gamma",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Gamma used when convolving the Foreground opacity/matte: matte^Matte Gamma is accumulated and the result raised to 1/Matte Gamma; 1 disables it."
+      },
+      {
+        "name": "boost_highlights",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 8,
+        "label": "Boost Highlights",
+        "group": "Front",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Increases the luma of highlights in the Foreground: values with luma above Hilight Threshold are multiplied by 1 + Boost Highlights * (luma - threshold)."
+      },
+      {
+        "name": "hilight_threshold",
+        "type": "float",
+        "default": 0.9,
+        "min": 0,
+        "max": 2,
+        "label": "Hilight Threshold",
+        "group": "Front",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Minimum luma for the highlight boost."
+      },
+      {
+        "name": "comp_premult",
+        "type": "bool",
+        "default": true,
+        "label": "Comp Premult",
+        "group": "Composite",
+        "animatable": false,
+        "description": "On: Foreground RGB is treated as premultiplied by the matte and is un-premultiplied before convolution. Off: Foreground RGB is straight (use when a separate Matte input is supplied and the Foreground is not premultiplied)."
+      },
+      {
+        "name": "front_brightness",
+        "type": "float",
+        "default": 1,
+        "min": 0,
+        "max": 8,
+        "label": "Front Brightness",
+        "group": "Front",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Scales the brightness of the convolved Front clip."
+      },
+      {
+        "name": "front_opacity",
+        "type": "float",
+        "default": 1,
+        "min": 0,
+        "max": 1,
+        "label": "Front Opacity",
+        "group": "Front",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Scales the opacity of the Front clip before compositing over the Back."
+      },
+      {
+        "name": "front_threshold",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 4,
+        "label": "Front Threshold",
+        "group": "Front",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Subtracted from each Foreground channel before convolution (values below become 0), so only bright areas contribute. Combine with Screen or Add for a glare-like effect."
+      },
+      {
+        "name": "threshold_add_color",
+        "type": "color",
+        "default": [
+          0,
+          0,
+          0
+        ],
+        "label": "Threshold Add Color",
+        "group": "Front",
+        "description": "Per-channel amount added to Front Threshold (RGB, >= 0), raising the threshold on specific colors."
+      },
+      {
+        "name": "back_brightness",
+        "type": "float",
+        "default": 1,
+        "min": 0,
+        "max": 8,
+        "label": "Back Brightness",
+        "group": "Back",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Scales the brightness of the convolved Back clip."
+      },
+      {
+        "name": "combine",
+        "type": "enum",
+        "default": "Convolve Only",
+        "options": [
+          "Convolve Only",
+          "Screen",
+          "Add",
+          "Difference"
+        ],
+        "label": "Combine",
+        "group": "Composite",
+        "animatable": false,
+        "description": "Convolve Only: convolved Front over convolved Back. Screen / Add: original Front over convolved Back, then screened / added with convolved Front. Difference: absolute difference of that base with convolved Front."
+      },
+      {
+        "name": "edge_mode",
+        "type": "enum",
+        "default": "Transparent",
+        "options": [
+          "Transparent",
+          "Repeat",
+          "Reflect"
+        ],
+        "label": "Edge Mode",
+        "group": "Borders",
+        "animatable": false,
+        "description": "Out-of-frame tap handling: Transparent (zero), Repeat (wrap) or Reflect (mirror). Soft Borders forces Transparent."
+      },
+      {
+        "name": "kernel_threshold",
+        "type": "float",
+        "default": 0.001,
+        "min": 0,
+        "max": 1,
+        "label": "Kernel Threshold",
+        "group": "Kernel",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Kernel probe values below this are treated as black (zero weight)."
+      },
+      {
+        "name": "clamp_below_thresh",
+        "type": "bool",
+        "default": true,
+        "label": "Clamp Below Thresh",
+        "group": "Kernel",
+        "animatable": false,
+        "description": "On: values below Kernel Threshold are clamped to zero. Off: only magnitudes below the threshold become zero (partially negative kernels keep sign)."
+      },
+      {
+        "name": "kernel_crop1",
+        "type": "vec2",
+        "default": [
+          -0.997,
+          -0.747
+        ],
+        "label": "Kernel Crop1",
+        "group": "Kernel",
+        "description": "Upper-left corner of the kernel area in normalized kernel coordinates; probes outside Crop1..Crop2 are black."
+      },
+      {
+        "name": "kernel_crop2",
+        "type": "vec2",
+        "default": [
+          0.997,
+          0.747
+        ],
+        "label": "Kernel Crop2",
+        "group": "Kernel",
+        "description": "Lower-right corner of the kernel area in normalized kernel coordinates."
+      },
+      {
+        "name": "autoscale_mode",
+        "type": "enum",
+        "default": "Max Channel",
+        "options": [
+          "Max Channel",
+          "Luma",
+          "Indep Channels",
+          "Count Nonzero",
+          "Kernel Size"
+        ],
+        "label": "Autoscale Mode",
+        "group": "Kernel",
+        "animatable": false,
+        "description": "How kernel probe weights are normalized: Max Channel (largest R/G/B probe sum), Luma (sum of probe luminances), Indep Channels (per-channel sums), Count Nonzero (number of nonzero probes), Kernel Size (9)."
+      },
+      {
+        "name": "matte_use",
+        "type": "enum",
+        "default": "Alpha",
+        "options": [
+          "Luma",
+          "Alpha"
+        ],
+        "label": "Matte Use",
+        "group": "Matte",
+        "animatable": false,
+        "description": "How the optional Matte input is converted to Foreground opacity: Luma (Rec.709 of matte RGB) or Alpha (matte alpha, default). Without a Matte input the Foreground alpha is used."
+      },
+      {
+        "name": "invert_matte",
+        "type": "bool",
+        "default": false,
+        "label": "Invert Matte",
+        "group": "Matte",
+        "animatable": false,
+        "description": "Inverts the matte/opacity so the Front is opaque where the matte is black instead of white."
+      },
+      {
+        "name": "soft_borders",
+        "type": "bool",
+        "default": false,
+        "label": "Soft Borders",
+        "group": "Borders",
+        "animatable": false,
+        "description": "On: out-of-frame taps are transparent zero (soft fading borders), overriding Edge Mode. Off: Edge Mode applies."
+      },
+      {
+        "name": "opacity",
+        "type": "enum",
+        "default": "Normal",
+        "options": [
+          "All Opaque",
+          "Normal",
+          "As Premult"
+        ],
+        "label": "Opacity",
+        "group": "Output",
+        "animatable": false,
+        "description": "Opacity model: All Opaque ignores alpha/matte opacity (Front opacity = Front Opacity, Back opaque, output alpha 1); Normal un-premultiplies taps and outputs premultiplied Front-over-Back; As Premult keeps stored premultiplied RGB."
+      }
+    ],
+    "output": {
+      "formats": [
+        "rgba8"
+      ],
+      "dimensions": "same"
+    },
+    "inputs": [
+      {
+        "name": "background",
+        "role": "background",
+        "required": false,
+        "description": "Optional Back clip (--effect-input background=<image>). Defaults to None (transparent black). Convolved with Size Back (0 = no back blur) and composited under the Front."
+      },
+      {
+        "name": "matte",
+        "role": "matte",
+        "required": false,
+        "description": "Optional Matte (--effect-input matte=<image>): specifies Foreground opacities. Matte Use Alpha (default) uses the matte alpha channel; Luma uses Rec.709 luma of matte RGB; Invert Matte swaps black/white. Without this input the Foreground alpha is used. With Comp Premult on, Foreground RGB is un-premultiplied by this matte before convolution."
+      },
+      {
+        "name": "kernel",
+        "role": "image",
+        "required": false,
+        "description": "Optional kernel image (--effect-input kernel=<image>): black background filter shape sampled nearest at 9 normalized probe positions. Only probes inside Kernel Crop1..Crop2 are used; values below Kernel Threshold are zeroed. Without a kernel input, a normalized 9-point Gaussian-ring stamp (center 0.1709, ring 0.1036) is used."
+      }
+    ],
+    "presets": [
+      {
+        "name": "default_front_blur",
+        "description": "Default: light 9-point Gaussian-ring blur of the Foreground with no Back convolution.",
+        "params": {
+          "size_front": 1,
+          "size_back": 0,
+          "combine": "Convolve Only",
+          "opacity": "Normal"
+        }
+      },
+      {
+        "name": "larger_front_soften",
+        "description": "Larger soft blur of the Foreground only.",
+        "params": {
+          "size_front": 3,
+          "size_back": 0,
+          "size_rel_x": 1.2,
+          "size_rel_y": 0.8
+        }
+      },
+      {
+        "name": "front_and_back_blur",
+        "description": "Blurs Front with size 2 and Back with size 4 and composites them (Convolve Only).",
+        "params": {
+          "size_front": 2,
+          "size_back": 4,
+          "combine": "Convolve Only"
+        }
+      },
+      {
+        "name": "front_glow_screen",
+        "description": "Glow/glare look: only bright Front areas above Front Threshold are convolved and screened over the image.",
+        "params": {
+          "size_front": 3,
+          "front_threshold": 0.35,
+          "combine": "Screen",
+          "front_opacity": 0.9
+        }
+      },
+      {
+        "name": "front_glare_add",
+        "description": "Starburst-like additive glare: boost highlights, convolve and add the convolved Front over the base.",
+        "params": {
+          "size_front": 5,
+          "size_rel_x": 2,
+          "size_rel_y": 1,
+          "front_threshold": 0.3,
+          "boost_highlights": 4,
+          "hilight_threshold": 0.7,
+          "combine": "Add",
+          "front_brightness": 1.5
+        }
+      },
+      {
+        "name": "difference_edges",
+        "description": "Difference combine for a high-pass-like outline of the convolved Front.",
+        "params": {
+          "size_front": 2,
+          "combine": "Difference",
+          "front_brightness": 1.2
+        }
+      },
+      {
+        "name": "premult_backdrop",
+        "description": "As Premult convolution of Front over an opaque premultiplied Back layer.",
+        "params": {
+          "size_front": 1.5,
+          "size_back": 3,
+          "opacity": "As Premult",
+          "edge_mode": "Reflect"
+        }
+      },
+      {
+        "name": "color_kernel_star",
+        "description": "Kernel-focused preset with Luma autoscale, Use Gamma 1.8 and Size Front 2; attach a kernel image via --effect-input kernel=<image>.",
+        "params": {
+          "size_front": 2,
+          "use_color_kernel": false,
+          "use_gamma": 1.8,
+          "autoscale_mode": "Luma"
+        }
+      }
+    ]
+  }
+}

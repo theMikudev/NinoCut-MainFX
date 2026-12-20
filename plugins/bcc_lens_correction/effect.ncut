@@ -1,0 +1,76 @@
+// BCC Lens Correction - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 documentation of the controls.
+// Single-sample inverse-mapped radial/projective lens remap: pan, zoom (Scale Master + Scale X/Y),
+// perspective pinch, rotation and lens-center radial distortion r_src = r*(1 - k*r^2), with
+// nearest sampling and transparent output outside the source frame. Identity settings early-out.
+output rgba8;
+
+shader {
+  let lc_corr = clamp(param("correction"), -100.0, 100.0);
+  let lc_sm = max(clamp(param("scale_master"), 10.0, 300.0), 10.0) / 100.0;
+  let lc_sx = max(clamp(param("scale_x"), 10.0, 200.0), 10.0) / 100.0;
+  let lc_sy = max(clamp(param("scale_y"), 10.0, 200.0), 10.0) / 100.0;
+  let lc_rot = clamp(param("rotation"), -180.0, 180.0);
+  let lc_vp = clamp(param("vertical_perspective"), -100.0, 100.0) / 100.0;
+  let lc_hp = clamp(param("horizontal_perspective"), -100.0, 100.0) / 100.0;
+  let lc_panx = clamp(param_x("pan"), -2.0, 2.0);
+  let lc_pany = clamp(param_y("pan"), -2.0, 2.0);
+
+  let lc_identity = (abs(lc_corr) < 0.0001) && (abs(lc_sm - 1.0) < 0.0001) && (abs(lc_sx - 1.0) < 0.0001) && (abs(lc_sy - 1.0) < 0.0001) && (abs(lc_rot) < 0.0001) && (abs(lc_vp) < 0.0001) && (abs(lc_hp) < 0.0001) && (abs(lc_panx) < 0.0001) && (abs(lc_pany) < 0.0001);
+
+  if (!lc_identity) {
+    let lc_ocx = width * 0.5;
+    let lc_ocy = height * 0.5;
+    let lc_rad = max(0.5 * hypot(width, height), 0.0001);
+    let lc_lcx = clamp(param_x("lens_center"), -1.0, 2.0) * width;
+    let lc_lcy = clamp(param_y("lens_center"), -1.0, 2.0) * height;
+
+    // 1. Output pixel relative to frame center, normalized to half-diagonal; Pan shifts sampling.
+    let lc_u0 = ((x - lc_ocx) - lc_panx * width) / lc_rad;
+    let lc_v0 = ((y - lc_ocy) - lc_pany * height) / lc_rad;
+
+    // 2. Scale Master and Scale X/Y: larger values zoom in (sample closer to center).
+    let lc_us = lc_u0 / (lc_sm * lc_sx);
+    let lc_vs = lc_v0 / (lc_sm * lc_sy);
+
+    // 3. Projective perspective pinch around the frame center: positive vertical compresses
+    // the top and expands the bottom; positive horizontal compresses the left and expands the right.
+    let lc_den = max(1.0 - lc_vp * lc_vs - lc_hp * lc_us, 0.2);
+    let lc_up = lc_us / lc_den;
+    let lc_vq = lc_vs / lc_den;
+
+    // 4. Rotation: positive angles rotate the image clockwise on screen.
+    let lc_ang = radians(lc_rot);
+    let lc_cos = cos(lc_ang);
+    let lc_sin = sin(lc_ang);
+    let lc_ur = lc_up * lc_cos + lc_vq * lc_sin;
+    let lc_vr = -lc_up * lc_sin + lc_vq * lc_cos;
+
+    // 5. Radial distortion around Lens Center (in the same half-diagonal normalized units).
+    let lc_offx = (lc_ocx - lc_lcx) / lc_rad;
+    let lc_offy = (lc_ocy - lc_lcy) / lc_rad;
+    let lc_lu = lc_ur + lc_offx;
+    let lc_lv = lc_vr + lc_offy;
+    let lc_r2 = lc_lu * lc_lu + lc_lv * lc_lv;
+    // Positive Correction removes barrel/wide-angle distortion; negative removes pincushion.
+    let lc_k = lc_corr * 0.0085;
+    let lc_fac = max(1.0 - lc_k * lc_r2, 0.08);
+    let lc_su = lc_lu * lc_fac - lc_offx;
+    let lc_sv = lc_lv * lc_fac - lc_offy;
+
+    // 6. Back to source pixel coordinates; one nearest RGBA lookup, transparent outside frame.
+    let lc_px = lc_su * lc_rad + lc_ocx;
+    let lc_py = lc_sv * lc_rad + lc_ocy;
+    if ((lc_px >= -0.5) && (lc_px <= width - 0.5) && (lc_py >= -0.5) && (lc_py <= height - 0.5)) {
+      r = clamp(input_r("source", lc_px, lc_py, 0.0, 0.0), 0.0, 1.0);
+      g = clamp(input_g("source", lc_px, lc_py, 0.0, 0.0), 0.0, 1.0);
+      b = clamp(input_b("source", lc_px, lc_py, 0.0, 0.0), 0.0, 1.0);
+      a = clamp(input_a("source", lc_px, lc_py, 0.0, 0.0), 0.0, 1.0);
+    } else {
+      r = 0.0;
+      g = 0.0;
+      b = 0.0;
+      a = 0.0;
+    }
+  }
+}

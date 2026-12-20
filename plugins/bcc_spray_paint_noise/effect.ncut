@@ -1,0 +1,90 @@
+// BCC Spray Paint Noise - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 documentation of the controls.
+// Single closed-form pass, zero loops: seeded spray coverage (value-noise blotches + hash speckle),
+// optional perturbation jitter, flat Paint Color or optional paint_layer input, random opacity,
+// eight Apply Modes, Mix with Original.
+output rgba8;
+
+// Apply-mode blend of paint t over source s (mode index: 0 Normal, 1 Add, 2 Screen, 3 Multiply,
+// 4 Overlay, 5 Soft Light, 6 Lighten, 7 Darken).
+fn sp_blend(s, t, mode) =
+  mode < 0.5 ? t :
+  (mode < 1.5 ? clamp(s + t, 0.0, 1.0) :
+  (mode < 2.5 ? 1.0 - (1.0 - s) * (1.0 - t) :
+  (mode < 3.5 ? s * t :
+  (mode < 4.5 ? (s < 0.5 ? 2.0 * s * t : 1.0 - 2.0 * (1.0 - s) * (1.0 - t)) :
+  (mode < 5.5 ? (t < 0.5 ? s - (1.0 - 2.0 * t) * s * (1.0 - s) : s + (2.0 * t - 1.0) * (sqrt(s) - s)) :
+  (mode < 6.5 ? max(s, t) : min(s, t)))))));
+
+shader {
+  let sp_sa = clamp(a, 0.0, 1.0);
+  let sp_inva = (sp_sa > 0.00001) ? 1.0 / sp_sa : 0.0;
+  let sp_sr = clamp(r * sp_inva, 0.0, 1.0);
+  let sp_sg = clamp(g * sp_inva, 0.0, 1.0);
+  let sp_sb = clamp(b * sp_inva, 0.0, 1.0);
+  let sp_keep = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  let sp_pct = clamp(param("percentage"), 0.0, 100.0) / 100.0;
+  let sp_hi0 = clamp(param("max_opacity"), 0.0, 100.0) / 100.0;
+
+  if (sp_pct > 0.0001 && sp_hi0 > 0.0001) {
+    let sp_seed = param("noise_seed");
+    let sp_pert = clamp(param("perturbation"), 0.0, 100.0) / 100.0;
+    let sp_pseed = param("perturbation_seed");
+
+    // Perturbation: jitter the noise lookup coordinates (up to +/-8 px).
+    let sp_px = x;
+    let sp_py = y;
+    if (sp_pert > 0.0001) {
+      let sp_amp = sp_pert * 16.0;
+      sp_px = x + (hash2(x * 0.137 + sp_pseed * 1.73 + 0.5, y * 0.211 + sp_pseed * 0.91 + 3.3) - 0.5) * sp_amp;
+      sp_py = y + (hash2(x * 0.193 + sp_pseed * 2.39 + 7.1, y * 0.157 + sp_pseed * 1.31 + 5.7) - 0.5) * sp_amp;
+    }
+
+    // Spray coverage field: 0.62 smooth blotches (2-octave value noise) + 0.38 per-pixel speckle.
+    let sp_nz = 0.62 * (0.67 * noise2(sp_px * 0.42, sp_py * 0.42, sp_seed * 1.37 + 0.5)
+      + 0.33 * noise2(sp_px * 1.31 + 11.3, sp_py * 1.31 + 5.9, sp_seed * 2.11 + 3.5))
+      + 0.38 * hash2(floor(sp_px) + 0.5 + sp_seed * 3.17, floor(sp_py) + 0.5 + sp_seed * 5.71);
+    let sp_thr = 1.0 - sp_pct;
+    let sp_mask = smoothstep(sp_thr - 0.045, sp_thr + 0.045, sp_nz);
+
+    if (sp_mask > 0.0005) {
+      // Paint source: flat Paint Color, or straight RGB from the optional paint_layer input.
+      let sp_pr = clamp(param_r("paint_color"), 0.0, 1.0);
+      let sp_pg = clamp(param_g("paint_color"), 0.0, 1.0);
+      let sp_pb = clamp(param_b("paint_color"), 0.0, 1.0);
+      let sp_pa = 1.0;
+      if (input_available("paint_layer")) {
+        let sp_la = clamp(input_a("paint_layer", x, y, 0.0, 0.0), 0.0, 1.0);
+        let sp_li = (sp_la > 0.00001) ? 1.0 / sp_la : 0.0;
+        sp_pr = clamp(input_r("paint_layer", x, y, 0.0, 0.0) * sp_li, 0.0, 1.0);
+        sp_pg = clamp(input_g("paint_layer", x, y, 0.0, 0.0) * sp_li, 0.0, 1.0);
+        sp_pb = clamp(input_b("paint_layer", x, y, 0.0, 0.0) * sp_li, 0.0, 1.0);
+        sp_pa = sp_la;
+      }
+
+      // Random per-pixel paint opacity in [min_opacity, max_opacity] (bounds auto-ordered).
+      let sp_lo = clamp(param("min_opacity"), 0.0, 100.0) / 100.0;
+      let sp_hi = clamp(param("max_opacity"), 0.0, 100.0) / 100.0;
+      let sp_mn = min(sp_lo, sp_hi);
+      let sp_mx = max(sp_lo, sp_hi);
+      let sp_h = hash3(x * 0.713 + sp_seed * 1.37 + 1.3, y * 0.517 + sp_seed * 0.73 + 9.1, sp_seed * 3.71 + 0.5);
+      let sp_op = clamp(sp_mask * mix(sp_mn, sp_mx, sp_h) * sp_pa, 0.0, 1.0);
+
+      if (sp_op > 0.0005) {
+        let sp_mode = param("apply_mode");
+        let sp_dr = sp_blend(sp_sr, sp_pr, sp_mode);
+        let sp_dg = sp_blend(sp_sg, sp_pg, sp_mode);
+        let sp_db = sp_blend(sp_sb, sp_pb, sp_mode);
+        let sp_or = clamp(mix(sp_sr, sp_dr, sp_op), 0.0, 1.0);
+        let sp_og = clamp(mix(sp_sg, sp_dg, sp_op), 0.0, 1.0);
+        let sp_ob = clamp(mix(sp_sb, sp_db, sp_op), 0.0, 1.0);
+        let sp_oa = clamp(sp_sa + sp_op * (1.0 - sp_sa), 0.0, 1.0);
+        // Premultiply and Mix with Original.
+        r = clamp(mix(sp_or * sp_oa, r, sp_keep), 0.0, 1.0);
+        g = clamp(mix(sp_og * sp_oa, g, sp_keep), 0.0, 1.0);
+        b = clamp(mix(sp_ob * sp_oa, b, sp_keep), 0.0, 1.0);
+        a = clamp(mix(sp_oa, sp_sa, sp_keep), 0.0, 1.0);
+      }
+    }
+  }
+}

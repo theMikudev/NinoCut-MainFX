@@ -1,0 +1,277 @@
+// WhipLash - NinoCut MainFX (v3, clean-room)
+// Vendor reference: Boris FX Sapphire 2027, Other Transitions (S_WhipLash).
+// Clean-room two-input 2D whip transition: opposing 2D moves with Smooth/Bounce/Snap whip-out, motion blur or RGB lash split/blur, edge modes and opacity.
+output rgba8;
+
+fn wl_wrapc(c, size, mode) =
+  (size <= 1.0) ? 0.0 :
+  ((mode < 0.5) ? clamp(c, 0.0, size - 1.0) :
+  ((mode < 1.5) ? mod(c, size) :
+  ((mod(c, 2.0 * (size - 1.0)) <= (size - 1.0)) ? mod(c, 2.0 * (size - 1.0)) : (2.0 * (size - 1.0)) - mod(c, 2.0 * (size - 1.0)))));
+
+fn wl_cov(c, size, mode) = ((c >= 0.0 && c <= size - 1.0) || (mode > 0.5)) ? 1.0 : 0.0;
+
+fn wl_env(p, style) =
+  (style < 0.5) ? (p * p * (3.0 - 2.0 * p)) :
+  ((style < 1.5) ?
+    clamp(p * p * (3.0 - 2.0 * p) + 0.18 * exp(-4.0 * (1.0 - p)) * sin(10.0 * (1.0 - p)) * (1.0 - pow(1.0 - p, 4.0)), 0.0, 1.3) :
+    clamp(p * p * (3.0 - 2.0 * p) + 0.20 * smoothstep(0.12, 0.55, p) * (1.0 - smoothstep(0.92, 1.0, p)), 0.0, 1.3));
+
+shader {
+  let wl_raw = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let wl_tf = duration * fps;
+    wl_raw = (wl_tf > 1.000001) ? clamp(frame / (wl_tf - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let wl_p = wl_raw;
+  if (param_enum_is("transition_dir", "Wipe On from Bg")) {
+    wl_p = 1.0 - wl_p;
+  }
+
+  if (wl_p <= 0.000001) {
+    r = r; g = g; b = b; a = a;
+  } else if (wl_p >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    let wl_w = max(width, 1.0);
+    let wl_h = max(height, 1.0);
+    let wl_tw = max(input_width("to"), 1.0);
+    let wl_th = max(input_height("to"), 1.0);
+    let wl_e = wl_env(wl_p, param_enum("whip_out"));
+    let wl_et = 1.0 - wl_e;
+    let wl_px = (width - 1.0) * 0.5 + clamp(param_x("center"), -4.0, 4.0) * wl_w;
+    let wl_py = (height - 1.0) * 0.5 + clamp(param_y("center"), -4.0, 4.0) * wl_h;
+    let wl_sx = clamp(param_x("shift"), -8.0, 8.0);
+    let wl_sy = clamp(param_y("shift"), -8.0, 8.0);
+    let wl_sc = clamp(param("scale"), 0.0, 2.0);
+    let wl_rot = radians(clamp(param("rotate"), -1440.0, 1440.0));
+    let wl_emode = param_enum("edge_mode");
+
+    // From clip: identity at e=0, moves by Shift, rotates by Rotate and scales toward Scale as e -> 1.
+    let wl_oxf = wl_sx * 0.125 * wl_w * wl_e;
+    let wl_oyf = wl_sy * 0.125 * wl_h * wl_e;
+    let wl_rf = wl_rot * wl_e;
+    let wl_cf = cos(wl_rf);
+    let wl_sf = sin(wl_rf);
+    let wl_zf = max(0.02, mix(1.0, wl_sc, wl_e));
+    let wl_dxf = (x - wl_oxf) - wl_px;
+    let wl_dyf = (y - wl_oyf) - wl_py;
+    let wl_qxf = wl_px + (wl_dxf * wl_cf + wl_dyf * wl_sf) / wl_zf;
+    let wl_qyf = wl_py + (-wl_dxf * wl_sf + wl_dyf * wl_cf) / wl_zf;
+
+    // To clip: starts with opposite deviation and settles to identity as e -> 1.
+    let wl_oxt = -wl_sx * 0.125 * wl_w * wl_et;
+    let wl_oyt = -wl_sy * 0.125 * wl_h * wl_et;
+    let wl_rt = -wl_rot * wl_et;
+    let wl_ct = cos(wl_rt);
+    let wl_st = sin(wl_rt);
+    let wl_zt = max(0.02, 1.0 - (wl_sc - 1.0) * wl_et);
+    let wl_dxt = (x - wl_oxt) - wl_px;
+    let wl_dyt = (y - wl_oyt) - wl_py;
+    let wl_qxt = wl_px + (wl_dxt * wl_ct + wl_dyt * wl_st) / wl_zt;
+    let wl_qyt = wl_py + (-wl_dxt * wl_st + wl_dyt * wl_ct) / wl_zt;
+
+    // Sharp nearest samples of both clips.
+    let wl_fcov = wl_cov(wl_qxf, wl_w, wl_emode) * wl_cov(wl_qyf, wl_h, wl_emode);
+    let wl_tcov = wl_cov(wl_qxt, wl_tw, wl_emode) * wl_cov(wl_qyt, wl_th, wl_emode);
+    let wl_ffr = 0.0; let wl_ffg = 0.0; let wl_ffb = 0.0; let wl_ffa = 0.0;
+    if (wl_fcov > 0.5) {
+      let wl_gxf = wl_wrapc(wl_qxf, wl_w, wl_emode);
+      let wl_gyf = wl_wrapc(wl_qyf, wl_h, wl_emode);
+      wl_ffr = input_r("source", wl_gxf, wl_gyf, 0.0, 0.0);
+      wl_ffg = input_g("source", wl_gxf, wl_gyf, 0.0, 0.0);
+      wl_ffb = input_b("source", wl_gxf, wl_gyf, 0.0, 0.0);
+      wl_ffa = clamp(input_a("source", wl_gxf, wl_gyf, 0.0, 0.0), 0.0, 1.0);
+    }
+    let wl_tfr = 0.0; let wl_tfg = 0.0; let wl_tfb = 0.0; let wl_tfa = 0.0;
+    if (wl_tcov > 0.5) {
+      let wl_gxt = wl_wrapc(wl_qxt, wl_tw, wl_emode);
+      let wl_gyt = wl_wrapc(wl_qyt, wl_th, wl_emode);
+      wl_tfr = input_r("to", wl_gxt, wl_gyt, 0.0, 0.0);
+      wl_tfg = input_g("to", wl_gxt, wl_gyt, 0.0, 0.0);
+      wl_tfb = input_b("to", wl_gxt, wl_gyt, 0.0, 0.0);
+      wl_tfa = clamp(input_a("to", wl_gxt, wl_gyt, 0.0, 0.0), 0.0, 1.0);
+    }
+
+    let wl_mb = clamp(param("motion_blur"), 0.0, 8.0);
+    let wl_mixrgb = clamp(param("mix_rgb"), 0.0, 1.0);
+    let wl_ang = radians(clamp(param("angle"), -360.0, 360.0));
+    let wl_dirx = cos(wl_ang);
+    let wl_diry = sin(wl_ang);
+    let wl_minwh = max(min(wl_w, wl_h), 1.0);
+    let wl_bias = clamp(param("bias"), 0.0, 1.0);
+    let wl_ba = clamp(param("blur_amount"), 0.0, 8.0);
+    let wl_srgb = clamp(param("shift_rgb"), -8.0, 8.0);
+    let wl_wr = clamp(param("blur_red"), 0.0, 4.0);
+    let wl_wg = clamp(param("blur_green"), 0.0, 4.0);
+    let wl_wb = clamp(param("blur_blue"), 0.0, 4.0);
+    let wl_sr = clamp(param("shift_red"), -8.0, 8.0);
+    let wl_sg = clamp(param("shift_green"), -8.0, 8.0);
+    let wl_sb = clamp(param("shift_blue"), -8.0, 8.0);
+
+    let wl_frr = wl_ffr; let wl_frg = wl_ffg; let wl_frb = wl_ffb; let wl_fra = wl_ffa;
+    let wl_trr = wl_tfr; let wl_trg = wl_tfg; let wl_trb = wl_tfb; let wl_tra = wl_tfa;
+
+    if (wl_mixrgb > 0.0001) {
+      // RGB lash split/blur along Angle, with per-channel Shift and Blur width; Bias weights the path.
+      let wl_ps = 0.012 * wl_minwh * wl_mb;
+      let wl_bs = 0.012 * wl_minwh * wl_mb * wl_ba;
+      let wl_csxr = wl_ps * (wl_srgb + wl_sr);
+      let wl_csxg = wl_ps * (wl_srgb + wl_sg);
+      let wl_csxb = wl_ps * (wl_srgb + wl_sb);
+      let wl_cwr = wl_bs * wl_wr;
+      let wl_cwg = wl_bs * wl_wg;
+      let wl_cwb = wl_bs * wl_wb;
+
+      let wl_far = 0.0; let wl_fag = 0.0; let wl_fab = 0.0;
+      for (let wl_kf = 0.0; wl_kf < 3.0; wl_kf += 1.0) {
+        let wl_ffr2 = wl_kf * 0.5;
+        let wl_wtf = mix(1.0 - wl_ffr2, wl_ffr2, wl_bias) / 1.5;
+        let wl_orr = wl_csxr + wl_cwr * (wl_ffr2 - 0.5);
+        let wl_dxr = wl_dirx * wl_orr; let wl_dyr = wl_diry * wl_orr;
+        let wl_qxr = wl_qxf + (wl_dxr * wl_cf + wl_dyr * wl_sf) / wl_zf;
+        let wl_qyr = wl_qyf + (-wl_dxr * wl_sf + wl_dyr * wl_cf) / wl_zf;
+        if (wl_cov(wl_qxr, wl_w, wl_emode) * wl_cov(wl_qyr, wl_h, wl_emode) > 0.5) {
+          wl_far += wl_wtf * input_r("source", wl_wrapc(wl_qxr, wl_w, wl_emode), wl_wrapc(wl_qyr, wl_h, wl_emode), 0.0, 0.0);
+        }
+        let wl_org = wl_csxg + wl_cwg * (wl_ffr2 - 0.5);
+        let wl_dxg = wl_dirx * wl_org; let wl_dyg = wl_diry * wl_org;
+        let wl_qxg = wl_qxf + (wl_dxg * wl_cf + wl_dyg * wl_sf) / wl_zf;
+        let wl_qyg = wl_qyf + (-wl_dxg * wl_sf + wl_dyg * wl_cf) / wl_zf;
+        if (wl_cov(wl_qxg, wl_w, wl_emode) * wl_cov(wl_qyg, wl_h, wl_emode) > 0.5) {
+          wl_fag += wl_wtf * input_g("source", wl_wrapc(wl_qxg, wl_w, wl_emode), wl_wrapc(wl_qyg, wl_h, wl_emode), 0.0, 0.0);
+        }
+        let wl_orb = wl_csxb + wl_cwb * (wl_ffr2 - 0.5);
+        let wl_dxb = wl_dirx * wl_orb; let wl_dyb = wl_diry * wl_orb;
+        let wl_qxb = wl_qxf + (wl_dxb * wl_cf + wl_dyb * wl_sf) / wl_zf;
+        let wl_qyb = wl_qyf + (-wl_dxb * wl_sf + wl_dyb * wl_cf) / wl_zf;
+        if (wl_cov(wl_qxb, wl_w, wl_emode) * wl_cov(wl_qyb, wl_h, wl_emode) > 0.5) {
+          wl_fab += wl_wtf * input_b("source", wl_wrapc(wl_qxb, wl_w, wl_emode), wl_wrapc(wl_qyb, wl_h, wl_emode), 0.0, 0.0);
+        }
+      }
+      wl_frr = mix(wl_ffr, wl_far, wl_mixrgb);
+      wl_frg = mix(wl_ffg, wl_fag, wl_mixrgb);
+      wl_frb = mix(wl_ffb, wl_fab, wl_mixrgb);
+
+      let wl_tar = 0.0; let wl_tag = 0.0; let wl_tab = 0.0;
+      for (let wl_kt = 0.0; wl_kt < 3.0; wl_kt += 1.0) {
+        let wl_tfr2 = wl_kt * 0.5;
+        let wl_wtt = mix(1.0 - wl_tfr2, wl_tfr2, wl_bias) / 1.5;
+        let wl_torr = wl_csxr + wl_cwr * (wl_tfr2 - 0.5);
+        let wl_tdxr = wl_dirx * wl_torr; let wl_tdyr = wl_diry * wl_torr;
+        let wl_tqxr = wl_qxt + (wl_tdxr * wl_ct + wl_tdyr * wl_st) / wl_zt;
+        let wl_tqyr = wl_qyt + (-wl_tdxr * wl_st + wl_tdyr * wl_ct) / wl_zt;
+        if (wl_cov(wl_tqxr, wl_tw, wl_emode) * wl_cov(wl_tqyr, wl_th, wl_emode) > 0.5) {
+          wl_tar += wl_wtt * input_r("to", wl_wrapc(wl_tqxr, wl_tw, wl_emode), wl_wrapc(wl_tqyr, wl_th, wl_emode), 0.0, 0.0);
+        }
+        let wl_torg = wl_csxg + wl_cwg * (wl_tfr2 - 0.5);
+        let wl_tdxg = wl_dirx * wl_torg; let wl_tdyg = wl_diry * wl_torg;
+        let wl_tqxg = wl_qxt + (wl_tdxg * wl_ct + wl_tdyg * wl_st) / wl_zt;
+        let wl_tqyg = wl_qyt + (-wl_tdxg * wl_st + wl_tdyg * wl_ct) / wl_zt;
+        if (wl_cov(wl_tqxg, wl_tw, wl_emode) * wl_cov(wl_tqyg, wl_th, wl_emode) > 0.5) {
+          wl_tag += wl_wtt * input_g("to", wl_wrapc(wl_tqxg, wl_tw, wl_emode), wl_wrapc(wl_tqyg, wl_th, wl_emode), 0.0, 0.0);
+        }
+        let wl_torb = wl_csxb + wl_cwb * (wl_tfr2 - 0.5);
+        let wl_tdxb = wl_dirx * wl_torb; let wl_tdyb = wl_diry * wl_torb;
+        let wl_tqxb = wl_qxt + (wl_tdxb * wl_ct + wl_tdyb * wl_st) / wl_zt;
+        let wl_tqyb = wl_qyt + (-wl_tdxb * wl_st + wl_tdyb * wl_ct) / wl_zt;
+        if (wl_cov(wl_tqxb, wl_tw, wl_emode) * wl_cov(wl_tqyb, wl_th, wl_emode) > 0.5) {
+          wl_tab += wl_wtt * input_b("to", wl_wrapc(wl_tqxb, wl_tw, wl_emode), wl_wrapc(wl_tqyb, wl_th, wl_emode), 0.0, 0.0);
+        }
+      }
+      wl_trr = mix(wl_tfr, wl_tar, wl_mixrgb);
+      wl_trg = mix(wl_tfg, wl_tag, wl_mixrgb);
+      wl_trb = mix(wl_tfb, wl_tab, wl_mixrgb);
+    } else {
+      if (wl_mb > 0.0001) {
+        // 3-tap symmetric motion blur along each clip's own travel direction.
+        let wl_vx = wl_sx * wl_w;
+        let wl_vy = wl_sy * wl_h;
+        let wl_vl = hypot(wl_vx, wl_vy);
+        let wl_mdx = (wl_vl > 0.0001) ? (wl_vx / wl_vl) : wl_dirx;
+        let wl_mdy = (wl_vl > 0.0001) ? (wl_vy / wl_vl) : wl_diry;
+        let wl_blen = wl_mb * 0.02 * wl_minwh;
+
+        let wl_mfr = 0.0; let wl_mfg = 0.0; let wl_mfb = 0.0; let wl_mfa = 0.0;
+        for (let wl_km = 0.0; wl_km < 3.0; wl_km += 1.0) {
+          let wl_wtm = (wl_km < 0.5) ? 0.25 : ((wl_km < 1.5) ? 0.5 : 0.25);
+          let wl_offm = (wl_km - 1.0) * 0.5 * wl_blen;
+          let wl_mdxf = wl_mdx * wl_offm; let wl_mdyf = wl_mdy * wl_offm;
+          let wl_qxm = wl_qxf + (wl_mdxf * wl_cf + wl_mdyf * wl_sf) / wl_zf;
+          let wl_qym = wl_qyf + (-wl_mdxf * wl_sf + wl_mdyf * wl_cf) / wl_zf;
+          if (wl_cov(wl_qxm, wl_w, wl_emode) * wl_cov(wl_qym, wl_h, wl_emode) > 0.5) {
+            let wl_gxm = wl_wrapc(wl_qxm, wl_w, wl_emode);
+            let wl_gym = wl_wrapc(wl_qym, wl_h, wl_emode);
+            wl_mfr += wl_wtm * input_r("source", wl_gxm, wl_gym, 0.0, 0.0);
+            wl_mfg += wl_wtm * input_g("source", wl_gxm, wl_gym, 0.0, 0.0);
+            wl_mfb += wl_wtm * input_b("source", wl_gxm, wl_gym, 0.0, 0.0);
+            wl_mfa += wl_wtm * clamp(input_a("source", wl_gxm, wl_gym, 0.0, 0.0), 0.0, 1.0);
+          }
+        }
+        wl_frr = wl_mfr; wl_frg = wl_mfg; wl_frb = wl_mfb; wl_fra = wl_mfa;
+
+        let wl_mtr = 0.0; let wl_mtg = 0.0; let wl_mtb = 0.0; let wl_mta = 0.0;
+        for (let wl_kn = 0.0; wl_kn < 3.0; wl_kn += 1.0) {
+          let wl_wtn = (wl_kn < 0.5) ? 0.25 : ((wl_kn < 1.5) ? 0.5 : 0.25);
+          let wl_offn = (wl_kn - 1.0) * 0.5 * wl_blen;
+          let wl_mdxt = -wl_mdx * wl_offn; let wl_mdyt = -wl_mdy * wl_offn;
+          let wl_qxn = wl_qxt + (wl_mdxt * wl_ct + wl_mdyt * wl_st) / wl_zt;
+          let wl_qyn = wl_qyt + (-wl_mdxt * wl_st + wl_mdyt * wl_ct) / wl_zt;
+          if (wl_cov(wl_qxn, wl_tw, wl_emode) * wl_cov(wl_qyn, wl_th, wl_emode) > 0.5) {
+            let wl_gxn = wl_wrapc(wl_qxn, wl_tw, wl_emode);
+            let wl_gyn = wl_wrapc(wl_qyn, wl_th, wl_emode);
+            wl_mtr += wl_wtn * input_r("to", wl_gxn, wl_gyn, 0.0, 0.0);
+            wl_mtg += wl_wtn * input_g("to", wl_gxn, wl_gyn, 0.0, 0.0);
+            wl_mtb += wl_wtn * input_b("to", wl_gxn, wl_gyn, 0.0, 0.0);
+            wl_mta += wl_wtn * clamp(input_a("to", wl_gxn, wl_gyn, 0.0, 0.0), 0.0, 1.0);
+          }
+        }
+        wl_trr = wl_mtr; wl_trg = wl_mtg; wl_trb = wl_mtb; wl_tra = wl_mta;
+      }
+    }
+
+    // Composite From over To with Opacity rules; Brightness and Offset Darks grade the result.
+    let wl_all = param_enum_is("opacity", "All Opaque");
+    let wl_apm = param_enum_is("opacity", "As Premult");
+    let wl_soft = param_bool("soft_borders") ? smoothstep(0.0, 0.025 * wl_minwh, min(min(x, wl_w - 1.0 - x), min(y, wl_h - 1.0 - y))) : 1.0;
+    let wl_or = 0.0; let wl_og = 0.0; let wl_ob = 0.0; let wl_oa = 0.0;
+    if (wl_all) {
+      wl_or = (wl_fcov > 0.5) ? clamp(wl_frr, 0.0, 1.0) : ((wl_tcov > 0.5) ? clamp(wl_trr, 0.0, 1.0) : 0.0);
+      wl_og = (wl_fcov > 0.5) ? clamp(wl_frg, 0.0, 1.0) : ((wl_tcov > 0.5) ? clamp(wl_trg, 0.0, 1.0) : 0.0);
+      wl_ob = (wl_fcov > 0.5) ? clamp(wl_frb, 0.0, 1.0) : ((wl_tcov > 0.5) ? clamp(wl_trb, 0.0, 1.0) : 0.0);
+      wl_oa = 1.0;
+    } else if (wl_apm) {
+      let wl_afa = clamp(wl_fra, 0.0, 1.0);
+      let wl_ata = clamp(wl_tra, 0.0, 1.0);
+      wl_or = clamp(wl_frr, 0.0, 1.0) + clamp(wl_trr, 0.0, 1.0) * (1.0 - wl_afa);
+      wl_og = clamp(wl_frg, 0.0, 1.0) + clamp(wl_trg, 0.0, 1.0) * (1.0 - wl_afa);
+      wl_ob = clamp(wl_frb, 0.0, 1.0) + clamp(wl_trb, 0.0, 1.0) * (1.0 - wl_afa);
+      wl_oa = wl_afa + wl_ata * (1.0 - wl_afa);
+    } else {
+      let wl_afa = clamp(wl_fra, 0.0, 1.0);
+      let wl_ata = clamp(wl_tra, 0.0, 1.0);
+      let wl_afi = (wl_afa > 0.00001) ? (1.0 / wl_afa) : 0.0;
+      let wl_ati = (wl_ata > 0.00001) ? (1.0 / wl_ata) : 0.0;
+      let wl_asr = clamp(wl_frr * wl_afi, 0.0, 1.0);
+      let wl_asg = clamp(wl_frg * wl_afi, 0.0, 1.0);
+      let wl_asb = clamp(wl_frb * wl_afi, 0.0, 1.0);
+      let wl_bsr = clamp(wl_trr * wl_ati, 0.0, 1.0);
+      let wl_bsg = clamp(wl_trg * wl_ati, 0.0, 1.0);
+      let wl_bsb = clamp(wl_trb * wl_ati, 0.0, 1.0);
+      wl_or = wl_asr * wl_afa + wl_bsr * wl_ata * (1.0 - wl_afa);
+      wl_og = wl_asg * wl_afa + wl_bsg * wl_ata * (1.0 - wl_afa);
+      wl_ob = wl_asb * wl_afa + wl_bsb * wl_ata * (1.0 - wl_afa);
+      wl_oa = wl_afa + wl_ata * (1.0 - wl_afa);
+    }
+    let wl_bright = clamp(param("brightness"), 0.0, 4.0);
+    let wl_od = clamp(param("offset_darks"), -2.0, 2.0);
+    let wl_fin = wl_all ? 1.0 : wl_soft;
+    r = clamp((wl_or * wl_bright + wl_od) * wl_fin, 0.0, 1.0);
+    g = clamp((wl_og * wl_bright + wl_od) * wl_fin, 0.0, 1.0);
+    b = clamp((wl_ob * wl_bright + wl_od) * wl_fin, 0.0, 1.0);
+    a = wl_all ? 1.0 : clamp(wl_oa * wl_soft, 0.0, 1.0);
+  }
+}

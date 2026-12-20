@@ -1,0 +1,117 @@
+// ScanLinesMono - NinoCut MainFX (v3, clean-room)
+// Vendor reference: Boris FX Sapphire 2027, Other Stylize (S_ScanLinesMono).
+// Clean-room: monochrome scan-line pattern tinted between Color0/Color1 and multiplied into the source.
+output rgba8;
+
+shader {
+  let sm_alpha = clamp(a, 0.0, 1.0);
+  let sm_all = param_enum_is("opacity", "All Opaque");
+  let sm_pm = param_enum_is("opacity", "As Premult");
+  let sm_stored = sm_all || sm_pm;
+  let sm_inv0 = (sm_stored || sm_alpha <= 0.00001) ? 0.0 : 1.0 / sm_alpha;
+  let sm_or = clamp(sm_stored ? r : r * sm_inv0, 0.0, 1.0);
+  let sm_og = clamp(sm_stored ? g : g * sm_inv0, 0.0, 1.0);
+  let sm_ob = clamp(sm_stored ? b : b * sm_inv0, 0.0, 1.0);
+
+  // Optional 4-tap bilinear box pre-smoothing on premultiplied RGBA.
+  let sm_ss = clamp(param("smooth_source"), 0.0, 200.0);
+  let sm_r = r;
+  let sm_g = g;
+  let sm_b = b;
+  let sm_a = sm_alpha;
+  if (sm_ss > 0.0001) {
+    sm_r = 0.25 * (input_r("source", x - sm_ss, y - sm_ss, 1.0, 0.0) + input_r("source", x + sm_ss, y - sm_ss, 1.0, 0.0) + input_r("source", x - sm_ss, y + sm_ss, 1.0, 0.0) + input_r("source", x + sm_ss, y + sm_ss, 1.0, 0.0));
+    sm_g = 0.25 * (input_g("source", x - sm_ss, y - sm_ss, 1.0, 0.0) + input_g("source", x + sm_ss, y - sm_ss, 1.0, 0.0) + input_g("source", x - sm_ss, y + sm_ss, 1.0, 0.0) + input_g("source", x + sm_ss, y + sm_ss, 1.0, 0.0));
+    sm_b = 0.25 * (input_b("source", x - sm_ss, y - sm_ss, 1.0, 0.0) + input_b("source", x + sm_ss, y - sm_ss, 1.0, 0.0) + input_b("source", x - sm_ss, y + sm_ss, 1.0, 0.0) + input_b("source", x + sm_ss, y + sm_ss, 1.0, 0.0));
+    sm_a = 0.25 * (input_a("source", x - sm_ss, y - sm_ss, 1.0, 0.0) + input_a("source", x + sm_ss, y - sm_ss, 1.0, 0.0) + input_a("source", x - sm_ss, y + sm_ss, 1.0, 0.0) + input_a("source", x + sm_ss, y + sm_ss, 1.0, 0.0));
+  }
+  sm_a = clamp(sm_a, 0.0, 1.0);
+  let sm_inva = (sm_stored || sm_a <= 0.00001) ? 0.0 : 1.0 / sm_a;
+  let sm_br = clamp(sm_stored ? sm_r : sm_r * sm_inva, 0.0, 1.0);
+  let sm_bg = clamp(sm_stored ? sm_g : sm_g * sm_inva, 0.0, 1.0);
+  let sm_bb = clamp(sm_stored ? sm_b : sm_b * sm_inva, 0.0, 1.0);
+
+  // Rotated pattern coordinates: uq runs across the lines, ua along them.
+  let sm_ang = param("lines_angle") * 0.017453292519943295;
+  let sm_cx = (width - 1.0) * 0.5;
+  let sm_cy = (height - 1.0) * 0.5;
+  let sm_ca = cos(sm_ang);
+  let sm_sa = sin(sm_ang);
+  let sm_ua = (x - sm_cx) * sm_ca + (y - sm_cy) * sm_sa;
+  let sm_uq = -(x - sm_cx) * sm_sa + (y - sm_cy) * sm_ca;
+  let sm_freq = max(param("lines_frequency"), 1.0);
+  let sm_href = max(height, 1.0);
+  let sm_phase = param("lines_shift") + sm_uq * (sm_freq / sm_href);
+  let sm_sharp = max(param("lines_sharpness"), 0.0);
+  let sm_kk = 0.5 / (1.0 + 7.0 * sm_sharp);
+  let sm_depth = clamp(sm_sharp, 0.0, 1.0);
+  let sm_wave = 0.5 + 0.5 * cos(6.283185307179586 * fract(sm_phase));
+  // Line profile: 0 in the dark gap, 1 on the bright line center.
+  let sm_line = 1.0 - sm_depth * (1.0 - smoothstep(0.5 - sm_kk, 0.5 + sm_kk, sm_wave));
+
+  // Pattern color = mix(Color0, Color1, line); multiply into working source.
+  let sm_pr = mix(param_r("color0"), param_r("color1"), sm_line);
+  let sm_pg = mix(param_g("color0"), param_g("color1"), sm_line);
+  let sm_pb = mix(param_b("color0"), param_b("color1"), sm_line);
+  let sm_cr = sm_br * sm_pr;
+  let sm_cg = sm_bg * sm_pg;
+  let sm_cb = sm_bb * sm_pb;
+
+  // Deterministic animated black-and-white grain.
+  let sm_noise = max(param("add_noise"), 0.0);
+  if (sm_noise > 0.0) {
+    let sm_nfreq = sm_freq * max(param("noise_freq_rel"), 0.01) / sm_href;
+    let sm_nx = sm_ua * sm_nfreq + 41.7;
+    let sm_ny = sm_uq * sm_nfreq + 17.3;
+    let sm_nseed = mod(frame, 4096.0) * 0.618 + 5.9;
+    let sm_gn = (noise2(sm_nx, sm_ny, sm_nseed) - 0.5) * 2.0 * sm_noise;
+    sm_cr += sm_gn;
+    sm_cg += sm_gn;
+    sm_cb += sm_gn;
+  }
+
+  // Grade: Brightness, Offset, Gamma.
+  let sm_bri = max(param("brightness"), 0.0);
+  let sm_off = param("offset");
+  let sm_invg = 1.0 / max(param("gamma"), 0.1);
+  sm_cr = sm_cr * sm_bri + sm_off;
+  sm_cg = sm_cg * sm_bri + sm_off;
+  sm_cb = sm_cb * sm_bri + sm_off;
+  sm_cr = (sm_cr > 0.0) ? pow(sm_cr, sm_invg) : 0.0;
+  sm_cg = (sm_cg > 0.0) ? pow(sm_cg, sm_invg) : 0.0;
+  sm_cb = (sm_cb > 0.0) ? pow(sm_cb, sm_invg) : 0.0;
+
+  // Mask: white areas use the processed result, black areas the original source.
+  let sm_mval = 1.0;
+  if (input_available("mask")) {
+    let sm_mb = clamp(param("blur_mask"), 0.0, 200.0);
+    let sm_malpha = param_enum_is("mask_use", "Alpha");
+    let sm_mr = input_r("mask", x, y, 1.0, 0.0);
+    let sm_mg = input_g("mask", x, y, 1.0, 0.0);
+    let sm_mb0 = input_b("mask", x, y, 1.0, 0.0);
+    let sm_ma = input_a("mask", x, y, 1.0, 0.0);
+    if (sm_mb > 0.0001) {
+      sm_mr = 0.25 * (input_r("mask", x - sm_mb, y - sm_mb, 1.0, 0.0) + input_r("mask", x + sm_mb, y - sm_mb, 1.0, 0.0) + input_r("mask", x - sm_mb, y + sm_mb, 1.0, 0.0) + input_r("mask", x + sm_mb, y + sm_mb, 1.0, 0.0));
+      sm_mg = 0.25 * (input_g("mask", x - sm_mb, y - sm_mb, 1.0, 0.0) + input_g("mask", x + sm_mb, y - sm_mb, 1.0, 0.0) + input_g("mask", x - sm_mb, y + sm_mb, 1.0, 0.0) + input_g("mask", x + sm_mb, y + sm_mb, 1.0, 0.0));
+      sm_mb0 = 0.25 * (input_b("mask", x - sm_mb, y - sm_mb, 1.0, 0.0) + input_b("mask", x + sm_mb, y - sm_mb, 1.0, 0.0) + input_b("mask", x - sm_mb, y + sm_mb, 1.0, 0.0) + input_b("mask", x + sm_mb, y + sm_mb, 1.0, 0.0));
+      sm_ma = 0.25 * (input_a("mask", x - sm_mb, y - sm_mb, 1.0, 0.0) + input_a("mask", x + sm_mb, y - sm_mb, 1.0, 0.0) + input_a("mask", x - sm_mb, y + sm_mb, 1.0, 0.0) + input_a("mask", x + sm_mb, y + sm_mb, 1.0, 0.0));
+    }
+    let sm_ma1 = clamp(sm_ma, 0.0, 1.0);
+    let sm_minv = (sm_ma1 > 0.00001) ? 1.0 / sm_ma1 : 0.0;
+    let sm_mlum = 0.2126 * clamp(sm_mr * sm_minv, 0.0, 1.0) + 0.7152 * clamp(sm_mg * sm_minv, 0.0, 1.0) + 0.0722 * clamp(sm_mb0 * sm_minv, 0.0, 1.0);
+    sm_mval = sm_malpha ? sm_ma1 : sm_mlum;
+    if (param_bool("invert_mask")) {
+      sm_mval = 1.0 - sm_mval;
+    }
+  }
+
+  let sm_or_f = clamp(mix(sm_or, sm_cr, sm_mval), 0.0, 1.0);
+  let sm_og_f = clamp(mix(sm_og, sm_cg, sm_mval), 0.0, 1.0);
+  let sm_ob_f = clamp(mix(sm_ob, sm_cb, sm_mval), 0.0, 1.0);
+  let sm_oa = sm_all ? 1.0 : sm_a;
+  let sm_pmf = (sm_all || sm_pm) ? 1.0 : sm_oa;
+  r = sm_or_f * sm_pmf;
+  g = sm_og_f * sm_pmf;
+  b = sm_ob_f * sm_pmf;
+  a = clamp(sm_oa, 0.0, 1.0);
+}

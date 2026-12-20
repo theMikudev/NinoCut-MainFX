@@ -1,0 +1,178 @@
+// BCC+ Mist - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 documentation of the controls.
+// Single-pass: 5-tap edge-aware softness, thresholded highlight glow through a 5-tap anisotropic
+// nearest cross kernel (Screen/Add), mid-gray contrast reduction, Matte view and Mix.
+output rgba8;
+
+fn ms_lum(rr, gg, bb) = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
+
+shader {
+  let ms_view_matte = param_enum_is("view", "Matte");
+  let ms_mix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  let ms_sf = clamp(param("softness"), 0.0, 100.0) / 100.0;
+  let ms_br = clamp(param("brightness"), 0.0, 200.0) / 100.0;
+  let ms_cr = clamp(param("contrast_reduction"), 0.0, 100.0) / 100.0;
+  let ms_active = (ms_sf > 0.0001) || (ms_br > 0.0001) || (ms_cr > 0.0001);
+
+  if (ms_view_matte || (ms_active && ms_mix < 0.9999)) {
+    let ms_sa = clamp(a, 0.0, 1.0);
+    let ms_inva = (ms_sa > 0.000001) ? 1.0 / ms_sa : 0.0;
+    let ms_sr = clamp(r * ms_inva, 0.0, 1.0);
+    let ms_sg = clamp(g * ms_inva, 0.0, 1.0);
+    let ms_sb = clamp(b * ms_inva, 0.0, 1.0);
+    let ms_min = max(min(width, height), 1.0);
+
+    // Matte Group: highlight matte ramp; Blur widens the ramp in this single-pass build.
+    let ms_mp = clamp(param("position"), 0.0, 100.0) / 100.0;
+    let ms_mr = clamp(param("range"), 0.0, 100.0) / 100.0;
+    let ms_mbl = clamp(param("matte_blur"), 0.0, 100.0) / 100.0;
+    let ms_hw = max(ms_mr * 0.5, 0.01) + ms_mbl * 0.30;
+    let ms_ml = ms_lum(ms_sr, ms_sg, ms_sb);
+    let ms_mc = smoothstep(0.0, 1.0, clamp((ms_ml - (ms_mp - ms_hw)) / max(2.0 * ms_hw, 0.0001), 0.0, 1.0));
+
+    if (ms_view_matte) {
+      r = ms_mc * ms_sa;
+      g = ms_mc * ms_sa;
+      b = ms_mc * ms_sa;
+      a = ms_sa;
+    } else {
+      // Softness: 5-tap edge-aware kernel (centre 0.36, four axis neighbours at 2 px, 0.16 each).
+      let ms_brr = ms_sr;
+      let ms_bgg = ms_sg;
+      let ms_bbb = ms_sb;
+      if (ms_sf > 0.0001) {
+        let ms_sig = 0.04 + 0.30 * ms_sf * ms_sf;
+        let ms_invs = 0.5 / (ms_sig * ms_sig);
+        let ms_wr = 0.0;
+        let ms_wg = 0.0;
+        let ms_wb = 0.0;
+        let ms_ws = 0.0;
+        for (let ms_k = 0.0; ms_k < 5.0; ms_k += 1.0) {
+          let ms_ox = 0.0;
+          let ms_oy = 0.0;
+          let ms_wk = 0.36;
+          if (ms_k > 0.5) {
+            ms_wk = 0.16;
+            if (ms_k < 1.5) { ms_ox = -2.0; }
+            else {
+              if (ms_k < 2.5) { ms_ox = 2.0; }
+              else {
+                if (ms_k < 3.5) { ms_oy = -2.0; }
+                else { ms_oy = 2.0; }
+              }
+            }
+          }
+          let ms_pr = sample_r(ms_ox, ms_oy);
+          let ms_pg = sample_g(ms_ox, ms_oy);
+          let ms_pb = sample_b(ms_ox, ms_oy);
+          let ms_pa = clamp(sample_a(ms_ox, ms_oy), 0.0, 1.0);
+          let ms_pia = (ms_pa > 0.000001) ? 1.0 / ms_pa : 0.0;
+          let ms_nr = clamp(ms_pr * ms_pia, 0.0, 1.0);
+          let ms_ng = clamp(ms_pg * ms_pia, 0.0, 1.0);
+          let ms_nb = clamp(ms_pb * ms_pia, 0.0, 1.0);
+          let ms_dr = ms_nr - ms_sr;
+          let ms_dg = ms_ng - ms_sg;
+          let ms_db = ms_nb - ms_sb;
+          let ms_bw = ms_wk * ms_pa * exp(-(ms_dr * ms_dr + ms_dg * ms_dg + ms_db * ms_db) * ms_invs);
+          ms_wr = ms_wr + ms_bw * ms_nr;
+          ms_wg = ms_wg + ms_bw * ms_ng;
+          ms_wb = ms_wb + ms_bw * ms_nb;
+          ms_ws = ms_ws + ms_bw;
+        }
+        let ms_invw = (ms_ws > 0.000001) ? 1.0 / ms_ws : 0.0;
+        ms_brr = clamp(ms_wr * ms_invw, 0.0, 1.0);
+        ms_bgg = clamp(ms_wg * ms_invw, 0.0, 1.0);
+        ms_bbb = clamp(ms_wb * ms_invw, 0.0, 1.0);
+      }
+
+      // Highlight glow: 5-tap anisotropic nearest cross (skipped when Brightness is 0).
+      let ms_glr = 0.0;
+      let ms_glg = 0.0;
+      let ms_glb = 0.0;
+      if (ms_br > 0.0001) {
+        let ms_gang = param_bool("blur_gang");
+        let ms_bx = clamp(param("blur_x"), 0.0, 100.0) / 100.0;
+        let ms_by = ms_gang ? ms_bx : clamp(param("blur_y"), 0.0, 100.0) / 100.0;
+        let ms_reach = min(0.07 * ms_min, 128.0);
+        let ms_offx = ms_bx * ms_reach;
+        let ms_offy = ms_by * ms_reach;
+        let ms_ar = 0.0;
+        let ms_ag = 0.0;
+        let ms_ab = 0.0;
+        let ms_aa = 0.0;
+        for (let ms_j = 0.0; ms_j < 5.0; ms_j += 1.0) {
+          let ms_mx = 0.0;
+          let ms_my = 0.0;
+          let ms_mw = 0.36;
+          if (ms_j > 0.5) {
+            ms_mw = 0.16;
+            if (ms_j < 1.5) { ms_mx = -ms_offx; }
+            else {
+              if (ms_j < 2.5) { ms_mx = ms_offx; }
+              else {
+                if (ms_j < 3.5) { ms_my = -ms_offy; }
+                else { ms_my = ms_offy; }
+              }
+            }
+          }
+          let ms_qr = sample_r(ms_mx, ms_my);
+          let ms_qg = sample_g(ms_mx, ms_my);
+          let ms_qb = sample_b(ms_mx, ms_my);
+          let ms_qa = clamp(sample_a(ms_mx, ms_my), 0.0, 1.0);
+          let ms_qia = (ms_qa > 0.000001) ? 1.0 / ms_qa : 0.0;
+          let ms_xr = clamp(ms_qr * ms_qia, 0.0, 1.0);
+          let ms_xg = clamp(ms_qg * ms_qia, 0.0, 1.0);
+          let ms_xb = clamp(ms_qb * ms_qia, 0.0, 1.0);
+          let ms_xl = ms_lum(ms_xr, ms_xg, ms_xb);
+          let ms_hm = smoothstep(0.0, 1.0, clamp((ms_xl - (ms_mp - ms_hw)) / max(2.0 * ms_hw, 0.0001), 0.0, 1.0));
+          let ms_ew = ms_mw * ms_hm * ms_qa;
+          ms_ar = ms_ar + ms_ew * ms_xr;
+          ms_ag = ms_ag + ms_ew * ms_xg;
+          ms_ab = ms_ab + ms_ew * ms_xb;
+          ms_aa = ms_aa + ms_mw * ms_qa;
+        }
+        let ms_invm = (ms_aa > 0.000001) ? 1.0 / ms_aa : 0.0;
+        let ms_ccr = clamp(param_r("color"), 0.0, 1.0);
+        let ms_ccg = clamp(param_g("color"), 0.0, 1.0);
+        let ms_ccb = clamp(param_b("color"), 0.0, 1.0);
+        ms_glr = clamp(ms_ar * ms_invm, 0.0, 1.0) * ms_ccr * ms_br;
+        ms_glg = clamp(ms_ag * ms_invm, 0.0, 1.0) * ms_ccg * ms_br;
+        ms_glb = clamp(ms_ab * ms_invm, 0.0, 1.0) * ms_ccb * ms_br;
+      }
+
+      // Blend the mist glow over the softened base: 0 = Screen, 1 = Add.
+      let ms_blend = param_enum("blend");
+      let ms_or = ms_brr;
+      let ms_og = ms_bgg;
+      let ms_ob = ms_bbb;
+      if (ms_br > 0.0001) {
+        if (ms_blend > 0.5) {
+          ms_or = ms_brr + ms_glr;
+          ms_og = ms_bgg + ms_glg;
+          ms_ob = ms_bbb + ms_glb;
+        } else {
+          ms_or = ms_brr + ms_glr - ms_brr * ms_glr;
+          ms_og = ms_bgg + ms_glg - ms_bgg * ms_glg;
+          ms_ob = ms_bbb + ms_glb - ms_bbb * ms_glb;
+        }
+      }
+
+      // Contrast reduction: compress tones around mid-gray 0.5 and add a small shadow lift.
+      if (ms_cr > 0.0001) {
+        let ms_cf = 1.0 - 0.5 * ms_cr;
+        let ms_lift = 0.04 * ms_cr;
+        ms_or = 0.5 + (ms_or - 0.5) * ms_cf + ms_lift;
+        ms_og = 0.5 + (ms_og - 0.5) * ms_cf + ms_lift;
+        ms_ob = 0.5 + (ms_ob - 0.5) * ms_cf + ms_lift;
+      }
+
+      let ms_fr = clamp(mix(clamp(ms_or, 0.0, 1.0), ms_sr, ms_mix), 0.0, 1.0);
+      let ms_fg = clamp(mix(clamp(ms_og, 0.0, 1.0), ms_sg, ms_mix), 0.0, 1.0);
+      let ms_fb = clamp(mix(clamp(ms_ob, 0.0, 1.0), ms_sb, ms_mix), 0.0, 1.0);
+      r = ms_fr * ms_sa;
+      g = ms_fg * ms_sa;
+      b = ms_fb * ms_sa;
+      a = ms_sa;
+    }
+  }
+}

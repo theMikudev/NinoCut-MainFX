@@ -1,0 +1,232 @@
+// BCC Colorize Glow - NinoCut MainFX (v3)
+// Clean-room implementation from the public Boris FX Continuum 2027 control list.
+// Compact kernels: 2-point edge difference + two separable 3-tap blur passes + compositing shader.
+output rgba8;
+
+// 4-stop clean-room preset ramps, piecewise linear over t in 0..1.
+fn ramp4(t, a, b, c, d) =
+  t < 0.33333334 ? mix(a, b, t * 3.0) :
+  (t < 0.6666667 ? mix(b, c, (t - 0.33333334) * 3.0) :
+  mix(c, d, (t - 0.6666667) * 3.0));
+
+fn preset_r(p, t) =
+  p < 1.5 ? ramp4(t, 0.35, 0.95, 1.0, 0.15) :
+  (p < 2.5 ? ramp4(t, 0.08, 0.75, 1.0, 1.0) :
+  (p < 3.5 ? ramp4(t, 0.02, 0.10, 0.55, 1.0) :
+  (p < 4.5 ? ramp4(t, 0.35, 1.0, 0.0, 0.75) :
+  ramp4(t, 0.15, 0.70, 1.0, 1.0))));
+
+fn preset_g(p, t) =
+  p < 1.5 ? ramp4(t, 0.10, 0.20, 0.85, 0.95) :
+  (p < 2.5 ? ramp4(t, 0.0, 0.06, 0.5, 0.97) :
+  (p < 3.5 ? ramp4(t, 0.08, 0.45, 0.9, 1.0) :
+  (p < 4.5 ? ramp4(t, 0.0, 0.0, 0.9, 1.0) :
+  ramp4(t, 0.05, 0.32, 0.78, 0.97))));
+
+fn preset_b(p, t) =
+  p < 1.5 ? ramp4(t, 0.95, 0.75, 0.2, 0.85) :
+  (p < 2.5 ? ramp4(t, 0.0, 0.01, 0.04, 0.75) :
+  (p < 3.5 ? ramp4(t, 0.3, 0.9, 1.0, 1.0) :
+  (p < 4.5 ? ramp4(t, 0.85, 0.55, 1.0, 0.25) :
+  ramp4(t, 0.0, 0.04, 0.22, 0.82))));
+
+// Blend straight backdrop s with straight top t using Apply Mode option index.
+fn blend_chan(s, t, mode) =
+  mode < 0.5 ? t :
+  (mode < 1.5 ? clamp(s + t, 0.0, 1.0) :
+  (mode < 2.5 ? s * t :
+  (mode < 3.5 ? 1.0 - (1.0 - s) * (1.0 - t) :
+  (mode < 4.5 ? (s < 0.5 ? 2.0 * s * t : 1.0 - 2.0 * (1.0 - s) * (1.0 - t)) :
+  (mode < 5.5 ? (t < 0.5 ? s - (1.0 - 2.0 * t) * s * (1.0 - s) : s + (2.0 * t - 1.0) * (sqrt(s) - s)) :
+  (mode < 6.5 ? (t < 0.5 ? 2.0 * s * t : 1.0 - 2.0 * (1.0 - s) * (1.0 - t)) :
+  (mode < 7.5 ? min(s, t) :
+  (mode < 8.5 ? max(s, t) : abs(s - t)))))))));
+
+// Pass 1: derive glow source from the chosen channel and threshold it.
+pass glow_prep : rgba32f {
+  let ch = param("glow_channel");
+  let raw = 0.0;
+  let stp = 1.0 + clamp(param("smooth_details"), 0.0, 16.0);
+  if (ch < 0.5) {
+    raw = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  } else if (ch < 1.5) {
+    raw = r;
+  } else if (ch < 2.5) {
+    raw = g;
+  } else if (ch < 3.5) {
+    raw = b;
+  } else if (ch < 4.5) {
+    raw = 1.0 - (0.2126 * r + 0.7152 * g + 0.0722 * b);
+  } else if (ch < 5.5) {
+    let inva = (a > 0.0001) ? 1.0 / a : 0.0;
+    raw = 0.2126 * clamp(r * inva, 0.0, 1.0) + 0.7152 * clamp(g * inva, 0.0, 1.0) + 0.0722 * clamp(b * inva, 0.0, 1.0);
+  } else if (ch < 6.5) {
+    raw = a;
+  } else if (ch < 7.5) {
+    // Luma Edges: horizontal 2-point difference (6 source fetches).
+    let lp = 0.2126 * sample_r(stp, 0.0) + 0.7152 * sample_g(stp, 0.0) + 0.0722 * sample_b(stp, 0.0);
+    let lm = 0.2126 * sample_r(-stp, 0.0) + 0.7152 * sample_g(-stp, 0.0) + 0.0722 * sample_b(-stp, 0.0);
+    raw = clamp(abs(lp - lm) * clamp(param("edge_intensity"), 0.0, 200.0) / 100.0, 0.0, 1.0);
+  } else {
+    // Alpha Edges: horizontal 2-point difference (2 source fetches).
+    raw = clamp(abs(sample_a(stp, 0.0) - sample_a(-stp, 0.0)) * clamp(param("edge_intensity"), 0.0, 200.0) / 100.0, 0.0, 1.0);
+  }
+  raw = clamp(raw, 0.0, 1.0);
+  let thr = clamp(param("threshold"), 0.0, 95.0) / 100.0;
+  let v = clamp((raw - thr) / max(1.0 - thr, 0.05), 0.0, 1.0);
+  r = v;
+  g = v;
+  b = v;
+  a = 1.0;
+}
+
+// Pass 2: horizontal 3-tap blur [0.25, 0.5, 0.25]; bilinear pass taps at effective radius.
+pass glow_h : rgba32f {
+  let rad = (clamp(param("blur_amount"), 0.0, 64.0) * 0.5
+           + clamp(param("edge_bloom"), 0.0, 64.0) * 0.25
+           + clamp(param("softness"), 0.0, 64.0) * 0.25)
+           * (0.5 + clamp(param("spread"), 0.0, 100.0) / 100.0);
+  let acc = 0.0;
+  if (rad < 0.5) {
+    acc = pass_r("glow_prep", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    acc = 0.5 * pass_r("glow_prep", 0.0, 0.0, 1.0, 0.0)
+        + 0.25 * pass_r("glow_prep", -rad, 0.0, 1.0, 0.0)
+        + 0.25 * pass_r("glow_prep", rad, 0.0, 1.0, 0.0);
+  }
+  r = acc;
+  g = acc;
+  b = acc;
+  a = 1.0;
+}
+
+// Pass 3: vertical 3-tap blur [0.25, 0.5, 0.25].
+pass glow_v : rgba32f {
+  let rad = (clamp(param("blur_amount"), 0.0, 64.0) * 0.5
+           + clamp(param("edge_bloom"), 0.0, 64.0) * 0.25
+           + clamp(param("softness"), 0.0, 64.0) * 0.25)
+           * (0.5 + clamp(param("spread"), 0.0, 100.0) / 100.0);
+  let acc = 0.0;
+  if (rad < 0.5) {
+    acc = pass_r("glow_h", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    acc = 0.5 * pass_r("glow_h", 0.0, 0.0, 1.0, 0.0)
+        + 0.25 * pass_r("glow_h", 0.0, -rad, 1.0, 0.0)
+        + 0.25 * pass_r("glow_h", 0.0, rad, 1.0, 0.0);
+  }
+  r = acc;
+  g = acc;
+  b = acc;
+  a = 1.0;
+}
+
+shader {
+  // Blurred glow map after overdrive soften, overdrive boost and Glow Offset.
+  let g0 = clamp(pass_r("glow_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+  let os = clamp(param("overdrive_soften"), 0.0, 100.0) / 100.0 * 0.5;
+  let g1 = clamp((g0 - os) / max(1.0 - os, 0.05), 0.0, 1.0);
+  let g2 = clamp(g1 * (1.0 + clamp(param("overdrive_amount"), 0.0, 200.0) / 100.0), 0.0, 1.0);
+  let shaped = clamp(g2 + clamp(param("glow_offset"), -100.0, 100.0) / 100.0, 0.0, 1.0);
+
+  // Colorize ramp: typed gradient when Custom, otherwise the selected built-in ramp.
+  let cp = param("color_preset");
+  let gr = 0.0;
+  let gg = 0.0;
+  let gb = 0.0;
+  let gra = 1.0;
+  if (cp < 0.5) {
+    gr = gradient_r("glow_gradient", shaped);
+    gg = gradient_g("glow_gradient", shaped);
+    gb = gradient_b("glow_gradient", shaped);
+    gra = clamp(gradient_a("glow_gradient", shaped), 0.0, 1.0);
+  } else {
+    gr = preset_r(cp, shaped);
+    gg = preset_g(cp, shaped);
+    gb = preset_b(cp, shaped);
+  }
+  gr = clamp(gr, 0.0, 1.0);
+  gg = clamp(gg, 0.0, 1.0);
+  gb = clamp(gb, 0.0, 1.0);
+
+  let inten = clamp(param("intensity"), 0.0, 500.0) / 100.0;
+  let opac = clamp(param("glow_opacity"), 0.0, 100.0) / 100.0;
+  let drive = shaped * inten * opac;
+  let gcol_r = clamp(gr * drive * gra, 0.0, 1.0);
+  let gcol_g = clamp(gg * drive * gra, 0.0, 1.0);
+  let gcol_b = clamp(gb * drive * gra, 0.0, 1.0);
+
+  // Opaque glow uses glow coverage as alpha; otherwise alpha follows brightest color.
+  let ga = clamp(drive * gra, 0.0, 1.0);
+  if (!param_bool("opaque_glow")) {
+    ga = clamp(max(gcol_r, max(gcol_g, gcol_b)), 0.0, 1.0);
+  }
+  // Avoid Clipping emulation: when off, glow is confined to the source alpha footprint.
+  if (!param_bool("avoid_clipping")) {
+    ga = ga * step(0.0001, sample_a(0.0, 0.0));
+  }
+
+  // Source straight RGB and alpha.
+  let sa = clamp(a, 0.0, 1.0);
+  let invs = (sa > 0.0001) ? 1.0 / sa : 0.0;
+  let sr = clamp(r * invs, 0.0, 1.0);
+  let sg = clamp(g * invs, 0.0, 1.0);
+  let sb = clamp(b * invs, 0.0, 1.0);
+
+  let pr = 0.0;
+  let pg = 0.0;
+  let pb = 0.0;
+  let oa = sa;
+
+  if (param_enum_is("output", "Glow Map")) {
+    pr = shaped;
+    pg = shaped;
+    pb = shaped;
+    oa = 1.0;
+  } else if (param_enum_is("output", "View Source")) {
+    let vs = clamp(pass_r("glow_prep", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    pr = vs;
+    pg = vs;
+    pb = vs;
+    oa = 1.0;
+  } else if (param_enum_is("output", "Matte with Glow")) {
+    pr = gcol_r;
+    pg = gcol_g;
+    pb = gcol_b;
+    oa = ga;
+  } else if (param_enum_is("output", "Mask Outside Glow")) {
+    let aff = smoothstep(0.02, 0.20, ga);
+    let mr = mix(0.784, sr, aff);
+    let mg = mix(0.118, sg, aff);
+    let mb = mix(0.227, sb, aff);
+    pr = mr * sa;
+    pg = mg * sa;
+    pb = mb * sa;
+    oa = sa;
+  } else {
+    // Colorize: Normal glow-over-source premultiplied composite.
+    pr = gcol_r + clamp(r, 0.0, 1.0) * (1.0 - ga);
+    pg = gcol_g + clamp(g, 0.0, 1.0) * (1.0 - ga);
+    pb = gcol_b + clamp(b, 0.0, 1.0) * (1.0 - ga);
+    oa = clamp(sa + ga * (1.0 - sa), 0.0, 1.0);
+
+    // Non-Normal Apply Modes blend straight source and straight glow color, mixed with Normal by Apply Mix.
+    let md = param("apply_mode");
+    if (md > 0.5) {
+      let iga = (ga > 0.0001) ? 1.0 / ga : 0.0;
+      let tr = clamp(gcol_r * iga, 0.0, 1.0);
+      let tg = clamp(gcol_g * iga, 0.0, 1.0);
+      let tb = clamp(gcol_b * iga, 0.0, 1.0);
+      let am = clamp(param("apply_mix"), 0.0, 100.0) / 100.0;
+      pr = mix(pr, blend_chan(sr, tr, md) * oa, am);
+      pg = mix(pg, blend_chan(sg, tg, md) * oa, am);
+      pb = mix(pb, blend_chan(sb, tb, md) * oa, am);
+    }
+  }
+
+  // Mix with Original on premultiplied RGBA.
+  let mx = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  r = clamp(mix(pr, clamp(r, 0.0, 1.0), mx), 0.0, 1.0);
+  g = clamp(mix(pg, clamp(g, 0.0, 1.0), mx), 0.0, 1.0);
+  b = clamp(mix(pb, clamp(b, 0.0, 1.0), mx), 0.0, 1.0);
+  a = clamp(mix(oa, sa, mx), 0.0, 1.0);
+}

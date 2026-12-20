@@ -1,0 +1,262 @@
+// BCC Pixel Fixer - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 documentation of the controls.
+// Up to 10 bad-pixel repair spots. Each enabled spot is an elliptical patch around its normalized
+// Point: pixels inside radius Size X/Y (with a 25% smooth edge) are replaced by the average of four
+// nearest background samples taken outside the spot; Blur Tuning pushes those samples farther out.
+// Each active repair pixel uses at most 4 neighbour taps + center; spots are unrolled for fuel
+// safety and pixels outside every spot (or with all points disabled) do zero sampling.
+output rgba8;
+
+shader {
+  let pf_use1 = param_bool("use_shape_1_for_all");
+  let pf_lock = param_bool("lock_size_xy");
+  let pf_bt = clamp(param("blur_tuning"), 0.0, 100.0) / 100.0;
+  let pf_sa = clamp(a, 0.0, 1.0);
+
+  // Size 1: when Lock Size X/Y is on, Size 1 Y follows Size 1 X.
+  let pf_s1x = max(round(param("size_1_x")), 1.0);
+  let pf_s1y = pf_lock ? pf_s1x : max(round(param("size_1_y")), 1.0);
+
+  // Global neutral early-out when no point is enabled or the pixel is fully transparent.
+  let pf_any = param_bool("point_1_enable") || param_bool("point_2_enable") || param_bool("point_3_enable") || param_bool("point_4_enable") || param_bool("point_5_enable") || param_bool("point_6_enable") || param_bool("point_7_enable") || param_bool("point_8_enable") || param_bool("point_9_enable") || param_bool("point_10_enable");
+  if (pf_any && (pf_sa > 0.00001)) {
+    if (param_bool("point_1_enable")) {
+      let p1_px = clamp(param_x("point_1"), -0.5, 1.5) * width;
+      let p1_py = clamp(param_y("point_1"), -0.5, 1.5) * height;
+      let p1_sx = pf_s1x;
+      let p1_sy = pf_s1y;
+      let p1_rx = (x + 0.5 - p1_px) / max(p1_sx, 0.5);
+      let p1_ry = (y + 0.5 - p1_py) / max(p1_sy, 0.5);
+      let p1_rd = hypot(p1_rx, p1_ry);
+      if (p1_rd < 1.25) {
+        let p1_m = 1.0 - smoothstep(1.0, 1.25, p1_rd);
+        if (p1_m > 0.0005) {
+          let p1_ox = max(p1_sx, 1.0) * 1.26 + 1.5 + pf_bt * 4.0;
+          let p1_oy = max(p1_sy, 1.0) * 1.26 + 1.5 + pf_bt * 4.0;
+          let p1_br = 0.25 * (input_r("source", p1_px - p1_ox, p1_py, 0.0, 0.0) + input_r("source", p1_px + p1_ox, p1_py, 0.0, 0.0) + input_r("source", p1_px, p1_py - p1_oy, 0.0, 0.0) + input_r("source", p1_px, p1_py + p1_oy, 0.0, 0.0));
+          let p1_bg = 0.25 * (input_g("source", p1_px - p1_ox, p1_py, 0.0, 0.0) + input_g("source", p1_px + p1_ox, p1_py, 0.0, 0.0) + input_g("source", p1_px, p1_py - p1_oy, 0.0, 0.0) + input_g("source", p1_px, p1_py + p1_oy, 0.0, 0.0));
+          let p1_bb = 0.25 * (input_b("source", p1_px - p1_ox, p1_py, 0.0, 0.0) + input_b("source", p1_px + p1_ox, p1_py, 0.0, 0.0) + input_b("source", p1_px, p1_py - p1_oy, 0.0, 0.0) + input_b("source", p1_px, p1_py + p1_oy, 0.0, 0.0));
+          r = clamp(mix(r, p1_br * pf_sa, p1_m), 0.0, 1.0);
+          g = clamp(mix(g, p1_bg * pf_sa, p1_m), 0.0, 1.0);
+          b = clamp(mix(b, p1_bb * pf_sa, p1_m), 0.0, 1.0);
+        }
+      }
+    }
+
+    if (param_bool("point_2_enable")) {
+      let p2_px = clamp(param_x("point_2"), -0.5, 1.5) * width;
+      let p2_py = clamp(param_y("point_2"), -0.5, 1.5) * height;
+      let p2_x0 = max(round(param("size_2_x")), 1.0);
+      let p2_sx = pf_use1 ? pf_s1x : p2_x0;
+      let p2_sy = pf_use1 ? pf_s1y : (pf_lock ? p2_x0 : max(round(param("size_2_y")), 1.0));
+      let p2_rx = (x + 0.5 - p2_px) / max(p2_sx, 0.5);
+      let p2_ry = (y + 0.5 - p2_py) / max(p2_sy, 0.5);
+      let p2_rd = hypot(p2_rx, p2_ry);
+      if (p2_rd < 1.25) {
+        let p2_m = 1.0 - smoothstep(1.0, 1.25, p2_rd);
+        if (p2_m > 0.0005) {
+          let p2_ox = max(p2_sx, 1.0) * 1.26 + 1.5 + pf_bt * 4.0;
+          let p2_oy = max(p2_sy, 1.0) * 1.26 + 1.5 + pf_bt * 4.0;
+          let p2_br = 0.25 * (input_r("source", p2_px - p2_ox, p2_py, 0.0, 0.0) + input_r("source", p2_px + p2_ox, p2_py, 0.0, 0.0) + input_r("source", p2_px, p2_py - p2_oy, 0.0, 0.0) + input_r("source", p2_px, p2_py + p2_oy, 0.0, 0.0));
+          let p2_bg = 0.25 * (input_g("source", p2_px - p2_ox, p2_py, 0.0, 0.0) + input_g("source", p2_px + p2_ox, p2_py, 0.0, 0.0) + input_g("source", p2_px, p2_py - p2_oy, 0.0, 0.0) + input_g("source", p2_px, p2_py + p2_oy, 0.0, 0.0));
+          let p2_bb = 0.25 * (input_b("source", p2_px - p2_ox, p2_py, 0.0, 0.0) + input_b("source", p2_px + p2_ox, p2_py, 0.0, 0.0) + input_b("source", p2_px, p2_py - p2_oy, 0.0, 0.0) + input_b("source", p2_px, p2_py + p2_oy, 0.0, 0.0));
+          r = clamp(mix(r, p2_br * pf_sa, p2_m), 0.0, 1.0);
+          g = clamp(mix(g, p2_bg * pf_sa, p2_m), 0.0, 1.0);
+          b = clamp(mix(b, p2_bb * pf_sa, p2_m), 0.0, 1.0);
+        }
+      }
+    }
+
+    if (param_bool("point_3_enable")) {
+      let p3_px = clamp(param_x("point_3"), -0.5, 1.5) * width;
+      let p3_py = clamp(param_y("point_3"), -0.5, 1.5) * height;
+      let p3_x0 = max(round(param("size_3_x")), 1.0);
+      let p3_sx = pf_use1 ? pf_s1x : p3_x0;
+      let p3_sy = pf_use1 ? pf_s1y : (pf_lock ? p3_x0 : max(round(param("size_3_y")), 1.0));
+      let p3_rx = (x + 0.5 - p3_px) / max(p3_sx, 0.5);
+      let p3_ry = (y + 0.5 - p3_py) / max(p3_sy, 0.5);
+      let p3_rd = hypot(p3_rx, p3_ry);
+      if (p3_rd < 1.25) {
+        let p3_m = 1.0 - smoothstep(1.0, 1.25, p3_rd);
+        if (p3_m > 0.0005) {
+          let p3_ox = max(p3_sx, 1.0) * 1.26 + 1.5 + pf_bt * 4.0;
+          let p3_oy = max(p3_sy, 1.0) * 1.26 + 1.5 + pf_bt * 4.0;
+          let p3_br = 0.25 * (input_r("source", p3_px - p3_ox, p3_py, 0.0, 0.0) + input_r("source", p3_px + p3_ox, p3_py, 0.0, 0.0) + input_r("source", p3_px, p3_py - p3_oy, 0.0, 0.0) + input_r("source", p3_px, p3_py + p3_oy, 0.0, 0.0));
+          let p3_bg = 0.25 * (input_g("source", p3_px - p3_ox, p3_py, 0.0, 0.0) + input_g("source", p3_px + p3_ox, p3_py, 0.0, 0.0) + input_g("source", p3_px, p3_py - p3_oy, 0.0, 0.0) + input_g("source", p3_px, p3_py + p3_oy, 0.0, 0.0));
+          let p3_bb = 0.25 * (input_b("source", p3_px - p3_ox, p3_py, 0.0, 0.0) + input_b("source", p3_px + p3_ox, p3_py, 0.0, 0.0) + input_b("source", p3_px, p3_py - p3_oy, 0.0, 0.0) + input_b("source", p3_px, p3_py + p3_oy, 0.0, 0.0));
+          r = clamp(mix(r, p3_br * pf_sa, p3_m), 0.0, 1.0);
+          g = clamp(mix(g, p3_bg * pf_sa, p3_m), 0.0, 1.0);
+          b = clamp(mix(b, p3_bb * pf_sa, p3_m), 0.0, 1.0);
+        }
+      }
+    }
+
+    if (param_bool("point_4_enable")) {
+      let p4_px = clamp(param_x("point_4"), -0.5, 1.5) * width;
+      let p4_py = clamp(param_y("point_4"), -0.5, 1.5) * height;
+      let p4_x0 = max(round(param("size_4_x")), 1.0);
+      let p4_sx = pf_use1 ? pf_s1x : p4_x0;
+      let p4_sy = pf_use1 ? pf_s1y : (pf_lock ? p4_x0 : max(round(param("size_4_y")), 1.0));
+      let p4_rx = (x + 0.5 - p4_px) / max(p4_sx, 0.5);
+      let p4_ry = (y + 0.5 - p4_py) / max(p4_sy, 0.5);
+      let p4_rd = hypot(p4_rx, p4_ry);
+      if (p4_rd < 1.25) {
+        let p4_m = 1.0 - smoothstep(1.0, 1.25, p4_rd);
+        if (p4_m > 0.0005) {
+          let p4_ox = max(p4_sx, 1.0) * 1.26 + 1.5 + pf_bt * 4.0;
+          let p4_oy = max(p4_sy, 1.0) * 1.26 + 1.5 + pf_bt * 4.0;
+          let p4_br = 0.25 * (input_r("source", p4_px - p4_ox, p4_py, 0.0, 0.0) + input_r("source", p4_px + p4_ox, p4_py, 0.0, 0.0) + input_r("source", p4_px, p4_py - p4_oy, 0.0, 0.0) + input_r("source", p4_px, p4_py + p4_oy, 0.0, 0.0));
+          let p4_bg = 0.25 * (input_g("source", p4_px - p4_ox, p4_py, 0.0, 0.0) + input_g("source", p4_px + p4_ox, p4_py, 0.0, 0.0) + input_g("source", p4_px, p4_py - p4_oy, 0.0, 0.0) + input_g("source", p4_px, p4_py + p4_oy, 0.0, 0.0));
+          let p4_bb = 0.25 * (input_b("source", p4_px - p4_ox, p4_py, 0.0, 0.0) + input_b("source", p4_px + p4_ox, p4_py, 0.0, 0.0) + input_b("source", p4_px, p4_py - p4_oy, 0.0, 0.0) + input_b("source", p4_px, p4_py + p4_oy, 0.0, 0.0));
+          r = clamp(mix(r, p4_br * pf_sa, p4_m), 0.0, 1.0);
+          g = clamp(mix(g, p4_bg * pf_sa, p4_m), 0.0, 1.0);
+          b = clamp(mix(b, p4_bb * pf_sa, p4_m), 0.0, 1.0);
+        }
+      }
+    }
+
+    if (param_bool("point_5_enable")) {
+      let p5_px = clamp(param_x("point_5"), -0.5, 1.5) * width;
+      let p5_py = clamp(param_y("point_5"), -0.5, 1.5) * height;
+      let p5_x0 = max(round(param("size_5_x")), 1.0);
+      let p5_sx = pf_use1 ? pf_s1x : p5_x0;
+      let p5_sy = pf_use1 ? pf_s1y : (pf_lock ? p5_x0 : max(round(param("size_5_y")), 1.0));
+      let p5_rx = (x + 0.5 - p5_px) / max(p5_sx, 0.5);
+      let p5_ry = (y + 0.5 - p5_py) / max(p5_sy, 0.5);
+      let p5_rd = hypot(p5_rx, p5_ry);
+      if (p5_rd < 1.25) {
+        let p5_m = 1.0 - smoothstep(1.0, 1.25, p5_rd);
+        if (p5_m > 0.0005) {
+          let p5_ox = max(p5_sx, 1.0) * 1.26 + 1.5 + pf_bt * 4.0;
+          let p5_oy = max(p5_sy, 1.0) * 1.26 + 1.5 + pf_bt * 4.0;
+          let p5_br = 0.25 * (input_r("source", p5_px - p5_ox, p5_py, 0.0, 0.0) + input_r("source", p5_px + p5_ox, p5_py, 0.0, 0.0) + input_r("source", p5_px, p5_py - p5_oy, 0.0, 0.0) + input_r("source", p5_px, p5_py + p5_oy, 0.0, 0.0));
+          let p5_bg = 0.25 * (input_g("source", p5_px - p5_ox, p5_py, 0.0, 0.0) + input_g("source", p5_px + p5_ox, p5_py, 0.0, 0.0) + input_g("source", p5_px, p5_py - p5_oy, 0.0, 0.0) + input_g("source", p5_px, p5_py + p5_oy, 0.0, 0.0));
+          let p5_bb = 0.25 * (input_b("source", p5_px - p5_ox, p5_py, 0.0, 0.0) + input_b("source", p5_px + p5_ox, p5_py, 0.0, 0.0) + input_b("source", p5_px, p5_py - p5_oy, 0.0, 0.0) + input_b("source", p5_px, p5_py + p5_oy, 0.0, 0.0));
+          r = clamp(mix(r, p5_br * pf_sa, p5_m), 0.0, 1.0);
+          g = clamp(mix(g, p5_bg * pf_sa, p5_m), 0.0, 1.0);
+          b = clamp(mix(b, p5_bb * pf_sa, p5_m), 0.0, 1.0);
+        }
+      }
+    }
+
+    if (param_bool("point_6_enable")) {
+      let p6_px = clamp(param_x("point_6"), -0.5, 1.5) * width;
+      let p6_py = clamp(param_y("point_6"), -0.5, 1.5) * height;
+      let p6_x0 = max(round(param("size_6_x")), 1.0);
+      let p6_sx = pf_use1 ? pf_s1x : p6_x0;
+      let p6_sy = pf_use1 ? pf_s1y : (pf_lock ? p6_x0 : max(round(param("size_6_y")), 1.0));
+      let p6_rx = (x + 0.5 - p6_px) / max(p6_sx, 0.5);
+      let p6_ry = (y + 0.5 - p6_py) / max(p6_sy, 0.5);
+      let p6_rd = hypot(p6_rx, p6_ry);
+      if (p6_rd < 1.25) {
+        let p6_m = 1.0 - smoothstep(1.0, 1.25, p6_rd);
+        if (p6_m > 0.0005) {
+          let p6_ox = max(p6_sx, 1.0) * 1.26 + 1.5 + pf_bt * 4.0;
+          let p6_oy = max(p6_sy, 1.0) * 1.26 + 1.5 + pf_bt * 4.0;
+          let p6_br = 0.25 * (input_r("source", p6_px - p6_ox, p6_py, 0.0, 0.0) + input_r("source", p6_px + p6_ox, p6_py, 0.0, 0.0) + input_r("source", p6_px, p6_py - p6_oy, 0.0, 0.0) + input_r("source", p6_px, p6_py + p6_oy, 0.0, 0.0));
+          let p6_bg = 0.25 * (input_g("source", p6_px - p6_ox, p6_py, 0.0, 0.0) + input_g("source", p6_px + p6_ox, p6_py, 0.0, 0.0) + input_g("source", p6_px, p6_py - p6_oy, 0.0, 0.0) + input_g("source", p6_px, p6_py + p6_oy, 0.0, 0.0));
+          let p6_bb = 0.25 * (input_b("source", p6_px - p6_ox, p6_py, 0.0, 0.0) + input_b("source", p6_px + p6_ox, p6_py, 0.0, 0.0) + input_b("source", p6_px, p6_py - p6_oy, 0.0, 0.0) + input_b("source", p6_px, p6_py + p6_oy, 0.0, 0.0));
+          r = clamp(mix(r, p6_br * pf_sa, p6_m), 0.0, 1.0);
+          g = clamp(mix(g, p6_bg * pf_sa, p6_m), 0.0, 1.0);
+          b = clamp(mix(b, p6_bb * pf_sa, p6_m), 0.0, 1.0);
+        }
+      }
+    }
+
+    if (param_bool("point_7_enable")) {
+      let p7_px = clamp(param_x("point_7"), -0.5, 1.5) * width;
+      let p7_py = clamp(param_y("point_7"), -0.5, 1.5) * height;
+      let p7_x0 = max(round(param("size_7_x")), 1.0);
+      let p7_sx = pf_use1 ? pf_s1x : p7_x0;
+      let p7_sy = pf_use1 ? pf_s1y : (pf_lock ? p7_x0 : max(round(param("size_7_y")), 1.0));
+      let p7_rx = (x + 0.5 - p7_px) / max(p7_sx, 0.5);
+      let p7_ry = (y + 0.5 - p7_py) / max(p7_sy, 0.5);
+      let p7_rd = hypot(p7_rx, p7_ry);
+      if (p7_rd < 1.25) {
+        let p7_m = 1.0 - smoothstep(1.0, 1.25, p7_rd);
+        if (p7_m > 0.0005) {
+          let p7_ox = max(p7_sx, 1.0) * 1.26 + 1.5 + pf_bt * 4.0;
+          let p7_oy = max(p7_sy, 1.0) * 1.26 + 1.5 + pf_bt * 4.0;
+          let p7_br = 0.25 * (input_r("source", p7_px - p7_ox, p7_py, 0.0, 0.0) + input_r("source", p7_px + p7_ox, p7_py, 0.0, 0.0) + input_r("source", p7_px, p7_py - p7_oy, 0.0, 0.0) + input_r("source", p7_px, p7_py + p7_oy, 0.0, 0.0));
+          let p7_bg = 0.25 * (input_g("source", p7_px - p7_ox, p7_py, 0.0, 0.0) + input_g("source", p7_px + p7_ox, p7_py, 0.0, 0.0) + input_g("source", p7_px, p7_py - p7_oy, 0.0, 0.0) + input_g("source", p7_px, p7_py + p7_oy, 0.0, 0.0));
+          let p7_bb = 0.25 * (input_b("source", p7_px - p7_ox, p7_py, 0.0, 0.0) + input_b("source", p7_px + p7_ox, p7_py, 0.0, 0.0) + input_b("source", p7_px, p7_py - p7_oy, 0.0, 0.0) + input_b("source", p7_px, p7_py + p7_oy, 0.0, 0.0));
+          r = clamp(mix(r, p7_br * pf_sa, p7_m), 0.0, 1.0);
+          g = clamp(mix(g, p7_bg * pf_sa, p7_m), 0.0, 1.0);
+          b = clamp(mix(b, p7_bb * pf_sa, p7_m), 0.0, 1.0);
+        }
+      }
+    }
+
+    if (param_bool("point_8_enable")) {
+      let p8_px = clamp(param_x("point_8"), -0.5, 1.5) * width;
+      let p8_py = clamp(param_y("point_8"), -0.5, 1.5) * height;
+      let p8_x0 = max(round(param("size_8_x")), 1.0);
+      let p8_sx = pf_use1 ? pf_s1x : p8_x0;
+      let p8_sy = pf_use1 ? pf_s1y : (pf_lock ? p8_x0 : max(round(param("size_8_y")), 1.0));
+      let p8_rx = (x + 0.5 - p8_px) / max(p8_sx, 0.5);
+      let p8_ry = (y + 0.5 - p8_py) / max(p8_sy, 0.5);
+      let p8_rd = hypot(p8_rx, p8_ry);
+      if (p8_rd < 1.25) {
+        let p8_m = 1.0 - smoothstep(1.0, 1.25, p8_rd);
+        if (p8_m > 0.0005) {
+          let p8_ox = max(p8_sx, 1.0) * 1.26 + 1.5 + pf_bt * 4.0;
+          let p8_oy = max(p8_sy, 1.0) * 1.26 + 1.5 + pf_bt * 4.0;
+          let p8_br = 0.25 * (input_r("source", p8_px - p8_ox, p8_py, 0.0, 0.0) + input_r("source", p8_px + p8_ox, p8_py, 0.0, 0.0) + input_r("source", p8_px, p8_py - p8_oy, 0.0, 0.0) + input_r("source", p8_px, p8_py + p8_oy, 0.0, 0.0));
+          let p8_bg = 0.25 * (input_g("source", p8_px - p8_ox, p8_py, 0.0, 0.0) + input_g("source", p8_px + p8_ox, p8_py, 0.0, 0.0) + input_g("source", p8_px, p8_py - p8_oy, 0.0, 0.0) + input_g("source", p8_px, p8_py + p8_oy, 0.0, 0.0));
+          let p8_bb = 0.25 * (input_b("source", p8_px - p8_ox, p8_py, 0.0, 0.0) + input_b("source", p8_px + p8_ox, p8_py, 0.0, 0.0) + input_b("source", p8_px, p8_py - p8_oy, 0.0, 0.0) + input_b("source", p8_px, p8_py + p8_oy, 0.0, 0.0));
+          r = clamp(mix(r, p8_br * pf_sa, p8_m), 0.0, 1.0);
+          g = clamp(mix(g, p8_bg * pf_sa, p8_m), 0.0, 1.0);
+          b = clamp(mix(b, p8_bb * pf_sa, p8_m), 0.0, 1.0);
+        }
+      }
+    }
+
+    if (param_bool("point_9_enable")) {
+      let p9_px = clamp(param_x("point_9"), -0.5, 1.5) * width;
+      let p9_py = clamp(param_y("point_9"), -0.5, 1.5) * height;
+      let p9_x0 = max(round(param("size_9_x")), 1.0);
+      let p9_sx = pf_use1 ? pf_s1x : p9_x0;
+      let p9_sy = pf_use1 ? pf_s1y : (pf_lock ? p9_x0 : max(round(param("size_9_y")), 1.0));
+      let p9_rx = (x + 0.5 - p9_px) / max(p9_sx, 0.5);
+      let p9_ry = (y + 0.5 - p9_py) / max(p9_sy, 0.5);
+      let p9_rd = hypot(p9_rx, p9_ry);
+      if (p9_rd < 1.25) {
+        let p9_m = 1.0 - smoothstep(1.0, 1.25, p9_rd);
+        if (p9_m > 0.0005) {
+          let p9_ox = max(p9_sx, 1.0) * 1.26 + 1.5 + pf_bt * 4.0;
+          let p9_oy = max(p9_sy, 1.0) * 1.26 + 1.5 + pf_bt * 4.0;
+          let p9_br = 0.25 * (input_r("source", p9_px - p9_ox, p9_py, 0.0, 0.0) + input_r("source", p9_px + p9_ox, p9_py, 0.0, 0.0) + input_r("source", p9_px, p9_py - p9_oy, 0.0, 0.0) + input_r("source", p9_px, p9_py + p9_oy, 0.0, 0.0));
+          let p9_bg = 0.25 * (input_g("source", p9_px - p9_ox, p9_py, 0.0, 0.0) + input_g("source", p9_px + p9_ox, p9_py, 0.0, 0.0) + input_g("source", p9_px, p9_py - p9_oy, 0.0, 0.0) + input_g("source", p9_px, p9_py + p9_oy, 0.0, 0.0));
+          let p9_bb = 0.25 * (input_b("source", p9_px - p9_ox, p9_py, 0.0, 0.0) + input_b("source", p9_px + p9_ox, p9_py, 0.0, 0.0) + input_b("source", p9_px, p9_py - p9_oy, 0.0, 0.0) + input_b("source", p9_px, p9_py + p9_oy, 0.0, 0.0));
+          r = clamp(mix(r, p9_br * pf_sa, p9_m), 0.0, 1.0);
+          g = clamp(mix(g, p9_bg * pf_sa, p9_m), 0.0, 1.0);
+          b = clamp(mix(b, p9_bb * pf_sa, p9_m), 0.0, 1.0);
+        }
+      }
+    }
+
+    if (param_bool("point_10_enable")) {
+      let p10_px = clamp(param_x("point_10"), -0.5, 1.5) * width;
+      let p10_py = clamp(param_y("point_10"), -0.5, 1.5) * height;
+      let p10_x0 = max(round(param("size_10_x")), 1.0);
+      let p10_sx = pf_use1 ? pf_s1x : p10_x0;
+      let p10_sy = pf_use1 ? pf_s1y : (pf_lock ? p10_x0 : max(round(param("size_10_y")), 1.0));
+      let p10_rx = (x + 0.5 - p10_px) / max(p10_sx, 0.5);
+      let p10_ry = (y + 0.5 - p10_py) / max(p10_sy, 0.5);
+      let p10_rd = hypot(p10_rx, p10_ry);
+      if (p10_rd < 1.25) {
+        let p10_m = 1.0 - smoothstep(1.0, 1.25, p10_rd);
+        if (p10_m > 0.0005) {
+          let p10_ox = max(p10_sx, 1.0) * 1.26 + 1.5 + pf_bt * 4.0;
+          let p10_oy = max(p10_sy, 1.0) * 1.26 + 1.5 + pf_bt * 4.0;
+          let p10_br = 0.25 * (input_r("source", p10_px - p10_ox, p10_py, 0.0, 0.0) + input_r("source", p10_px + p10_ox, p10_py, 0.0, 0.0) + input_r("source", p10_px, p10_py - p10_oy, 0.0, 0.0) + input_r("source", p10_px, p10_py + p10_oy, 0.0, 0.0));
+          let p10_bg = 0.25 * (input_g("source", p10_px - p10_ox, p10_py, 0.0, 0.0) + input_g("source", p10_px + p10_ox, p10_py, 0.0, 0.0) + input_g("source", p10_px, p10_py - p10_oy, 0.0, 0.0) + input_g("source", p10_px, p10_py + p10_oy, 0.0, 0.0));
+          let p10_bb = 0.25 * (input_b("source", p10_px - p10_ox, p10_py, 0.0, 0.0) + input_b("source", p10_px + p10_ox, p10_py, 0.0, 0.0) + input_b("source", p10_px, p10_py - p10_oy, 0.0, 0.0) + input_b("source", p10_px, p10_py + p10_oy, 0.0, 0.0));
+          r = clamp(mix(r, p10_br * pf_sa, p10_m), 0.0, 1.0);
+          g = clamp(mix(g, p10_bg * pf_sa, p10_m), 0.0, 1.0);
+          b = clamp(mix(b, p10_bb * pf_sa, p10_m), 0.0, 1.0);
+        }
+      }
+    }
+  }
+}

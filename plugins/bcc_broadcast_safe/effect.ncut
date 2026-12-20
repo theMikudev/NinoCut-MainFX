@@ -1,0 +1,203 @@
+// BCC Broadcast Safe - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 documentation of the controls.
+// Closed-form, zero-tap per-pixel legalizer: Broadcast Standard tables and Custom clip/knee
+// controls in range-relative units, Color Range (Automatic/Full/Video) output mapping, optional
+// composite-mode trim, Rec.601/709 luma, Color Mode selectable RGB/luma/chroma/composite
+// soft-knee limiting, and Final/Zebra/Clipped diagnostic views. Neutral is an exact passthrough.
+output rgba8;
+
+fn bs_luma(pr, pg, pb, kr, kg, kb) = pr * kr + pg * kg + pb * kb;
+
+// Soft upper limiter: untouched below clip-knee, then blends smoothly and approaches clip.
+fn bs_upper(v, clip, knee) =
+  (knee <= 0.0001) ? min(v, clip) :
+  ((v <= clip - knee) ? v : (clip - knee * exp(-(v - (clip - knee)) / knee)));
+
+// Soft lower limiter: untouched above clip+knee, then blends smoothly and approaches clip.
+fn bs_lower(v, clip, knee) =
+  (knee <= 0.0001) ? max(v, clip) :
+  ((v >= clip + knee) ? v : (clip + knee * exp((v - (clip + knee)) / knee)));
+
+shader {
+  let bs_is_neutral = param_enum_is("broadcast_standard", "Neutral");
+  if (!bs_is_neutral) {
+    let bs_std = param_enum("broadcast_standard");
+
+    // Target limits in range-relative units (0..1), plus natural range flag for Automatic.
+    let bs_lo = 0.015;
+    let bs_hi = 0.98;
+    let bs_ch = 0.42;
+    let bs_kh = 0.10;
+    let bs_kl = 0.03;
+    let bs_kc = 0.06;
+    let bs_auto_video = (0.0 < 1.0);
+
+    if (bs_std < 1.5) {
+      // EBU 103
+      bs_lo = 0.015; bs_hi = 0.98; bs_ch = 0.42; bs_kh = 0.10; bs_kl = 0.03; bs_kc = 0.06; bs_auto_video = (0.0 < 1.0);
+    } else if (bs_std < 2.5) {
+      // EBU 103 Extra Safe
+      bs_lo = 0.035; bs_hi = 0.94; bs_ch = 0.34; bs_kh = 0.10; bs_kl = 0.04; bs_kc = 0.07; bs_auto_video = (0.0 < 1.0);
+    } else if (bs_std < 3.5) {
+      // 0-100 % RGB
+      bs_lo = 0.0; bs_hi = 1.0; bs_ch = 0.50; bs_kh = 0.0; bs_kl = 0.0; bs_kc = 0.05; bs_auto_video = (0.0 > 1.0);
+    } else if (bs_std < 4.5) {
+      // PAL
+      bs_lo = 0.015; bs_hi = 0.94; bs_ch = 0.40; bs_kh = 0.10; bs_kl = 0.03; bs_kc = 0.06; bs_auto_video = (0.0 < 1.0);
+    } else if (bs_std < 5.5) {
+      // NTSC
+      bs_lo = 0.03; bs_hi = 0.94; bs_ch = 0.38; bs_kh = 0.10; bs_kl = 0.04; bs_kc = 0.06; bs_auto_video = (0.0 < 1.0);
+    } else if (bs_std < 6.5) {
+      // NTSC No Setup
+      bs_lo = 0.0; bs_hi = 0.94; bs_ch = 0.40; bs_kh = 0.10; bs_kl = 0.03; bs_kc = 0.06; bs_auto_video = (0.0 < 1.0);
+    } else if (bs_std < 7.5) {
+      // EBU 103 + PAL
+      bs_lo = 0.02; bs_hi = 0.93; bs_ch = 0.38; bs_kh = 0.09; bs_kl = 0.03; bs_kc = 0.06; bs_auto_video = (0.0 < 1.0);
+    } else if (bs_std < 8.5) {
+      // EBU 103 + NTSC
+      bs_lo = 0.03; bs_hi = 0.93; bs_ch = 0.36; bs_kh = 0.09; bs_kl = 0.04; bs_kc = 0.06; bs_auto_video = (0.0 < 1.0);
+    } else if (bs_std < 9.5) {
+      // EBU 103 + NTSC No Setup
+      bs_lo = 0.015; bs_hi = 0.93; bs_ch = 0.38; bs_kh = 0.09; bs_kl = 0.03; bs_kc = 0.06; bs_auto_video = (0.0 < 1.0);
+    } else {
+      // Custom: all range controls are active; keep High above Low.
+      let bs_clo = clamp(param("low_clip"), 0.0, 1.0);
+      let bs_chi = clamp(param("high_clip"), 0.0, 1.0);
+      bs_lo = min(bs_clo, bs_chi);
+      bs_hi = max(bs_clo, bs_chi);
+      if (bs_hi - bs_lo < 0.01) {
+        bs_hi = min(bs_lo + 0.01, 1.0);
+        if (bs_hi - bs_lo < 0.001) {
+          bs_lo = max(bs_hi - 0.01, 0.0);
+        }
+      }
+      bs_ch = clamp(param("chroma_clip"), 0.0, 0.75);
+      bs_kh = clamp(param("high_knee"), 0.0, 0.5);
+      bs_kl = clamp(param("low_knee"), 0.0, 0.5);
+      bs_kc = clamp(param("chroma_knee"), 0.0, 0.5);
+      bs_auto_video = (0.0 > 1.0);
+    }
+
+    let bs_cm = param_enum("color_mode");
+
+    // Composite Mode refines composite-style limiting: setup raises the floor, PAL / setup trim chroma.
+    if ((bs_cm > 1.5) && (bs_cm < 3.5)) {
+      if (param_enum_is("composite_mode", "NTSC with 7.5 IRE Setup")) {
+        bs_lo = max(bs_lo, 0.03);
+        bs_ch = bs_ch * 0.95;
+      }
+      if (param_enum_is("composite_mode", "PAL")) {
+        bs_ch = bs_ch * 0.97;
+      }
+      if (bs_lo > bs_hi - 0.01) {
+        bs_lo = max(bs_hi - 0.01, 0.0);
+      }
+    }
+
+    // Clamp knee widths so each soft zone fits its headroom / clip.
+    let bs_span = max(bs_hi - bs_lo, 0.001);
+    bs_kh = clamp(bs_kh, 0.0, 0.5 * bs_span);
+    bs_kl = clamp(bs_kl, 0.0, 0.5 * bs_span);
+    bs_kc = clamp(bs_kc, 0.0, bs_ch);
+
+    // Color Range: choose output encoding interval. Automatic follows the standard's natural range.
+    let bs_range = param_enum("color_range");
+    let bs_video = (bs_range > 1.5) || ((bs_range < 0.5) && bs_auto_video);
+    let bs_rlo = bs_video ? (16.0 / 255.0) : 0.0;
+    let bs_rhi = bs_video ? (235.0 / 255.0) : 1.0;
+
+    // Color Space luma coefficients.
+    let bs_is709 = param_enum_is("color_space", "Rec. 709/1886 (HD)");
+    let bs_kr = bs_is709 ? 0.2126 : 0.299;
+    let bs_kg = bs_is709 ? 0.7152 : 0.587;
+    let bs_kb = bs_is709 ? 0.0722 : 0.114;
+
+    // Color Mode selectors: 0 RGB, 1 YRGB, 2 Composite, 3 Composite + RGB, 4 Chroma.
+    let bs_do_rgb = (bs_cm < 0.5) || ((bs_cm > 2.5) && (bs_cm < 3.5));
+    let bs_do_luma = (bs_cm > 0.5) && (bs_cm < 3.5);
+    let bs_do_chroma = (bs_cm > 1.5) && (bs_cm < 4.5);
+
+    let bs_sa = clamp(a, 0.0, 1.0);
+    let bs_inva = (bs_sa > 0.00001) ? (1.0 / bs_sa) : 0.0;
+    let bs_r0 = clamp(r * bs_inva, 0.0, 1.0);
+    let bs_g0 = clamp(g * bs_inva, 0.0, 1.0);
+    let bs_b0 = clamp(b * bs_inva, 0.0, 1.0);
+    let bs_sr = bs_r0;
+    let bs_sg = bs_g0;
+    let bs_sb = bs_b0;
+
+    // 1. Luma limiting for YRGB / Composite / Composite + RGB (soft-knee, hue preserving scale).
+    if (bs_do_luma) {
+      let bs_y0 = bs_luma(bs_sr, bs_sg, bs_sb, bs_kr, bs_kg, bs_kb);
+      let bs_y1 = bs_lower(bs_upper(bs_y0, bs_hi, bs_kh), bs_lo, bs_kl);
+      if (abs(bs_y1 - bs_y0) > 0.000001) {
+        if (bs_y0 > 0.0001) {
+          let bs_ky = bs_y1 / bs_y0;
+          bs_sr = bs_sr * bs_ky;
+          bs_sg = bs_sg * bs_ky;
+          bs_sb = bs_sb * bs_ky;
+        } else {
+          let bs_ya = bs_y1 - bs_y0;
+          bs_sr = bs_sr + bs_ya;
+          bs_sg = bs_sg + bs_ya;
+          bs_sb = bs_sb + bs_ya;
+        }
+      }
+    }
+
+    // 2. Chroma limiting for Composite / Composite + RGB / Chroma.
+    if (bs_do_chroma) {
+      let bs_yc = bs_luma(bs_sr, bs_sg, bs_sb, bs_kr, bs_kg, bs_kb);
+      let bs_cr = (bs_sr - bs_yc) / (2.0 * (1.0 - bs_kr));
+      let bs_cb = (bs_sb - bs_yc) / (2.0 * (1.0 - bs_kb));
+      let bs_cm0 = hypot(bs_cr, bs_cb);
+      if (bs_cm0 > 0.00001) {
+        let bs_ct = bs_upper(bs_cm0, bs_ch, bs_kc);
+        if ((bs_cm > 1.5) && (bs_cm < 3.5)) {
+          // Composite peak cap: luma + chroma magnitude approaches the High limit.
+          let bs_pt = bs_upper(bs_yc + bs_cm0, bs_hi, bs_kh);
+          bs_ct = min(bs_ct, max(bs_pt - bs_yc, 0.0));
+        }
+        let bs_ks = clamp(bs_ct / bs_cm0, 0.0, 1.0);
+        bs_sr = bs_yc + (bs_sr - bs_yc) * bs_ks;
+        bs_sg = bs_yc + (bs_sg - bs_yc) * bs_ks;
+        bs_sb = bs_yc + (bs_sb - bs_yc) * bs_ks;
+      }
+    }
+
+    // 3. RGB limiting for RGB / Composite + RGB (per-channel soft-knee bounds).
+    if (bs_do_rgb) {
+      bs_sr = bs_lower(bs_upper(bs_sr, bs_hi, bs_kh), bs_lo, bs_kl);
+      bs_sg = bs_lower(bs_upper(bs_sg, bs_hi, bs_kh), bs_lo, bs_kl);
+      bs_sb = bs_lower(bs_upper(bs_sb, bs_hi, bs_kh), bs_lo, bs_kl);
+    }
+
+    // Encode range-relative result into Full (0..1) or Video (16..235) RGBA8 levels.
+    let bs_er = bs_rlo + clamp(bs_sr, 0.0, 1.0) * (bs_rhi - bs_rlo);
+    let bs_eg = bs_rlo + clamp(bs_sg, 0.0, 1.0) * (bs_rhi - bs_rlo);
+    let bs_eb = bs_rlo + clamp(bs_sb, 0.0, 1.0) * (bs_rhi - bs_rlo);
+
+    // Diagnostic views (rendered result, per BCC docs: set back to Final Output before delivery).
+    let bs_view = param_enum("view_mode");
+    let bs_changed = max(max(abs(bs_er - bs_r0), abs(bs_eg - bs_g0)), abs(bs_eb - bs_b0)) > 0.0005;
+    if ((bs_view > 0.5) && (bs_view < 1.5)) {
+      if (bs_changed) {
+        let bs_z = (mod(floor(x) + floor(y), 8.0) < 4.0) ? 0.82 : 0.08;
+        bs_er = bs_z;
+        bs_eg = bs_z;
+        bs_eb = bs_z;
+      }
+    } else if (bs_view > 1.5) {
+      if (bs_changed) {
+        bs_er = 1.0;
+        bs_eg = 0.0;
+        bs_eb = 1.0;
+      }
+    }
+
+    r = clamp(bs_er, 0.0, 1.0) * bs_sa;
+    g = clamp(bs_eg, 0.0, 1.0) * bs_sa;
+    b = clamp(bs_eb, 0.0, 1.0) * bs_sa;
+    a = bs_sa;
+  }
+}

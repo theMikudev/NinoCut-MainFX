@@ -1,0 +1,306 @@
+// BCC+ Looks - NinoCut MainFX clean-room remake (v3)
+// Composite film/photo look from public Boris FX Continuum 2027 control documentation.
+// 3 rgba32f passes (diffusion source + separable 5-tap blur) plus final RGBA8 shader.
+output rgba8;
+
+fn lk_lum(rr, gg, bb) = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
+fn lk_pow(v, g) = pow(clamp(v, 0.0, 1.0), g);
+fn lk_scurve(t, con) = (con >= 1.0)
+  ? mix(t, t * t * (3.0 - 2.0 * t), clamp((con - 1.0) * 2.5, 0.0, 1.0))
+  : mix(t, 0.5 + (t - 0.5) * clamp(con, 0.1, 1.0), clamp((1.0 - con) * 2.0, 0.0, 1.0));
+
+// Look profiles: 0 Neutral, 1 Warm Portrait, 2 Cool Cinema, 3 Vintage Fade, 4 Golden Hour,
+// 5 Moonlight, 6 Tropical Punch, 7 Noir, 8 Cross Process.
+fn lk_sat(s) = (s == 7.0) ? 0.15 : (s == 1.0) ? 1.04 : (s == 2.0) ? 0.88 : (s == 3.0) ? 0.78 : (s == 4.0) ? 1.08 : (s == 5.0) ? 0.72 : (s == 6.0) ? 1.38 : (s == 8.0) ? 1.32 : 1.0;
+fn lk_con(s) = (s == 7.0) ? 1.35 : (s == 1.0) ? 1.03 : (s == 2.0) ? 1.14 : (s == 3.0) ? 0.82 : (s == 4.0) ? 1.05 : (s == 5.0) ? 1.12 : (s == 6.0) ? 1.16 : (s == 8.0) ? 1.22 : 1.0;
+fn lk_gam(s) = (s == 7.0) ? 1.08 : (s == 1.0) ? 0.96 : (s == 2.0) ? 1.07 : (s == 3.0) ? 1.14 : (s == 4.0) ? 0.97 : (s == 5.0) ? 1.12 : (s == 6.0) ? 0.97 : (s == 8.0) ? 1.0 : 1.0;
+fn lk_liftv(s) = (s == 7.0) ? 0.02 : (s == 1.0) ? 0.01 : (s == 2.0) ? 0.015 : (s == 3.0) ? 0.085 : (s == 4.0) ? 0.012 : (s == 5.0) ? 0.028 : (s == 6.0) ? 0.008 : (s == 8.0) ? 0.04 : 0.0;
+fn lk_cr(s) = (s == 7.0) ? 0.94 : (s == 1.0) ? 1.06 : (s == 2.0) ? 0.93 : (s == 3.0) ? 1.04 : (s == 4.0) ? 1.12 : (s == 5.0) ? 0.86 : (s == 6.0) ? 1.05 : (s == 8.0) ? 0.95 : 1.0;
+fn lk_cg(s) = (s == 7.0) ? 0.98 : (s == 4.0) ? 1.02 : (s == 5.0) ? 0.96 : (s == 6.0) ? 1.02 : (s == 8.0) ? 1.03 : 1.0;
+fn lk_cb(s) = (s == 7.0) ? 1.06 : (s == 1.0) ? 0.94 : (s == 2.0) ? 1.08 : (s == 3.0) ? 0.94 : (s == 4.0) ? 0.86 : (s == 5.0) ? 1.16 : (s == 6.0) ? 0.96 : (s == 8.0) ? 0.93 : 1.0;
+
+pass lk_prep : rgba32f {
+  let lkp_a = clamp(a, 0.0, 1.0);
+  let lkp_inva = (lkp_a > 0.000001) ? 1.0 / lkp_a : 0.0;
+  let lkp_r = clamp(r * lkp_inva, 0.0, 1.0);
+  let lkp_g = clamp(g * lkp_inva, 0.0, 1.0);
+  let lkp_b = clamp(b * lkp_inva, 0.0, 1.0);
+  let lkp_l = lk_lum(lkp_r, lkp_g, lkp_b);
+  let lkp_pos = clamp(param("diffusion_position"), 0.0, 100.0) / 100.0;
+  let lkp_rng = 0.03 + 0.45 * clamp(param("diffusion_range"), 0.0, 100.0) / 100.0;
+  let lkp_w = smoothstep(lkp_pos - lkp_rng, lkp_pos + lkp_rng, lkp_l);
+  r = lkp_r * lkp_a * lkp_w;
+  g = lkp_g * lkp_a * lkp_w;
+  b = lkp_b * lkp_a * lkp_w;
+  a = 0.0;
+}
+
+pass lk_blur_h : rgba32f {
+  let lks_smin = max(min(width, height), 1.0);
+  let lks_sig = max((0.0015 + 0.022 * clamp(param("diffusion_blur"), 0.0, 100.0) / 100.0) * lks_smin, 0.35);
+  let lks_r = 0.0;
+  let lks_g = 0.0;
+  let lks_b = 0.0;
+  let lks_ws = 0.0;
+  for (let k = -2.0; k <= 2.0; k += 1.0) {
+    let lks_off = k * lks_sig;
+    let lks_wt = exp(-0.5 * k * k);
+    lks_ws += lks_wt;
+    lks_r += lks_wt * pass_r("lk_prep", lks_off, 0.0, 1.0, 0.0);
+    lks_g += lks_wt * pass_g("lk_prep", lks_off, 0.0, 1.0, 0.0);
+    lks_b += lks_wt * pass_b("lk_prep", lks_off, 0.0, 1.0, 0.0);
+  }
+  r = lks_r / lks_ws;
+  g = lks_g / lks_ws;
+  b = lks_b / lks_ws;
+  a = 0.0;
+}
+
+pass lk_blur_v : rgba32f {
+  let lkv_smin = max(min(width, height), 1.0);
+  let lkv_sig = max((0.0015 + 0.022 * clamp(param("diffusion_blur"), 0.0, 100.0) / 100.0) * lkv_smin, 0.35);
+  let lkv_r = 0.0;
+  let lkv_g = 0.0;
+  let lkv_b = 0.0;
+  let lkv_ws = 0.0;
+  for (let k = -2.0; k <= 2.0; k += 1.0) {
+    let lkv_off = k * lkv_sig;
+    let lkv_wt = exp(-0.5 * k * k);
+    lkv_ws += lkv_wt;
+    lkv_r += lkv_wt * pass_r("lk_blur_h", 0.0, lkv_off, 1.0, 0.0);
+    lkv_g += lkv_wt * pass_g("lk_blur_h", 0.0, lkv_off, 1.0, 0.0);
+    lkv_b += lkv_wt * pass_b("lk_blur_h", 0.0, lkv_off, 1.0, 0.0);
+  }
+  r = lkv_r / lkv_ws;
+  g = lkv_g / lkv_ws;
+  b = lkv_b / lkv_ws;
+  a = 0.0;
+}
+
+shader {
+  let lk_view = param_enum("view");
+  let lk_sa = clamp(a, 0.0, 1.0);
+  let lk_inva = (lk_sa > 0.000001) ? 1.0 / lk_sa : 0.0;
+  let lk_sr0 = clamp(r * lk_inva, 0.0, 1.0);
+  let lk_sg0 = clamp(g * lk_inva, 0.0, 1.0);
+  let lk_sb0 = clamp(b * lk_inva, 0.0, 1.0);
+
+  if (lk_view == 1.0) {
+    // Diffusion Matte view: blurred highlight-weighted energy as premultiplied grayscale.
+    let lk_vm = clamp(pass_r("lk_blur_v", 0.0, 0.0, 0.0, 0.0) * 0.2126 + pass_g("lk_blur_v", 0.0, 0.0, 0.0, 0.0) * 0.7152 + pass_b("lk_blur_v", 0.0, 0.0, 0.0, 0.0) * 0.0722, 0.0, 1.0);
+    r = lk_vm * lk_sa;
+    g = lk_vm * lk_sa;
+    b = lk_vm * lk_sa;
+    a = lk_sa;
+  } else if (lk_view == 2.0) {
+    // Grad view: graduated color ramp alone.
+    let lk_gu = ((x + 0.5) / width) * 2.0 - 1.0;
+    let lk_gv = ((y + 0.5) / height) * 2.0 - 1.0;
+    let lk_gang = radians(clamp(param("gradient_angle"), -180.0, 180.0));
+    let lk_gp = lk_gu * cos(lk_gang) + lk_gv * sin(lk_gang);
+    let lk_gc = (clamp(param("gradient_position"), 0.0, 100.0) / 100.0 - 0.5) * 2.0;
+    let lk_ghw = 0.03 + 1.05 * clamp(param("gradient_width"), 0.0, 100.0) / 100.0;
+    let lk_gt = clamp(smoothstep(lk_gc - lk_ghw, lk_gc + lk_ghw, lk_gp), 0.0, 1.0);
+    let lk_gr0 = clamp(gradient_r("grad", lk_gt), 0.0, 1.0);
+    let lk_gg0 = clamp(gradient_g("grad", lk_gt), 0.0, 1.0);
+    let lk_gb0 = clamp(gradient_b("grad", lk_gt), 0.0, 1.0);
+    r = lk_gr0 * lk_sa;
+    g = lk_gg0 * lk_sa;
+    b = lk_gb0 * lk_sa;
+    a = lk_sa;
+  } else {
+    let lk_amt = clamp(param("amount"), 0.0, 100.0) / 100.0;
+    let lk_mx = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+    let lk_mask = input_available("matte") ? clamp(input_a("matte", x, y, 1.0, 0.0), 0.0, 1.0) : 1.0;
+    let lk_eff = lk_amt * lk_mask;
+
+    if (lk_sa <= 0.000001 || lk_eff <= 0.000001 || lk_mx >= 0.999999) {
+      // Neutral early-out: source unchanged.
+      r = clamp(sample_r(0.0, 0.0), 0.0, 1.0);
+      g = clamp(sample_g(0.0, 0.0), 0.0, 1.0);
+      b = clamp(sample_b(0.0, 0.0), 0.0, 1.0);
+      a = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+    } else {
+      let lk_sr = lk_sr0;
+      let lk_sg = lk_sg0;
+      let lk_sb = lk_sb0;
+
+      // ---- Sharpen: optional 4-neighbor unsharp mask on source RGB, luma-thresholded. ----
+      let lk_sh = clamp(param("sharpen_amount"), 0.0, 100.0) / 100.0 * lk_eff;
+      if (lk_sh > 0.000001) {
+        let lk_rad = round(clamp(param("sharpen_radius"), 1.0, 8.0));
+        let lk_thr = clamp(param("sharpen_threshold"), 0.0, 100.0);
+        let lk_nbr = 0.25 * (sample_r(lk_rad, 0.0) + sample_r(-lk_rad, 0.0) + sample_r(0.0, lk_rad) + sample_r(0.0, -lk_rad));
+        let lk_nbg = 0.25 * (sample_g(lk_rad, 0.0) + sample_g(-lk_rad, 0.0) + sample_g(0.0, lk_rad) + sample_g(0.0, -lk_rad));
+        let lk_nbb = 0.25 * (sample_b(lk_rad, 0.0) + sample_b(-lk_rad, 0.0) + sample_b(0.0, lk_rad) + sample_b(0.0, -lk_rad));
+        let lk_nl = lk_lum(lk_nbr, lk_nbg, lk_nbb);
+        let lk_cl = lk_lum(lk_sr, lk_sg, lk_sb);
+        if (abs(lk_cl - lk_nl) * 100.0 >= lk_thr) {
+          lk_sr = clamp(lk_sr + (lk_sr - lk_nbr) * lk_sh * 2.0, 0.0, 1.0);
+          lk_sg = clamp(lk_sg + (lk_sg - lk_nbg) * lk_sh * 2.0, 0.0, 1.0);
+          lk_sb = clamp(lk_sb + (lk_sb - lk_nbb) * lk_sh * 2.0, 0.0, 1.0);
+        }
+      }
+
+      // ---- Look grade: saturation, gamma + S-curve contrast, RGB cast, lift; mixed by effective amount. ----
+      let lk_look = param_enum("look");
+      let lk_l0 = lk_lum(lk_sr, lk_sg, lk_sb);
+      let lk_gsr = clamp(mix(lk_l0, lk_sr, lk_sat(lk_look)), 0.0, 1.0);
+      let lk_gsg = clamp(mix(lk_l0, lk_sg, lk_sat(lk_look)), 0.0, 1.0);
+      let lk_gsb = clamp(mix(lk_l0, lk_sb, lk_sat(lk_look)), 0.0, 1.0);
+      let lk_gamv = lk_gam(lk_look);
+      let lk_conv = lk_con(lk_look);
+      let lk_tr = lk_scurve(lk_pow(lk_gsr, lk_gamv), lk_conv) * lk_cr(lk_look);
+      let lk_tg = lk_scurve(lk_pow(lk_gsg, lk_gamv), lk_conv) * lk_cg(lk_look);
+      let lk_tb = lk_scurve(lk_pow(lk_gsb, lk_gamv), lk_conv) * lk_cb(lk_look);
+      let lk_lf = lk_liftv(lk_look);
+      let lk_grd = clamp(lk_lf + (1.0 - lk_lf) * clamp(lk_tr, 0.0, 1.0), 0.0, 1.0);
+      let lk_ggd = clamp(lk_lf + (1.0 - lk_lf) * clamp(lk_tg, 0.0, 1.0), 0.0, 1.0);
+      let lk_gbd = clamp(lk_lf + (1.0 - lk_lf) * clamp(lk_tb, 0.0, 1.0), 0.0, 1.0);
+      lk_sr = clamp(mix(lk_sr, lk_grd, lk_eff), 0.0, 1.0);
+      lk_sg = clamp(mix(lk_sg, lk_ggd, lk_eff), 0.0, 1.0);
+      lk_sb = clamp(mix(lk_sb, lk_gbd, lk_eff), 0.0, 1.0);
+
+      // ---- Black and White conversion (scaled by effective amount). ----
+      if (param_bool("black_and_white")) {
+        let lk_bwl = lk_lum(lk_sr, lk_sg, lk_sb);
+        lk_sr = clamp(mix(lk_sr, lk_bwl, lk_eff), 0.0, 1.0);
+        lk_sg = clamp(mix(lk_sg, lk_bwl, lk_eff), 0.0, 1.0);
+        lk_sb = clamp(mix(lk_sb, lk_bwl, lk_eff), 0.0, 1.0);
+      }
+
+      // ---- Diffusion: tinted blurred highlight energy, blend Add/Normal/Screen. ----
+      let lk_damt = clamp(param("diffusion_amount"), 0.0, 100.0) / 100.0 * lk_eff;
+      if (lk_damt > 0.000001) {
+        let lk_dcr = clamp(param_r("diffusion_color"), 0.0, 1.0);
+        let lk_dcg = clamp(param_g("diffusion_color"), 0.0, 1.0);
+        let lk_dcb = clamp(param_b("diffusion_color"), 0.0, 1.0);
+        let lk_glr = pass_r("lk_blur_v", 0.0, 0.0, 0.0, 0.0) * lk_dcr * 1.35;
+        let lk_glg = pass_g("lk_blur_v", 0.0, 0.0, 0.0, 0.0) * lk_dcg * 1.35;
+        let lk_glb = pass_b("lk_blur_v", 0.0, 0.0, 0.0, 0.0) * lk_dcb * 1.35;
+        let lk_bmode = param_enum("diffusion_blend");
+        let lk_glr_s = clamp(lk_glr * lk_damt, 0.0, 4.0);
+        let lk_glg_s = clamp(lk_glg * lk_damt, 0.0, 4.0);
+        let lk_glb_s = clamp(lk_glb * lk_damt, 0.0, 4.0);
+        let lk_gla = clamp(lk_lum(lk_glr, lk_glg, lk_glb), 0.0, 1.0) * lk_damt;
+        let lk_add_r = lk_sr + lk_glr_s;
+        let lk_add_g = lk_sg + lk_glg_s;
+        let lk_add_b = lk_sb + lk_glb_s;
+        let lk_nor_r = lk_glr_s + lk_sr * (1.0 - lk_gla);
+        let lk_nor_g = lk_glg_s + lk_sg * (1.0 - lk_gla);
+        let lk_nor_b = lk_glb_s + lk_sb * (1.0 - lk_gla);
+        let lk_scr_r = 1.0 - (1.0 - lk_sr) * (1.0 - clamp(lk_glr_s, 0.0, 1.0));
+        let lk_scr_g = 1.0 - (1.0 - lk_sg) * (1.0 - clamp(lk_glg_s, 0.0, 1.0));
+        let lk_scr_b = 1.0 - (1.0 - lk_sb) * (1.0 - clamp(lk_glb_s, 0.0, 1.0));
+        lk_sr = clamp((lk_bmode == 0.0) ? lk_add_r : ((lk_bmode == 1.0) ? lk_nor_r : lk_scr_r), 0.0, 1.0);
+        lk_sg = clamp((lk_bmode == 0.0) ? lk_add_g : ((lk_bmode == 1.0) ? lk_nor_g : lk_scr_g), 0.0, 1.0);
+        lk_sb = clamp((lk_bmode == 0.0) ? lk_add_b : ((lk_bmode == 1.0) ? lk_nor_b : lk_scr_b), 0.0, 1.0);
+      }
+
+      // ---- Flat color filter (color-grad camera filter / lighting gel). ----
+      let lk_fop = clamp(param("filter_opacity"), 0.0, 100.0) / 100.0 * lk_eff;
+      if (lk_fop > 0.000001) {
+        let lk_fcr = clamp(param_r("filter_color"), 0.0, 1.0);
+        let lk_fcg = clamp(param_g("filter_color"), 0.0, 1.0);
+        let lk_fcb = clamp(param_b("filter_color"), 0.0, 1.0);
+        lk_sr = clamp(mix(lk_sr, lk_fcr, lk_fop), 0.0, 1.0);
+        lk_sg = clamp(mix(lk_sg, lk_fcg, lk_fop), 0.0, 1.0);
+        lk_sb = clamp(mix(lk_sb, lk_fcb, lk_fop), 0.0, 1.0);
+      }
+
+      // ---- Graduated filter ramp (multi-stop gradient param). ----
+      let lk_gop = clamp(param("gradient_opacity"), 0.0, 100.0) / 100.0 * lk_eff;
+      if (lk_gop > 0.000001) {
+        let lk_ogu = ((x + 0.5) / width) * 2.0 - 1.0;
+        let lk_ogv = ((y + 0.5) / height) * 2.0 - 1.0;
+        let lk_ogang = radians(clamp(param("gradient_angle"), -180.0, 180.0));
+        let lk_ogp = lk_ogu * cos(lk_ogang) + lk_ogv * sin(lk_ogang);
+        let lk_ogc = (clamp(param("gradient_position"), 0.0, 100.0) / 100.0 - 0.5) * 2.0;
+        let lk_oghw = 0.03 + 1.05 * clamp(param("gradient_width"), 0.0, 100.0) / 100.0;
+        let lk_ogt = clamp(smoothstep(lk_ogc - lk_oghw, lk_ogc + lk_oghw, lk_ogp), 0.0, 1.0);
+        let lk_ogr = clamp(gradient_r("grad", lk_ogt), 0.0, 1.0);
+        let lk_ogg = clamp(gradient_g("grad", lk_ogt), 0.0, 1.0);
+        let lk_ogb = clamp(gradient_b("grad", lk_ogt), 0.0, 1.0);
+        lk_sr = clamp(mix(lk_sr, lk_ogr, lk_gop), 0.0, 1.0);
+        lk_sg = clamp(mix(lk_sg, lk_ogg, lk_gop), 0.0, 1.0);
+        lk_sb = clamp(mix(lk_sb, lk_ogb, lk_gop), 0.0, 1.0);
+      }
+
+      // ---- Color Correct: hue, saturation, RGB offsets, brightness, contrast, gamma, temperature, cyan/magenta. ----
+      // RGB offsets first.
+      let lk_or_off = 0.25 * clamp(param("cc_red"), -100.0, 100.0) / 100.0 * lk_eff;
+      let lk_og_off = 0.25 * clamp(param("cc_green"), -100.0, 100.0) / 100.0 * lk_eff;
+      let lk_ob_off = 0.25 * clamp(param("cc_blue"), -100.0, 100.0) / 100.0 * lk_eff;
+      lk_sr = clamp(lk_sr + lk_or_off, 0.0, 1.0);
+      lk_sg = clamp(lk_sg + lk_og_off, 0.0, 1.0);
+      lk_sb = clamp(lk_sb + lk_ob_off, 0.0, 1.0);
+
+      // Hue rotation around luma (YIQ-style, scaled by effective amount).
+      let lk_hue = clamp(param("hue"), -180.0, 180.0) * lk_eff;
+      if (abs(lk_hue) > 0.0001) {
+        let lk_hr = radians(lk_hue);
+        let lk_hc = cos(lk_hr);
+        let lk_hs = sin(lk_hr);
+        let lk_hy = lk_lum(lk_sr, lk_sg, lk_sb);
+        let lk_hi = 0.5959 * lk_sr - 0.2746 * lk_sg - 0.3213 * lk_sb;
+        let lk_hq = 0.2115 * lk_sr - 0.5227 * lk_sg + 0.3112 * lk_sb;
+        let lk_hni = lk_hi * lk_hc - lk_hq * lk_hs;
+        let lk_hnq = lk_hi * lk_hs + lk_hq * lk_hc;
+        lk_sr = clamp(lk_hy + 0.956 * lk_hni + 0.621 * lk_hnq, 0.0, 1.0);
+        lk_sg = clamp(lk_hy - 0.272 * lk_hni - 0.647 * lk_hnq, 0.0, 1.0);
+        lk_sb = clamp(lk_hy - 1.106 * lk_hni + 1.703 * lk_hnq, 0.0, 1.0);
+      }
+
+      // Saturation (scaled by effective amount).
+      let lk_satc = clamp(param("saturation"), -100.0, 100.0) / 100.0 * lk_eff;
+      if (abs(lk_satc) > 0.0001) {
+        let lk_sl = lk_lum(lk_sr, lk_sg, lk_sb);
+        let lk_sf = 1.0 + lk_satc;
+        lk_sr = clamp(mix(lk_sl, lk_sr, lk_sf), 0.0, 1.0);
+        lk_sg = clamp(mix(lk_sl, lk_sg, lk_sf), 0.0, 1.0);
+        lk_sb = clamp(mix(lk_sl, lk_sb, lk_sf), 0.0, 1.0);
+      }
+
+      // Brightness.
+      let lk_br = clamp(param("brightness"), -100.0, 100.0) / 100.0 * lk_eff;
+      lk_sr = clamp(lk_sr + 0.35 * lk_br, 0.0, 1.0);
+      lk_sg = clamp(lk_sg + 0.35 * lk_br, 0.0, 1.0);
+      lk_sb = clamp(lk_sb + 0.35 * lk_br, 0.0, 1.0);
+
+      // Contrast around 0.5.
+      let lk_conp = clamp(param("contrast"), -100.0, 100.0) / 100.0 * lk_eff;
+      let lk_cg = 1.0 + ((lk_conp >= 0.0) ? (1.2 * lk_conp) : (0.8 * lk_conp));
+      lk_sr = clamp((lk_sr - 0.5) * lk_cg + 0.5, 0.0, 1.0);
+      lk_sg = clamp((lk_sg - 0.5) * lk_cg + 0.5, 0.0, 1.0);
+      lk_sb = clamp((lk_sb - 0.5) * lk_cg + 0.5, 0.0, 1.0);
+
+      // Gamma (endpoint-preserving; scaled by effective amount).
+      let lk_gpar = clamp(param("gamma"), 0.1, 3.0);
+      let lk_gexp = 1.0 + (1.0 / lk_gpar - 1.0) * lk_eff;
+      lk_sr = clamp(pow(lk_sr, lk_gexp), 0.0, 1.0);
+      lk_sg = clamp(pow(lk_sg, lk_gexp), 0.0, 1.0);
+      lk_sb = clamp(pow(lk_sb, lk_gexp), 0.0, 1.0);
+
+      // Temperature: positive cools/blues, negative warms/reddens.
+      let lk_tmp = clamp(param("temperature"), -100.0, 100.0) / 100.0 * lk_eff;
+      lk_sr = clamp(lk_sr * (1.0 - 0.22 * lk_tmp), 0.0, 1.0);
+      lk_sg = clamp(lk_sg * (1.0 - 0.04 * lk_tmp), 0.0, 1.0);
+      lk_sb = clamp(lk_sb * (1.0 + 0.22 * lk_tmp), 0.0, 1.0);
+
+      // Cyan/Magenta: positive adds magenta, negative adds cyan.
+      let lk_cm = clamp(param("cyan_magenta"), -100.0, 100.0) / 100.0 * lk_eff;
+      lk_sr = clamp(lk_sr * (1.0 + 0.12 * lk_cm), 0.0, 1.0);
+      lk_sg = clamp(lk_sg * (1.0 - 0.18 * lk_cm), 0.0, 1.0);
+      lk_sb = clamp(lk_sb * (1.0 + 0.12 * lk_cm), 0.0, 1.0);
+
+      // Mix with Original, clamp, premultiply by untouched alpha.
+      let lk_orr = clamp(mix(lk_sr, lk_sr0, lk_mx), 0.0, 1.0);
+      let lk_org = clamp(mix(lk_sg, lk_sg0, lk_mx), 0.0, 1.0);
+      let lk_orb = clamp(mix(lk_sb, lk_sb0, lk_mx), 0.0, 1.0);
+      r = lk_orr * lk_sa;
+      g = lk_org * lk_sa;
+      b = lk_orb * lk_sa;
+      a = lk_sa;
+    }
+  }
+}

@@ -1,0 +1,126 @@
+// BCC Rays - NinoCut MainFX (v3, clean-room)
+// Volumetric light rays extracted from highlights: 12 weighted radial taps from
+// Position through the current pixel, with Blur jitter, texture/shimmer modulation,
+// a soft Light Source glow, alpha-ray modes and under-source compositing.
+output rgba8;
+
+fn br_luma(rr, gg, bb) = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
+
+shader {
+  let br_mix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  if (br_mix <= 0.0001) {
+    r = r; g = g; b = b; a = a;
+  } else {
+    let br_sa = clamp(a, 0.0, 1.0);
+    let br_safe = max(br_sa, 0.00001);
+    let br_px = x - param_x("position") * width;
+    let br_py = y - param_y("position") * height;
+    let br_dist = hypot(br_px, br_py);
+    let br_short = max(min(width, height), 1.0);
+    let br_ang0 = atan2(br_py, br_px);
+
+    let br_bright = clamp(param("brightness"), 0.0, 400.0) / 100.0;
+    let br_rop = clamp(param("rays_opacity"), 0.0, 100.0) / 100.0;
+    let br_sop = clamp(param("source_opacity"), 0.0, 100.0) / 100.0;
+    let br_cola = clamp(param_a("color"), 0.0, 1.0);
+    let br_cr = clamp(param_r("color"), 0.0, 1.0) * br_cola;
+    let br_cg = clamp(param_g("color"), 0.0, 1.0) * br_cola;
+    let br_cb = clamp(param_b("color"), 0.0, 1.0) * br_cola;
+
+    let br_len = clamp(param("length"), 10.0, 200.0) / 100.0;
+    let br_smin = max(0.02, 1.0 - 0.85 * br_len);
+    let br_thr = clamp(param("threshold"), 0.0, 100.0) / 100.0;
+    let br_blur = clamp(param("blur"), 0.0, 100.0) / 100.0;
+    let br_amode = param("rays_from_alpha");
+    let br_lb = clamp(param("light_brightness"), 0.0, 400.0) / 100.0 * br_bright;
+    let br_ls = clamp(param("light_size"), 0.0, 100.0) / 100.0;
+
+    let br_rayval = 0.0;
+    if ((br_bright > 0.0001) && (br_rop > 0.0001) && (br_dist > 0.0001)) {
+      // 12 bounded radial taps marching from the pixel back toward Position.
+      let br_acc = 0.0;
+      let br_ws = 0.0;
+      for (let br_k = 0.0; br_k < 12.0; br_k += 1.0) {
+        let br_f = (br_k + 0.5) / 12.0;
+        let br_q = mix(1.0, br_smin, pow(br_f, 0.85));
+        // Blur fans taps around the radial line, softening/fattening rays.
+        let br_jit = (hash1(br_k * 3.71 + 0.37 + br_thr * 5.0) - 0.5) * 2.0 * br_blur * 0.75 * (1.0 - br_q);
+        let br_ang = br_ang0 + br_jit;
+        let br_qx = param_x("position") * width + cos(br_ang) * br_dist * br_q;
+        let br_qy = param_y("position") * height + sin(br_ang) * br_dist * br_q;
+        let br_pr = input_r("source", br_qx, br_qy, 1.0, 0.0);
+        let br_pg = input_g("source", br_qx, br_qy, 1.0, 0.0);
+        let br_pb = input_b("source", br_qx, br_qy, 1.0, 0.0);
+        let br_pa = clamp(input_a("source", br_qx, br_qy, 1.0, 0.0), 0.0, 1.0);
+        let br_pi = (br_pa > 0.00001) ? (1.0 / br_pa) : 0.0;
+        let br_tsr = clamp(br_pr * br_pi, 0.0, 1.0);
+        let br_tsg = clamp(br_pg * br_pi, 0.0, 1.0);
+        let br_tsb = clamp(br_pb * br_pi, 0.0, 1.0);
+        let br_lm = smoothstep(max(br_thr - 0.02, 0.0), min(br_thr + 0.03 + 0.28 * br_blur, 1.0), br_luma(br_tsr, br_tsg, br_tsb));
+        let br_ecol = br_lm * br_luma(br_tsr, br_tsg, br_tsb) * br_pa;
+        let br_ea = smoothstep(br_thr * 0.85, min(br_thr * 0.85 + 0.08 + 0.2 * br_blur, 1.0), br_pa) * br_pa;
+        let br_energy = br_ecol;
+        if (br_amode > 0.5 && br_amode < 1.5) {
+          br_energy = br_ea;
+        } else if (br_amode > 1.5) {
+          br_energy = br_ecol + br_ea * 0.8;
+        }
+        let br_w = pow(max(1.0 - br_f, 0.0), 1.6) + 0.0001;
+        br_acc += br_energy * br_w;
+        br_ws += br_w;
+      }
+      br_rayval = br_acc / max(br_ws, 0.0001);
+    }
+
+    // Procedural texture and shimmer modulation (angular ribbons + temporal grain).
+    let br_mod = 1.0;
+    let br_tam = clamp(param("texture_amount"), 0.0, 100.0) / 100.0;
+    if (br_tam > 0.0001) {
+      let br_tsize = clamp(param("texture_size"), 1.0, 100.0);
+      let br_tph = param("texture_phase");
+      let br_n1 = noise2(cos(br_ang0) * br_tsize * 0.16 + br_tph * 0.11 + 3.0, sin(br_ang0) * br_tsize * 0.16 + br_tph * 0.07 + 5.0, 41.0);
+      let br_n2 = noise2(br_dist * 0.035 / max(br_tsize * 0.2, 1.0) + br_tph * 0.05, br_ang0 * 2.0 + 1.3, 67.0);
+      br_mod *= 1.0 + br_tam * ((0.65 * br_n1 + 0.35 * br_n2) * 2.0 - 1.0) * 0.95;
+    }
+    let br_sam = clamp(param("shimmer_amount"), 0.0, 100.0) / 100.0;
+    if (br_sam > 0.0001) {
+      let br_sph = param("shimmer_phase");
+      let br_sn = noise2(x * 0.04 + br_sph * 0.13 + time * 1.2, y * 0.04 + br_sph * 0.09 + time * 0.9, 53.0);
+      br_mod *= 1.0 + br_sam * (br_sn * 2.0 - 1.0) * 0.85;
+    }
+    br_mod = max(br_mod, 0.0);
+
+    let br_ray_r = br_cr * br_rayval * br_bright * br_rop * br_mod;
+    let br_ray_g = br_cg * br_rayval * br_bright * br_rop * br_mod;
+    let br_ray_b = br_cb * br_rayval * br_bright * br_rop * br_mod;
+
+    // Light Source Group: soft super-Gaussian glow at Position.
+    let br_glow = 0.0;
+    if (br_lb > 0.0001) {
+      let br_sig = max((0.015 + 0.145 * br_ls) * br_short, 1.0);
+      let br_gq = br_dist / br_sig;
+      br_glow = (0.85 * exp(-0.5 * br_gq * br_gq) + 0.15 * exp(-0.5 * br_gq * br_gq * 0.22)) * br_lb;
+    }
+    let br_tot_r = br_ray_r + br_cr * br_glow;
+    let br_tot_g = br_ray_g + br_cg * br_glow;
+    let br_tot_b = br_ray_b + br_cb * br_glow;
+    let br_la = clamp(max(br_tot_r, max(br_tot_g, br_tot_b)), 0.0, 1.0);
+
+    // Rays Under Source: 0 overlays rays disregarding alpha; 100 hides rays behind opaque areas.
+    let br_under = clamp(param("rays_under_source"), 0.0, 100.0) / 100.0;
+    let br_vis = mix(1.0, 1.0 - br_sa, br_under);
+    let br_base_r = r * br_sop;
+    let br_base_g = g * br_sop;
+    let br_base_b = b * br_sop;
+    let br_base_a = br_sa * br_sop;
+    let br_or = clamp(br_base_r + br_tot_r * br_vis, 0.0, 1.0);
+    let br_og = clamp(br_base_g + br_tot_g * br_vis, 0.0, 1.0);
+    let br_ob = clamp(br_base_b + br_tot_b * br_vis, 0.0, 1.0);
+    let br_oa = clamp(br_base_a + br_la * br_vis, 0.0, 1.0);
+
+    r = clamp(mix(r, br_or, br_mix), 0.0, br_oa);
+    g = clamp(mix(g, br_og, br_mix), 0.0, br_oa);
+    b = clamp(mix(b, br_ob, br_mix), 0.0, br_oa);
+    a = clamp(mix(br_sa, br_oa, br_mix), 0.0, 1.0);
+  }
+}

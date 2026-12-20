@@ -1,0 +1,261 @@
+// TVChannelChange - NinoCut MainFX (v3, clean-room)
+// Vendor reference: Boris FX Sapphire 2027, Other Transitions (S_TVChannelChange).
+// Clean-room old-TV channel-change transition: dead-air window, reception-scaled static, interference, ghosting, hold shifts, hum bars, color stripes, blanking borders and grade.
+output rgba8;
+
+fn tvc_luma(cr, cg, cb) = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
+
+shader {
+  let tvc_raw = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let tvc_tf = duration * fps;
+    tvc_raw = (tvc_tf > 1.000001) ? clamp(frame / (tvc_tf - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let tvc_p = tvc_raw;
+  if (param_enum_is("transition_dir", "Dissolve On from Bg")) {
+    tvc_p = 1.0 - tvc_p;
+  }
+
+  if (tvc_p <= 0.000001) {
+    r = r; g = g; b = b; a = a;
+  } else if (tvc_p >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    let tvw = max(width, 1.0);
+    let tvh = max(height, 1.0);
+    let tvtw = max(input_width("to"), 1.0);
+    let tvth = max(input_height("to"), 1.0);
+    let tvseed = max(param("seed"), 0.0) * 17.0;
+    let tvfr = frame;
+
+    // TV pixel grid (square cells based on width / Tv Pixels); sampling may snap to cell centers.
+    let tvpix = clamp(param_int("tv_pixels"), 1.0, 4096.0);
+    let tvcw = max(tvw / tvpix, 0.0001);
+    let tvt_x = floor(x / tvcw);
+    let tvt_y = floor(y / tvcw);
+    let tvbx = x;
+    let tvby = y;
+    if (param_bool("downsample")) {
+      tvbx = (tvt_x + 0.5) * tvcw - 0.5;
+      tvby = (tvt_y + 0.5) * tvcw - 0.5;
+    }
+
+    // Channel-change timeline: outgoing -> dead window -> incoming.
+    let tvDur = clamp(param("dead_time_duration"), 0.0, 1.0);
+    let tvStart = clamp(param("dead_time_start"), 0.0, 1.0);
+    let tvStyle = param_enum("dead_time_style");
+    let tvW = 0.0;
+    let tvT = 0.0;
+    let tvBad = 0.0;
+    if (tvDur > 0.000001) {
+      let tvDA = tvStart * (1.0 - tvDur);
+      let tvDB = tvDA + tvDur;
+      if (tvc_p < tvDA) {
+        tvW = 1.0; tvT = 0.0; tvBad = clamp(tvc_p / max(tvDA, 0.000001), 0.0, 1.0);
+      } else if (tvc_p > tvDB) {
+        tvW = 0.0; tvT = 1.0; tvBad = 1.0 - clamp((tvc_p - tvDB) / max(1.0 - tvDB, 0.000001), 0.0, 1.0);
+      } else {
+        let tvld = clamp((tvc_p - tvDA) / max(tvDur, 0.000001), 0.0, 1.0);
+        if (tvStyle < 0.5) {
+          tvW = 0.0; tvT = 0.0; tvBad = 0.0;
+        } else if (tvStyle < 1.5) {
+          tvW = 0.0; tvT = 0.0; tvBad = 1.0;
+        } else {
+          tvW = 1.0 - tvld; tvT = tvld; tvBad = 1.0;
+        }
+      }
+    } else {
+      if (tvc_p < tvStart) {
+        tvW = 1.0; tvT = 0.0; tvBad = clamp(tvc_p / max(tvStart, 0.000001), 0.0, 1.0);
+      } else {
+        tvW = 0.0; tvT = 1.0; tvBad = 1.0 - clamp((tvc_p - tvStart) / max(1.0 - tvStart, 0.000001), 0.0, 1.0);
+      }
+    }
+    let tvrec = clamp(param("reception"), 0.0, 8.0) * tvBad;
+
+    // Horizontal hold: multi-octave sine sum, time-varying amplitude.
+    let tvhfreq = clamp(param("h_frequency"), 0.0, 64.0);
+    let tvhvar = clamp(param("h_time_vary"), 0.0, 4.0);
+    let tvhoct = clamp(round(param_int("h_octaves")), 1.0, 10.0);
+    let tvhsum = 0.0;
+    let tvhwsum = 0.0;
+    for (let tvk = 0.0; tvk < tvhoct; tvk += 1.0) {
+      let tvkk = tvk + 1.0;
+      tvhsum += sin(6.28318530718 * (tvby / tvh * tvhfreq * tvkk * 0.5 + time * (0.17 + 0.11 * tvkk) + tvseed * 0.37 * tvkk)) / tvkk;
+      tvhwsum += 1.0 / tvkk;
+    }
+    let tvhwave = tvhsum / max(tvhwsum, 0.0001);
+    let tvhenv = 1.0 + tvhvar * 0.35 * sin(6.28318530718 * (time * 0.27 + tvseed * 0.11));
+    let tvhshift = tvrec * clamp(param("horizontal_hold"), 0.0, 4.0) * tvw * 0.05 * tvhwave * tvhenv;
+
+    // Vertical hold: rolling sine phase gated by V Frequency, with V Random wobble.
+    let tvvspd = clamp(param("v_speed"), -16.0, 16.0);
+    let tvvfreq = clamp(param("v_frequency"), 0.0, 64.0);
+    let tvvrnd = clamp(param("v_random"), 0.0, 4.0);
+    let tvvph = fract(time * tvvspd * 0.11 + tvvrnd * 0.07 * noise1(time * 0.73, tvseed + 11.0) + param("seed") * 0.04);
+    let tvvgate = 0.6 + 0.4 * sin(6.28318530718 * (time * tvvfreq * 0.11 + tvseed * 0.29));
+    let tvvshift = tvrec * clamp(param("vertical_hold"), 0.0, 4.0) * tvh * 0.18 * sin(6.28318530718 * tvvph) * tvvgate;
+
+    let tvsx = tvbx - tvhshift;
+    let tvsy = tvby - tvvshift;
+    let tvins = (tvsx >= 0.0 && tvsx <= tvw - 1.0 && tvsy >= 0.0 && tvsy <= tvh - 1.0);
+    let tvint = (tvsx >= 0.0 && tvsx <= tvtw - 1.0 && tvsy >= 0.0 && tvsy <= tvth - 1.0);
+
+    // Blanking-interval border data for held coordinates outside the frame.
+    let tvbw = clamp(param("border_width"), 0.0, 1.0) * tvw;
+    let tvbh = clamp(param("border_height"), 0.0, 1.0) * tvh;
+    let tvbdat = clamp(param("border_data"), 0.0, 10.0);
+    let tvbval = 0.0;
+    if (!tvins || !tvint) {
+      let tvox = (tvsx < 0.0) ? (-tvsx) : ((tvsx > tvw - 1.0) ? (tvsx - (tvw - 1.0)) : 0.0);
+      let tvoy = (tvsy < 0.0) ? (-tvsy) : ((tvsy > tvh - 1.0) ? (tvsy - (tvh - 1.0)) : 0.0);
+      if (tvox <= tvbw && tvoy <= tvbh) {
+        let tvbdots = hash3(tvt_x, tvt_y, tvfr + tvseed);
+        let tvblines = step(0.90, hash2(floor(tvt_y * 0.25 + tvfr * 0.19), tvseed * 0.9 + 3.0));
+        let tvbvbi = (tvoy > 0.0) ? (0.55 + 0.45 * step(0.5, fract(tvt_y * 0.13 + tvfr * 0.21))) : 1.0;
+        tvbval = (0.02 + tvbdat * (0.14 * step(0.84, tvbdots) + 0.05 * tvblines)) * tvbvbi;
+      }
+    }
+
+    // Ghost echo offset and weight from Reception * Ghosting.
+    let tvgh = clamp(param("ghosting"), 0.0, 4.0);
+    let tvGw = clamp(tvrec * tvgh * 0.22, 0.0, 0.85);
+    let tvGx = tvw * (0.06 + 0.015 * tvgh);
+    let tvGy = tvh * 0.012;
+    let tvgsx = tvsx - tvGx;
+    let tvgsy = tvsy - tvGy;
+
+    // Base clip mix (main held sample + faint ghost), border fallback when held outside frame.
+    let tvR = 0.0;
+    let tvG = 0.0;
+    let tvB = 0.0;
+    if (tvW > 0.0001) {
+      let tvwr = tvbval; let tvwg = tvbval; let tvwb = tvbval;
+      if (tvins) {
+        tvwr = input_r("source", tvsx, tvsy, 0.0, 0.0);
+        tvwg = input_g("source", tvsx, tvsy, 0.0, 0.0);
+        tvwb = input_b("source", tvsx, tvsy, 0.0, 0.0);
+      }
+      let tvgr = 0.0; let tvgg = 0.0; let tvgb = 0.0;
+      if (tvGw > 0.0001 && tvgsx >= 0.0 && tvgsx <= tvw - 1.0 && tvgsy >= 0.0 && tvgsy <= tvh - 1.0) {
+        tvgr = input_r("source", tvgsx, tvgsy, 0.0, 0.0);
+        tvgg = input_g("source", tvgsx, tvgsy, 0.0, 0.0);
+        tvgb = input_b("source", tvgsx, tvgsy, 0.0, 0.0);
+      }
+      tvR += tvW * (tvwr + tvGw * tvgr);
+      tvG += tvW * (tvwg + tvGw * tvgg);
+      tvB += tvW * (tvwb + tvGw * tvgb);
+    }
+    if (tvT > 0.0001) {
+      let tvwr = tvbval; let tvwg = tvbval; let tvwb = tvbval;
+      if (tvint) {
+        tvwr = input_r("to", tvsx, tvsy, 0.0, 0.0);
+        tvwg = input_g("to", tvsx, tvsy, 0.0, 0.0);
+        tvwb = input_b("to", tvsx, tvsy, 0.0, 0.0);
+      }
+      let tvgr = 0.0; let tvgg = 0.0; let tvgb = 0.0;
+      if (tvGw > 0.0001 && tvgsx >= 0.0 && tvgsx <= tvtw - 1.0 && tvgsy >= 0.0 && tvgsy <= tvth - 1.0) {
+        tvgr = input_r("to", tvgsx, tvgsy, 0.0, 0.0);
+        tvgg = input_g("to", tvgsx, tvgsy, 0.0, 0.0);
+        tvgb = input_b("to", tvgsx, tvgsy, 0.0, 0.0);
+      }
+      tvR += tvT * (tvwr + tvGw * tvgr);
+      tvG += tvT * (tvwg + tvGw * tvgg);
+      tvB += tvT * (tvwb + tvGw * tvgb);
+    }
+
+    // Hum bars: two interacting rolling waves modulate base brightness.
+    let tvBars = clamp(param("bars_brightness"), 0.0, 4.0) * min(tvrec, 2.0);
+    if (tvBars > 0.0001) {
+      let tvbph = y / tvh * 2.0 - time * 0.35;
+      let tvbw1 = 0.5 + 0.5 * sin(6.28318530718 * tvbph);
+      let tvbw2 = 0.5 + 0.5 * sin(6.28318530718 * (tvbph * 2.3 + 0.17));
+      let tvbmod = max(0.15, 1.0 + tvBars * ((tvbw1 - 0.5) * 0.6 + (tvbw2 - 0.5) * 0.25));
+      tvR *= tvbmod;
+      tvG *= tvbmod;
+      tvB *= tvbmod;
+    }
+
+    // Static: animated TV-pixel noise gated by Static Density.
+    let tvStaticAmp = clamp(param("static_amplitude"), 0.0, 4.0) * tvrec;
+    let tvDens = clamp(param("static_density"), 0.01, 1.0);
+    if (tvStaticAmp > 0.0001) {
+      let tvr1 = hash3(tvt_x + tvfr * 0.37 + 1.0, tvt_y + tvfr * 1.13 + 2.0, tvseed * 0.76 + tvfr * 0.71);
+      let tvr2 = hash3(tvt_x * 1.31 + 5.0, tvt_y * 1.17 + 9.0, tvseed * 0.64 - tvfr * 0.33);
+      if (tvr1 < tvDens) {
+        let tvsv = (tvr2 - 0.5) * 2.0 * tvStaticAmp * 0.55;
+        tvR += tvsv;
+        tvG += tvsv;
+        tvB += tvsv;
+      }
+    }
+
+    // Interference: colored noise dots moving with Dots Speed and Jitter Amount.
+    let tvIA = clamp(param("interference_amp"), 0.0, 4.0) * tvrec;
+    if (tvIA > 0.0001) {
+      let tvfreq = clamp(param("frequency"), 0.0, 500.0);
+      let tvdsx = clamp(param_x("dots_speed"), -5000.0, 5000.0);
+      let tvdsy = clamp(param_y("dots_speed"), -5000.0, 5000.0);
+      let tvjit = clamp(param("jitter_amount"), 0.0, 1000.0);
+      let tvjx = (hash3(tvt_x + 2.0, tvt_y + 5.0, tvfr + 4.0) - 0.5) * tvjit * 0.03;
+      let tvjy = (hash3(tvt_x + 7.0, tvt_y + 1.0, tvfr + 8.0) - 0.5) * tvjit * 0.03;
+      let tviux = tvt_x + tvdsx * time * 0.06 + tvjx;
+      let tviuy = tvt_y + tvdsy * time * 0.06 + tvjy;
+      let tvinz = noise2(tviux * tvfreq * 0.41, tviuy * tvfreq * 0.41, tvseed * 0.41 + tvfr * 0.61);
+      let tvig = smoothstep(0.60, 0.78, tvinz) * tvIA * 0.45;
+      let tvir = (hash3(tviux * 1.7 + 3.0, tviuy * 1.3 + 7.0, tvfr * 0.9 + 1.0) - 0.5) * 2.0;
+      let tvigg = (hash3(tviux * 2.1 + 5.0, tviuy * 1.9 + 2.0, tvfr * 0.9 + 4.0) - 0.5) * 2.0;
+      let tvib = (hash3(tviux * 2.7 + 9.0, tviuy *2.3 + 6.0, tvfr * 0.9 + 7.0) - 0.5) * 2.0;
+      tvR += tvir * tvig;
+      tvG += tvigg * tvig;
+      tvB += tvib * tvig;
+    }
+
+    // Color stripes: rolling phase-shifted RGB bands.
+    let tvCSA = clamp(param("color_stripes_amplitude"), 0.0, 4.0) * tvrec * 0.25;
+    if (tvCSA > 0.0001) {
+      let tvcph = (x / tvw) * 4.0 + (y / tvh) * 1.5 + time * 0.35;
+      tvR += sin(6.28318530718 * tvcph) * tvCSA;
+      tvG += sin(6.28318530718 * (tvcph + 0.3333333)) * tvCSA;
+      tvB += sin(6.28318530718 * (tvcph + 0.6666667)) * tvCSA;
+    }
+
+    // Subtle interlace-like scanline darkening tied to reception.
+    let tvscan = 1.0 - 0.10 * min(tvrec, 2.0) * step(0.5, fract(tvt_y * 0.5));
+    tvR *= tvscan;
+    tvG *= tvscan;
+    tvB *= tvscan;
+
+    // Grade: hue rotation, saturation, lights/darks scale and tints.
+    let tvHue = clamp(param("hue_shift"), -1.0, 1.0) * 3.14159265359;
+    let tvhc = cos(tvHue);
+    let tvhs = sin(tvHue);
+    let tvhk = (1.0 - tvhc) / 3.0;
+    let tvhq = 0.577350269 * tvhs;
+    let tvhr = tvR; let tvhg = tvG; let tvhb = tvB;
+    tvR = (tvhc + tvhk) * tvhr + (tvhk - tvhq) * tvhg + (tvhk + tvhq) * tvhb;
+    tvG = (tvhk + tvhq) * tvhr + (tvhc + tvhk) * tvhg + (tvhk - tvhq) * tvhb;
+    tvB = (tvhk - tvhq) * tvhr + (tvhk + tvhq) * tvhg + (tvhc + tvhk) * tvhb;
+    let tvsat = clamp(param("saturation"), 0.0, 4.0);
+    let tvsl = tvc_luma(tvR, tvG, tvB);
+    tvR = tvsl + (tvR - tvsl) * tvsat;
+    tvG = tvsl + (tvG - tvsl) * tvsat;
+    tvB = tvsl + (tvB - tvsl) * tvsat;
+    let tvscale = clamp(param("scale_lights"), 0.0, 8.0);
+    let tvoff = clamp(param("offset_darks"), -2.0, 2.0);
+    let ttlr = param_r("tint_lights"); let ttlg = param_g("tint_lights"); let ttlb = param_b("tint_lights");
+    let ttdr = param_r("tint_darks"); let ttdg = param_g("tint_darks"); let ttdb = param_b("tint_darks");
+    let tvdk = 1.0 - clamp(tvc_luma(tvR, tvG, tvB), 0.0, 1.0);
+    tvR = tvR * tvscale * ttlr + tvoff + ttdr * tvdk;
+    tvG = tvG * tvscale * ttlg + tvoff + ttdg * tvdk;
+    tvB = tvB * tvscale * ttlb + tvoff + ttdb * tvdk;
+
+    r = clamp(tvR, 0.0, 1.0);
+    g = clamp(tvG, 0.0, 1.0);
+    b = clamp(tvB, 0.0, 1.0);
+    a = 1.0;
+  }
+}

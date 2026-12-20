@@ -1,0 +1,173 @@
+// SwishPan - NinoCut MainFX (v3)
+// Clean-room remake of the documented Boris FX Sapphire 2027 SwishPan (S_SwishPan) transition.
+// Single pass. Nearest input sampling only; 1 or 3 directional blur taps (max 24 nearest input reads/pixel).
+output rgba8;
+
+fn sp_shape(p, si, so) =
+  clamp((p * p * p - 2.0 * p * p + p) * (1.0 - si) + (-2.0 * p * p * p + 3.0 * p * p) + (p * p * p - p * p) * (1.0 - so), 0.0, 1.0);
+
+shader {
+  let sw_raw = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let sw_tot = duration * fps;
+    sw_raw = (sw_tot > 1.000001) ? clamp(frame / (sw_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let sw_p = sp_shape(sw_raw, clamp(param("slow_in"), 0.0, 1.0), clamp(param("slow_out"), 0.0, 1.0));
+  if (param_enum_is("transition_dir", "Wipe On from Bg")) {
+    sw_p = 1.0 - sw_p;
+  }
+
+  if (sw_p <= 0.000001) {
+    r = r;
+    g = g;
+    b = b;
+    a = a;
+  } else if (sw_p >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    let sw_w = max(width, 1.0);
+    let sw_h = max(height, 1.0);
+    let sw_tw = max(input_width("to"), 1.0);
+    let sw_th = max(input_height("to"), 1.0);
+    let sw_horiz = param_enum_is("direction", "Left") || param_enum_is("direction", "Right");
+    let sw_axis = sw_horiz ? sw_w : sw_h;
+    let sw_pan = sin(3.14159265359 * sw_p);
+    let sw_ov = 0.5 * clamp(param("overlap"), -4.0, 8.0) * sw_axis * sw_pan;
+    // Visual clip offsets. Source leaves in Direction; to enters from the opposite side.
+    let sw_ax = 0.0;
+    let sw_ay = 0.0;
+    let sw_bx = 0.0;
+    let sw_by = 0.0;
+    if (param_enum_is("direction", "Left")) {
+      sw_ax = -sw_p * sw_w + sw_ov;
+      sw_bx = (1.0 - sw_p) * sw_w - sw_ov;
+    } else if (param_enum_is("direction", "Right")) {
+      sw_ax = sw_p * sw_w - sw_ov;
+      sw_bx = -(1.0 - sw_p) * sw_w + sw_ov;
+    } else if (param_enum_is("direction", "Up")) {
+      sw_ay = -sw_p * sw_h + sw_ov;
+      sw_by = (1.0 - sw_p) * sw_h - sw_ov;
+    } else {
+      sw_ay = sw_p * sw_h - sw_ov;
+      sw_by = -(1.0 - sw_p) * sw_h + sw_ov;
+    }
+
+    let sw_ba = clamp(param("blur_amount"), 0.0, 64.0);
+    let sw_bl = sw_ba * 0.012 * sw_axis * (0.25 + 0.75 * sw_pan);
+    let sw_lim = (sw_bl > 0.25) ? 1.0 : 0.0;
+    let sw_step = (sw_lim > 0.5) ? 1.0 : 2.0;
+    let sw_all = param_enum_is("opacity", "All Opaque");
+    let sw_pre = param_enum_is("opacity", "As Premult");
+    let sw_bdx = sw_horiz ? 1.0 : 0.0;
+    let sw_bdy = sw_horiz ? 0.0 : 1.0;
+    let sw_or = 0.0;
+    let sw_og = 0.0;
+    let sw_ob = 0.0;
+    let sw_oa = 0.0;
+
+    for (let sw_k = -sw_lim; sw_k <= sw_lim; sw_k += sw_step) {
+      let sw_wt = (sw_lim < 0.5) ? 1.0 : ((abs(sw_k) < 0.5) ? 0.5 : 0.25);
+      let sw_ox = sw_k * sw_bl * sw_bdx;
+      let sw_oy = sw_k * sw_bl * sw_bdy;
+      let sw_sx = x - sw_ax + sw_ox;
+      let sw_sy = y - sw_ay + sw_oy;
+      let sw_tx = x - sw_bx + sw_ox;
+      let sw_ty = y - sw_by + sw_oy;
+      let sw_has_a = (sw_sx >= 0.0) && (sw_sx <= sw_w - 1.0) && (sw_sy >= 0.0) && (sw_sy <= sw_h - 1.0);
+      let sw_has_b = (sw_tx >= 0.0) && (sw_tx <= sw_tw - 1.0) && (sw_ty >= 0.0) && (sw_ty <= sw_th - 1.0);
+
+      let sw_ar = 0.0;
+      let sw_ag = 0.0;
+      let sw_ab = 0.0;
+      let sw_aa = 0.0;
+      if (sw_has_a) {
+        sw_ar = input_r("source", sw_sx, sw_sy, 0.0, 0.0);
+        sw_ag = input_g("source", sw_sx, sw_sy, 0.0, 0.0);
+        sw_ab = input_b("source", sw_sx, sw_sy, 0.0, 0.0);
+        sw_aa = clamp(input_a("source", sw_sx, sw_sy, 0.0, 0.0), 0.0, 1.0);
+        if (sw_all) {
+          let sw_au = (sw_aa > 0.00001) ? (1.0 / sw_aa) : 0.0;
+          sw_ar = clamp(sw_ar * sw_au, 0.0, 1.0);
+          sw_ag = clamp(sw_ag * sw_au, 0.0, 1.0);
+          sw_ab = clamp(sw_ab * sw_au, 0.0, 1.0);
+          sw_aa = 1.0;
+        } else if (!sw_pre) {
+          let sw_au2 = (sw_aa > 0.00001) ? (1.0 / sw_aa) : 0.0;
+          sw_ar = clamp(sw_ar * sw_au2, 0.0, 1.0);
+          sw_ag = clamp(sw_ag * sw_au2, 0.0, 1.0);
+          sw_ab = clamp(sw_ab * sw_au2, 0.0, 1.0);
+        } else {
+          sw_ar = clamp(sw_ar, 0.0, sw_aa);
+          sw_ag = clamp(sw_ag, 0.0, sw_aa);
+          sw_ab = clamp(sw_ab, 0.0, sw_aa);
+        }
+      }
+
+      let sw_br = 0.0;
+      let sw_bg = 0.0;
+      let sw_bb = 0.0;
+      let sw_ba2 = 0.0;
+      if (sw_has_b) {
+        sw_br = input_r("to", sw_tx, sw_ty, 0.0, 0.0);
+        sw_bg = input_g("to", sw_tx, sw_ty, 0.0, 0.0);
+        sw_bb = input_b("to", sw_tx, sw_ty, 0.0, 0.0);
+        sw_ba2 = clamp(input_a("to", sw_tx, sw_ty, 0.0, 0.0), 0.0, 1.0);
+        if (sw_all) {
+          let sw_bu = (sw_ba2 > 0.00001) ? (1.0 / sw_ba2) : 0.0;
+          sw_br = clamp(sw_br * sw_bu, 0.0, 1.0);
+          sw_bg = clamp(sw_bg * sw_bu, 0.0, 1.0);
+          sw_bb = clamp(sw_bb * sw_bu, 0.0, 1.0);
+          sw_ba2 = 1.0;
+        } else if (!sw_pre) {
+          let sw_bu2 = (sw_ba2 > 0.00001) ? (1.0 / sw_ba2) : 0.0;
+          sw_br = clamp(sw_br * sw_bu2, 0.0, 1.0);
+          sw_bg = clamp(sw_bg * sw_bu2, 0.0, 1.0);
+          sw_bb = clamp(sw_bb * sw_bu2, 0.0, 1.0);
+        } else {
+          sw_br = clamp(sw_br, 0.0, sw_ba2);
+          sw_bg = clamp(sw_bg, 0.0, sw_ba2);
+          sw_bb = clamp(sw_bb, 0.0, sw_ba2);
+        }
+      }
+
+      let sw_lr = 0.0;
+      let sw_lg = 0.0;
+      let sw_lb = 0.0;
+      let sw_la = 0.0;
+      if (sw_pre) {
+        let sw_pa = clamp(sw_aa + sw_ba2 - sw_aa * sw_ba2, 0.0, 1.0);
+        sw_lr = clamp(sw_ar + sw_br - sw_ar * sw_br, 0.0, sw_pa);
+        sw_lg = clamp(sw_ag + sw_bg - sw_ag * sw_bg, 0.0, sw_pa);
+        sw_lb = clamp(sw_ab + sw_bb - sw_ab * sw_bb, 0.0, sw_pa);
+        sw_la = sw_pa;
+      } else {
+        let sw_sa = clamp(sw_aa + sw_ba2 - sw_aa * sw_ba2, 0.0, 1.0);
+        let sw_cr = 1.0 - (1.0 - sw_ar) * (1.0 - sw_br);
+        let sw_cg = 1.0 - (1.0 - sw_ag) * (1.0 - sw_bg);
+        let sw_cb = 1.0 - (1.0 - sw_ab) * (1.0 - sw_bb);
+        if (sw_all) {
+          sw_lr = clamp(sw_cr, 0.0, 1.0);
+          sw_lg = clamp(sw_cg, 0.0, 1.0);
+          sw_lb = clamp(sw_cb, 0.0, 1.0);
+          sw_la = 1.0;
+        } else {
+          sw_lr = clamp(sw_cr, 0.0, 1.0) * sw_sa;
+          sw_lg = clamp(sw_cg, 0.0, 1.0) * sw_sa;
+          sw_lb = clamp(sw_cb, 0.0, 1.0) * sw_sa;
+          sw_la = sw_sa;
+        }
+      }
+      sw_or += sw_lr * sw_wt;
+      sw_og += sw_lg * sw_wt;
+      sw_ob += sw_lb * sw_wt;
+      sw_oa += sw_la * sw_wt;
+    }
+    r = clamp(sw_or, 0.0, 1.0);
+    g = clamp(sw_og, 0.0, 1.0);
+    b = clamp(sw_ob, 0.0, 1.0);
+    a = clamp(sw_oa, 0.0, 1.0);
+  }
+}

@@ -1,0 +1,240 @@
+// BCC+ Ripple - NinoCut MainFX (v3, clean-room)
+// Vendor reference: Boris FX Continuum 2027, BCC Warp category.
+// Up to three analytic radial ripples are summed into one displacement and
+// resolved with a single nearest-neighbour lookup (filter 0, edge-mode wrap);
+// neutral, Transparent out-of-bounds pixels early-out without sampling.
+output rgba8;
+
+fn rp_shape(ph, sh) =
+  (sh < 0.5) ? sin(ph) :
+  ((sh < 1.5) ? (4.0 * abs(fract(ph * 0.15915494309189535) - 0.5) - 1.0) :
+  ((sh < 2.5) ? (0.6366197723675814 * atan(2.5 * sin(ph))) :
+  ((sh < 3.5) ? tanh(6.0 * sin(ph)) :
+  ((sin(ph) + 0.5 * sin(2.0 * ph + 0.7) + 0.3333333 * sin(3.0 * ph + 1.9)) * 0.546448))));
+
+fn rp_dshape(ph, sh) = (rp_shape(ph + 0.05, sh) - rp_shape(ph - 0.05, sh)) / 0.1;
+
+shader {
+  // Global waveform / stretch / light constants.
+  let rp_st = clamp(param("stretch"), -90.0, 400.0) / 100.0;
+  let rp_ss = (rp_st >= 0.0) ? (1.0 + rp_st) : (1.0 / (1.0 - rp_st));
+  let rp_ang = radians(clamp(param("stretch_angle"), -180.0, 180.0));
+  let rp_ca = cos(rp_ang);
+  let rp_sa = sin(rp_ang);
+  let rp_sh = param_enum("wave_shape");
+  let rp_wd = clamp(param("wave_distortion"), -100.0, 100.0) / 100.0;
+  let rp_int = 1.0;
+  if (param_enum_is("intensity", "Low")) { rp_int = 0.1; }
+  else if (param_enum_is("intensity", "Super")) { rp_int = 10.0; }
+  let rp_twmode = param_enum("twirl_perp");
+  let rp_ll = clamp(param("light_level"), 0.0, 200.0) / 100.0;
+  let rp_lg = (rp_ll > 0.0001);
+  let rp_lang = radians(clamp(param("light_angle"), -180.0, 180.0));
+  let rp_lx = cos(rp_lang);
+  let rp_ly = sin(rp_lang);
+  let rp_lit = 0.0;
+  let rp_ddx = 0.0;
+  let rp_ddy = 0.0;
+  let rp_c1x = param_x("center1") * width;
+  let rp_c1y = param_y("center1") * height;
+
+  // ---------------- Ripple 1 ----------------
+  let rp1_ht = clamp(param("height1"), -200.0, 200.0);
+  let rp1_pr = clamp(param("perp_height1"), -200.0, 200.0);
+  if ((abs(rp1_ht) > 0.0001) || (abs(rp1_pr) > 0.0001)) {
+    let rp1_dx = x - rp_c1x;
+    let rp1_dy = y - rp_c1y;
+    let rp1_uu = (rp1_dx * rp_ca + rp1_dy * rp_sa) / rp_ss;
+    let rp1_vv = -rp1_dx * rp_sa + rp1_dy * rp_ca;
+    let rp1_rr = hypot(rp1_uu, rp1_vv);
+    let rp1_q = rp1_rr / max(param("radius1"), 1.0);
+    if (rp1_q < 1.0) {
+      let rp1_in = clamp(param("inside_radius1"), 0.0, 95.0) / 100.0;
+      let rp1_fo = clamp(param("falloff1"), 1.0, 100.0) / 100.0;
+      let rp1_band = max((1.0 - rp1_in) * rp1_fo * 0.5, 0.0001);
+      let rp1_env = smoothstep(rp1_in, min(rp1_in + rp1_band, 1.0), rp1_q) * (1.0 - smoothstep(max(1.0 - rp1_band, 0.0), 1.0, rp1_q));
+      if (rp1_env > 0.0001) {
+        let rp1_ww = max(param("wave_width1"), 1.0);
+        let rp1_ph = 6.283185307179586 * (rp1_rr / rp1_ww - clamp(param("speed1"), -20.0, 20.0) * time) + radians(clamp(param("phase1"), -360.0, 360.0));
+        let rp1_wv = rp_shape(rp1_ph, rp_sh);
+        rp1_wv = rp1_wv + rp_wd * 0.5 * (1.0 - abs(rp1_wv));
+        let rp1_amp = rp1_ht * rp_int * rp1_env;
+        let rp1_pp = rp1_pr * rp_int * rp1_env;
+        let rp1_tw = 1.0;
+        if (rp_twmode > 0.5) { rp1_tw = rp1_q; }
+        if (rp_twmode > 1.5) { rp1_tw = rp1_q * rp1_q; }
+        if (rp_twmode > 2.5) { rp1_tw = rp1_q * rp1_q * rp1_q; }
+        let rp1_urx = 1.0;
+        let rp1_ury = 0.0;
+        if (rp1_rr > 0.00001) {
+          let rp1_nu = rp1_uu / rp1_rr;
+          let rp1_nv = rp1_vv / rp1_rr;
+          let rp1_gx = rp1_nu * rp_ca / rp_ss - rp1_nv * rp_sa;
+          let rp1_gy = rp1_nu * rp_sa / rp_ss + rp1_nv * rp_ca;
+          let rp1_gi = 1.0 / max(hypot(rp1_gx, rp1_gy), 0.000001);
+          rp1_urx = rp1_gx * rp1_gi;
+          rp1_ury = rp1_gy * rp1_gi;
+        }
+        let rp1_rad = rp1_amp * rp1_wv;
+        let rp1_tan = rp1_pp * rp1_tw * cos(rp1_ph);
+        rp_ddx += rp1_urx * rp1_rad - rp1_ury * rp1_tan;
+        rp_ddy += rp1_ury * rp1_rad + rp1_urx * rp1_tan;
+        if (rp_lg) {
+          let rp1_slp = rp_dshape(rp1_ph, rp_sh);
+          rp_lit += rp1_env * (rp1_ht * rp_int / rp1_ww) * rp1_slp * (rp1_urx * rp_lx + rp1_ury * rp_ly);
+        }
+      }
+    }
+  }
+
+  // ---------------- Ripple 2 ----------------
+  let rp2_ht = clamp(param("height2"), -200.0, 200.0);
+  let rp2_pr = clamp(param("perp_height2"), -200.0, 200.0);
+  if (param_bool("enable2") && ((abs(rp2_ht) > 0.0001) || (abs(rp2_pr) > 0.0001))) {
+    let rp2_cx = param_bool("link_center2") ? rp_c1x : param_x("center2") * width;
+    let rp2_cy = param_bool("link_center2") ? rp_c1y : param_y("center2") * height;
+    let rp2_dx = x - rp2_cx;
+    let rp2_dy = y - rp2_cy;
+    let rp2_uu = (rp2_dx * rp_ca + rp2_dy * rp_sa) / rp_ss;
+    let rp2_vv = -rp2_dx * rp_sa + rp2_dy * rp_ca;
+    let rp2_rr = hypot(rp2_uu, rp2_vv);
+    let rp2_q = rp2_rr / max(param("radius2"), 1.0);
+    if (rp2_q < 1.0) {
+      let rp2_in = clamp(param("inside_radius2"), 0.0, 95.0) / 100.0;
+      let rp2_fo = clamp(param("falloff2"), 1.0, 100.0) / 100.0;
+      let rp2_band = max((1.0 - rp2_in) * rp2_fo * 0.5, 0.0001);
+      let rp2_env = smoothstep(rp2_in, min(rp2_in + rp2_band, 1.0), rp2_q) * (1.0 - smoothstep(max(1.0 - rp2_band, 0.0), 1.0, rp2_q));
+      if (rp2_env > 0.0001) {
+        let rp2_ww = max(param("wave_width2"), 1.0);
+        let rp2_ph = 6.283185307179586 * (rp2_rr / rp2_ww - clamp(param("speed2"), -20.0, 20.0) * time) + radians(clamp(param("phase2"), -360.0, 360.0));
+        let rp2_wv = rp_shape(rp2_ph, rp_sh);
+        rp2_wv = rp2_wv + rp_wd * 0.5 * (1.0 - abs(rp2_wv));
+        let rp2_amp = rp2_ht * rp_int * rp2_env;
+        let rp2_pp = rp2_pr * rp_int * rp2_env;
+        let rp2_tw = 1.0;
+        if (rp_twmode > 0.5) { rp2_tw = rp2_q; }
+        if (rp_twmode > 1.5) { rp2_tw = rp2_q * rp2_q; }
+        if (rp_twmode > 2.5) { rp2_tw = rp2_q * rp2_q * rp2_q; }
+        let rp2_urx = 1.0;
+        let rp2_ury = 0.0;
+        if (rp2_rr > 0.00001) {
+          let rp2_nu = rp2_uu / rp2_rr;
+          let rp2_nv = rp2_vv / rp2_rr;
+          let rp2_gx = rp2_nu * rp_ca / rp_ss - rp2_nv * rp_sa;
+          let rp2_gy = rp2_nu * rp_sa / rp_ss + rp2_nv * rp_ca;
+          let rp2_gi = 1.0 / max(hypot(rp2_gx, rp2_gy), 0.000001);
+          rp2_urx = rp2_gx * rp2_gi;
+          rp2_ury = rp2_gy * rp2_gi;
+        }
+        let rp2_rad = rp2_amp * rp2_wv;
+        let rp2_tan = rp2_pp * rp2_tw * cos(rp2_ph);
+        rp_ddx += rp2_urx * rp2_rad - rp2_ury * rp2_tan;
+        rp_ddy += rp2_ury * rp2_rad + rp2_urx * rp2_tan;
+        if (rp_lg) {
+          let rp2_slp = rp_dshape(rp2_ph, rp_sh);
+          rp_lit += rp2_env * (rp2_ht * rp_int / rp2_ww) * rp2_slp * (rp2_urx * rp_lx + rp2_ury * rp_ly);
+        }
+      }
+    }
+  }
+
+  // ---------------- Ripple 3 ----------------
+  let rp3_ht = clamp(param("height3"), -200.0, 200.0);
+  let rp3_pr = clamp(param("perp_height3"), -200.0, 200.0);
+  if (param_bool("enable3") && ((abs(rp3_ht) > 0.0001) || (abs(rp3_pr) > 0.0001))) {
+    let rp3_cx = param_bool("link_center3") ? rp_c1x : param_x("center3") * width;
+    let rp3_cy = param_bool("link_center3") ? rp_c1y : param_y("center3") * height;
+    let rp3_dx = x - rp3_cx;
+    let rp3_dy = y - rp3_cy;
+    let rp3_uu = (rp3_dx * rp_ca + rp3_dy * rp_sa) / rp_ss;
+    let rp3_vv = -rp3_dx * rp_sa + rp3_dy * rp_ca;
+    let rp3_rr = hypot(rp3_uu, rp3_vv);
+    let rp3_q = rp3_rr / max(param("radius3"), 1.0);
+    if (rp3_q < 1.0) {
+      let rp3_in = clamp(param("inside_radius3"), 0.0, 95.0) / 100.0;
+      let rp3_fo = clamp(param("falloff3"), 1.0, 100.0) / 100.0;
+      let rp3_band = max((1.0 - rp3_in) * rp3_fo * 0.5, 0.0001);
+      let rp3_env = smoothstep(rp3_in, min(rp3_in + rp3_band, 1.0), rp3_q) * (1.0 - smoothstep(max(1.0 - rp3_band, 0.0), 1.0, rp3_q));
+      if (rp3_env > 0.0001) {
+        let rp3_ww = max(param("wave_width3"), 1.0);
+        let rp3_ph = 6.283185307179586 * (rp3_rr / rp3_ww - clamp(param("speed3"), -20.0, 20.0) * time) + radians(clamp(param("phase3"), -360.0, 360.0));
+        let rp3_wv = rp_shape(rp3_ph, rp_sh);
+        rp3_wv = rp3_wv + rp_wd * 0.5 * (1.0 - abs(rp3_wv));
+        let rp3_amp = rp3_ht * rp_int * rp3_env;
+        let rp3_pp = rp3_pr * rp_int * rp3_env;
+        let rp3_tw = 1.0;
+        if (rp_twmode > 0.5) { rp3_tw = rp3_q; }
+        if (rp_twmode > 1.5) { rp3_tw = rp3_q * rp3_q; }
+        if (rp_twmode > 2.5) { rp3_tw = rp3_q * rp3_q * rp3_q; }
+        let rp3_urx = 1.0;
+        let rp3_ury = 0.0;
+        if (rp3_rr > 0.00001) {
+          let rp3_nu = rp3_uu / rp3_rr;
+          let rp3_nv = rp3_vv / rp3_rr;
+          let rp3_gx = rp3_nu * rp_ca / rp_ss - rp3_nv * rp_sa;
+          let rp3_gy = rp3_nu * rp_sa / rp_ss + rp3_nv * rp_ca;
+          let rp3_gi = 1.0 / max(hypot(rp3_gx, rp3_gy), 0.000001);
+          rp3_urx = rp3_gx * rp3_gi;
+          rp3_ury = rp3_gy * rp3_gi;
+        }
+        let rp3_rad = rp3_amp * rp3_wv;
+        let rp3_tan = rp3_pp * rp3_tw * cos(rp3_ph);
+        rp_ddx += rp3_urx * rp3_rad - rp3_ury * rp3_tan;
+        rp_ddy += rp3_ury * rp3_rad + rp3_urx * rp3_tan;
+        if (rp_lg) {
+          let rp3_slp = rp_dshape(rp3_ph, rp_sh);
+          rp_lit += rp3_env * (rp3_ht * rp_int / rp3_ww) * rp3_slp * (rp3_urx * rp_lx + rp3_ury * rp_ly);
+        }
+      }
+    }
+  }
+
+  // Neutral early-out: no net displacement leaves the default source pixel untouched.
+  if (hypot(rp_ddx, rp_ddy) > 0.000001) {
+    let rp_wrap = 0.0;
+    if (param_enum_is("edge_mode", "Reflect")) { rp_wrap = 2.0; }
+    else if (param_enum_is("edge_mode", "Wrap")) { rp_wrap = 1.0; }
+    let rp_trans = param_enum_is("edge_mode", "Transparent");
+    let rp_sx = x + rp_ddx;
+    let rp_sy = y + rp_ddy;
+    let rp_inb = (rp_sx >= -0.0005) && (rp_sx <= width - 1.0 + 0.0005) && (rp_sy >= -0.0005) && (rp_sy <= height - 1.0 + 0.0005);
+    if (rp_trans && !rp_inb) {
+      r = 0.0;
+      g = 0.0;
+      b = 0.0;
+      a = 0.0;
+    } else {
+      // Single nearest-neighbour lookup for the sum of all ripples.
+      r = input_r("source", rp_sx, rp_sy, 0.0, rp_wrap);
+      g = input_g("source", rp_sx, rp_sy, 0.0, rp_wrap);
+      b = input_b("source", rp_sx, rp_sy, 0.0, rp_wrap);
+      a = input_a("source", rp_sx, rp_sy, 0.0, rp_wrap);
+
+      // Analytic Light Group (no extra lookups): wave slope along Light Angle.
+      let rp_amb = clamp(param("ambient_light"), 0.0, 200.0) / 100.0;
+      if (rp_ll > 0.0001) {
+        let rp_gain = clamp(rp_amb + rp_ll * clamp(rp_lit, -2.0, 2.0), 0.0, 4.0);
+        let rp_tint = clamp(rp_ll, 0.0, 1.0);
+        let rp_tr = mix(1.0, param_r("light_color"), rp_tint);
+        let rp_tg = mix(1.0, param_g("light_color"), rp_tint);
+        let rp_tb = mix(1.0, param_b("light_color"), rp_tint);
+        r = clamp(r * rp_gain * rp_tr, 0.0, 1.0);
+        g = clamp(g * rp_gain * rp_tg, 0.0, 1.0);
+        b = clamp(b * rp_gain * rp_tb, 0.0, 1.0);
+      } else if (abs(rp_amb - 1.0) > 0.0001) {
+        r = clamp(r * rp_amb, 0.0, 1.0);
+        g = clamp(g * rp_amb, 0.0, 1.0);
+        b = clamp(b * rp_amb, 0.0, 1.0);
+      }
+    }
+  }
+
+  // Clean-room Mix with Original (0 = rippled, 100 = source).
+  let rp_mix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  if (rp_mix > 0.0001) {
+    r = mix(r, sample_r(0.0, 0.0), rp_mix);
+    g = mix(g, sample_g(0.0, 0.0), rp_mix);
+    b = mix(b, sample_b(0.0, 0.0), rp_mix);
+    a = mix(a, sample_a(0.0, 0.0), rp_mix);
+  }
+}

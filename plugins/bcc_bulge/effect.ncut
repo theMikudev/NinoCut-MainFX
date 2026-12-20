@@ -1,0 +1,184 @@
+// BCC+ Bulge - NinoCut MainFX (v3, clean-room)
+// Vendor reference: Boris FX Continuum 2027, BCC Warp category.
+// Single-pass radial warp: one nearest-neighbour lookup per pixel (filter 0,
+// edge-mode wrap); pixels outside Radius, pinned-to-neutral pixels, Grid view
+// and Transparent out-of-bounds pixels skip the lookup.
+output rgba8;
+
+shader {
+  let bl_cx = param_x("center") * width;
+  let bl_cy = param_y("center") * height;
+  let bl_rad = max(param("radius"), 1.0);
+  let bl_dx = x - bl_cx;
+  let bl_dy = y - bl_cy;
+  let bl_ang = radians(clamp(param("stretch_angle"), -180.0, 180.0));
+  let bl_ca = cos(bl_ang);
+  let bl_sa = sin(bl_ang);
+  let bl_st = clamp(param("stretch"), -90.0, 400.0) / 100.0;
+  let bl_s = (bl_st >= 0.0) ? (1.0 + bl_st) : (1.0 / (1.0 - bl_st));
+  let bl_u = (bl_dx * bl_ca + bl_dy * bl_sa) / bl_s;
+  let bl_v = -bl_dx * bl_sa + bl_dy * bl_ca;
+  let bl_r = hypot(bl_u, bl_v);
+  let bl_q = bl_r / bl_rad;
+  let bl_sx = x;
+  let bl_sy = y;
+  let bl_amt = clamp(param("amount"), -100.0, 100.0) / 100.0;
+  let bl_dep = clamp(param("depth"), 0.0, 200.0) / 100.0;
+  let bl_fal = clamp(param("falloff"), 0.0, 100.0) / 100.0;
+  let bl_tp = clamp(param("taper"), 0.0, 100.0) / 100.0;
+
+  // Distortion only inside Radius (q < 1): outside pixels stay at (x, y).
+  if (bl_q < 1.0) {
+    let bl_w = 1.0;
+    if (bl_tp > 0.0001) { bl_w = 1.0 - smoothstep(1.0 - bl_tp, 1.0, bl_q); }
+    bl_w = bl_w * (1.0 - bl_fal * bl_q * bl_q);
+    let bl_k = bl_amt * 1.2;
+    let bl_ratio = 0.0;
+    if (param_enum_is("distortion_type", "Spherize")) {
+      let bl_sp = 0.6366197723675814 * asin(clamp(bl_q, 0.0, 1.0));
+      let bl_sf = clamp(bl_amt * bl_dep * bl_w, -2.0, 2.0);
+      bl_ratio = bl_q + (bl_sp - bl_q) * bl_sf;
+    } else {
+      bl_ratio = pow(bl_q, exp(bl_k * bl_dep * bl_w)) + bl_fal * 0.25 * bl_k * bl_q * (1.0 - bl_q);
+    }
+    bl_ratio = max(bl_ratio, 0.0);
+    let bl_f = bl_ratio / max(bl_q, 0.000001);
+    bl_sx = bl_cx + bl_s * (bl_u * bl_f * bl_ca - bl_v * bl_f * bl_sa);
+    bl_sy = bl_cy + bl_s * (bl_u * bl_f * bl_sa + bl_v * bl_f * bl_ca);
+  }
+
+  // Pinning Group: edge pin attenuation + two point pins.
+  let bl_at = 1.0;
+  if (param("edge_pin_width") > 0.0001) {
+    let bl_epw = max(param("edge_pin_width"), 0.0);
+    if (param_enum_is("edge_pin", "All")) {
+      bl_at = bl_at * smoothstep(0.0, bl_epw, x) * smoothstep(0.0, bl_epw, width - 1.0 - x) * smoothstep(0.0, bl_epw, y) * smoothstep(0.0, bl_epw, height - 1.0 - y);
+    } else if (param_enum_is("edge_pin", "Left")) {
+      bl_at = bl_at * smoothstep(0.0, bl_epw, x);
+    } else if (param_enum_is("edge_pin", "Right")) {
+      bl_at = bl_at * smoothstep(0.0, bl_epw, width - 1.0 - x);
+    } else if (param_enum_is("edge_pin", "Top")) {
+      bl_at = bl_at * smoothstep(0.0, bl_epw, y);
+    } else if (param_enum_is("edge_pin", "Bottom")) {
+      bl_at = bl_at * smoothstep(0.0, bl_epw, height - 1.0 - y);
+    }
+  }
+  if ((param("pin1_strength") > 0.001) && (param("pin1_radius") > 0.001)) {
+    let bl_p1r = max(param("pin1_radius"), 0.001);
+    let bl_p1t = clamp(1.0 - hypot(x - param_x("pin1_position") * width, y - param_y("pin1_position") * height) / bl_p1r, 0.0, 1.0);
+    bl_at = bl_at * (1.0 - clamp(param("pin1_strength"), 0.0, 100.0) / 100.0 * pow(bl_p1t, mix(1.0, 6.0, clamp(param("pin1_hardness"), 0.0, 100.0) / 100.0)));
+  }
+  if ((param("pin2_strength") > 0.001) && (param("pin2_radius") > 0.001)) {
+    let bl_p2r = max(param("pin2_radius"), 0.001);
+    let bl_p2t = clamp(1.0 - hypot(x - param_x("pin2_position") * width, y - param_y("pin2_position") * height) / bl_p2r, 0.0, 1.0);
+    bl_at = bl_at * (1.0 - clamp(param("pin2_strength"), 0.0, 100.0) / 100.0 * pow(bl_p2t, mix(1.0, 6.0, clamp(param("pin2_hardness"), 0.0, 100.0) / 100.0)));
+  }
+  bl_sx = x + (bl_sx - x) * bl_at;
+  bl_sy = y + (bl_sy - y) * bl_at;
+
+  // Edge Mode mapping: Repeat = clamp (0), Wrap = repeat (1), Reflect = mirror (2), Transparent = bounds check.
+  let bl_wrap = 0.0;
+  if (param_enum_is("edge_mode", "Reflect")) { bl_wrap = 2.0; }
+  else if (param_enum_is("edge_mode", "Wrap")) { bl_wrap = 1.0; }
+  let bl_trans = param_enum_is("edge_mode", "Transparent");
+  let bl_inb = (bl_sx >= -0.0005) && (bl_sx <= width - 1.0 + 0.0005) && (bl_sy >= -0.0005) && (bl_sy <= height - 1.0 + 0.0005);
+
+  // Diagnostic grid lines on the warped coordinates (procedural, no extra lookup).
+  let bl_cell = max(bl_rad / 8.0, 16.0);
+  let bl_glw = max(bl_cell * 0.045, 0.75);
+  let bl_gl = (abs(fract(bl_sx / bl_cell + 0.5) - 0.5) * bl_cell < bl_glw) || (abs(fract(bl_sy / bl_cell + 0.5) - 0.5) * bl_cell < bl_glw);
+  let bl_grid = param_enum_is("view", "Grid");
+  let bl_gover = param_enum_is("view", "Grid over Source");
+
+  if (bl_grid) {
+    let bl_gv = bl_gl ? 1.0 : 0.06;
+    r = bl_gv;
+    g = bl_gv;
+    b = bl_gv;
+    a = 1.0;
+  } else if (bl_trans && !bl_inb) {
+    r = 0.0;
+    g = 0.0;
+    b = 0.0;
+    a = 0.0;
+  } else {
+    // Single nearest-neighbour lookup only when the pixel actually moves.
+    let bl_nz = abs(bl_sx - x) + abs(bl_sy - y);
+    if (bl_nz > 0.0001) {
+      r = input_r("source", bl_sx, bl_sy, 0.0, bl_wrap);
+      g = input_g("source", bl_sx, bl_sy, 0.0, bl_wrap);
+      b = input_b("source", bl_sx, bl_sy, 0.0, bl_wrap);
+      a = input_a("source", bl_sx, bl_sy, 0.0, bl_wrap);
+    }
+
+    // Analytic Light Group: dome pseudo-normal in the stretched frame; zero cost when Light Level is 0.
+    let bl_ll = clamp(param("light_level"), 0.0, 200.0) / 100.0;
+    let bl_amb = clamp(param("ambient_light"), 0.0, 200.0) / 100.0;
+    if (bl_ll > 0.0001) {
+      let bl_gx = 0.0;
+      let bl_gy = 0.0;
+      if (bl_r > 0.00001) {
+        let bl_nu = bl_u / bl_r;
+        let bl_nv = bl_v / bl_r;
+        bl_gx = bl_nu * bl_ca / bl_s - bl_nv * bl_sa;
+        bl_gy = bl_nu * bl_sa / bl_s + bl_nv * bl_ca;
+      }
+      let bl_q2 = clamp(bl_q, 0.0, 0.9999);
+      let bl_h = sqrt(max(1.0 - bl_q2 * bl_q2, 0.0));
+      let bl_sgn = (bl_amt >= 0.0) ? 1.0 : -1.0;
+      let bl_kk = bl_q2 / max(bl_h, 0.06) * 0.55 * bl_sgn;
+      let bl_nx = bl_gx * bl_kk;
+      let bl_ny = bl_gy * bl_kk;
+      let bl_in = 1.0 / sqrt(bl_nx * bl_nx + bl_ny * bl_ny + 1.0);
+      bl_nx = bl_nx * bl_in;
+      bl_ny = bl_ny * bl_in;
+      let bl_nzz = bl_in;
+      let bl_az = radians(param("light_angle"));
+      let bl_el = radians(clamp(param("light_elevation"), 0.0, 90.0));
+      let bl_lx = cos(bl_el) * cos(bl_az);
+      let bl_ly = cos(bl_el) * sin(bl_az);
+      let bl_lz = sin(bl_el);
+      let bl_dif = clamp(bl_nx * bl_lx + bl_ny * bl_ly + bl_nzz * bl_lz, 0.0, 1.0);
+      let bl_lw = clamp(param("light_width"), 0.0, 100.0) / 100.0;
+      let bl_lf = clamp(param("light_focus"), 0.0, 100.0) / 100.0;
+      let bl_lo = clamp(1.0 - bl_lw * 0.85, 0.0, 1.0);
+      let bl_hi = clamp(bl_lo + 0.08 + bl_lf * 0.6, 0.01, 1.5);
+      let bl_lit = smoothstep(bl_lo, bl_hi, bl_dif);
+      let bl_gain = bl_ll * bl_lit;
+      let bl_lr = clamp(param_r("light_color") * bl_gain, 0.0, 1.0);
+      let bl_lg = clamp(param_g("light_color") * bl_gain, 0.0, 1.0);
+      let bl_lb = clamp(param_b("light_color") * bl_gain, 0.0, 1.0);
+      r = r * bl_amb;
+      g = g * bl_amb;
+      b = b * bl_amb;
+      if (param_enum_is("light_blend", "Add")) {
+        let bl_llum = 0.3 + 0.7 * clamp(0.2126 * r + 0.7152 * g + 0.0722 * b, 0.0, 1.0);
+        r = clamp(r + bl_lr * bl_llum * 0.75, 0.0, 1.0);
+        g = clamp(g + bl_lg * bl_llum * 0.75, 0.0, 1.0);
+        b = clamp(b + bl_lb * bl_llum * 0.75, 0.0, 1.0);
+      } else {
+        r = 1.0 - (1.0 - r) * (1.0 - bl_lr);
+        g = 1.0 - (1.0 - g) * (1.0 - bl_lg);
+        b = 1.0 - (1.0 - b) * (1.0 - bl_lb);
+      }
+    } else if (abs(bl_amb - 1.0) > 0.0001) {
+      r = clamp(r * bl_amb, 0.0, 1.0);
+      g = clamp(g * bl_amb, 0.0, 1.0);
+      b = clamp(b * bl_amb, 0.0, 1.0);
+    }
+    if (bl_gover && bl_gl) {
+      r = mix(r, 1.0, 0.85);
+      g = mix(g, 1.0, 0.85);
+      b = mix(b, 1.0, 0.85);
+    }
+  }
+
+  // Clean-room Mix with Original (0 = distorted, 100 = source); skipped for Grid view.
+  let bl_mix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  if ((bl_mix > 0.0001) && !bl_grid) {
+    r = mix(r, sample_r(0.0, 0.0), bl_mix);
+    g = mix(g, sample_g(0.0, 0.0), bl_mix);
+    b = mix(b, sample_b(0.0, 0.0), bl_mix);
+    a = mix(a, sample_a(0.0, 0.0), bl_mix);
+  }
+}

@@ -1,0 +1,458 @@
+{
+  "schema": "ninocut.plugin/v3",
+  "id": "com.themikudev.mainfx.bcc_frost",
+  "name": "BCC+ Frost",
+  "type": "effect",
+  "description": "Clean-room remake of Boris FX Continuum 2027 BCC+ Frost (BCC Optical Diffusion): edge-aware Detail Smoothing of blemishes and wrinkles, a colored Screen/Add mist glow with linked or independent X/Y blur, a full Color Correct Group, Matte Group and Mix with Original.",
+  "author": "theMikudev",
+  "license": "MIT",
+  "skills": [
+    "SKILL.md"
+  ],
+  "effect": {
+    "name": "BCC+ Frost",
+    "description": "Makes highlights glow and lowers contrast while softening facial blemishes and wrinkles. A 5-tap edge-aware Detail Smoothing kernel feeds a colored Screen/Add mist glow blurred by a 5-tap anisotropic nearest cross kernel, followed by the full documented Color Correct Group (Hue, Saturation, Brightness, Contrast, Gamma, Temperature, Cyan/Magenta, RGB), Matte Group highlight matte and Mix with Original. Includes documented Output/Matte views and GPU Rendering parity. Premultiplied RGBA8, alpha preserved.",
+    "params": [
+      {
+        "name": "view",
+        "type": "enum",
+        "default": "Output",
+        "options": [
+          "Output",
+          "Matte"
+        ],
+        "label": "View",
+        "group": "Effect controls",
+        "animatable": false,
+        "description": "Output = final frosted image; Matte = diagnostic grayscale of the highlight matte (white above Position + Range, blended by Range / Blur)."
+      },
+      {
+        "name": "detail_smoothing",
+        "type": "float",
+        "default": 35,
+        "min": 0,
+        "max": 100,
+        "label": "Detail Smoothing",
+        "group": "Effect controls",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Level of edge-aware smoothing of fine image details such as facial wrinkles and blemishes. Controls a 5-tap bilateral-style kernel: centre 0.36 plus four axis neighbours 2 px away at 0.16, weighted by exp(-dRGB^2 / (2 sigma^2)) with sigma = 0.04 + 0.30 x value^2. 0 skips the smoothing taps."
+      },
+      {
+        "name": "mist_blend",
+        "type": "enum",
+        "default": "Screen",
+        "options": [
+          "Screen",
+          "Add"
+        ],
+        "label": "Blend",
+        "group": "Mist Group",
+        "animatable": false,
+        "description": "How the mist glow is combined with the smoothed image: Screen = base + glow - base x glow (highlight-preserving); Add = base + glow (clipped)."
+      },
+      {
+        "name": "mist_brightness",
+        "type": "float",
+        "default": 100,
+        "min": 0,
+        "max": 200,
+        "label": "Brightness",
+        "group": "Mist Group",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Intensity of the mist glow (gain = Brightness/100 on the blurred, tinted glow layer). 0 disables the mist stage and its taps."
+      },
+      {
+        "name": "mist_blur_x",
+        "type": "float",
+        "default": 25,
+        "min": 0,
+        "max": 100,
+        "label": "Blur X",
+        "group": "Mist Group",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Horizontal mist blur radius: Blur X/100 x 0.07 x min(width,height) px, capped at 128 px (5-tap cross, nearest clamped taps). Drives both axes while Blur Gang is on."
+      },
+      {
+        "name": "mist_blur_y",
+        "type": "float",
+        "default": 25,
+        "min": 0,
+        "max": 100,
+        "label": "Blur Y",
+        "group": "Mist Group",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Vertical mist blur radius (same mapping as Blur X); follows Blur X while Blur Gang is on."
+      },
+      {
+        "name": "mist_blur_gang",
+        "type": "bool",
+        "default": true,
+        "label": "Blur Gang",
+        "group": "Mist Group",
+        "animatable": false,
+        "description": "Links Blur X and Blur Y so both axes use the Blur X value."
+      },
+      {
+        "name": "mist_color",
+        "type": "color",
+        "default": "#ffffff",
+        "label": "Color",
+        "group": "Mist Group",
+        "description": "Color tint of the mist glow layer; white by default."
+      },
+      {
+        "name": "hue",
+        "type": "float",
+        "default": 0,
+        "min": -180,
+        "max": 180,
+        "label": "Hue",
+        "group": "Color Correct Group",
+        "unit": "degrees",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Closed-form hue rotation around Rec.709 luma, in degrees (-180..180); 0 = neutral."
+      },
+      {
+        "name": "saturation",
+        "type": "float",
+        "default": 0,
+        "min": -100,
+        "max": 100,
+        "label": "Saturation",
+        "group": "Color Correct Group",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Chroma scale around Rec.709 luma (1 + value/100): positive saturates, negative desaturates."
+      },
+      {
+        "name": "brightness",
+        "type": "float",
+        "default": 0,
+        "min": -100,
+        "max": 100,
+        "label": "Brightness",
+        "group": "Color Correct Group",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Additive RGB offset (value/100); positive brightens, negative darkens. Distinct from the Mist Group's glow Brightness control."
+      },
+      {
+        "name": "contrast",
+        "type": "float",
+        "default": 0,
+        "min": -100,
+        "max": 100,
+        "label": "Contrast",
+        "group": "Color Correct Group",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Gain around mid-gray 0.5 (1 + value/100): positive increases, negative decreases contrast."
+      },
+      {
+        "name": "gamma",
+        "type": "float",
+        "default": 0,
+        "min": -100,
+        "max": 100,
+        "label": "Gamma",
+        "group": "Color Correct Group",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Midtone gamma; exponent = 2^(-value/100) so positive lightens midtones and negative darkens them while 0 and 1 stay fixed."
+      },
+      {
+        "name": "temperature",
+        "type": "float",
+        "default": 0,
+        "min": -100,
+        "max": 100,
+        "label": "Temperature",
+        "group": "Color Correct Group",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Positive values cool the image (bluer), negative values warm it (redder): R x (1 - 0.25 t), G x (1 + 0.04 t), B x (1 + 0.25 t)."
+      },
+      {
+        "name": "cyan_magenta",
+        "type": "float",
+        "default": 0,
+        "min": -100,
+        "max": 100,
+        "label": "Cyan/Magenta",
+        "group": "Color Correct Group",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Positive adds magenta (+R, -G, +B x 0.18), negative adds cyan."
+      },
+      {
+        "name": "red",
+        "type": "float",
+        "default": 0,
+        "min": -100,
+        "max": 100,
+        "label": "Red",
+        "group": "Color Correct Group",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Adds or subtracts red (0.25 x value/100)."
+      },
+      {
+        "name": "green",
+        "type": "float",
+        "default": 0,
+        "min": -100,
+        "max": 100,
+        "label": "Green",
+        "group": "Color Correct Group",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Adds or subtracts green (0.25 x value/100)."
+      },
+      {
+        "name": "blue",
+        "type": "float",
+        "default": 0,
+        "min": -100,
+        "max": 100,
+        "label": "Blue",
+        "group": "Color Correct Group",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Adds or subtracts blue (0.25 x value/100)."
+      },
+      {
+        "name": "matte_position",
+        "type": "float",
+        "default": 55,
+        "min": 0,
+        "max": 100,
+        "label": "Position",
+        "group": "Matte Group",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Highlight matte threshold as a percentage of Rec.709 luma: higher values include only brighter pixels in the glow source."
+      },
+      {
+        "name": "matte_range",
+        "type": "float",
+        "default": 40,
+        "min": 0,
+        "max": 100,
+        "label": "Range",
+        "group": "Matte Group",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Width of the soft ramp around Position; higher values include a wider tonal range in the matte."
+      },
+      {
+        "name": "matte_blur",
+        "type": "float",
+        "default": 10,
+        "min": 0,
+        "max": 100,
+        "label": "Blur",
+        "group": "Matte Group",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Softens the matte: in this single-pass build it widens the smoothstep ramp by 0.30 x value/100 (added to half of Range); the glow kernel supplies the spatial softness."
+      },
+      {
+        "name": "mix_with_original",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 100,
+        "label": "Mix with Original",
+        "group": "Matte Group",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Blends the filtered result with the original source: 0 = full effect, 100 = original source."
+      },
+      {
+        "name": "gpu_rendering",
+        "type": "enum",
+        "default": "Default",
+        "options": [
+          "Default",
+          "16 Bit Float",
+          "32 Bit Float",
+          "Disabled"
+        ],
+        "label": "GPU Rendering",
+        "group": "Matte Group",
+        "animatable": false,
+        "description": "Documented BCC rendering preference; NinoCut WASM renders one deterministic RGBA8 path for every option."
+      }
+    ],
+    "output": {
+      "formats": [
+        "rgba8"
+      ],
+      "dimensions": "same"
+    },
+    "presets": [
+      {
+        "name": "soft_frost",
+        "description": "Balanced default frost: light skin smoothing, white Screen mist and a midtone highlight matte.",
+        "params": {
+          "view": "Output",
+          "detail_smoothing": 35,
+          "mist_blend": "Screen",
+          "mist_brightness": 100,
+          "mist_blur_x": 25,
+          "mist_blur_y": 25,
+          "mist_blur_gang": true,
+          "mist_color": "#ffffff",
+          "matte_position": 55,
+          "matte_range": 40,
+          "matte_blur": 10
+        }
+      },
+      {
+        "name": "neutral",
+        "description": "Pass-through: no smoothing, zero mist brightness and neutral color correction.",
+        "params": {
+          "view": "Output",
+          "detail_smoothing": 0,
+          "mist_blend": "Screen",
+          "mist_brightness": 0,
+          "mist_color": "#ffffff",
+          "hue": 0,
+          "saturation": 0,
+          "brightness": 0,
+          "contrast": 0,
+          "gamma": 0,
+          "temperature": 0,
+          "cyan_magenta": 0,
+          "red": 0,
+          "green": 0,
+          "blue": 0,
+          "mix_with_original": 0
+        }
+      },
+      {
+        "name": "dreamy_portrait",
+        "description": "Stronger smoothing and a wide warm-white glow with a touch of saturation.",
+        "params": {
+          "detail_smoothing": 55,
+          "mist_blend": "Screen",
+          "mist_brightness": 120,
+          "mist_blur_x": 35,
+          "mist_blur_y": 35,
+          "mist_color": "#fff2e2",
+          "matte_position": 50,
+          "matte_range": 45,
+          "saturation": 6
+        }
+      },
+      {
+        "name": "cool_winter_frost",
+        "description": "Icy blue-white mist with cooling trim and reduced magenta.",
+        "params": {
+          "detail_smoothing": 40,
+          "mist_blend": "Screen",
+          "mist_brightness": 110,
+          "mist_blur_x": 30,
+          "mist_blur_y": 30,
+          "mist_color": "#cfe0ff",
+          "matte_position": 60,
+          "matte_range": 40,
+          "temperature": 20,
+          "cyan_magenta": -8
+        }
+      },
+      {
+        "name": "warm_glow",
+        "description": "Additive golden glow for warm backlit portraits.",
+        "params": {
+          "detail_smoothing": 30,
+          "mist_blend": "Add",
+          "mist_brightness": 85,
+          "mist_blur_x": 28,
+          "mist_blur_y": 28,
+          "mist_color": "#ffd7a8",
+          "matte_position": 52,
+          "matte_range": 45,
+          "matte_blur": 15,
+          "temperature": -15
+        }
+      },
+      {
+        "name": "crisp_skin",
+        "description": "Maximum detail smoothing with restrained mist and added contrast and saturation.",
+        "params": {
+          "detail_smoothing": 70,
+          "mist_brightness": 65,
+          "mist_blur_x": 20,
+          "mist_blur_y": 20,
+          "matte_position": 65,
+          "matte_range": 35,
+          "contrast": 6,
+          "saturation": 4
+        }
+      },
+      {
+        "name": "anamorphic_streak_mist",
+        "description": "Unlinked blur: wide horizontal mist streaks with a narrow vertical radius.",
+        "params": {
+          "detail_smoothing": 25,
+          "mist_blur_gang": false,
+          "mist_blur_x": 65,
+          "mist_blur_y": 12,
+          "mist_brightness": 110,
+          "mist_color": "#eaf2ff",
+          "matte_position": 55,
+          "matte_range": 40
+        }
+      },
+      {
+        "name": "film_grade_frost",
+        "description": "Frost combined with a warm-cool film grade: hue, gamma, contrast and RGB trims.",
+        "params": {
+          "detail_smoothing": 30,
+          "mist_brightness": 100,
+          "mist_blur_x": 24,
+          "mist_blur_y": 24,
+          "hue": 6,
+          "gamma": 6,
+          "contrast": 5,
+          "temperature": -8,
+          "red": 4,
+          "blue": 8
+        }
+      },
+      {
+        "name": "matte_view",
+        "description": "Diagnostic view of the highlight matte.",
+        "params": {
+          "view": "Matte",
+          "matte_position": 55,
+          "matte_range": 40,
+          "matte_blur": 10
+        }
+      }
+    ]
+  }
+}

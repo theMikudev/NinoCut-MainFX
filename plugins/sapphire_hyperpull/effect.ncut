@@ -1,0 +1,459 @@
+// HyperPull / HyperPush - NinoCut MainFX (v3)
+// Clean-room remake of the documented Boris FX Sapphire 2027 HyperPull / HyperPush (S_HyperPull / S_HyperPush)
+// "Other Transitions". hp_base warps and cross-fades the clips in a float pass (z pull/push, fish-eye distortion,
+// rotation, bounded 3-tap motion trail, radial channel distortion/chroma warp, camera shake). Four 5-tap separable
+// glow passes build highlight bloom and dark glow; the final shader combines them with Brightness and exact 0/1 early-outs.
+output rgba8;
+
+fn hp_wrapc(c, size, mode) =
+  (size <= 1.0) ? 0.0 :
+  ((mode < 0.5) ? clamp(c, 0.0, size - 1.0) :
+  ((mode < 1.5) ? mod(c, size) :
+  ((mod(c, 2.0 * (size - 1.0)) <= (size - 1.0)) ? mod(c, 2.0 * (size - 1.0)) : (2.0 * (size - 1.0)) - mod(c, 2.0 * (size - 1.0)))));
+
+fn hp_ease(p, si, so) =
+  ((p * p * p - 2.0 * p * p + p) * (1.0 - si) + (-2.0 * p * p * p + 3.0 * p * p) + (p * p * p - p * p) * (1.0 - so));
+
+fn hp_speedf(p, speed) = clamp((p - 0.5) * speed + 0.5, 0.0, 1.0);
+fn hp_luma(cr, cg, cb) = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
+fn hp_fishq(damt, drgb, k, rn2) = max(1.0 - 0.25 * damt * (1.0 + 2.0 * drgb * k) * rn2, 0.2);
+
+// ----- Stage 1: warped dissolve base (rgba32f) -----
+pass hp_base : rgba32f {
+  r = 0.0; g = 0.0; b = 0.0; a = 0.0;
+  let hp_raw = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let hp_tot = duration * fps;
+    hp_raw = (hp_tot > 1.000001) ? clamp(frame / (hp_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let hp_q = hp_raw;
+  if (param_enum_is("transition_dir", "Dissolve On from Bg")) { hp_q = 1.0 - hp_q; }
+  if (hp_q <= 0.0) {
+    r = input_r("source", x, y, 0.0, 0.0);
+    g = input_g("source", x, y, 0.0, 0.0);
+    b = input_b("source", x, y, 0.0, 0.0);
+    a = input_a("source", x, y, 0.0, 0.0);
+  } else if (hp_q >= 1.0) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    let hp_e = clamp(hp_ease(hp_q, clamp(param("slow_in"), 0.0, 1.0), clamp(param("slow_out"), 0.0, 1.0)), 0.0, 1.0);
+    let hp_d = hp_speedf(hp_e, clamp(param("dissolve_speed"), 1.0, 10.0));
+    let hp_env = clamp(sin(3.14159265359 * hp_e), 0.0, 1.0);
+    let hp_minwh = max(min(width, height), 1.0);
+    let hp_rad = 0.5 * hp_minwh;
+    let hp_damt = clamp(param("distortion_amount"), -8.0, 8.0);
+    let hp_drgb = clamp(param("distort_rgb_amount"), -4.0, 4.0);
+    let hp_steps = clamp(round(param("steps")), 3.0, 12.0);
+    let hp_wamt = param_bool("warp_chroma") ? clamp(param("warp_amount"), 0.0, 4.0) * hp_env : 0.0;
+    let hp_perch = (hp_wamt > 0.00001) || (abs(hp_drgb) > 0.00001);
+    let hp_shx = 0.0;
+    let hp_shy = 0.0;
+    if (param_bool("camera_shake")) {
+      let hp_sha = clamp(param("amplitude"), 0.0, 64.0) * 0.01 * hp_minwh * hp_env;
+      let hp_shf = clamp(param("frequency"), 0.0, 64.0);
+      let hp_shp = 6.28318530718 * hp_shf * hp_e + frame * 0.17;
+      hp_shx = sin(hp_shp + 0.4) * hp_sha;
+      hp_shy = cos(hp_shp * 1.13 + 1.1) * hp_sha;
+    }
+
+    // ---- From/source: z 1 -> Z Dist From, rotation 0 -> Rotate From.
+    let hp_fcx = (width - 1.0) * 0.5 + clamp(param_x("center_xy_from"), -8.0, 8.0) * width;
+    let hp_fcy = (height - 1.0) * 0.5 + clamp(param_y("center_xy_from"), -8.0, 8.0) * height;
+    let hp_fz = clamp(mix(1.0, clamp(param("z_dist_from"), 0.001, 64.0), hp_e), 0.001, 64.0);
+    let hp_fr = radians(clamp(param("rotate_from"), -1440.0, 1440.0) * hp_e);
+    let hp_fdx = x - hp_fcx;
+    let hp_fdy = y - hp_fcy;
+    let hp_fc = cos(hp_fr);
+    let hp_fs = sin(hp_fr);
+    let hp_frx = hp_fdx * hp_fc + hp_fdy * hp_fs;
+    let hp_fry = -hp_fdx * hp_fs + hp_fdy * hp_fc;
+    let hp_frn2 = min((hp_frx * hp_frx + hp_fry * hp_fry) / (hp_rad * hp_rad), 4.0);
+    let hp_fq = hp_fishq(hp_damt, hp_drgb, 0.0, hp_frn2);
+    let hp_frr = hp_fishq(hp_damt, hp_drgb, 1.0, hp_frn2) / hp_fq;
+    let hp_frb = hp_fishq(hp_damt, hp_drgb, -1.0, hp_frn2) / hp_fq;
+    let hp_fmx = hp_fcx + hp_frx * hp_fz * hp_fq;
+    let hp_fmy = hp_fcy + hp_fry * hp_fz * hp_fq;
+    let hp_fzb = clamp(mix(1.0, clamp(param("blur_from_z_dist"), 0.001, 64.0), hp_e), 0.001, 64.0);
+    let hp_frotb = radians(clamp(param("blur_from_rotate"), -1440.0, 1440.0) * hp_e);
+    let hp_fbc = cos(hp_frotb);
+    let hp_fbs = sin(hp_frotb);
+    let hp_fbrx = hp_fdx * hp_fbc + hp_fdy * hp_fbs;
+    let hp_fbry = -hp_fdx * hp_fbs + hp_fdy * hp_fbc;
+    let hp_fbn2 = min((hp_fbrx * hp_fbrx + hp_fbry * hp_fbry) / (hp_rad * hp_rad), 4.0);
+    let hp_fbq = hp_fishq(hp_damt, hp_drgb, 0.0, hp_fbn2);
+    let hp_frrb = hp_fishq(hp_damt, hp_drgb, 1.0, hp_fbn2) / hp_fbq;
+    let hp_frbb = hp_fishq(hp_damt, hp_drgb, -1.0, hp_fbn2) / hp_fbq;
+    let hp_fbmx = hp_fcx + hp_fbrx * hp_fzb * hp_fbq;
+    let hp_fbmy = hp_fcy + hp_fbry * hp_fzb * hp_fbq;
+
+    // Radial chroma warp phase/factors (vanish at exact endpoints through env).
+    let hp_forn = clamp(hypot(x - hp_fcx, y - hp_fcy) / hp_rad, 0.0, 4.0);
+    let hp_fphc = hp_forn * hp_steps * 0.7 + hp_e * 3.0;
+    let hp_wrf = hp_wamt * 0.06 * sin(hp_fphc);
+    let hp_wgf = hp_wamt * 0.06 * sin(hp_fphc + 2.0943951);
+    let hp_wbf = hp_wamt * 0.06 * sin(hp_fphc + 4.1887902);
+
+    let hp_nt = param_bool("motion_blur") ? 3.0 : 1.0;
+    let hp_wwx = param_enum("wrap_from_x");
+    let hp_wwy = param_enum("wrap_from_y");
+    let hp_fw = max(width, 1.0);
+    let hp_fh = max(height, 1.0);
+    let hp_acr = 0.0;
+    let hp_acg = 0.0;
+    let hp_acb = 0.0;
+    let hp_aca = 0.0;
+    for (let hp_k = 0.0; hp_k < hp_nt; hp_k += 1.0) {
+      let hp_bt = 0.0;
+      let hp_wt = 1.0;
+      if (hp_nt > 1.5) {
+        if (hp_k > 0.5) {
+          hp_bt = 1.0;
+          hp_wt = 0.15;
+          if (hp_k < 1.5) { hp_bt = 0.5; hp_wt = 0.25; }
+        } else { hp_bt = 0.0; hp_wt = 0.6; }
+      }
+      let hp_tx = mix(hp_fmx, hp_fbmx, hp_bt) + hp_shx;
+      let hp_ty = mix(hp_fmy, hp_fbmy, hp_bt) + hp_shy;
+      let hp_gx = hp_wrapc(hp_tx, hp_fw, hp_wwx);
+      let hp_gy = hp_wrapc(hp_ty, hp_fh, hp_wwy);
+      let hp_gm = ((hp_wwx > 0.5) || ((hp_tx >= 0.0) && (hp_tx <= hp_fw - 1.0))) && ((hp_wwy > 0.5) || ((hp_ty >= 0.0) && (hp_ty <= hp_fh - 1.0)));
+      let hp_sr_t = 0.0;
+      let hp_sg_t = 0.0;
+      let hp_sb_t = 0.0;
+      if (hp_perch) {
+        let hp_rrat = mix(hp_frr, hp_frrb, hp_bt) * (1.0 + hp_wrf);
+        let hp_rx = hp_fcx + (hp_tx - hp_fcx) * hp_rrat;
+        let hp_ry = hp_fcy + (hp_ty - hp_fcy) * hp_rrat;
+        let hp_rgx = hp_wrapc(hp_rx, hp_fw, hp_wwx);
+        let hp_rgy = hp_wrapc(hp_ry, hp_fh, hp_wwy);
+        let hp_rm = ((hp_wwx > 0.5) || ((hp_rx >= 0.0) && (hp_rx <= hp_fw - 1.0))) && ((hp_wwy > 0.5) || ((hp_ry >= 0.0) && (hp_ry <= hp_fh - 1.0)));
+        hp_sr_t = hp_rm ? input_r("source", hp_rgx, hp_rgy, 0.0, 0.0) : 0.0;
+        let hp_grat = 1.0 + hp_wgf;
+        let hp_gxx = hp_fcx + (hp_tx - hp_fcx) * hp_grat;
+        let hp_gyy = hp_fcy + (hp_ty - hp_fcy) * hp_grat;
+        let hp_ggx = hp_wrapc(hp_gxx, hp_fw, hp_wwx);
+        let hp_ggy = hp_wrapc(hp_gyy, hp_fh, hp_wwy);
+        let hp_gm2 = ((hp_wwx > 0.5) || ((hp_gxx >= 0.0) && (hp_gxx <= hp_fw - 1.0))) && ((hp_wwy > 0.5) || ((hp_gyy >= 0.0) && (hp_gyy <= hp_fh - 1.0)));
+        hp_sg_t = hp_gm2 ? input_g("source", hp_ggx, hp_ggy, 0.0, 0.0) : 0.0;
+        let hp_brat = mix(hp_frb, hp_frbb, hp_bt) * (1.0 + hp_wbf);
+        let hp_bxx = hp_fcx + (hp_tx - hp_fcx) * hp_brat;
+        let hp_byy = hp_fcy + (hp_ty - hp_fcy) * hp_brat;
+        let hp_bgx = hp_wrapc(hp_bxx, hp_fw, hp_wwx);
+        let hp_bgy = hp_wrapc(hp_byy, hp_fh, hp_wwy);
+        let hp_bm = ((hp_wwx > 0.5) || ((hp_bxx >= 0.0) && (hp_bxx <= hp_fw - 1.0))) && ((hp_wwy > 0.5) || ((hp_byy >= 0.0) && (hp_byy <= hp_fh - 1.0)));
+        hp_sb_t = hp_bm ? input_b("source", hp_bgx, hp_bgy, 0.0, 0.0) : 0.0;
+      } else {
+        if (hp_gm) {
+          hp_sr_t = input_r("source", hp_gx, hp_gy, 0.0, 0.0);
+          hp_sg_t = input_g("source", hp_gx, hp_gy, 0.0, 0.0);
+          hp_sb_t = input_b("source", hp_gx, hp_gy, 0.0, 0.0);
+        }
+      }
+      let hp_sa_t = hp_gm ? input_a("source", hp_gx, hp_gy, 0.0, 0.0) : 0.0;
+      hp_acr += hp_sr_t * hp_wt;
+      hp_acg += hp_sg_t * hp_wt;
+      hp_acb += hp_sb_t * hp_wt;
+      hp_aca += hp_sa_t * hp_wt;
+    }
+
+    // ---- To: z Z Dist To -> 1, rotation Rotate To -> 0 (unwinds as it fades in).
+    let hq_cx = (width - 1.0) * 0.5 + clamp(param_x("center_xy_to"), -8.0, 8.0) * width;
+    let hq_cy = (height - 1.0) * 0.5 + clamp(param_y("center_xy_to"), -8.0, 8.0) * height;
+    let hq_z = clamp(mix(clamp(param("z_dist_to"), 0.001, 64.0), 1.0, hp_e), 0.001, 64.0);
+    let hq_rot = radians(clamp(param("rotate_to"), -1440.0, 1440.0) * (1.0 - hp_e));
+    let hq_dx = x - hq_cx;
+    let hq_dy = y - hq_cy;
+    let hq_c = cos(hq_rot);
+    let hq_s = sin(hq_rot);
+    let hq_rx = hq_dx * hq_c + hq_dy * hq_s;
+    let hq_ry = -hq_dx * hq_s + hq_dy * hq_c;
+    let hq_rn2 = min((hq_rx * hq_rx + hq_ry * hq_ry) / (hp_rad * hp_rad), 4.0);
+    let hq_q = hp_fishq(hp_damt, hp_drgb, 0.0, hq_rn2);
+    let hq_rr = hp_fishq(hp_damt, hp_drgb, 1.0, hq_rn2) / hq_q;
+    let hq_rb = hp_fishq(hp_damt, hp_drgb, -1.0, hq_rn2) / hq_q;
+    let hq_mx = hq_cx + hq_rx * hq_z * hq_q;
+    let hq_my = hq_cy + hq_ry * hq_z * hq_q;
+    let hq_zb = clamp(mix(clamp(param("blur_to_z_dist"), 0.001, 64.0), 1.0, hp_e), 0.001, 64.0);
+    let hq_rotb = radians(clamp(param("blur_to_rotate"), -1440.0, 1440.0) * (1.0 - hp_e));
+    let hq_bc = cos(hq_rotb);
+    let hq_bs = sin(hq_rotb);
+    let hq_brx = hq_dx * hq_bc + hq_dy * hq_bs;
+    let hq_bry = -hq_dx * hq_bs + hq_dy * hq_bc;
+    let hq_bn2 = min((hq_brx * hq_brx + hq_bry * hq_bry) / (hp_rad * hp_rad), 4.0);
+    let hq_bq = hp_fishq(hp_damt, hp_drgb, 0.0, hq_bn2);
+    let hq_rrb = hp_fishq(hp_damt, hp_drgb, 1.0, hq_bn2) / hq_bq;
+    let hq_rbb = hp_fishq(hp_damt, hp_drgb, -1.0, hq_bn2) / hq_bq;
+    let hq_bmx = hq_cx + hq_brx * hq_zb * hq_bq;
+    let hq_bmy = hq_cy + hq_bry * hq_zb * hq_bq;
+
+    let hq_orn = clamp(hypot(x - hq_cx, y - hq_cy) / hp_rad, 0.0, 4.0);
+    let hq_phc = hq_orn * hp_steps * 0.7 + hp_e * 3.0 + 1.04719755;
+    let hq_wrf = hp_wamt * 0.06 * sin(hq_phc);
+    let hq_wgf = hp_wamt * 0.06 * sin(hq_phc + 2.0943951);
+    let hq_wbf = hp_wamt * 0.06 * sin(hq_phc + 4.1887902);
+
+    let hq_nt = param_bool("motion_blur") ? 3.0 : 1.0;
+    let hq_wwx = param_enum("wrap_to_x");
+    let hq_wwy = param_enum("wrap_to_y");
+    let hq_fw = max(input_width("to"), 1.0);
+    let hq_fh = max(input_height("to"), 1.0);
+    let hq_acr = 0.0;
+    let hq_acg = 0.0;
+    let hq_acb = 0.0;
+    let hq_aca = 0.0;
+    for (let hq_k = 0.0; hq_k < hq_nt; hq_k += 1.0) {
+      let hq_bt = 0.0;
+      let hq_wt = 1.0;
+      if (hq_nt > 1.5) {
+        if (hq_k > 0.5) {
+          hq_bt = 1.0;
+          hq_wt = 0.15;
+          if (hq_k < 1.5) { hq_bt = 0.5; hq_wt = 0.25; }
+        } else { hq_bt = 0.0; hq_wt = 0.6; }
+      }
+      let hq_tx = mix(hq_mx, hq_bmx, hq_bt) + hp_shx;
+      let hq_ty = mix(hq_my, hq_bmy, hq_bt) + hp_shy;
+      let hq_gx = hp_wrapc(hq_tx, hq_fw, hq_wwx);
+      let hq_gy = hp_wrapc(hq_ty, hq_fh, hq_wwy);
+      let hq_gm = ((hq_wwx > 0.5) || ((hq_tx >= 0.0) && (hq_tx <= hq_fw - 1.0))) && ((hq_wwy > 0.5) || ((hq_ty >= 0.0) && (hq_ty <= hq_fh - 1.0)));
+      let hq_sr_t = 0.0;
+      let hq_sg_t = 0.0;
+      let hq_sb_t = 0.0;
+      if (hp_perch) {
+        let hq_rrat = mix(hq_rr, hq_rrb, hq_bt) * (1.0 + hq_wrf);
+        let hq_rx2 = hq_cx + (hq_tx - hq_cx) * hq_rrat;
+        let hq_ry2 = hq_cy + (hq_ty - hq_cy) * hq_rrat;
+        let hq_rgx = hp_wrapc(hq_rx2, hq_fw, hq_wwx);
+        let hq_rgy = hp_wrapc(hq_ry2, hq_fh, hq_wwy);
+        let hq_rm = ((hq_wwx > 0.5) || ((hq_rx2 >= 0.0) && (hq_rx2 <= hq_fw - 1.0))) && ((hq_wwy > 0.5) || ((hq_ry2 >= 0.0) && (hq_ry2 <= hq_fh - 1.0)));
+        hq_sr_t = hq_rm ? input_r("to", hq_rgx, hq_rgy, 0.0, 0.0) : 0.0;
+        let hq_grat = 1.0 + hq_wgf;
+        let hq_gxx = hq_cx + (hq_tx - hq_cx) * hq_grat;
+        let hq_gyy = hq_cy + (hq_ty - hq_cy) * hq_grat;
+        let hq_ggx = hp_wrapc(hq_gxx, hq_fw, hq_wwx);
+        let hq_ggy = hp_wrapc(hq_gyy, hq_fh, hq_wwy);
+        let hq_gm2 = ((hq_wwx > 0.5) || ((hq_gxx >= 0.0) && (hq_gxx <= hq_fw - 1.0))) && ((hq_wwy > 0.5) || ((hq_gyy >= 0.0) && (hq_gyy <= hq_fh - 1.0)));
+        hq_sg_t = hq_gm2 ? input_g("to", hq_ggx, hq_ggy, 0.0, 0.0) : 0.0;
+        let hq_brat = mix(hq_rb, hq_rbb, hq_bt) * (1.0 + hq_wbf);
+        let hq_bxx = hq_cx + (hq_tx - hq_cx) * hq_brat;
+        let hq_byy = hq_cy + (hq_ty - hq_cy) * hq_brat;
+        let hq_bgx = hp_wrapc(hq_bxx, hq_fw, hq_wwx);
+        let hq_bgy = hp_wrapc(hq_byy, hq_fh, hq_wwy);
+        let hq_bm = ((hq_wwx > 0.5) || ((hq_bxx >= 0.0) && (hq_bxx <= hq_fw - 1.0))) && ((hq_wwy > 0.5) || ((hq_byy >= 0.0) && (hq_byy <= hq_fh - 1.0)));
+        hq_sb_t = hq_bm ? input_b("to", hq_bgx, hq_bgy, 0.0, 0.0) : 0.0;
+      } else {
+        if (hq_gm) {
+          hq_sr_t = input_r("to", hq_gx, hq_gy, 0.0, 0.0);
+          hq_sg_t = input_g("to", hq_gx, hq_gy, 0.0, 0.0);
+          hq_sb_t = input_b("to", hq_gx, hq_gy, 0.0, 0.0);
+        }
+      }
+      let hq_sa_t = hq_gm ? input_a("to", hq_gx, hq_gy, 0.0, 0.0) : 0.0;
+      hq_acr += hq_sr_t * hq_wt;
+      hq_acg += hq_sg_t * hq_wt;
+      hq_acb += hq_sb_t * hq_wt;
+      hq_aca += hq_sa_t * hq_wt;
+    }
+
+    r = mix(hp_acr, hq_acr, hp_d);
+    g = mix(hp_acg, hq_acg, hp_d);
+    b = mix(hp_acb, hq_acb, hp_d);
+    a = clamp(mix(hp_aca, hq_aca, hp_d), 0.0, 1.0);
+  }
+}
+
+// ----- Stage 2: horizontal bright-glow taps (5-tap Gaussian-like weights) -----
+pass hp_bright_h : rgba32f {
+  r = 0.0; g = 0.0; b = 0.0; a = 0.0;
+  let hb_raw = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let hb_tot = duration * fps;
+    hb_raw = (hb_tot > 1.000001) ? clamp(frame / (hb_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let hb_q = hb_raw;
+  if (param_enum_is("transition_dir", "Dissolve On from Bg")) { hb_q = 1.0 - hb_q; }
+  if ((hb_q > 0.0) && (hb_q < 1.0) && param_bool("glow_brights") && (param("glow_brightness") > 0.00001)) {
+    let hb_e = clamp(hp_ease(hb_q, clamp(param("slow_in"), 0.0, 1.0), clamp(param("slow_out"), 0.0, 1.0)), 0.0, 1.0);
+    let hb_env = clamp(sin(3.14159265359 * hb_e), 0.0, 1.0);
+    let hb_minwh = max(min(width, height), 1.0);
+    let hb_off = 0.25 * clamp(param("glow_width"), 0.0, 4.0) * hb_minwh * clamp(param("width_x"), 0.0, 4.0);
+    let hb_thr = clamp(param("glow_threshold"), 0.0, 2.0);
+    let hb_den = max(1.0 - min(hb_thr, 0.99), 0.05);
+    let hb_ar = 0.0; let hb_ag = 0.0; let hb_ab = 0.0;
+    for (let hb_k = 0.0; hb_k <= 4.0; hb_k += 1.0) {
+      let hb_dx = (hb_k - 2.0) * 0.5 * hb_off;
+      let hb_w = ((hb_k > 0.5) && (hb_k < 3.5)) ? (((hb_k > 1.5) && (hb_k < 2.5)) ? 0.4 : 0.2) : 0.1;
+      let hb_pr = pass_r("hp_base", hb_dx, 0.0, 0.0, 0.0);
+      let hb_pg = pass_g("hp_base", hb_dx, 0.0, 0.0, 0.0);
+      let hb_pb = pass_b("hp_base", hb_dx, 0.0, 0.0, 0.0);
+      let hb_pa = clamp(pass_a("hp_base", hb_dx, 0.0, 0.0, 0.0), 0.0, 1.0);
+      let hb_pu = (hb_pa > 0.00001) ? (1.0 / hb_pa) : 0.0;
+      let hb_sr = clamp(hb_pr * hb_pu, 0.0, 1.0);
+      let hb_sg = clamp(hb_pg * hb_pu, 0.0, 1.0);
+      let hb_sb = clamp(hb_pb * hb_pu, 0.0, 1.0);
+      let hb_lu = hp_luma(hb_sr, hb_sg, hb_sb);
+      let hb_ew = clamp((hb_lu - hb_thr) / hb_den, 0.0, 2.0);
+      hb_ar += hb_sr * hb_ew * hb_w;
+      hb_ag += hb_sg * hb_ew * hb_w;
+      hb_ab += hb_sb * hb_ew * hb_w;
+    }
+    let hb_gain = clamp(param("glow_brightness"), 0.0, 32.0) * hb_env;
+    r = hb_ar * hb_gain;
+    g = hb_ag * hb_gain;
+    b = hb_ab * hb_gain;
+    a = max(r, max(g, b));
+  }
+}
+
+// ----- Stage 3: vertical bright-glow taps -----
+pass hp_bright_v : rgba32f {
+  r = 0.0; g = 0.0; b = 0.0; a = 0.0;
+  let hv_raw = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let hv_tot = duration * fps;
+    hv_raw = (hv_tot > 1.000001) ? clamp(frame / (hv_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let hv_q = hv_raw;
+  if (param_enum_is("transition_dir", "Dissolve On from Bg")) { hv_q = 1.0 - hv_q; }
+  if ((hv_q > 0.0) && (hv_q < 1.0) && param_bool("glow_brights") && (param("glow_brightness") > 0.00001)) {
+    let hv_e = clamp(hp_ease(hv_q, clamp(param("slow_in"), 0.0, 1.0), clamp(param("slow_out"), 0.0, 1.0)), 0.0, 1.0);
+    let hv_env = clamp(sin(3.14159265359 * hv_e), 0.0, 1.0);
+    if (hv_env > 0.00001) {
+      let hv_minwh = max(min(width, height), 1.0);
+      let hv_off = 0.25 * clamp(param("glow_width"), 0.0, 4.0) * hv_minwh * clamp(param("width_y"), 0.0, 4.0);
+      let hv_ar = 0.0; let hv_ag = 0.0; let hv_ab = 0.0;
+      for (let hv_k = 0.0; hv_k <= 4.0; hv_k += 1.0) {
+        let hv_dy = (hv_k - 2.0) * 0.5 * hv_off;
+        let hv_w = ((hv_k > 0.5) && (hv_k < 3.5)) ? (((hv_k > 1.5) && (hv_k < 2.5)) ? 0.4 : 0.2) : 0.1;
+        hv_ar += pass_r("hp_bright_h", 0.0, hv_dy, 0.0, 0.0) * hv_w;
+        hv_ag += pass_g("hp_bright_h", 0.0, hv_dy, 0.0, 0.0) * hv_w;
+        hv_ab += pass_b("hp_bright_h", 0.0, hv_dy, 0.0, 0.0) * hv_w;
+      }
+      r = hv_ar;
+      g = hv_ag;
+      b = hv_ab;
+      a = max(r, max(g, b));
+    }
+  }
+}
+
+// ----- Stage 4: horizontal dark-glow taps -----
+pass hp_dark_h : rgba32f {
+  r = 0.0; g = 0.0; b = 0.0; a = 0.0;
+  let hd_raw = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let hd_tot = duration * fps;
+    hd_raw = (hd_tot > 1.000001) ? clamp(frame / (hd_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let hd_q = hd_raw;
+  if (param_enum_is("transition_dir", "Dissolve On from Bg")) { hd_q = 1.0 - hd_q; }
+  if ((hd_q > 0.0) && (hd_q < 1.0) && param_bool("glow_darks") && (param("darkness") > 0.00001)) {
+    let hd_e = clamp(hp_ease(hd_q, clamp(param("slow_in"), 0.0, 1.0), clamp(param("slow_out"), 0.0, 1.0)), 0.0, 1.0);
+    let hd_env = clamp(sin(3.14159265359 * hd_e), 0.0, 1.0);
+    let hd_minwh = max(min(width, height), 1.0);
+    let hd_off = 0.25 * clamp(param("dark_width"), 0.0, 4.0) * hd_minwh * clamp(param("dark_width_x"), 0.0, 4.0);
+    let hd_thr = clamp(param("dark_threshold"), 0.0, 2.0);
+    let hd_den = max(min(hd_thr, 0.99), 0.05);
+    let hd_ar = 0.0; let hd_ag = 0.0; let hd_ab = 0.0;
+    for (let hd_k = 0.0; hd_k <= 4.0; hd_k += 1.0) {
+      let hd_dx = (hd_k - 2.0) * 0.5 * hd_off;
+      let hd_w = ((hd_k > 0.5) && (hd_k < 3.5)) ? (((hd_k > 1.5) && (hd_k < 2.5)) ? 0.4 : 0.2) : 0.1;
+      let hd_pr = pass_r("hp_base", hd_dx, 0.0, 0.0, 0.0);
+      let hd_pg = pass_g("hp_base", hd_dx, 0.0, 0.0, 0.0);
+      let hd_pb = pass_b("hp_base", hd_dx, 0.0, 0.0, 0.0);
+      let hd_pa = clamp(pass_a("hp_base", hd_dx, 0.0, 0.0, 0.0), 0.0, 1.0);
+      let hd_pu = (hd_pa > 0.00001) ? (1.0 / hd_pa) : 0.0;
+      let hd_sr = clamp(hd_pr * hd_pu, 0.0, 1.0);
+      let hd_sg = clamp(hd_pg * hd_pu, 0.0, 1.0);
+      let hd_sb = clamp(hd_pb * hd_pu, 0.0, 1.0);
+      let hd_lu = hp_luma(hd_sr, hd_sg, hd_sb);
+      let hd_ew = clamp((hd_thr - hd_lu) / hd_den, 0.0, 2.0);
+      hd_ar += hd_sr * hd_ew * hd_w;
+      hd_ag += hd_sg * hd_ew * hd_w;
+      hd_ab += hd_sb * hd_ew * hd_w;
+    }
+    let hd_gain = clamp(param("darkness"), 0.0, 8.0) * hd_env;
+    r = hd_ar * hd_gain;
+    g = hd_ag * hd_gain;
+    b = hd_ab * hd_gain;
+    a = max(r, max(g, b));
+  }
+}
+
+// ----- Stage 5: vertical dark-glow taps -----
+pass hp_dark_v : rgba32f {
+  r = 0.0; g = 0.0; b = 0.0; a = 0.0;
+  let dk_raw = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let dk_tot = duration * fps;
+    dk_raw = (dk_tot > 1.000001) ? clamp(frame / (dk_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let dk_q = dk_raw;
+  if (param_enum_is("transition_dir", "Dissolve On from Bg")) { dk_q = 1.0 - dk_q; }
+  if ((dk_q > 0.0) && (dk_q < 1.0) && param_bool("glow_darks") && (param("darkness") > 0.00001)) {
+    let dk_e = clamp(hp_ease(dk_q, clamp(param("slow_in"), 0.0, 1.0), clamp(param("slow_out"), 0.0, 1.0)), 0.0, 1.0);
+    let dk_env = clamp(sin(3.14159265359 * dk_e), 0.0, 1.0);
+    if (dk_env > 0.00001) {
+      let dk_minwh = max(min(width, height), 1.0);
+      let dk_off = 0.25 * clamp(param("dark_width"), 0.0, 4.0) * dk_minwh * clamp(param("dark_width_y"), 0.0, 4.0);
+      let dk_ar = 0.0; let dk_ag = 0.0; let dk_ab = 0.0;
+      for (let dk_k = 0.0; dk_k <= 4.0; dk_k += 1.0) {
+        let dk_dy = (dk_k - 2.0) * 0.5 * dk_off;
+        let dk_w = ((dk_k > 0.5) && (dk_k < 3.5)) ? (((dk_k > 1.5) && (dk_k < 2.5)) ? 0.4 : 0.2) : 0.1;
+        dk_ar += pass_r("hp_dark_h", 0.0, dk_dy, 0.0, 0.0) * dk_w;
+        dk_ag += pass_g("hp_dark_h", 0.0, dk_dy, 0.0, 0.0) * dk_w;
+        dk_ab += pass_b("hp_dark_h", 0.0, dk_dy, 0.0, 0.0) * dk_w;
+      }
+      r = dk_ar;
+      g = dk_ag;
+      b = dk_ab;
+      a = max(r, max(g, b));
+    }
+  }
+}
+
+// ----- Final: base + bright bloom - dark glow, Brightness, premultiplied RGBA8 -----
+shader {
+  let hf_raw = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let hf_tot = duration * fps;
+    hf_raw = (hf_tot > 1.000001) ? clamp(frame / (hf_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let hf_q = hf_raw;
+  if (param_enum_is("transition_dir", "Dissolve On from Bg")) { hf_q = 1.0 - hf_q; }
+  if (hf_q <= 0.0) {
+    r = r;
+    g = g;
+    b = b;
+    a = a;
+  } else if (hf_q >= 1.0) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    let hf_br = clamp(pass_r("hp_base", 0.0, 0.0, 0.0, 0.0), 0.0, 4.0);
+    let hf_bg = clamp(pass_g("hp_base", 0.0, 0.0, 0.0, 0.0), 0.0, 4.0);
+    let hf_bb = clamp(pass_b("hp_base", 0.0, 0.0, 0.0, 0.0), 0.0, 4.0);
+    let hf_ba = clamp(pass_a("hp_base", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    let hf_glr = max(pass_r("hp_bright_v", 0.0, 0.0, 0.0, 0.0), 0.0);
+    let hf_glg = max(pass_g("hp_bright_v", 0.0, 0.0, 0.0, 0.0), 0.0);
+    let hf_glb = max(pass_b("hp_bright_v", 0.0, 0.0, 0.0, 0.0), 0.0);
+    let hf_dkr = max(pass_r("hp_dark_v", 0.0, 0.0, 0.0, 0.0), 0.0);
+    let hf_dkg = max(pass_g("hp_dark_v", 0.0, 0.0, 0.0, 0.0), 0.0);
+    let hf_dkb = max(pass_b("hp_dark_v", 0.0, 0.0, 0.0, 0.0), 0.0);
+    let hf_ar = hf_glr - hf_dkr;
+    let hf_ag = hf_glg - hf_dkg;
+    let hf_ab = hf_glb - hf_dkb;
+    let hf_peak = clamp(max(hf_ar, max(hf_ag, hf_ab)), 0.0, 1.0);
+    let hf_ao = clamp(hf_ba + hf_peak * (1.0 - hf_ba), 0.0, 1.0);
+    let hf_bri = clamp(param("brightness"), 0.0, 8.0);
+    r = clamp((hf_br + hf_ar) * hf_bri, 0.0, hf_ao);
+    g = clamp((hf_bg + hf_ag) * hf_bri, 0.0, hf_ao);
+    b = clamp((hf_bb + hf_ab) * hf_bri, 0.0, hf_ao);
+    a = hf_ao;
+  }
+}

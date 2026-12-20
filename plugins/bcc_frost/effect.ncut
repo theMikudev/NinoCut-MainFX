@@ -1,0 +1,222 @@
+// BCC+ Frost - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 documentation of the controls.
+// Single-pass: 5-tap edge-aware Detail Smoothing, thresholded mist emission blurred by a 5-tap
+// anisotropic cross kernel, Screen/Add mist composite, then Color Correct Group and Mix.
+output rgba8;
+
+fn fr_lum(rr, gg, bb) = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
+
+shader {
+  let fr_view_matte = param_enum_is("view", "Matte");
+  let fr_mix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  let fr_ds = clamp(param("detail_smoothing"), 0.0, 100.0) / 100.0;
+  let fr_mb = clamp(param("mist_brightness"), 0.0, 200.0) / 100.0;
+  let fr_hue = clamp(param("hue"), -180.0, 180.0);
+  let fr_sat = clamp(param("saturation"), -100.0, 100.0) / 100.0;
+  let fr_bri = clamp(param("brightness"), -100.0, 100.0) / 100.0;
+  let fr_con = clamp(param("contrast"), -100.0, 100.0) / 100.0;
+  let fr_gam = clamp(param("gamma"), -100.0, 100.0) / 100.0;
+  let fr_tmp = clamp(param("temperature"), -100.0, 100.0) / 100.0;
+  let fr_cm = clamp(param("cyan_magenta"), -100.0, 100.0) / 100.0;
+  let fr_red = clamp(param("red"), -100.0, 100.0) / 100.0;
+  let fr_grn = clamp(param("green"), -100.0, 100.0) / 100.0;
+  let fr_blu = clamp(param("blue"), -100.0, 100.0) / 100.0;
+  let fr_ccsum = abs(fr_hue) + abs(fr_sat) + abs(fr_bri) + abs(fr_con) + abs(fr_gam) + abs(fr_tmp) + abs(fr_cm) + abs(fr_red) + abs(fr_grn) + abs(fr_blu);
+  let fr_active = (fr_ds > 0.0001) || (fr_mb > 0.0001) || (fr_ccsum > 0.0001);
+
+  if (fr_view_matte || (fr_active && fr_mix < 0.9999)) {
+    let fr_sa = clamp(a, 0.0, 1.0);
+    let fr_inva = (fr_sa > 0.000001) ? 1.0 / fr_sa : 0.0;
+    let fr_sr = clamp(r * fr_inva, 0.0, 1.0);
+    let fr_sg = clamp(g * fr_inva, 0.0, 1.0);
+    let fr_sb = clamp(b * fr_inva, 0.0, 1.0);
+    let fr_min = max(min(width, height), 1.0);
+
+    // Matte Group: highlight matte ramp; Blur widens the ramp in this single-pass build.
+    let fr_mp = clamp(param("matte_position"), 0.0, 100.0) / 100.0;
+    let fr_mr = clamp(param("matte_range"), 0.0, 100.0) / 100.0;
+    let fr_mbl = clamp(param("matte_blur"), 0.0, 100.0) / 100.0;
+    let fr_hw = max(fr_mr * 0.5, 0.01) + fr_mbl * 0.30;
+    let fr_ml = fr_lum(fr_sr, fr_sg, fr_sb);
+    let fr_mc = smoothstep(0.0, 1.0, clamp((fr_ml - (fr_mp - fr_hw)) / max(2.0 * fr_hw, 0.0001), 0.0, 1.0));
+
+    if (fr_view_matte) {
+      r = fr_mc * fr_sa;
+      g = fr_mc * fr_sa;
+      b = fr_mc * fr_sa;
+      a = fr_sa;
+    } else {
+      // Detail Smoothing: 5-tap edge-aware kernel (centre 0.36, four axis neighbours at 2 px, 0.16 each).
+      let fr_br = fr_sr;
+      let fr_bg = fr_sg;
+      let fr_bb = fr_sb;
+      if (fr_ds > 0.0001) {
+        let fr_sig = 0.04 + 0.30 * fr_ds * fr_ds;
+        let fr_invs = 0.5 / (fr_sig * fr_sig);
+        let fr_wr = 0.0;
+        let fr_wg = 0.0;
+        let fr_wb = 0.0;
+        let fr_ws = 0.0;
+        for (let fr_k = 0.0; fr_k < 5.0; fr_k += 1.0) {
+          let fr_ox = 0.0;
+          let fr_oy = 0.0;
+          let fr_wk = 0.36;
+          if (fr_k > 0.5) {
+            fr_wk = 0.16;
+            if (fr_k < 1.5) { fr_ox = -2.0; }
+            else {
+              if (fr_k < 2.5) { fr_ox = 2.0; }
+              else {
+                if (fr_k < 3.5) { fr_oy = -2.0; }
+                else { fr_oy = 2.0; }
+              }
+            }
+          }
+          let fr_pr = sample_r(fr_ox, fr_oy);
+          let fr_pg = sample_g(fr_ox, fr_oy);
+          let fr_pb = sample_b(fr_ox, fr_oy);
+          let fr_pa = clamp(sample_a(fr_ox, fr_oy), 0.0, 1.0);
+          let fr_pia = (fr_pa > 0.000001) ? 1.0 / fr_pa : 0.0;
+          let fr_nr = clamp(fr_pr * fr_pia, 0.0, 1.0);
+          let fr_ng = clamp(fr_pg * fr_pia, 0.0, 1.0);
+          let fr_nb = clamp(fr_pb * fr_pia, 0.0, 1.0);
+          let fr_dr = fr_nr - fr_sr;
+          let fr_dg = fr_ng - fr_sg;
+          let fr_db = fr_nb - fr_sb;
+          let fr_bw = fr_wk * fr_pa * exp(-(fr_dr * fr_dr + fr_dg * fr_dg + fr_db * fr_db) * fr_invs);
+          fr_wr = fr_wr + fr_bw * fr_nr;
+          fr_wg = fr_wg + fr_bw * fr_ng;
+          fr_wb = fr_wb + fr_bw * fr_nb;
+          fr_ws = fr_ws + fr_bw;
+        }
+        let fr_invw = (fr_ws > 0.000001) ? 1.0 / fr_ws : 0.0;
+        fr_br = clamp(fr_wr * fr_invw, 0.0, 1.0);
+        fr_bg = clamp(fr_wg * fr_invw, 0.0, 1.0);
+        fr_bb = clamp(fr_wb * fr_invw, 0.0, 1.0);
+      }
+
+      // Mist Group: glow emission blurred by a 5-tap anisotropic cross (skipped when Brightness is 0).
+      let fr_glr = 0.0;
+      let fr_glg = 0.0;
+      let fr_glb = 0.0;
+      if (fr_mb > 0.0001) {
+        let fr_gang = param_bool("mist_blur_gang");
+        let fr_bx = clamp(param("mist_blur_x"), 0.0, 100.0) / 100.0;
+        let fr_by = fr_gang ? fr_bx : clamp(param("mist_blur_y"), 0.0, 100.0) / 100.0;
+        let fr_reach = min(0.07 * fr_min, 128.0);
+        let fr_offx = fr_bx * fr_reach;
+        let fr_offy = fr_by * fr_reach;
+        let fr_ar = 0.0;
+        let fr_ag = 0.0;
+        let fr_ab = 0.0;
+        let fr_aa = 0.0;
+        for (let fr_j = 0.0; fr_j < 5.0; fr_j += 1.0) {
+          let fr_mx = 0.0;
+          let fr_my = 0.0;
+          let fr_mw = 0.36;
+          if (fr_j > 0.5) {
+            fr_mw = 0.16;
+            if (fr_j < 1.5) { fr_mx = -fr_offx; }
+            else {
+              if (fr_j < 2.5) { fr_mx = fr_offx; }
+              else {
+                if (fr_j < 3.5) { fr_my = -fr_offy; }
+                else { fr_my = fr_offy; }
+              }
+            }
+          }
+          let fr_qr = sample_r(fr_mx, fr_my);
+          let fr_qg = sample_g(fr_mx, fr_my);
+          let fr_qb = sample_b(fr_mx, fr_my);
+          let fr_qa = clamp(sample_a(fr_mx, fr_my), 0.0, 1.0);
+          let fr_qia = (fr_qa > 0.000001) ? 1.0 / fr_qa : 0.0;
+          let fr_xr = clamp(fr_qr * fr_qia, 0.0, 1.0);
+          let fr_xg = clamp(fr_qg * fr_qia, 0.0, 1.0);
+          let fr_xb = clamp(fr_qb * fr_qia, 0.0, 1.0);
+          let fr_xl = fr_lum(fr_xr, fr_xg, fr_xb);
+          let fr_hm = smoothstep(0.0, 1.0, clamp((fr_xl - (fr_mp - fr_hw)) / max(2.0 * fr_hw, 0.0001), 0.0, 1.0));
+          let fr_ew = fr_mw * fr_hm * fr_qa;
+          fr_ar = fr_ar + fr_ew * fr_xr;
+          fr_ag = fr_ag + fr_ew * fr_xg;
+          fr_ab = fr_ab + fr_ew * fr_xb;
+          fr_aa = fr_aa + fr_mw * fr_qa;
+        }
+        let fr_invm = (fr_aa > 0.000001) ? 1.0 / fr_aa : 0.0;
+        let fr_mcr = clamp(param_r("mist_color"), 0.0, 1.0);
+        let fr_mcg = clamp(param_g("mist_color"), 0.0, 1.0);
+        let fr_mcb = clamp(param_b("mist_color"), 0.0, 1.0);
+        fr_glr = clamp(fr_ar * fr_invm, 0.0, 1.0) * fr_mcr * fr_mb;
+        fr_glg = clamp(fr_ag * fr_invm, 0.0, 1.0) * fr_mcg * fr_mb;
+        fr_glb = clamp(fr_ab * fr_invm, 0.0, 1.0) * fr_mcb * fr_mb;
+      }
+
+      // Mist blend over the detail-smoothed base: 0 = Screen, 1 = Add.
+      let fr_blend = param_enum("mist_blend");
+      let fr_cr = fr_br;
+      let fr_cg = fr_bg;
+      let fr_cb = fr_bb;
+      if (fr_mb > 0.0001) {
+        if (fr_blend > 0.5) {
+          fr_cr = fr_br + fr_glr;
+          fr_cg = fr_bg + fr_glg;
+          fr_cb = fr_bb + fr_glb;
+        } else {
+          fr_cr = fr_br + fr_glr - fr_br * fr_glr;
+          fr_cg = fr_bg + fr_glg - fr_bg * fr_glg;
+          fr_cb = fr_bb + fr_glb - fr_bb * fr_glb;
+        }
+      }
+
+      // Color Correct Group: hue rotation, saturation, brightness, contrast, gamma, temperature, cyan/magenta, RGB offsets.
+      if (abs(fr_hue) > 0.000001) {
+        let fr_ang = radians(fr_hue);
+        let fr_hc = cos(fr_ang);
+        let fr_hs = sin(fr_ang);
+        let fr_hr = (0.213 + 0.787 * fr_hc - 0.213 * fr_hs) * fr_cr + (0.715 - 0.715 * fr_hc - 0.715 * fr_hs) * fr_cg + (0.072 - 0.072 * fr_hc + 0.928 * fr_hs) * fr_cb;
+        let fr_hg = (0.213 - 0.213 * fr_hc + 0.143 * fr_hs) * fr_cr + (0.715 + 0.285 * fr_hc + 0.140 * fr_hs) * fr_cg + (0.072 - 0.072 * fr_hc - 0.283 * fr_hs) * fr_cb;
+        let fr_hb = (0.213 - 0.213 * fr_hc - 0.787 * fr_hs) * fr_cr + (0.715 - 0.715 * fr_hc + 0.715 * fr_hs) * fr_cg + (0.072 + 0.928 * fr_hc + 0.072 * fr_hs) * fr_cb;
+        fr_cr = fr_hr;
+        fr_cg = fr_hg;
+        fr_cb = fr_hb;
+      }
+      if (abs(fr_sat) > 0.000001) {
+        let fr_sl = fr_lum(fr_cr, fr_cg, fr_cb);
+        let fr_sf = 1.0 + fr_sat;
+        fr_cr = fr_sl + (fr_cr - fr_sl) * fr_sf;
+        fr_cg = fr_sl + (fr_cg - fr_sl) * fr_sf;
+        fr_cb = fr_sl + (fr_cb - fr_sl) * fr_sf;
+      }
+      fr_cr = fr_cr + fr_bri;
+      fr_cg = fr_cg + fr_bri;
+      fr_cb = fr_cb + fr_bri;
+      let fr_cgain = 1.0 + fr_con;
+      fr_cr = 0.5 + (fr_cr - 0.5) * fr_cgain;
+      fr_cg = 0.5 + (fr_cg - 0.5) * fr_cgain;
+      fr_cb = 0.5 + (fr_cb - 0.5) * fr_cgain;
+      if (abs(fr_gam) > 0.000001) {
+        let fr_gexp = exp2(-fr_gam);
+        fr_cr = pow(clamp(fr_cr, 0.0, 1.0), fr_gexp);
+        fr_cg = pow(clamp(fr_cg, 0.0, 1.0), fr_gexp);
+        fr_cb = pow(clamp(fr_cb, 0.0, 1.0), fr_gexp);
+      }
+      fr_cr = fr_cr * (1.0 - 0.25 * fr_tmp);
+      fr_cg = fr_cg * (1.0 + 0.04 * fr_tmp);
+      fr_cb = fr_cb * (1.0 + 0.25 * fr_tmp);
+      fr_cr = fr_cr + 0.18 * fr_cm;
+      fr_cg = fr_cg - 0.18 * fr_cm;
+      fr_cb = fr_cb + 0.18 * fr_cm;
+      fr_cr = fr_cr + 0.25 * fr_red;
+      fr_cg = fr_cg + 0.25 * fr_grn;
+      fr_cb = fr_cb + 0.25 * fr_blu;
+
+      // Clamp, Mix with Original (toward the original source), re-premultiply by the untouched alpha.
+      let fr_or = clamp(mix(clamp(fr_cr, 0.0, 1.0), fr_sr, fr_mix), 0.0, 1.0);
+      let fr_og = clamp(mix(clamp(fr_cg, 0.0, 1.0), fr_sg, fr_mix), 0.0, 1.0);
+      let fr_ob = clamp(mix(clamp(fr_cb, 0.0, 1.0), fr_sb, fr_mix), 0.0, 1.0);
+      r = fr_or * fr_sa;
+      g = fr_og * fr_sa;
+      b = fr_ob * fr_sa;
+      a = fr_sa;
+    }
+  }
+}

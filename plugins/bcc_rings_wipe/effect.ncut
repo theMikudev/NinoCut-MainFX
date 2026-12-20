@@ -1,0 +1,118 @@
+// BCC Rings Wipe - NinoCut MainFX (v3, clean-room)
+// Two-input radial ring-band transition. Direct masks only; nearest sampling; exact 0/1 early-outs.
+output rgba8;
+
+shader {
+  let rw_raw = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  if (param_enum_is("animation", "Auto")) {
+    let rw_tot = duration * fps;
+    rw_raw = (rw_tot > 1.000001) ? clamp(frame / (rw_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let rw_rev = param_bool("reverse_transition");
+  let rw_q0 = rw_rev ? (1.0 - rw_raw) : rw_raw;
+  if (rw_q0 <= 0.000001) {
+    if (rw_rev) {
+      r = input_r("to", x, y, 0.0, 0.0);
+      g = input_g("to", x, y, 0.0, 0.0);
+      b = input_b("to", x, y, 0.0, 0.0);
+      a = input_a("to", x, y, 0.0, 0.0);
+    } else {
+      r = r; g = g; b = b; a = a;
+    }
+  } else if (rw_q0 >= 0.999999) {
+    if (rw_rev) {
+      r = r; g = g; b = b; a = a;
+    } else {
+      r = input_r("to", x, y, 0.0, 0.0);
+      g = input_g("to", x, y, 0.0, 0.0);
+      b = input_b("to", x, y, 0.0, 0.0);
+      a = input_a("to", x, y, 0.0, 0.0);
+    }
+  } else {
+    let rw_ei = clamp(param("ease_in"), 0.0, 100.0) / 100.0;
+    let rw_eo = clamp(param("ease_out"), 0.0, 100.0) / 100.0;
+    let rw_p = mix(rw_q0, rw_q0 * rw_q0, rw_ei);
+    rw_p = mix(rw_p, 1.0 - (1.0 - rw_p) * (1.0 - rw_p), rw_eo);
+
+    let rw_cx = clamp(param_x("center"), 0.0, 1.0) * (width - 1.0);
+    let rw_cy = clamp(param_y("center"), 0.0, 1.0) * (height - 1.0);
+    let rw_sa = radians(clamp(param("stretch_angle"), -360.0, 360.0));
+    let rw_cs = cos(rw_sa);
+    let rw_sn = sin(rw_sa);
+    let rw_str = clamp(param("stretch"), 0.25, 4.0);
+    let rw_hw = 0.5 * (width - 1.0);
+    let rw_hh = 0.5 * (height - 1.0);
+    let rw_mu = abs(rw_hw * rw_cs) + abs(rw_hh * rw_sn);
+    let rw_mv = abs(-rw_hw * rw_sn) + abs(rw_hh * rw_cs);
+    let rw_rmax = max(hypot(rw_mu / rw_str, rw_mv), 0.0001);
+    let rw_n = clamp(floor(param("ring_count") + 0.5), 1.0, 24.0);
+    let rw_off = clamp(param("ring_offset"), -100.0, 100.0) / 100.0;
+    let rw_soft = clamp(param("softness"), 0.0, 100.0) / 100.0 * 0.45 + 0.0005;
+    let rw_inv = param_bool("invert_wipe");
+    let rw_gamt = param_bool("gradient_on") ? clamp(param("gradient_amount"), 0.0, 100.0) / 100.0 : 0.0;
+    let rw_ga = radians(clamp(param("gradient_angle"), -360.0, 360.0));
+    let rw_gc = cos(rw_ga);
+    let rw_gs = sin(rw_ga);
+    let rw_gspan = max(abs(rw_hw * rw_gc) + abs(rw_hh * rw_gs), 0.0001);
+    let rw_stag = 0.85;
+
+    // Ring-band mask at the current pixel.
+    let rw_dx = x - rw_cx;
+    let rw_dy = y - rw_cy;
+    let rw_u = rw_dx * rw_cs + rw_dy * rw_sn;
+    let rw_v = -rw_dx * rw_sn + rw_dy * rw_cs;
+    let rw_rho = clamp(hypot(rw_u / rw_str, rw_v) / rw_rmax, 0.0, 1.0);
+    let rw_c = rw_inv ? (1.0 - rw_rho) : rw_rho;
+    let rw_band = rw_c * rw_n + rw_off;
+    let rw_bi = floor(rw_band);
+    let rw_bf = rw_band - rw_bi;
+    let rw_rank = clamp((rw_bi + 0.5) / rw_n, 0.0, 1.0);
+    let rw_g = clamp(0.5 + 0.5 * (rw_dx * rw_gc + rw_dy * rw_gs) / rw_gspan, 0.0, 1.0);
+    let rw_loc = clamp(rw_p * (1.0 + rw_stag) - rw_rank * rw_stag + (rw_g - 0.5) * rw_gamt * 0.9, 0.0, 1.0);
+    let rw_t0 = rw_loc * (1.0 + 2.0 * rw_soft) - 2.0 * rw_soft;
+    let rw_t1 = rw_loc * (1.0 + 2.0 * rw_soft);
+    let rw_m = 1.0 - smoothstep(rw_t0, rw_t1, rw_bf);
+
+    // Optional drop shadow sampled from the ring mask shifted against the shadow direction.
+    let rw_sh = 0.0;
+    if (param_bool("drop_shadow_on")) {
+      let rw_sha = radians(clamp(param("shadow_direction"), -360.0, 360.0));
+      let rw_shd = clamp(param("shadow_distance"), 0.0, 300.0);
+      let rw_qx = x - cos(rw_sha) * rw_shd;
+      let rw_qy = y - sin(rw_sha) * rw_shd;
+      let rw_sdx = rw_qx - rw_cx;
+      let rw_sdy = rw_qy - rw_cy;
+      let rw_su = rw_sdx * rw_cs + rw_sdy * rw_sn;
+      let rw_sv = -rw_sdx * rw_sn + rw_sdy * rw_cs;
+      let rw_srho = clamp(hypot(rw_su / rw_str, rw_sv) / rw_rmax, 0.0, 1.0);
+      let rw_sc = rw_inv ? (1.0 - rw_srho) : rw_srho;
+      let rw_sband = rw_sc * rw_n + rw_off;
+      let rw_sbi = floor(rw_sband);
+      let rw_sbf = rw_sband - rw_sbi;
+      let rw_srank = clamp((rw_sbi + 0.5) / rw_n, 0.0, 1.0);
+      let rw_sg = clamp(0.5 + 0.5 * (rw_sdx * rw_gc + rw_sdy * rw_gs) / rw_gspan, 0.0, 1.0);
+      let rw_sloc = clamp(rw_p * (1.0 + rw_stag) - rw_srank * rw_stag + (rw_sg - 0.5) * rw_gamt * 0.9, 0.0, 1.0);
+      let rw_ss = clamp(rw_soft + clamp(param("shadow_softness"), 0.0, 100.0) / 100.0 * 0.35, 0.0, 0.7);
+      let rw_st0 = rw_sloc * (1.0 + 2.0 * rw_ss) - 2.0 * rw_ss;
+      let rw_st1 = rw_sloc * (1.0 + 2.0 * rw_ss);
+      let rw_msh = 1.0 - smoothstep(rw_st0, rw_st1, rw_sbf);
+      rw_sh = clamp(param("shadow_strength"), 0.0, 100.0) / 100.0 * (1.0 - rw_msh) * rw_m;
+    }
+
+    let rw_tr = input_r("to", x, y, 0.0, 0.0);
+    let rw_tg = input_g("to", x, y, 0.0, 0.0);
+    let rw_tb = input_b("to", x, y, 0.0, 0.0);
+    let rw_ta = input_a("to", x, y, 0.0, 0.0);
+    let rw_shr = param_r("shadow_color");
+    let rw_shg = param_g("shadow_color");
+    let rw_shb = param_b("shadow_color");
+    let rw_lr = rw_tr * (1.0 - rw_sh) + rw_shr * rw_ta * rw_sh;
+    let rw_lg = rw_tg * (1.0 - rw_sh) + rw_shg * rw_ta * rw_sh;
+    let rw_lb = rw_tb * (1.0 - rw_sh) + rw_shb * rw_ta * rw_sh;
+    let rw_oa = clamp(mix(a, rw_ta, rw_m), 0.0, 1.0);
+    r = clamp(mix(r, rw_lr, rw_m), 0.0, rw_oa);
+    g = clamp(mix(g, rw_lg, rw_m), 0.0, rw_oa);
+    b = clamp(mix(b, rw_lb, rw_m), 0.0, rw_oa);
+    a = rw_oa;
+  }
+}

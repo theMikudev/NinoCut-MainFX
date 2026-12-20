@@ -1,0 +1,320 @@
+// ConvolveComp - NinoCut MainFX (v3)
+// Clean-room remake of Boris FX Sapphire 2027 "ConvolveComp" (S_ConvolveComp) from public docs.
+// Fuel-aware single shader: 9-probe stencil kernel (center + 4 axial + 4 diagonal), nearest taps,
+// front/back convolution with shared kernel weights, zero-weight early-outs, optional background /
+// matte / kernel inputs. Without a kernel input a normalized 9-point Gaussian-ring stamp is used.
+output rgba8;
+
+fn cc_lum(rr, gg, bb) = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
+
+fn cc_ux(k) =
+  (k == 1.0) ? 1.0 : ((k == 2.0) ? -1.0 : (((k == 3.0) || (k == 4.0)) ? 0.0 : (((k == 5.0) || (k == 7.0)) ? 0.70710678 : (((k == 6.0) || (k == 8.0)) ? -0.70710678 : 0.0))));
+
+fn cc_uy(k) =
+  (k == 3.0) ? 1.0 : ((k == 4.0) ? -1.0 : (((k == 5.0) || (k == 6.0)) ? 0.70710678 : (((k == 7.0) || (k == 8.0)) ? -0.70710678 : 0.0)));
+
+fn cc_kt(kv, thr, clamps) = (clamps > 0.5) ? ((kv < thr) ? 0.0 : kv) : ((abs(kv) < thr) ? 0.0 : kv);
+
+fn cc_wrapc(c, size, mode) =
+  (size <= 1.0) ? 0.0 :
+  ((mode < 1.5) ? mod(c, size) :
+  ((mod(c, 2.0 * (size - 1.0)) <= (size - 1.0)) ? mod(c, 2.0 * (size - 1.0)) : (2.0 * (size - 1.0)) - mod(c, 2.0 * (size - 1.0))));
+
+fn cc_wx(px, em) = (em > 0.5) ? cc_wrapc(px, width, em) : px;
+
+fn cc_wy(py, em) = (em > 0.5) ? cc_wrapc(py, height, em) : py;
+
+fn cc_ok(px, py, em) = (em > 0.5) || ((px >= 0.0) && (px <= width - 1.0) && (py >= 0.0) && (py <= height - 1.0));
+
+shader {
+  let c_hask = input_available("kernel");
+  let c_hbg = input_available("background");
+  let c_hm = input_available("matte");
+  let c_allop = param_enum_is("opacity", "All Opaque");
+  let c_pre = param_enum_is("opacity", "As Premult");
+  let c_pal = param_bool("comp_premult") ? 1.0 : 0.0;
+  let c_inv = param_bool("invert_matte");
+  let c_ua = param_enum("matte_use") > 0.5;
+  let c_em = param_bool("soft_borders") ? 0.0 : param_enum("edge_mode");
+
+  // Kernel geometry and sampling parameters.
+  let c_kw = input_width("kernel");
+  let c_kh = input_height("kernel");
+  let c_szf = clamp(param("size_front"), 0.0, 8.0);
+  let c_szb = clamp(param("size_back"), 0.0, 8.0);
+  let c_rx = clamp(param("size_rel_x"), 0.0, 8.0);
+  let c_ry = clamp(param("size_rel_y"), 0.0, 8.0);
+  let c_rxf = c_hask ? min(0.5 * c_kw * c_szf * c_rx, 32.0) : min(4.0 * c_szf * c_rx, 32.0);
+  let c_ryf = c_hask ? min(0.5 * c_kh * c_szf * c_ry, 32.0) : min(4.0 * c_szf * c_ry, 32.0);
+  let c_rxb = c_hask ? min(0.5 * c_kw * c_szb * c_rx, 32.0) : min(4.0 * c_szb * c_rx, 32.0);
+  let c_ryb = c_hask ? min(0.5 * c_kh * c_szb * c_ry, 32.0) : min(4.0 * c_szb * c_ry, 32.0);
+  let c_auto = param_bool("autocenter");
+  let c_kcx = (c_kw - 1.0) * 0.5 + (c_auto ? 0.0 : param_x("kernel_center") * c_kw * 0.5);
+  let c_kcy = (c_kh - 1.0) * 0.5 + (c_auto ? 0.0 : param_y("kernel_center") * c_kh * 0.5);
+  let c_ck = param_bool("use_color_kernel");
+  let c_kthr = clamp(param("kernel_threshold"), 0.0, 1.0);
+  let c_clamp = param_bool("clamp_below_thresh") ? 1.0 : 0.0;
+  let c_c1x = param_x("kernel_crop1");
+  let c_c1y = param_y("kernel_crop1");
+  let c_c2x = param_x("kernel_crop2");
+  let c_c2y = param_y("kernel_crop2");
+
+  // Loop 1: kernel probe sums for autoscale (only when a kernel image is connected).
+  let c_skr = 0.0;
+  let c_skg = 0.0;
+  let c_skb = 0.0;
+  let c_skl = 0.0;
+  let c_scnt = 0.0;
+  if (c_hask) {
+    for (let c_i = 0.0; c_i <= 8.0; c_i = c_i + 1.0) {
+      let c_iu = cc_ux(c_i);
+      let c_iv = cc_uy(c_i);
+      let c_ir = 0.0;
+      let c_ig = 0.0;
+      let c_ib = 0.0;
+      if ((c_iu >= c_c1x) && (c_iu <= c_c2x) && (c_iv >= c_c1y) && (c_iv <= c_c2y)) {
+        let c_iqx = c_kcx + c_iu * c_kw * 0.5;
+        let c_iqy = c_kcy + c_iv * c_kh * 0.5;
+        let c_p1 = cc_kt(input_r("kernel", c_iqx, c_iqy, 0.0, 0.0), c_kthr, c_clamp);
+        let c_p2 = cc_kt(input_g("kernel", c_iqx, c_iqy, 0.0, 0.0), c_kthr, c_clamp);
+        let c_p3 = cc_kt(input_b("kernel", c_iqx, c_iqy, 0.0, 0.0), c_kthr, c_clamp);
+        if (c_ck) {
+          c_ir = c_p1;
+          c_ig = c_p2;
+          c_ib = c_p3;
+        } else {
+          let c_pl = cc_lum(c_p1, c_p2, c_p3);
+          c_ir = c_pl;
+          c_ig = c_pl;
+          c_ib = c_pl;
+        }
+      }
+      c_skr = c_skr + c_ir;
+      c_skg = c_skg + c_ig;
+      c_skb = c_skb + c_ib;
+      c_skl = c_skl + cc_lum(c_ir, c_ig, c_ib);
+      if (c_ir + c_ig + c_ib > 0.0) {
+        c_scnt = c_scnt + 1.0;
+      }
+    }
+  }
+
+  // Autoscale normalizers (0 Max Channel, 1 Luma, 2 Indep Channels, 3 Count Nonzero, 4 Kernel Size).
+  let c_nm = param_enum("autoscale_mode");
+  let c_indep = (c_nm > 1.5) && (c_nm < 2.5);
+  let c_sh = (c_nm < 0.5) ? max(max(c_skr, c_skg), c_skb)
+    : ((c_nm < 1.5) ? c_skl : ((c_nm < 2.5) ? 1.0 : ((c_nm < 3.5) ? c_scnt : 9.0)));
+  let c_wrn = c_hask ? (c_indep ? ((c_skr > 0.000001) ? (1.0 / c_skr) : 0.0) : ((c_sh > 0.000001) ? (1.0 / c_sh) : 0.0)) : 1.0;
+  let c_wgn = c_hask ? (c_indep ? ((c_skg > 0.000001) ? (1.0 / c_skg) : 0.0) : ((c_sh > 0.000001) ? (1.0 / c_sh) : 0.0)) : 1.0;
+  let c_wbn = c_hask ? (c_indep ? ((c_skb > 0.000001) ? (1.0 / c_skb) : 0.0) : ((c_sh > 0.000001) ? (1.0 / c_sh) : 0.0)) : 1.0;
+
+  // Front threshold / highlight boost / gamma / matte gamma.
+  let c_tar = clamp(param("front_threshold"), 0.0, 4.0) + max(param_r("threshold_add_color"), 0.0);
+  let c_tag = clamp(param("front_threshold"), 0.0, 4.0) + max(param_g("threshold_add_color"), 0.0);
+  let c_tab = clamp(param("front_threshold"), 0.0, 4.0) + max(param_b("threshold_add_color"), 0.0);
+  let c_boost = clamp(param("boost_highlights"), 0.0, 8.0);
+  let c_hthr = max(param("hilight_threshold"), 0.0);
+  let c_gam = clamp(param("use_gamma"), 0.1, 4.0);
+  let c_useg = abs(c_gam - 1.0) > 0.0001;
+  let c_ing = 1.0 / c_gam;
+  let c_mg = clamp(param("matte_gamma"), 0.1, 4.0);
+  let c_museg = abs(c_mg - 1.0) > 0.0001;
+  let c_mig = 1.0 / c_mg;
+
+  // Loop 2: convolve front (source) and back (background) with the same probe weights.
+  let c_afr = 0.0;
+  let c_afg = 0.0;
+  let c_afb = 0.0;
+  let c_afm = 0.0;
+  let c_abr = 0.0;
+  let c_abg = 0.0;
+  let c_abb = 0.0;
+  let c_aba = 0.0;
+  for (let c_k = 0.0; c_k <= 8.0; c_k = c_k + 1.0) {
+    let c_u = cc_ux(c_k);
+    let c_v = cc_uy(c_k);
+    let c_kwr = 0.0;
+    let c_kwg = 0.0;
+    let c_kwb = 0.0;
+    if (c_hask) {
+      if ((c_u >= c_c1x) && (c_u <= c_c2x) && (c_v >= c_c1y) && (c_v <= c_c2y)) {
+        let c_kqx = c_kcx + c_u * c_kw * 0.5;
+        let c_kqy = c_kcy + c_v * c_kh * 0.5;
+        let c_p1 = cc_kt(input_r("kernel", c_kqx, c_kqy, 0.0, 0.0), c_kthr, c_clamp);
+        let c_p2 = cc_kt(input_g("kernel", c_kqx, c_kqy, 0.0, 0.0), c_kthr, c_clamp);
+        let c_p3 = cc_kt(input_b("kernel", c_kqx, c_kqy, 0.0, 0.0), c_kthr, c_clamp);
+        if (c_ck) {
+          c_kwr = c_p1 * c_wrn;
+          c_kwg = c_p2 * c_wgn;
+          c_kwb = c_p3 * c_wbn;
+        } else {
+          let c_pl = cc_lum(c_p1, c_p2, c_p3);
+          c_kwr = c_pl * c_wrn;
+          c_kwg = c_pl * c_wgn;
+          c_kwb = c_pl * c_wbn;
+        }
+      }
+    } else {
+      // Built-in normalized 9-point Gaussian-ring stamp: center 1, ring exp(-0.5) = 0.60653, sum 5.85225.
+      let c_pw = (c_k < 0.5) ? 0.1708746 : 0.1036420;
+      c_kwr = c_pw;
+      c_kwg = c_pw;
+      c_kwb = c_pw;
+    }
+    let c_ksum = (c_kwr + c_kwg + c_kwb) * 0.33333334;
+    if (c_ksum > 0.0) {
+      // ----- Front (source) tap -----
+      let c_fpx = x + c_u * c_rxf;
+      let c_fpy = y + c_v * c_ryf;
+      let c_fok = cc_ok(c_fpx, c_fpy, c_em) ? 1.0 : 0.0;
+      let c_fqx = cc_wx(c_fpx, c_em);
+      let c_fqy = cc_wy(c_fpy, c_em);
+      let c_fa0 = clamp(input_a("source", c_fqx, c_fqy, 0.0, 0.0) * c_fok, 0.0, 1.0);
+      let c_fr0 = input_r("source", c_fqx, c_fqy, 0.0, 0.0) * c_fok;
+      let c_fg0 = input_g("source", c_fqx, c_fqy, 0.0, 0.0) * c_fok;
+      let c_fb0 = input_b("source", c_fqx, c_fqy, 0.0, 0.0) * c_fok;
+      let c_mraw = c_hm ? clamp((c_ua ? input_a("matte", c_fqx, c_fqy, 0.0, 0.0) : cc_lum(input_r("matte", c_fqx, c_fqy, 0.0, 0.0), input_g("matte", c_fqx, c_fqy, 0.0, 0.0), input_b("matte", c_fqx, c_fqy, 0.0, 0.0))), 0.0, 1.0) : c_fa0;
+      let c_fm = c_fok * ((c_inv) ? (1.0 - c_mraw) : c_mraw);
+      let c_fdm = (c_fm > 0.00001) ? (1.0 / c_fm) : 0.0;
+      let c_funp = (!c_pre) && (c_pal > 0.5) ? c_fdm : 1.0;
+      let c_fsr = clamp(c_fr0 * c_funp, 0.0, 1.0);
+      let c_fsg = clamp(c_fg0 * c_funp, 0.0, 1.0);
+      let c_fsb = clamp(c_fb0 * c_funp, 0.0, 1.0);
+      let c_f1r = max(c_fsr - c_tar, 0.0);
+      let c_f1g = max(c_fsg - c_tag, 0.0);
+      let c_f1b = max(c_fsb - c_tab, 0.0);
+      let c_f1l = cc_lum(c_f1r, c_f1g, c_f1b);
+      let c_fgn = (c_boost > 0.0 && c_f1l > c_hthr) ? (1.0 + c_boost * (c_f1l - c_hthr)) : 1.0;
+      let c_fvr = clamp(c_f1r * c_fgn, 0.0, 4.0);
+      let c_fvg = clamp(c_f1g * c_fgn, 0.0, 4.0);
+      let c_fvb = clamp(c_f1b * c_fgn, 0.0, 4.0);
+      if (c_useg) {
+        c_afr = c_afr + c_kwr * pow(max(c_fvr, 0.0), c_gam);
+        c_afg = c_afg + c_kwg * pow(max(c_fvg, 0.0), c_gam);
+        c_afb = c_afb + c_kwb * pow(max(c_fvb, 0.0), c_gam);
+      } else {
+        c_afr = c_afr + c_kwr * c_fvr;
+        c_afg = c_afg + c_kwg * c_fvg;
+        c_afb = c_afb + c_kwb * c_fvb;
+      }
+      if (c_museg) {
+        c_afm = c_afm + c_ksum * pow(max(c_fm, 0.0), c_mg);
+      } else {
+        c_afm = c_afm + c_ksum * c_fm;
+      }
+
+      // ----- Back (background) tap -----
+      if (c_hbg) {
+        let c_bpx = x + c_u * c_rxb;
+        let c_bpy = y + c_v * c_ryb;
+        let c_bok = cc_ok(c_bpx, c_bpy, c_em) ? 1.0 : 0.0;
+        let c_bqx = cc_wx(c_bpx, c_em);
+        let c_bqy = cc_wy(c_bpy, c_em);
+        let c_ba0 = clamp(input_a("background", c_bqx, c_bqy, 0.0, 0.0) * c_bok, 0.0, 1.0);
+        let c_bdm = (c_ba0 > 0.00001) ? (1.0 / c_ba0) : 0.0;
+        let c_bunp = c_pre ? 1.0 : c_bdm;
+        let c_bkr = clamp(input_r("background", c_bqx, c_bqy, 0.0, 0.0) * c_bok * c_bunp, 0.0, 4.0);
+        let c_bkg = clamp(input_g("background", c_bqx, c_bqy, 0.0, 0.0) * c_bok * c_bunp, 0.0, 4.0);
+        let c_bkb = clamp(input_b("background", c_bqx, c_bqy, 0.0, 0.0) * c_bok * c_bunp, 0.0, 4.0);
+        if (c_useg) {
+          c_abr = c_abr + c_kwr * pow(max(c_bkr, 0.0), c_gam);
+          c_abg = c_abg + c_kwg * pow(max(c_bkg, 0.0), c_gam);
+          c_abb = c_abb + c_kwb * pow(max(c_bkb, 0.0), c_gam);
+        } else {
+          c_abr = c_abr + c_kwr * c_bkr;
+          c_abg = c_abg + c_kwg * c_bkg;
+          c_abb = c_abb + c_kwb * c_bkb;
+        }
+        c_aba = c_aba + c_ksum * ((c_allop) ? c_bok : c_ba0);
+      }
+    }
+  }
+
+  // De-gamma, brightness, opacities.
+  let c_fbri = clamp(param("front_brightness"), 0.0, 8.0);
+  let c_bbri = clamp(param("back_brightness"), 0.0, 8.0);
+  let c_fop = clamp(param("front_opacity"), 0.0, 1.0);
+  let c_fcr = clamp((c_useg ? pow(max(c_afr, 0.0), c_ing) : c_afr) * c_fbri, 0.0, 4.0);
+  let c_fcg = clamp((c_useg ? pow(max(c_afg, 0.0), c_ing) : c_afg) * c_fbri, 0.0, 4.0);
+  let c_fcb = clamp((c_useg ? pow(max(c_afb, 0.0), c_ing) : c_afb) * c_fbri, 0.0, 4.0);
+  let c_fma = c_museg ? pow(max(c_afm, 0.0), c_mig) : c_afm;
+  let c_fa = c_allop ? c_fop : clamp(c_fma * c_fop, 0.0, 1.0);
+  let c_bcr = clamp((c_useg ? pow(max(c_abr, 0.0), c_ing) : c_abr) * c_bbri, 0.0, 4.0);
+  let c_bcg = clamp((c_useg ? pow(max(c_abg, 0.0), c_ing) : c_abg) * c_bbri, 0.0, 4.0);
+  let c_bcb = clamp((c_useg ? pow(max(c_abb, 0.0), c_ing) : c_abb) * c_bbri, 0.0, 4.0);
+  let c_ba = c_allop ? 1.0 : clamp(c_aba, 0.0, 1.0);
+
+  // Original foreground working value at this pixel (for Combine and source opacity).
+  let c_o_fa = clamp(input_a("source", x, y, 0.0, 0.0), 0.0, 1.0);
+  let c_o_mraw = c_hm ? clamp((c_ua ? input_a("matte", x, y, 0.0, 0.0) : cc_lum(input_r("matte", x, y, 0.0, 0.0), input_g("matte", x, y, 0.0, 0.0), input_b("matte", x, y, 0.0, 0.0))), 0.0, 1.0) : c_o_fa;
+  let c_o_m = c_inv ? (1.0 - c_o_mraw) : c_o_mraw;
+  let c_o_dm = (c_o_m > 0.00001) ? (1.0 / c_o_m) : 0.0;
+  let c_o_unp = (!c_pre) && (c_pal > 0.5) ? c_o_dm : 1.0;
+  let c_or0 = clamp(input_r("source", x, y, 0.0, 0.0) * c_o_unp, 0.0, 4.0);
+  let c_og0 = clamp(input_g("source", x, y, 0.0, 0.0) * c_o_unp, 0.0, 4.0);
+  let c_ob0 = clamp(input_b("source", x, y, 0.0, 0.0) * c_o_unp, 0.0, 4.0);
+  let c_o1r = max(c_or0 - c_tar, 0.0);
+  let c_o1g = max(c_og0 - c_tag, 0.0);
+  let c_o1b = max(c_ob0 - c_tab, 0.0);
+  let c_o1l = cc_lum(c_o1r, c_o1g, c_o1b);
+  let c_ogn = (c_boost > 0.0 && c_o1l > c_hthr) ? (1.0 + c_boost * (c_o1l - c_hthr)) : 1.0;
+  let c_owr = clamp(c_o1r * c_ogn, 0.0, 4.0);
+  let c_owg = clamp(c_o1g * c_ogn, 0.0, 4.0);
+  let c_owb = clamp(c_o1b * c_ogn, 0.0, 4.0);
+
+  // Premultiplied layers.
+  let c_oa0 = c_allop ? c_fop : clamp(c_o_m * c_fop, 0.0, 1.0);
+  let c_fpr = c_pre ? (c_fcr * c_fop) : (c_fcr * c_fa);
+  let c_fpg = c_pre ? (c_fcg * c_fop) : (c_fcg * c_fa);
+  let c_fpb = c_pre ? (c_fcb * c_fop) : (c_fcb * c_fa);
+  let c_bpr = c_bcr * c_ba;
+  let c_bpg = c_bcg * c_ba;
+  let c_bpb = c_bcb * c_ba;
+  let c_opr = c_owr * c_oa0;
+
+  // Base = original Front over convolved Back.
+  let c_xr = c_opr + c_bpr * (1.0 - c_oa0);
+  let c_xg = (c_owg * c_oa0) + c_bpg * (1.0 - c_oa0);
+  let c_xb = (c_owb * c_oa0) + c_bpb * (1.0 - c_oa0);
+  let c_xa = c_oa0 + c_ba * (1.0 - c_oa0);
+
+  // Convolve Only = convolved Front over convolved Back.
+  let c_cor = c_fpr + c_bpr * (1.0 - c_fa);
+  let c_cog = c_fpg + c_bpg * (1.0 - c_fa);
+  let c_cob = c_fpb + c_bpb * (1.0 - c_fa);
+  let c_coa = c_fa + c_ba * (1.0 - c_fa);
+
+  let c_cm = param_enum("combine");
+  let c_resr = 0.0;
+  let c_resg = 0.0;
+  let c_resb = 0.0;
+  let c_resa = 0.0;
+  if (c_cm < 0.5) {
+    c_resr = c_cor;
+    c_resg = c_cog;
+    c_resb = c_cob;
+    c_resa = c_coa;
+  } else if (c_cm < 1.5) {
+    c_resr = 1.0 - (1.0 - clamp(c_xr, 0.0, 1.0)) * (1.0 - clamp(c_fpr, 0.0, 1.0));
+    c_resg = 1.0 - (1.0 - clamp(c_xg, 0.0, 1.0)) * (1.0 - clamp(c_fpg, 0.0, 1.0));
+    c_resb = 1.0 - (1.0 - clamp(c_xb, 0.0, 1.0)) * (1.0 - clamp(c_fpb, 0.0, 1.0));
+    c_resa = c_xa + c_fa * (1.0 - c_xa);
+  } else if (c_cm < 2.5) {
+    c_resr = c_xr + c_fpr;
+    c_resg = c_xg + c_fpg;
+    c_resb = c_xb + c_fpb;
+    c_resa = c_xa + c_fa * (1.0 - c_xa);
+  } else {
+    c_resr = abs(clamp(c_xr, 0.0, 1.0) - clamp(c_fpr, 0.0, 1.0));
+    c_resg = abs(clamp(c_xg, 0.0, 1.0) - clamp(c_fpg, 0.0, 1.0));
+    c_resb = abs(clamp(c_xb, 0.0, 1.0) - clamp(c_fpb, 0.0, 1.0));
+    c_resa = max(c_xa, c_fa);
+  }
+
+  let c_outa = c_allop ? 1.0 : clamp(c_resa, 0.0, 1.0);
+  let c_cap = c_allop ? 1.0 : c_outa;
+  r = clamp(c_resr, 0.0, c_cap);
+  g = clamp(c_resg, 0.0, c_cap);
+  b = clamp(c_resb, 0.0, c_cap);
+  a = c_outa;
+}

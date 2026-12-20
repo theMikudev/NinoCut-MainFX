@@ -1,0 +1,482 @@
+// FilmBurnTransition - NinoCut MainFX (v3)
+// Clean-room remake of the documented Boris FX Sapphire 2027 FilmBurnTransition (S_FilmBurnTransition) transition.
+// Pass fbt_base: accelerated clip dissolve + three procedural light-leak flashes combined into straight RGB (alpha = clip alpha).
+// Final shader: optional leader/writing/sprocket-edge overlays, scratches, hairs, stains, dust and grain over the base.
+// Nearest input sampling only (4 reads/pixel in pass, 4 in early-out branch of shader); no input reads in damage overlays.
+output rgba8;
+
+fn fbt_shape(p, si, so) =
+  clamp((p * p * p - 2.0 * p * p + p) * (1.0 - si) + (-2.0 * p * p * p + 3.0 * p * p) + (p * p * p - p * p) * (1.0 - so), 0.0, 1.0);
+
+fn fbt_motion(p, mstyle, mamt, mdelay) =
+  (p <= mdelay) ? 0.0
+  : ((mstyle < 0.5) ? (clamp(mamt, 0.0, 10.0) * 0.2 * (p - mdelay))
+                    : (clamp(mamt, 0.0, 10.0) * 0.1 * sin(6.2831853 * (p - mdelay))));
+
+fn fbt_poly(ax, by, sides) =
+  cos(3.14159265 / max(min(round(sides), 16.0), 3.0))
+  / cos(mod(atan2(by, ax) + 3.14159265 / max(min(round(sides), 16.0), 3.0), 6.2831853 / max(min(round(sides), 16.0), 3.0)) - 3.14159265 / max(min(round(sides), 16.0), 3.0));
+
+fn fbt_q(ax, by, size, poly, sides) =
+  hypot(ax, by) / max(size, 0.0001) / ((poly > 0.5) ? fbt_poly(ax, by, sides) : 1.0);
+
+fn fbt_ov(base, lay) = (base < 0.5) ? (2.0 * base * lay) : (1.0 - 2.0 * (1.0 - base) * (1.0 - lay));
+
+// ----- Pass 1: dissolved clips + three light-leak flashes (straight RGB, base alpha) -----
+pass fbt_base : rgba32f {
+  let fbtb_raw = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let fbtb_tot = duration * fps;
+    fbtb_raw = (fbtb_tot > 1.000001) ? clamp(frame / (fbtb_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let fbtb_p = fbt_shape(fbtb_raw, clamp(param("slow_in"), 0.0, 1.0), clamp(param("slow_out"), 0.0, 1.0));
+  if (param_enum_is("transition_dir", "Dissolve On from Bg")) {
+    fbtb_p = 1.0 - fbtb_p;
+  }
+  let fbtb_w = max(width, 1.0);
+  let fbtb_h = max(height, 1.0);
+  let fbtb_min = max(min(fbtb_w, fbtb_h), 1.0);
+  let fbtb_t = fbtb_p;
+  let fbtb_env = clamp(sin(3.14159265359 * fbtb_p), 0.0, 1.0);
+  let fbtb_seed = clamp(param("seed"), 0.0, 1000.0);
+  let fbtb_pd = clamp((fbtb_p - 0.5) * clamp(param("dissolve_speed"), 1.0, 200.0) + 0.5, 0.0, 1.0);
+
+  // Straight RGBA for source and to.
+  let fbtb_sa = clamp(a, 0.0, 1.0);
+  let fbtb_su = (fbtb_sa > 0.00001) ? (1.0 / fbtb_sa) : 0.0;
+  let fbtb_sr = clamp(r * fbtb_su, 0.0, 1.0);
+  let fbtb_sg = clamp(g * fbtb_su, 0.0, 1.0);
+  let fbtb_sb = clamp(b * fbtb_su, 0.0, 1.0);
+  let fbtb_ta = clamp(input_a("to", x, y, 0.0, 0.0), 0.0, 1.0);
+  let fbtb_tu = (fbtb_ta > 0.00001) ? (1.0 / fbtb_ta) : 0.0;
+  let fbtb_tr = clamp(input_r("to", x, y, 0.0, 0.0) * fbtb_tu, 0.0, 1.0);
+  let fbtb_tg = clamp(input_g("to", x, y, 0.0, 0.0) * fbtb_tu, 0.0, 1.0);
+  let fbtb_tb = clamp(input_b("to", x, y, 0.0, 0.0) * fbtb_tu, 0.0, 1.0);
+  let fbtb_ba = clamp(mix(fbtb_sa, fbtb_ta, fbtb_pd), 0.0, 1.0);
+  let fbtb_cr = clamp(mix(fbtb_sr, fbtb_tr, fbtb_pd), 0.0, 1.0);
+  let fbtb_cg = clamp(mix(fbtb_sg, fbtb_tg, fbtb_pd), 0.0, 1.0);
+  let fbtb_cb = clamp(mix(fbtb_sb, fbtb_tb, fbtb_pd), 0.0, 1.0);
+
+  let fbtb_px = x + 0.5;
+  let fbtb_py = y + 0.5;
+  let fbtb_ux = (fbtb_px - fbtb_w * 0.5) / fbtb_min;
+  let fbtb_uy = (fbtb_py - fbtb_h * 0.5) / fbtb_min;
+  let fbtb_fr = 0.0;
+  let fbtb_fg = 0.0;
+  let fbtb_fb = 0.0;
+  let fbtb_fa = 0.0;
+
+  // ----- Flash 1 -----
+  if (param_bool("flash1") && (abs(param("brightness1")) > 0.0001)) {
+    let fbtb_f1_mv = fbt_motion(fbtb_t, param_enum("motion_style1"), param("motion_amount1"), param("motion_delay1"));
+    let fbtb_f1_ma = radians(param("motion_angle1"));
+    let fbtb_f1_dx = fbtb_ux - (param_x("center1") * 0.25 + cos(fbtb_f1_ma) * fbtb_f1_mv);
+    let fbtb_f1_dy = fbtb_uy - (param_y("center1") * 0.25 + sin(fbtb_f1_ma) * fbtb_f1_mv);
+    let fbtb_f1_rr = radians(param("rotation1"));
+    let fbtb_f1_ax = (fbtb_f1_dx * cos(fbtb_f1_rr) + fbtb_f1_dy * sin(fbtb_f1_rr)) / max(param("stretch1"), 0.01);
+    let fbtb_f1_by = -fbtb_f1_dx * sin(fbtb_f1_rr) + fbtb_f1_dy * cos(fbtb_f1_rr);
+    let fbtb_f1_q = fbt_q(fbtb_f1_ax, fbtb_f1_by, max(param("size1"), 0.0) * 0.22, param_enum_is("shape1", "Polygon") ? 1.0 : 0.0, param("num_sides1"));
+    if (fbtb_f1_q < 1.5) {
+      let fbtb_f1_soft = clamp(param("softness1"), 0.01, 4.0);
+      let fbtb_f1_al = 1.0 - smoothstep(1.0 - fbtb_f1_soft * 0.35, 1.0 + fbtb_f1_soft * 0.1, fbtb_f1_q);
+      let fbtb_f1_na = clamp(param("noise_amp1"), 0.0, 8.0);
+      let fbtb_f1_nv = (fbtb_f1_na > 0.0001) ? (hash2(fbtb_f1_ax * 5.3 + 1.7 + fbtb_seed * 3.1, fbtb_f1_by * 4.1 + 2.9 + fbtb_t * 1.3) * 2.0 - 1.0) : 0.0;
+      let fbtb_f1_fl = 1.0 + clamp(param("flicker_amp1"), 0.0, 8.0) * 0.5 * sin(6.2831853 * fbtb_t * clamp(param("flicker_freq1"), 0.0, 30.0) + 1 * 0.7 + fbtb_seed * 1.7);
+      let fbtb_f1_em = fbtb_f1_al * param("brightness1") * (1.0 + fbtb_f1_na * 0.5 * fbtb_f1_nv) * max(fbtb_f1_fl, 0.0) * fbtb_env;
+      let fbtb_f1_mid = clamp(param("midpoint1"), 0.0, 1.0);
+      let fbtb_f1_cm = smoothstep(fbtb_f1_mid - 0.125 * fbtb_f1_soft, fbtb_f1_mid + 0.125 * fbtb_f1_soft, fbtb_f1_q);
+      fbtb_fr += mix(param_r("inner_color1"), param_r("outer_color1"), fbtb_f1_cm) * fbtb_f1_em;
+      fbtb_fg += mix(param_g("inner_color1"), param_g("outer_color1"), fbtb_f1_cm) * fbtb_f1_em;
+      fbtb_fb += mix(param_b("inner_color1"), param_b("outer_color1"), fbtb_f1_cm) * fbtb_f1_em;
+      fbtb_fa += fbtb_f1_al * fbtb_env;
+    }
+  }
+
+  // ----- Flash 2 -----
+  if (param_bool("flash2") && (abs(param("brightness2")) > 0.0001)) {
+    let fbtb_f2_mv = fbt_motion(fbtb_t, param_enum("motion_style2"), param("motion_amount2"), param("motion_delay2"));
+    let fbtb_f2_ma = radians(param("motion_angle2"));
+    let fbtb_f2_dx = fbtb_ux - (param_x("center2") * 0.25 + cos(fbtb_f2_ma) * fbtb_f2_mv);
+    let fbtb_f2_dy = fbtb_uy - (param_y("center2") * 0.25 + sin(fbtb_f2_ma) * fbtb_f2_mv);
+    let fbtb_f2_rr = radians(param("rotation2"));
+    let fbtb_f2_ax = (fbtb_f2_dx * cos(fbtb_f2_rr) + fbtb_f2_dy * sin(fbtb_f2_rr)) / max(param("stretch2"), 0.01);
+    let fbtb_f2_by = -fbtb_f2_dx * sin(fbtb_f2_rr) + fbtb_f2_dy * cos(fbtb_f2_rr);
+    let fbtb_f2_q = fbt_q(fbtb_f2_ax, fbtb_f2_by, max(param("size2"), 0.0) * 0.22, param_enum_is("shape2", "Polygon") ? 1.0 : 0.0, param("num_sides2"));
+    if (fbtb_f2_q < 1.5) {
+      let fbtb_f2_soft = clamp(param("softness2"), 0.01, 4.0);
+      let fbtb_f2_al = 1.0 - smoothstep(1.0 - fbtb_f2_soft * 0.35, 1.0 + fbtb_f2_soft * 0.1, fbtb_f2_q);
+      let fbtb_f2_na = clamp(param("noise_amp2"), 0.0, 8.0);
+      let fbtb_f2_nv = (fbtb_f2_na > 0.0001) ? (hash2(fbtb_f2_ax * 5.3 + 1.7 + fbtb_seed * 3.1, fbtb_f2_by * 4.1 + 2.9 + fbtb_t * 1.3) * 2.0 - 1.0) : 0.0;
+      let fbtb_f2_fl = 1.0 + clamp(param("flicker_amp2"), 0.0, 8.0) * 0.5 * sin(6.2831853 * fbtb_t * clamp(param("flicker_freq2"), 0.0, 30.0) + 2 * 0.7 + fbtb_seed * 1.7);
+      let fbtb_f2_em = fbtb_f2_al * param("brightness2") * (1.0 + fbtb_f2_na * 0.5 * fbtb_f2_nv) * max(fbtb_f2_fl, 0.0) * fbtb_env;
+      let fbtb_f2_mid = clamp(param("midpoint2"), 0.0, 1.0);
+      let fbtb_f2_cm = smoothstep(fbtb_f2_mid - 0.125 * fbtb_f2_soft, fbtb_f2_mid + 0.125 * fbtb_f2_soft, fbtb_f2_q);
+      fbtb_fr += mix(param_r("inner_color2"), param_r("outer_color2"), fbtb_f2_cm) * fbtb_f2_em;
+      fbtb_fg += mix(param_g("inner_color2"), param_g("outer_color2"), fbtb_f2_cm) * fbtb_f2_em;
+      fbtb_fb += mix(param_b("inner_color2"), param_b("outer_color2"), fbtb_f2_cm) * fbtb_f2_em;
+      fbtb_fa += fbtb_f2_al * fbtb_env;
+    }
+  }
+
+  // ----- Flash 3 -----
+  if (param_bool("flash3") && (abs(param("brightness3")) > 0.0001)) {
+    let fbtb_f3_mv = fbt_motion(fbtb_t, param_enum("motion_style3"), param("motion_amount3"), param("motion_delay3"));
+    let fbtb_f3_ma = radians(param("motion_angle3"));
+    let fbtb_f3_dx = fbtb_ux - (param_x("center3") * 0.25 + cos(fbtb_f3_ma) * fbtb_f3_mv);
+    let fbtb_f3_dy = fbtb_uy - (param_y("center3") * 0.25 + sin(fbtb_f3_ma) * fbtb_f3_mv);
+    let fbtb_f3_rr = radians(param("rotation3"));
+    let fbtb_f3_ax = (fbtb_f3_dx * cos(fbtb_f3_rr) + fbtb_f3_dy * sin(fbtb_f3_rr)) / max(param("stretch3"), 0.01);
+    let fbtb_f3_by = -fbtb_f3_dx * sin(fbtb_f3_rr) + fbtb_f3_dy * cos(fbtb_f3_rr);
+    let fbtb_f3_q = fbt_q(fbtb_f3_ax, fbtb_f3_by, max(param("size3"), 0.0) * 0.22, param_enum_is("shape3", "Polygon") ? 1.0 : 0.0, param("num_sides3"));
+    if (fbtb_f3_q < 1.5) {
+      let fbtb_f3_soft = clamp(param("softness3"), 0.01, 4.0);
+      let fbtb_f3_al = 1.0 - smoothstep(1.0 - fbtb_f3_soft * 0.35, 1.0 + fbtb_f3_soft * 0.1, fbtb_f3_q);
+      let fbtb_f3_na = clamp(param("noise_amp3"), 0.0, 8.0);
+      let fbtb_f3_nv = (fbtb_f3_na > 0.0001) ? (hash2(fbtb_f3_ax * 5.3 + 1.7 + fbtb_seed * 3.1, fbtb_f3_by * 4.1 + 2.9 + fbtb_t * 1.3) * 2.0 - 1.0) : 0.0;
+      let fbtb_f3_fl = 1.0 + clamp(param("flicker_amp3"), 0.0, 8.0) * 0.5 * sin(6.2831853 * fbtb_t * clamp(param("flicker_freq3"), 0.0, 30.0) + 3 * 0.7 + fbtb_seed * 1.7);
+      let fbtb_f3_em = fbtb_f3_al * param("brightness3") * (1.0 + fbtb_f3_na * 0.5 * fbtb_f3_nv) * max(fbtb_f3_fl, 0.0) * fbtb_env;
+      let fbtb_f3_mid = clamp(param("midpoint3"), 0.0, 1.0);
+      let fbtb_f3_cm = smoothstep(fbtb_f3_mid - 0.125 * fbtb_f3_soft, fbtb_f3_mid + 0.125 * fbtb_f3_soft, fbtb_f3_q);
+      fbtb_fr += mix(param_r("inner_color3"), param_r("outer_color3"), fbtb_f3_cm) * fbtb_f3_em;
+      fbtb_fg += mix(param_g("inner_color3"), param_g("outer_color3"), fbtb_f3_cm) * fbtb_f3_em;
+      fbtb_fb += mix(param_b("inner_color3"), param_b("outer_color3"), fbtb_f3_cm) * fbtb_f3_em;
+      fbtb_fa += fbtb_f3_al * fbtb_env;
+    }
+  }
+
+  // ----- Flashes Combine -----
+  let fbtb_or = fbtb_cr;
+  let fbtb_og = fbtb_cg;
+  let fbtb_ob = fbtb_cb;
+  if (fbtb_fa > 0.00001) {
+    let fbtb_mode = param_enum("flashes_combine");
+    let fbtb_cov = clamp(fbtb_fa, 0.0, 1.0);
+    let fbtb_lcr = clamp(fbtb_fr, 0.0, 1.0);
+    let fbtb_lcg = clamp(fbtb_fg, 0.0, 1.0);
+    let fbtb_lcb = clamp(fbtb_fb, 0.0, 1.0);
+    if (fbtb_mode < 0.5) {
+      fbtb_or = clamp(mix(fbtb_cr, fbtb_fr / max(fbtb_cov, 0.0001), fbtb_cov), 0.0, 1.0);
+      fbtb_og = clamp(mix(fbtb_cg, fbtb_fg / max(fbtb_cov, 0.0001), fbtb_cov), 0.0, 1.0);
+      fbtb_ob = clamp(mix(fbtb_cb, fbtb_fb / max(fbtb_cov, 0.0001), fbtb_cov), 0.0, 1.0);
+    } else if (fbtb_mode < 1.5) {
+      fbtb_or = clamp(fbtb_cr + fbtb_fr, 0.0, 1.0);
+      fbtb_og = clamp(fbtb_cg + fbtb_fg, 0.0, 1.0);
+      fbtb_ob = clamp(fbtb_cb + fbtb_fb, 0.0, 1.0);
+    } else if (fbtb_mode < 2.5) {
+      fbtb_or = clamp(1.0 - (1.0 - fbtb_cr) * (1.0 - fbtb_lcr), 0.0, 1.0);
+      fbtb_og = clamp(1.0 - (1.0 - fbtb_cg) * (1.0 - fbtb_lcg), 0.0, 1.0);
+      fbtb_ob = clamp(1.0 - (1.0 - fbtb_cb) * (1.0 - fbtb_lcb), 0.0, 1.0);
+    } else if (fbtb_mode < 3.5) {
+      fbtb_or = clamp(fbtb_cr * ((1.0 - fbtb_cov) + fbtb_fr), 0.0, 1.0);
+      fbtb_og = clamp(fbtb_cg * ((1.0 - fbtb_cov) + fbtb_fg), 0.0, 1.0);
+      fbtb_ob = clamp(fbtb_cb * ((1.0 - fbtb_cov) + fbtb_fb), 0.0, 1.0);
+    } else {
+      fbtb_or = clamp(mix(fbtb_cr, fbt_ov(fbtb_cr, fbtb_lcr), fbtb_cov), 0.0, 1.0);
+      fbtb_og = clamp(mix(fbtb_cg, fbt_ov(fbtb_cg, fbtb_lcg), fbtb_cov), 0.0, 1.0);
+      fbtb_ob = clamp(mix(fbtb_cb, fbt_ov(fbtb_cb, fbtb_lcb), fbtb_cov), 0.0, 1.0);
+    }
+  }
+  r = clamp(fbtb_or, 0.0, 1.0);
+  g = clamp(fbtb_og, 0.0, 1.0);
+  b = clamp(fbtb_ob, 0.0, 1.0);
+  a = fbtb_ba;
+}
+
+// ----- Final shader: endpoint early-outs, then damage/overlay passes over fbt_base -----
+shader {
+  let fbt_raw = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let fbt_tot = duration * fps;
+    fbt_raw = (fbt_tot > 1.000001) ? clamp(frame / (fbt_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let fbt_p = fbt_shape(fbt_raw, clamp(param("slow_in"), 0.0, 1.0), clamp(param("slow_out"), 0.0, 1.0));
+  if (param_enum_is("transition_dir", "Dissolve On from Bg")) {
+    fbt_p = 1.0 - fbt_p;
+  }
+
+  if (fbt_p <= 0.000001) {
+    r = r;
+    g = g;
+    b = b;
+    a = a;
+  } else if (fbt_p >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    let fbt_w = max(width, 1.0);
+    let fbt_h = max(height, 1.0);
+    let fbt_min = max(min(fbt_w, fbt_h), 1.0);
+    let fbt_aspect = fbt_w / fbt_h;
+    let fbt_pxn = x / fbt_w;
+    let fbt_pyn = y / fbt_h;
+    let fbt_env = clamp(sin(3.14159265359 * fbt_p), 0.0, 1.0);
+    let fbt_fid = floor(frame + 0.5);
+    let fbt_seed = clamp(param("seed"), 0.0, 1000.0);
+    let fbt_ba = clamp(pass_a("fbt_base", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    let fbt_dr = clamp(pass_r("fbt_base", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    let fbt_dg = clamp(pass_g("fbt_base", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    let fbt_db = clamp(pass_b("fbt_base", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+
+    // ----- Leader -----
+    if (param_bool("leader_enable")) {
+      let fbt_lamt = clamp(param("leader_amount"), 0.0, 1.0);
+      let fbt_lper = max(round(param_int("leader_persistence")), 1.0);
+      let fbt_lepoch = floor(fbt_fid / fbt_lper);
+      let fbt_lseed = clamp(param("leader_seed"), 0.0, 1000.0);
+      let fbt_lgate = hash1(fbt_lepoch * 1.73 + fbt_lseed * 31.7 + 2.1);
+      if (fbt_lgate <= fbt_lamt) {
+        let fbt_ls = max(fbt_min * 0.11 * param("leader_size"), 1.0);
+        let fbt_lcx = fbt_w * 0.5 + param_x("leader_center") * fbt_w * 0.5;
+        let fbt_lcy = fbt_h * 0.5 + param_y("leader_center") * fbt_w * 0.5;
+        let fbt_ldx = (x - fbt_lcx) / fbt_ls;
+        let fbt_ldy = (y - fbt_lcy) / fbt_ls;
+        let fbt_lr = hypot(fbt_ldx, fbt_ldy);
+        let fbt_lm = 1.0 - smoothstep(0.03, 0.075, abs(fbt_lr - 0.86));
+        let fbt_linside = step(fbt_lr, 0.86);
+        let fbt_lh = max(1.0 - smoothstep(0.02, 0.05, abs(fbt_ldy)), 1.0 - smoothstep(0.02, 0.05, abs(fbt_ldx))) * fbt_linside;
+        fbt_lm = max(fbt_lm, fbt_lh);
+        if (param_enum_is("leader_style", "Countdown")) {
+          let fbt_lhand = (1.0 - smoothstep(0.02, 0.055, abs(fbt_ldx))) * step(fbt_ldy, 0.05) * step(-0.48, fbt_ldy);
+          let fbt_lbar = (1.0 - smoothstep(0.055, 0.085, abs(fbt_ldy - 0.28))) * (1.0 - smoothstep(0.0, 0.02, abs(fbt_ldx) - 0.34));
+          fbt_lm = max(fbt_lm, max(fbt_lhand, fbt_lbar));
+        } else if (param_enum_is("leader_style", "Text")) {
+          let fbt_lt1 = (1.0 - smoothstep(0.05, 0.085, abs(fbt_ldy + 0.3))) * (1.0 - smoothstep(0.0, 0.02, abs(fbt_ldx) - 0.42));
+          let fbt_lt2 = (1.0 - smoothstep(0.05, 0.085, abs(fbt_ldy))) * (1.0 - smoothstep(0.0, 0.02, abs(fbt_ldx) - 0.32));
+          let fbt_lt3 = (1.0 - smoothstep(0.05, 0.085, abs(fbt_ldy - 0.3))) * (1.0 - smoothstep(0.0, 0.02, abs(fbt_ldx) - 0.22));
+          fbt_lm = max(fbt_lm, max(fbt_lt1, max(fbt_lt2, fbt_lt3)));
+        } else {
+          let fbt_lsync = 1.0 - smoothstep(0.035, 0.08, abs(fbt_lr - 0.4));
+          fbt_lm = max(fbt_lm, fbt_lsync);
+        }
+        let fbt_la = clamp(fbt_lm, 0.0, 1.0) * clamp(param("leader_opacity"), 0.0, 1.0) * fbt_env;
+        fbt_dr = mix(fbt_dr, clamp(param_r("leader_color"), 0.0, 1.0), fbt_la);
+        fbt_dg = mix(fbt_dg, clamp(param_g("leader_color"), 0.0, 1.0), fbt_la);
+        fbt_db = mix(fbt_db, clamp(param_b("leader_color"), 0.0, 1.0), fbt_la);
+      }
+    }
+
+    // ----- Writing -----
+    if (param_bool("writing_enable")) {
+      let fbt_wamt = clamp(param("writing_amount"), 0.0, 1.0);
+      let fbt_wper = max(round(param_int("writing_persistence")), 1.0);
+      let fbt_wepoch = floor(fbt_fid / fbt_wper);
+      let fbt_wseed = clamp(param("writing_seed"), 0.0, 1000.0);
+      let fbt_wgate = hash1(fbt_wepoch * 2.11 + fbt_wseed * 27.3 + 6.7);
+      if (fbt_wgate <= fbt_wamt) {
+        let fbt_ws = max(fbt_min * 0.085 * param("writing_size"), 1.0);
+        let fbt_wcx = fbt_w * 0.5 + param_x("writing_center") * fbt_w * 0.5;
+        let fbt_wcy = fbt_h * 0.5 + param_y("writing_center") * fbt_w * 0.5;
+        let fbt_wu = (x - fbt_wcx) / fbt_ws;
+        let fbt_wv = (y - fbt_wcy) / fbt_ws;
+        let fbt_wph = fbt_wseed * 3.1 + fbt_wepoch * 0.73;
+        let fbt_wm = 0.0;
+        if (param_enum_is("writing_style", "Wax Pencil")) {
+          let fbt_wl1 = abs(fbt_wv + 0.58 - 0.13 * sin(fbt_wu * 5.2 + fbt_wph));
+          let fbt_wl2 = abs(fbt_wv + 0.02 - 0.16 * sin(fbt_wu * 4.4 + 1.7 + fbt_wph * 0.7));
+          let fbt_wl3 = abs(fbt_wv - 0.58 - 0.11 * sin(fbt_wu * 6.0 + 0.9 + fbt_wph * 0.5));
+          let fbt_wln = min(fbt_wl1, min(fbt_wl2, fbt_wl3));
+          fbt_wm = (1.0 - smoothstep(0.0, 0.02, abs(fbt_wu) - 1.32)) * (1.0 - smoothstep(0.035, 0.1, fbt_wln));
+        } else if (param_enum_is("writing_style", "Horizontal Text")) {
+          let fbt_wh1 = (1.0 - smoothstep(0.055, 0.095, abs(fbt_wv + 0.48))) * (1.0 - smoothstep(0.0, 0.02, abs(fbt_wu + 0.3) - 0.8));
+          let fbt_wh2 = (1.0 - smoothstep(0.055, 0.095, abs(fbt_wv))) * (1.0 - smoothstep(0.0, 0.02, abs(fbt_wu - 0.05) - 1.0));
+          let fbt_wh3 = (1.0 - smoothstep(0.055, 0.095, abs(fbt_wv - 0.48))) * (1.0 - smoothstep(0.0, 0.02, abs(fbt_wu - 0.35) - 0.65));
+          fbt_wm = max(fbt_wh1, max(fbt_wh2, fbt_wh3));
+        } else {
+          let fbt_wv1 = (1.0 - smoothstep(0.07, 0.12, abs(fbt_wu + 0.55))) * (1.0 - smoothstep(0.0, 0.02, abs(fbt_wv + 0.1) - 0.95));
+          let fbt_wv2 = (1.0 - smoothstep(0.07, 0.12, abs(fbt_wu))) * (1.0 - smoothstep(0.0, 0.02, abs(fbt_wv) - 0.8));
+          let fbt_wv3 = (1.0 - smoothstep(0.07, 0.12, abs(fbt_wu - 0.55))) * (1.0 - smoothstep(0.0, 0.02, abs(fbt_wv - 0.15) - 0.9));
+          fbt_wm = max(fbt_wv1, max(fbt_wv2, fbt_wv3));
+        }
+        let fbt_wa = clamp(fbt_wm, 0.0, 1.0) * clamp(param("writing_opacity"), 0.0, 1.0) * fbt_env;
+        fbt_dr = mix(fbt_dr, clamp(param_r("writing_color"), 0.0, 1.0), fbt_wa);
+        fbt_dg = mix(fbt_dg, clamp(param_g("writing_color"), 0.0, 1.0), fbt_wa);
+        fbt_db = mix(fbt_db, clamp(param_b("writing_color"), 0.0, 1.0), fbt_wa);
+      }
+    }
+
+    // ----- Sprocket edges / leader edges -----
+    if (param_bool("edges_enable")) {
+      let fbt_es = max(param("edges_size"), 0.05);
+      let fbt_ecx = param_x("edges_center") * fbt_w * 0.5;
+      let fbt_ecy = param_y("edges_center") * fbt_w * 0.5;
+      let fbt_ebox = 0.0;
+      if (param_enum_is("edges_style", "Single Vertical Sprocket")) {
+        let fbt_ex = (x - fbt_w * 0.5 - fbt_ecx) / (fbt_min * 0.032 * fbt_es);
+        let fbt_ey = (y - fbt_h * 0.5 - fbt_ecy) / (fbt_min * 0.05 * fbt_es);
+        fbt_ebox = max(abs(fbt_ex) / 0.8, abs(fbt_ey));
+      } else {
+        let fbt_ecount = param_enum_is("edges_style", "Sprockets Vertical A") ? 6.0 : 10.0;
+        let fbt_ewpx = fbt_min * 0.035 * fbt_es;
+        let fbt_ehpx = (fbt_h / fbt_ecount) * 0.36 * fbt_es;
+        let fbt_elx = abs(x - fbt_ecx) / fbt_ewpx;
+        let fbt_erx = abs((fbt_w - 1.0 - x) + fbt_ecx) / fbt_ewpx;
+        let fbt_edx = min(fbt_elx, fbt_erx);
+        let fbt_eper = fbt_h / fbt_ecount;
+        let fbt_eyc = mod(y - fbt_h * 0.5 - fbt_ecy + fbt_eper * 0.5, fbt_eper) - fbt_eper * 0.5;
+        let fbt_edy = abs(fbt_eyc) / max(fbt_ehpx, 0.001);
+        fbt_ebox = max(fbt_edx, fbt_edy);
+      }
+      let fbt_eout = 1.0 - smoothstep(0.035, 0.14, abs(fbt_ebox - 1.12));
+      let fbt_ecol = 1.0 - smoothstep(0.88, 1.0, fbt_ebox);
+      let fbt_eout_a = fbt_eout * fbt_env * 0.95;
+      let fbt_ecol_a = fbt_ecol * fbt_env * 0.95;
+      fbt_dr = mix(fbt_dr, clamp(param_r("edges_outline_color"), 0.0, 1.0), fbt_eout_a);
+      fbt_dg = mix(fbt_dg, clamp(param_g("edges_outline_color"), 0.0, 1.0), fbt_eout_a);
+      fbt_db = mix(fbt_db, clamp(param_b("edges_outline_color"), 0.0, 1.0), fbt_eout_a);
+      fbt_dr = mix(fbt_dr, clamp(param_r("edges_center_color"), 0.0, 1.0), fbt_ecol_a);
+      fbt_dg = mix(fbt_dg, clamp(param_g("edges_center_color"), 0.0, 1.0), fbt_ecol_a);
+      fbt_db = mix(fbt_db, clamp(param_b("edges_center_color"), 0.0, 1.0), fbt_ecol_a);
+    }
+
+    // ----- Scratches: two groups x three probability-gated woven strands -----
+    if (param_bool("scratches_enable")) {
+      let fbt_swidth = max(0.9, clamp(param("scratches_width"), 0.001, 2.0) * fbt_min * 0.08);
+      let fbt_srough = clamp(param("scratches_roughness"), 0.0, 4.0);
+      let fbt_sgap = clamp(param("gaps"), 0.0, 1.0);
+      let fbt_sop = clamp(param("scratches_opacity"), 0.0, 1.0) * fbt_env;
+      for (let fbt_sg = 0.0; fbt_sg < 2.0; fbt_sg += 1.0) {
+        let fbt_samt = (fbt_sg < 0.5) ? param("scratches1_amount") : param("scratches2_amount");
+        let fbt_sprob = clamp(fbt_samt * 0.55, 0.0, 0.95);
+        let fbt_slen = (fbt_sg < 0.5) ? 3.0 : 9.0;
+        let fbt_sep = floor(fbt_fid / fbt_slen);
+        let fbt_sgid = fbt_sg * 17.3 + fbt_seed * 13.1;
+        let fbt_sgmask = 0.0;
+        for (let fbt_ss = 0.0; fbt_ss < 3.0; fbt_ss += 1.0) {
+          let fbt_sid = fbt_sgid + fbt_ss * 3.7;
+          let fbt_sgt = hash2(fbt_sid * 1.3 + fbt_sep * 0.7, fbt_sep * 1.9 + fbt_seed * 3.1);
+          if (fbt_sgt < fbt_sprob) {
+            let fbt_sx0 = hash1(fbt_sid * 2.1 + fbt_sep * 1.3 + 0.5);
+            let fbt_sph = 6.2831853 * hash1(fbt_sid * 4.7 + fbt_seed * 2.3 + fbt_sep * 0.9);
+            let fbt_swxf = fbt_sx0 + 0.012 * sin(fbt_pyn * 6.2831853 * (1.0 + 2.0 * fbt_sg) + fbt_sph + fbt_fid * 0.07);
+            let fbt_sro = (noise1(fbt_pyn * 60.0 + fbt_fid * 0.17 + fbt_sid * 2.3, fbt_seed) - 0.5) * 2.0 * fbt_srough * max(fbt_swidth, 0.9);
+            let fbt_sd = abs(x - fbt_swxf * fbt_w - fbt_sro);
+            let fbt_sseg = hash1(floor(fbt_pyn * 90.0) + fbt_sid * 3.7 + fbt_sep * 1.9 + fbt_fid * 0.11);
+            if (fbt_sseg > fbt_sgap * 0.85) {
+              fbt_sgmask = max(fbt_sgmask, clamp(1.0 - fbt_sd / fbt_swidth, 0.0, 1.0));
+            }
+          }
+        }
+        let fbt_sa = fbt_sgmask * fbt_sop;
+        let fbt_scr = (fbt_sg < 0.5) ? clamp(param_r("scratches1_color"), 0.0, 1.0) : clamp(param_r("scratches2_color"), 0.0, 1.0);
+        let fbt_scg = (fbt_sg < 0.5) ? clamp(param_g("scratches1_color"), 0.0, 1.0) : clamp(param_g("scratches2_color"), 0.0, 1.0);
+        let fbt_scb = (fbt_sg < 0.5) ? clamp(param_b("scratches1_color"), 0.0, 1.0) : clamp(param_b("scratches2_color"), 0.0, 1.0);
+        fbt_dr = mix(fbt_dr, fbt_scr, fbt_sa);
+        fbt_dg = mix(fbt_dg, fbt_scg, fbt_sa);
+        fbt_db = mix(fbt_db, fbt_scb, fbt_sa);
+      }
+    }
+
+    // ----- Hairs and stains -----
+    if (param_bool("hairs_stains_enable")) {
+      let fbt_hgate = clamp(param("hairs_amount"), 0.0, 8.0) / 8.0 * fbt_env;
+      let fbt_hepoch = floor(fbt_fid / 4.0);
+      let fbt_hm = 0.0;
+      if (fbt_hgate > 0.0001) {
+        for (let fbt_hi = 0.0; fbt_hi < 3.0; fbt_hi += 1.0) {
+          let fbt_hg = hash2(fbt_hi * 3.17 + fbt_hepoch * 1.91 + fbt_seed * 7.3, fbt_seed * 2.9 + 1.3);
+          if (fbt_hg < fbt_hgate) {
+            let fbt_hx0 = 0.1 + 0.8 * hash1(fbt_hi * 5.1 + fbt_hepoch * 2.7 + fbt_seed * 4.1);
+            let fbt_hph = 6.2831853 * hash1(fbt_hi * 7.7 + fbt_seed * 9.1 + fbt_hepoch * 0.7);
+            let fbt_hfreq = 1.2 + 2.2 * hash1(fbt_hi * 6.1 + fbt_seed * 1.3 + fbt_hepoch * 2.3);
+            let fbt_hamp = (0.02 + 0.05 * hash1(fbt_hi * 2.3 + fbt_hepoch * 3.1 + fbt_seed)) * fbt_aspect;
+            let fbt_hslope = (hash1(fbt_hi * 9.3 + fbt_seed * 2.7 + fbt_hepoch) - 0.5) * 0.25 * fbt_aspect;
+            let fbt_hpath = (fbt_hx0 + fbt_hamp * sin(fbt_pyn * 6.2831853 * fbt_hfreq + fbt_hph) + fbt_hslope * (fbt_pyn - 0.5)) * fbt_w;
+            let fbt_hdist = abs(x - fbt_hpath);
+            let fbt_hthick = max(0.8, fbt_min * 0.0035 * (0.6 + 0.8 * hash1(fbt_hi * 4.7 + fbt_hepoch * 1.9 + fbt_seed * 6.3)));
+            fbt_hm = max(fbt_hm, clamp(1.0 - fbt_hdist / (fbt_hthick * 1.6), 0.0, 1.0));
+          }
+        }
+      }
+      let fbt_ha = fbt_hm * clamp(param("hairs_opacity"), 0.0, 1.0) * fbt_env;
+      fbt_dr = mix(fbt_dr, clamp(param_r("hairs_color"), 0.0, 1.0), fbt_ha);
+      fbt_dg = mix(fbt_dg, clamp(param_g("hairs_color"), 0.0, 1.0), fbt_ha);
+      fbt_db = mix(fbt_db, clamp(param_b("hairs_color"), 0.0, 1.0), fbt_ha);
+
+      let fbt_stgate = clamp(param("stains_density"), 0.0, 16.0) / 6.0 * fbt_env;
+      if (fbt_stgate > 0.0001) {
+        let fbt_scx = floor(fbt_pxn * 6.0);
+        let fbt_scy = floor(fbt_pyn * 4.0);
+        let fbt_sgt = hash2(fbt_scx * 1.73 + fbt_seed * 5.1, fbt_scy * 2.19 + fbt_fid * 0.137 + fbt_seed * 8.3);
+        if (fbt_sgt < fbt_stgate) {
+          let fbt_sh1 = hash2(fbt_scx * 3.1 + 1.3, fbt_scy * 4.7 + fbt_seed * 3.1 + fbt_fid * 0.07);
+          let fbt_sh2 = hash2(fbt_scx * 5.3 + 2.7, fbt_scy * 6.1 + fbt_seed * 7.7 + fbt_fid * 0.11);
+          let fbt_sh3 = hash2(fbt_scx * 7.9 + 3.9, fbt_scy * 8.3 + fbt_seed * 2.3 + fbt_fid * 0.19);
+          let fbt_sh4 = hash2(fbt_scx * 9.7 + 4.1, fbt_scy * 10.1 + fbt_seed * 6.7 + fbt_fid * 0.23);
+          let fbt_scxp = ((fbt_scx + 0.2 + 0.6 * fbt_sh1) / 6.0) * fbt_w;
+          let fbt_scyp = ((fbt_scy + 0.2 + 0.6 * fbt_sh2) / 4.0) * fbt_h;
+          let fbt_srad = clamp(param("stains_size"), 0.05, 6.0) * fbt_min * 0.06 * (0.5 + 0.9 * fbt_sh3);
+          let fbt_sdist = hypot(x - fbt_scxp, y - fbt_scyp) / fbt_srad;
+          if (fbt_sdist < 1.0) {
+            let fbt_smask = smoothstep(0.15, 1.0, 1.0 - fbt_sdist);
+            let fbt_sa = fbt_smask * clamp(param("stains_opacity"), 0.0, 1.0) * fbt_env;
+            let fbt_scolr = mix(clamp(param_r("stains_color1"), 0.0, 1.0), clamp(param_r("stains_color2"), 0.0, 1.0), fbt_sh4);
+            let fbt_scolg = mix(clamp(param_g("stains_color1"), 0.0, 1.0), clamp(param_g("stains_color2"), 0.0, 1.0), fbt_sh4);
+            let fbt_scolb = mix(clamp(param_b("stains_color1"), 0.0, 1.0), clamp(param_b("stains_color2"), 0.0, 1.0), fbt_sh4);
+            fbt_dr = mix(fbt_dr, fbt_scolr, fbt_sa);
+            fbt_dg = mix(fbt_dg, fbt_scolg, fbt_sa);
+            fbt_db = mix(fbt_db, fbt_scolb, fbt_sa);
+          }
+        }
+      }
+    }
+
+    // ----- Dust -----
+    if (param_bool("dust_enable")) {
+      let fbt_dgate = clamp(param("dust_density"), 0.0, 300.0) / 300.0 * fbt_env;
+      if (fbt_dgate > 0.0001) {
+        let fbt_dcs = max(3.0, fbt_min * 0.012);
+        let fbt_dcx = floor(x / fbt_dcs);
+        let fbt_dcy = floor(y / fbt_dcs);
+        let fbt_dgh = hash2(fbt_dcx * 1.73 + fbt_seed * 11.1, fbt_dcy * 2.17 + fbt_fid * 0.731 + fbt_seed * 3.7);
+        if (fbt_dgh < fbt_dgate * 0.25) {
+          let fbt_dh1 = hash2(fbt_dcx * 3.11 + 1.7, fbt_dcy * 4.31 + 0.9 + fbt_fid * 0.113);
+          let fbt_dh2 = hash2(fbt_dcx * 5.13 + 2.3, fbt_dcy * 6.17 + 1.1 + fbt_fid * 0.137);
+          let fbt_dh3 = hash2(fbt_dcx * 7.19 + 3.1, fbt_dcy * 8.23 + 2.9 + fbt_fid * 0.157);
+          let fbt_dh4 = hash2(fbt_dcx * 9.29 + 4.3, fbt_dcy * 10.27 + 3.7 + fbt_fid * 0.179);
+          let fbt_dcx0 = (fbt_dcx + 0.2 + 0.6 * fbt_dh1) * fbt_dcs;
+          let fbt_dcy0 = (fbt_dcy + 0.2 + 0.6 * fbt_dh2) * fbt_dcs;
+          let fbt_drad = fbt_dcs * (0.07 + 0.12 * fbt_dh3) * clamp(param("dust_size"), 0.05, 4.0) * 3.0;
+          let fbt_ddist = hypot(x - fbt_dcx0, y - fbt_dcy0) / fbt_drad;
+          if (fbt_ddist < 1.0) {
+            let fbt_da = (1.0 - smoothstep(0.35, 1.0, fbt_ddist)) * clamp(param("dust_opacity"), 0.0, 1.0) * fbt_env;
+            let fbt_dcolr = mix(clamp(param_r("dust_color1"), 0.0, 1.0), clamp(param_r("dust_color2"), 0.0, 1.0), fbt_dh4);
+            let fbt_dcolg = mix(clamp(param_g("dust_color1"), 0.0, 1.0), clamp(param_g("dust_color2"), 0.0, 1.0), fbt_dh4);
+            let fbt_dcolb = mix(clamp(param_b("dust_color1"), 0.0, 1.0), clamp(param_b("dust_color2"), 0.0, 1.0), fbt_dh4);
+            fbt_dr = mix(fbt_dr, fbt_dcolr, fbt_da);
+            fbt_dg = mix(fbt_dg, fbt_dcolg, fbt_da);
+            fbt_db = mix(fbt_db, fbt_dcolb, fbt_da);
+          }
+        }
+      }
+    }
+
+    // ----- Grain -----
+    if (param_bool("grain_enable")) {
+      let fbt_gamp = clamp(param("grain_amp"), 0.0, 2.0) * fbt_env;
+      if (fbt_gamp > 0.0001) {
+        let fbt_gsinv = 1.0 / max(clamp(param("grain_size"), 0.05, 8.0), 0.05);
+        let fbt_gx = floor(x * fbt_gsinv);
+        let fbt_gy = floor(y * fbt_gsinv);
+        let fbt_gn0 = hash2(fbt_gx * 0.731 + fbt_seed * 13.7, fbt_gy * 0.617 + fbt_fid * 1.37 + 3.1) - 0.5;
+        let fbt_gn1 = param_bool("grain_mono") ? fbt_gn0 : (hash2(fbt_gx * 0.731 + fbt_seed * 13.7 + 7.3, fbt_gy * 0.617 + fbt_fid * 1.37 + 5.7) - 0.5);
+        let fbt_gn2 = param_bool("grain_mono") ? fbt_gn0 : (hash2(fbt_gx * 0.731 + fbt_seed * 13.7 + 11.9, fbt_gy * 0.617 + fbt_fid * 1.37 + 8.3) - 0.5);
+        let fbt_glum = clamp(0.2126 * fbt_dr + 0.7152 * fbt_dg + 0.0722 * fbt_db, 0.0, 1.0);
+        let fbt_gd = clamp(param("grain_amp_darks"), 0.0, 2.0);
+        let fbt_gm = clamp(param("grain_amp_mids"), 0.0, 2.0);
+        let fbt_gb = clamp(param("grain_amp_brights"), 0.0, 2.0);
+        let fbt_gw = mix(mix(fbt_gd, fbt_gm, smoothstep(0.0, 0.5, fbt_glum)), fbt_gb, smoothstep(0.5, 1.0, fbt_glum));
+        let fbt_gam = fbt_gamp * fbt_gw * 0.1;
+        fbt_dr = clamp(fbt_dr + fbt_gn0 * fbt_gam, 0.0, 1.0);
+        fbt_dg = clamp(fbt_dg + fbt_gn1 * fbt_gam, 0.0, 1.0);
+        fbt_db = clamp(fbt_db + fbt_gn2 * fbt_gam, 0.0, 1.0);
+      }
+    }
+
+    r = clamp(fbt_dr * fbt_ba, 0.0, 1.0);
+    g = clamp(fbt_dg * fbt_ba, 0.0, 1.0);
+    b = clamp(fbt_db * fbt_ba, 0.0, 1.0);
+    a = clamp(fbt_ba, 0.0, 1.0);
+  }
+}

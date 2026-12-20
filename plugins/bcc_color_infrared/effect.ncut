@@ -1,0 +1,114 @@
+// BCC Color Infrared - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 documentation of the controls.
+// Passes: ci_prep (mono B&W filter + highlight + matte), ci_blur_h / ci_blur_v (separable 5-tap
+// binomial blur, early-out at blur 0), final shader (color correct, mist Add/Screen, matte, mix).
+output rgba8;
+
+pass ci_prep : rgba32f {
+  let ci_sa = clamp(a, 0.0, 1.0);
+  let ci_inva = (ci_sa > 0.00001) ? 1.0 / ci_sa : 0.0;
+  let ci_sr = clamp(r * ci_inva, 0.0, 1.0);
+  let ci_sg = clamp(g * ci_inva, 0.0, 1.0);
+  let ci_sb = clamp(b * ci_inva, 0.0, 1.0);
+  // Black and White filter weights (enum: Normal, Red, Green, Blue, Yellow, Orange).
+  let ci_wr = 0.2126;
+  let ci_wg = 0.7152;
+  let ci_wb = 0.0722;
+  if (param_enum_is("black_and_white", "Red")) { ci_wr = 0.60; ci_wg = 0.30; ci_wb = 0.10; }
+  if (param_enum_is("black_and_white", "Green")) { ci_wr = 0.20; ci_wg = 0.65; ci_wb = 0.15; }
+  if (param_enum_is("black_and_white", "Blue")) { ci_wr = 0.10; ci_wg = 0.25; ci_wb = 0.65; }
+  if (param_enum_is("black_and_white", "Yellow")) { ci_wr = 0.45; ci_wg = 0.45; ci_wb = 0.10; }
+  if (param_enum_is("black_and_white", "Orange")) { ci_wr = 0.55; ci_wg = 0.35; ci_wb = 0.10; }
+  let ci_mono = clamp(ci_wr * ci_sr + ci_wg * ci_sg + ci_wb * ci_sb, 0.0, 1.0);
+  // Highlight extraction for the mist (clean-room threshold 0.5).
+  let ci_hl = clamp((ci_mono - 0.5) * 2.0, 0.0, 1.0);
+  // Matte Group: luma band [position - range, position + range] with soft edges (half-width 0.08).
+  let ci_pos = clamp(param("position"), 0.0, 1.0);
+  let ci_rng = clamp(param("range"), 0.0, 1.0);
+  let ci_lo = ci_pos - ci_rng;
+  let ci_hi = ci_pos + ci_rng;
+  let ci_matte = smoothstep(ci_lo - 0.08, ci_lo + 0.08, ci_mono) * (1.0 - smoothstep(ci_hi - 0.08, ci_hi + 0.08, ci_mono));
+  r = ci_mono;
+  g = ci_hl;
+  b = ci_matte;
+  a = ci_sa;
+}
+
+pass ci_blur_h : rgba32f {
+  let ci_sp = clamp(param("blur"), 0.0, 100.0) * 0.5;
+  let ci_br = 0.0;
+  let ci_bg = 0.0;
+  let ci_bb = 0.0;
+  if (ci_sp < 0.0001) {
+    ci_br = pass_r("ci_prep", 0.0, 0.0, 1.0, 0.0);
+    ci_bg = pass_g("ci_prep", 0.0, 0.0, 1.0, 0.0);
+    ci_bb = pass_b("ci_prep", 0.0, 0.0, 1.0, 0.0);
+  } else {
+    // 5-tap binomial [1,4,6,4,1]/16 at offsets -2s, -s, 0, s, 2s.
+    ci_br = (pass_r("ci_prep", -2.0 * ci_sp, 0.0, 1.0, 0.0) + 4.0 * pass_r("ci_prep", -ci_sp, 0.0, 1.0, 0.0) + 6.0 * pass_r("ci_prep", 0.0, 0.0, 1.0, 0.0) + 4.0 * pass_r("ci_prep", ci_sp, 0.0, 1.0, 0.0) + pass_r("ci_prep", 2.0 * ci_sp, 0.0, 1.0, 0.0)) / 16.0;
+    ci_bg = (pass_g("ci_prep", -2.0 * ci_sp, 0.0, 1.0, 0.0) + 4.0 * pass_g("ci_prep", -ci_sp, 0.0, 1.0, 0.0) + 6.0 * pass_g("ci_prep", 0.0, 0.0, 1.0, 0.0) + 4.0 * pass_g("ci_prep", ci_sp, 0.0, 1.0, 0.0) + pass_g("ci_prep", 2.0 * ci_sp, 0.0, 1.0, 0.0)) / 16.0;
+    ci_bb = (pass_b("ci_prep", -2.0 * ci_sp, 0.0, 1.0, 0.0) + 4.0 * pass_b("ci_prep", -ci_sp, 0.0, 1.0, 0.0) + 6.0 * pass_b("ci_prep", 0.0, 0.0, 1.0, 0.0) + 4.0 * pass_b("ci_prep", ci_sp, 0.0, 1.0, 0.0) + pass_b("ci_prep", 2.0 * ci_sp, 0.0, 1.0, 0.0)) / 16.0;
+  }
+  r = ci_br;
+  g = ci_bg;
+  b = ci_bb;
+  a = 1.0;
+}
+
+pass ci_blur_v : rgba32f {
+  let ci_sp = clamp(param("blur"), 0.0, 100.0) * 0.5;
+  let ci_br = 0.0;
+  let ci_bg = 0.0;
+  let ci_bb = 0.0;
+  if (ci_sp < 0.0001) {
+    ci_br = pass_r("ci_blur_h", 0.0, 0.0, 1.0, 0.0);
+    ci_bg = pass_g("ci_blur_h", 0.0, 0.0, 1.0, 0.0);
+    ci_bb = pass_b("ci_blur_h", 0.0, 0.0, 1.0, 0.0);
+  } else {
+    ci_br = (pass_r("ci_blur_h", 0.0, -2.0 * ci_sp, 1.0, 0.0) + 4.0 * pass_r("ci_blur_h", 0.0, -ci_sp, 1.0, 0.0) + 6.0 * pass_r("ci_blur_h", 0.0, 0.0, 1.0, 0.0) + 4.0 * pass_r("ci_blur_h", 0.0, ci_sp, 1.0, 0.0) + pass_r("ci_blur_h", 0.0, 2.0 * ci_sp, 1.0, 0.0)) / 16.0;
+    ci_bg = (pass_g("ci_blur_h", 0.0, -2.0 * ci_sp, 1.0, 0.0) + 4.0 * pass_g("ci_blur_h", 0.0, -ci_sp, 1.0, 0.0) + 6.0 * pass_g("ci_blur_h", 0.0, 0.0, 1.0, 0.0) + 4.0 * pass_g("ci_blur_h", 0.0, ci_sp, 1.0, 0.0) + pass_g("ci_blur_h", 0.0, 2.0 * ci_sp, 1.0, 0.0)) / 16.0;
+    ci_bb = (pass_b("ci_blur_h", 0.0, -2.0 * ci_sp, 1.0, 0.0) + 4.0 * pass_b("ci_blur_h", 0.0, -ci_sp, 1.0, 0.0) + 6.0 * pass_b("ci_blur_h", 0.0, 0.0, 1.0, 0.0) + 4.0 * pass_b("ci_blur_h", 0.0, ci_sp, 1.0, 0.0) + pass_b("ci_blur_h", 0.0, 2.0 * ci_sp, 1.0, 0.0)) / 16.0;
+  }
+  r = ci_br;
+  g = ci_bg;
+  b = ci_bb;
+  a = 1.0;
+}
+
+shader {
+  let ci_sa = clamp(a, 0.0, 1.0);
+  let ci_inva = (ci_sa > 0.00001) ? 1.0 / ci_sa : 0.0;
+  let ci_sr = clamp(r * ci_inva, 0.0, 1.0);
+  let ci_sg = clamp(g * ci_inva, 0.0, 1.0);
+  let ci_sb = clamp(b * ci_inva, 0.0, 1.0);
+  let ci_keep = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+
+  // Monochrome base + color correction (Brightness, Contrast, Gamma).
+  let ci_base = clamp(pass_r("ci_prep", 0.0, 0.0, 1.0, 0.0), 0.0, 1.0);
+  let ci_gain = 1.0 + clamp(param("contrast"), -100.0, 100.0) / 100.0;
+  let ci_off = clamp(param("brightness"), -100.0, 100.0) / 100.0 * 0.5;
+  let ci_exp = pow(2.0, -clamp(param("gamma"), -100.0, 100.0) / 100.0);
+  let ci_cc = pow(clamp((ci_base - 0.5) * ci_gain + 0.5 + ci_off, 0.0, 1.0), ci_exp);
+
+  // Highlight mist from blurred highlight channel; Mist Brightness scales it (50 = 1x).
+  let ci_mist = clamp(pass_g("ci_blur_v", 0.0, 0.0, 1.0, 0.0), 0.0, 1.0) * clamp(param("mist_brightness"), 0.0, 100.0) / 50.0;
+  let ci_val = ci_cc;
+  if (param_enum_is("mist_blend", "Add")) {
+    ci_val = clamp(ci_cc + ci_mist, 0.0, 1.0);
+  } else {
+    ci_val = 1.0 - (1.0 - ci_cc) * (1.0 - clamp(ci_mist, 0.0, 1.0));
+  }
+  ci_val = clamp(ci_val, 0.0, 1.0);
+
+  // Matte (blurred by the shared Blur passes) gates the effect; View = Matte outputs it alone.
+  let ci_matte = clamp(pass_b("ci_blur_v", 0.0, 0.0, 1.0, 0.0), 0.0, 1.0);
+  let ci_out = mix(ci_sr, ci_val, ci_matte);
+  if (param_enum_is("view", "Matte")) {
+    ci_out = ci_matte;
+  }
+
+  r = clamp(mix(ci_out * ci_sa, r, ci_keep), 0.0, 1.0);
+  g = clamp(mix(ci_out * ci_sa, g, ci_keep), 0.0, 1.0);
+  b = clamp(mix(ci_out * ci_sa, b, ci_keep), 0.0, 1.0);
+  a = ci_sa;
+}

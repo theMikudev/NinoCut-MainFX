@@ -1,0 +1,185 @@
+// BCC+ Light Wrap - NinoCut MainFX (v3, clean-room)
+// Pass lw_edge: 8-probe alpha ring at Width (4 axis + 4 diagonal) -> raw edge band
+//   weight = fg_alpha * clamp(1 - min_probe_alpha, 0, 1); fg_alpha = matte alpha if input present else source alpha.
+// Pass lw_soft: 5-tap bilinear cross blur of the edge band (0.4 center + 0.15 per arm, radius = Softness*0.5).
+// Shader: wrap color (background layer or solid Wrap Color) -> Lightness -> Blend Mode over foreground straight RGB
+//   -> premultiply -> Mix with Original (Output only) -> view routing (Output/Wrap Only/Wrap on Black/Edge Map).
+output rgba8;
+
+pass lw_edge : rgba32f {
+  let lw_use = input_available("matte");
+  let lw_ea = lw_use ? clamp(input_a("matte", x, y, 0.0, 0.0), 0.0, 1.0) : clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+  let lw_w = clamp(param("width"), 0.0, 50.0);
+  let lw_e = 0.0;
+  if ((lw_w >= 0.5) && (lw_ea > 0.0)) {
+    let lw_d = lw_w * 0.70710678;
+    let lw_m = 1.0;
+    if (lw_use) {
+      lw_m = min(input_a("matte", x - lw_w, y, 0.0, 0.0), input_a("matte", x + lw_w, y, 0.0, 0.0));
+      lw_m = min(lw_m, min(input_a("matte", x, y - lw_w, 0.0, 0.0), input_a("matte", x, y + lw_w, 0.0, 0.0)));
+      lw_m = min(lw_m, min(min(input_a("matte", x - lw_d, y - lw_d, 0.0, 0.0), input_a("matte", x + lw_d, y - lw_d, 0.0, 0.0)), min(input_a("matte", x - lw_d, y + lw_d, 0.0, 0.0), input_a("matte", x + lw_d, y + lw_d, 0.0, 0.0))));
+    } else {
+      lw_m = min(sample_a(-lw_w, 0.0), sample_a(lw_w, 0.0));
+      lw_m = min(lw_m, min(sample_a(0.0, -lw_w), sample_a(0.0, lw_w)));
+      lw_m = min(lw_m, min(min(sample_a(-lw_d, -lw_d), sample_a(lw_d, -lw_d)), min(sample_a(-lw_d, lw_d), sample_a(lw_d, lw_d))));
+    }
+    lw_e = lw_ea * clamp(1.0 - lw_m, 0.0, 1.0);
+  }
+  lw_e = clamp(lw_e, 0.0, 1.0);
+  r = lw_e;
+  g = lw_e;
+  b = lw_e;
+  a = 1.0;
+}
+
+pass lw_soft : rgba32f {
+  let lw_s = clamp(param("softness"), 0.0, 50.0);
+  let lw_v = clamp(pass_r("lw_edge", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+  if (lw_s >= 0.5) {
+    let lw_rad = lw_s * 0.5;
+    lw_v = 0.4 * lw_v + 0.15 * (pass_r("lw_edge", -lw_rad, 0.0, 1.0, 0.0) + pass_r("lw_edge", lw_rad, 0.0, 1.0, 0.0) + pass_r("lw_edge", 0.0, -lw_rad, 1.0, 0.0) + pass_r("lw_edge", 0.0, lw_rad, 1.0, 0.0));
+  }
+  lw_v = clamp(lw_v, 0.0, 1.0);
+  r = lw_v;
+  g = lw_v;
+  b = lw_v;
+  a = 1.0;
+}
+
+shader {
+  let lw_sa = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+  let lw_pr = sample_r(0.0, 0.0);
+  let lw_pg = sample_g(0.0, 0.0);
+  let lw_pb = sample_b(0.0, 0.0);
+  let lw_sinv = (lw_sa > 0.0) ? (1.0 / lw_sa) : 0.0;
+  let lw_sr = clamp(lw_pr * lw_sinv, 0.0, 1.0);
+  let lw_sg = clamp(lw_pg * lw_sinv, 0.0, 1.0);
+  let lw_sb = clamp(lw_pb * lw_sinv, 0.0, 1.0);
+  let lw_wt = clamp(pass_r("lw_soft", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+  let lw_hasbg = input_available("background");
+
+  // Wrap light color: background layer RGB (unpremultiplied, fallback to wrap_color when absent) or solid wrap_color.
+  let lw_wr = clamp(param_r("wrap_color"), 0.0, 1.0);
+  let lw_wg = clamp(param_g("wrap_color"), 0.0, 1.0);
+  let lw_wb = clamp(param_b("wrap_color"), 0.0, 1.0);
+  if (!param_enum_is("wrap_source", "Solid Color") && lw_hasbg) {
+    let lw_bga = clamp(input_a("background", x, y, 0.0, 0.0), 0.0, 1.0);
+    let lw_bgi = (lw_bga > 0.0) ? (1.0 / lw_bga) : 0.0;
+    lw_wr = clamp(input_r("background", x, y, 0.0, 0.0) * lw_bgi, 0.0, 1.0);
+    lw_wg = clamp(input_g("background", x, y, 0.0, 0.0) * lw_bgi, 0.0, 1.0);
+    lw_wb = clamp(input_b("background", x, y, 0.0, 0.0) * lw_bgi, 0.0, 1.0);
+  }
+
+  // Lightness: negative multiplies (darker), positive lifts toward white (lighter).
+  let lw_l = clamp(param("lightness"), -100.0, 100.0) / 100.0;
+  if (lw_l < 0.0) {
+    let lw_mul = 1.0 + lw_l;
+    lw_wr = lw_wr * lw_mul;
+    lw_wg = lw_wg * lw_mul;
+    lw_wb = lw_wb * lw_mul;
+  } else {
+    lw_wr = lw_wr + (1.0 - lw_wr) * lw_l;
+    lw_wg = lw_wg + (1.0 - lw_wg) * lw_l;
+    lw_wb = lw_wb + (1.0 - lw_wb) * lw_l;
+  }
+  lw_wr = clamp(lw_wr, 0.0, 1.0);
+  lw_wg = clamp(lw_wg, 0.0, 1.0);
+  lw_wb = clamp(lw_wb, 0.0, 1.0);
+
+  // Blend Mode: wrap light (w) blended over foreground straight RGB (f).
+  let lw_bm = param_enum("blend_mode");
+  let lw_br = lw_sr;
+  let lw_bg = lw_sg;
+  let lw_bb = lw_sb;
+  if (lw_bm < 0.5) {
+    lw_br = 1.0 - (1.0 - lw_sr) * (1.0 - lw_wr);
+    lw_bg = 1.0 - (1.0 - lw_sg) * (1.0 - lw_wg);
+    lw_bb = 1.0 - (1.0 - lw_sb) * (1.0 - lw_wb);
+  } else if (lw_bm < 1.5) {
+    lw_br = clamp(lw_sr + lw_wr, 0.0, 1.0);
+    lw_bg = clamp(lw_sg + lw_wg, 0.0, 1.0);
+    lw_bb = clamp(lw_sb + lw_wb, 0.0, 1.0);
+  } else if (lw_bm < 2.5) {
+    lw_br = max(lw_sr, lw_wr);
+    lw_bg = max(lw_sg, lw_wg);
+    lw_bb = max(lw_sb, lw_wb);
+  } else if (lw_bm < 3.5) {
+    lw_br = (lw_sr < 0.5) ? (2.0 * lw_sr * lw_wr) : (1.0 - 2.0 * (1.0 - lw_sr) * (1.0 - lw_wr));
+    lw_bg = (lw_sg < 0.5) ? (2.0 * lw_sg * lw_wg) : (1.0 - 2.0 * (1.0 - lw_sg) * (1.0 - lw_wg));
+    lw_bb = (lw_sb < 0.5) ? (2.0 * lw_sb * lw_wb) : (1.0 - 2.0 * (1.0 - lw_sb) * (1.0 - lw_wb));
+  } else {
+    lw_br = (1.0 - 2.0 * lw_wr) * lw_sr * lw_sr + 2.0 * lw_wr * lw_sr;
+    lw_bg = (1.0 - 2.0 * lw_wg) * lw_sg * lw_sg + 2.0 * lw_wg * lw_sg;
+    lw_bb = (1.0 - 2.0 * lw_wb) * lw_sb * lw_sb + 2.0 * lw_wb * lw_sb;
+  }
+  lw_br = clamp(lw_br, 0.0, 1.0);
+  lw_bg = clamp(lw_bg, 0.0, 1.0);
+  lw_bb = clamp(lw_bb, 0.0, 1.0);
+
+  // Wrapped foreground straight -> premultiplied by source alpha, then Mix with Original (Output only).
+  let lw_fr = mix(lw_sr, lw_br, lw_wt) * lw_sa;
+  let lw_fg = mix(lw_sg, lw_bg, lw_wt) * lw_sa;
+  let lw_fb = mix(lw_sb, lw_bb, lw_wt) * lw_sa;
+  let lw_mx = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  let lw_ofr = clamp(mix(lw_fr, lw_pr, lw_mx), 0.0, 1.0);
+  let lw_ofg = clamp(mix(lw_fg, lw_pg, lw_mx), 0.0, 1.0);
+  let lw_ofb = clamp(mix(lw_fb, lw_pb, lw_mx), 0.0, 1.0);
+
+  // Wrap light layer premultiplied (alpha = edge weight).
+  let lw_lr = clamp(lw_wr * lw_wt, 0.0, 1.0);
+  let lw_lg = clamp(lw_wg * lw_wt, 0.0, 1.0);
+  let lw_lb = clamp(lw_wb * lw_wt, 0.0, 1.0);
+
+  let lw_orr = 0.0;
+  let lw_org = 0.0;
+  let lw_orb = 0.0;
+  let lw_ora = 1.0;
+  if (param_enum_is("view", "Edge Map")) {
+    lw_orr = lw_wt;
+    lw_org = lw_wt;
+    lw_orb = lw_wt;
+    lw_ora = 1.0;
+  } else if (param_enum_is("view", "Wrap on Black")) {
+    lw_orr = lw_lr;
+    lw_org = lw_lg;
+    lw_orb = lw_lb;
+    lw_ora = 1.0;
+  } else if (param_enum_is("view", "Wrap Only")) {
+    lw_orr = lw_lr;
+    lw_org = lw_lg;
+    lw_orb = lw_lb;
+    lw_ora = lw_wt;
+    if (lw_hasbg) {
+      let lw_bgr1 = input_r("background", x, y, 0.0, 0.0);
+      let lw_bgg1 = input_g("background", x, y, 0.0, 0.0);
+      let lw_bgb1 = input_b("background", x, y, 0.0, 0.0);
+      let lw_bga1 = clamp(input_a("background", x, y, 0.0, 0.0), 0.0, 1.0);
+      let lw_ik1 = 1.0 - lw_wt;
+      lw_orr = clamp(lw_lr + lw_bgr1 * lw_ik1, 0.0, 1.0);
+      lw_org = clamp(lw_lg + lw_bgg1 * lw_ik1, 0.0, 1.0);
+      lw_orb = clamp(lw_lb + lw_bgb1 * lw_ik1, 0.0, 1.0);
+      lw_ora = clamp(lw_wt + lw_bga1 * lw_ik1, 0.0, 1.0);
+    }
+  } else {
+    // Output view: wrapped foreground over optional background.
+    lw_orr = lw_ofr;
+    lw_org = lw_ofg;
+    lw_orb = lw_ofb;
+    lw_ora = lw_sa;
+    if (lw_hasbg) {
+      let lw_bgr2 = input_r("background", x, y, 0.0, 0.0);
+      let lw_bgg2 = input_g("background", x, y, 0.0, 0.0);
+      let lw_bgb2 = input_b("background", x, y, 0.0, 0.0);
+      let lw_bga2 = clamp(input_a("background", x, y, 0.0, 0.0), 0.0, 1.0);
+      let lw_ik2 = 1.0 - lw_sa;
+      lw_orr = clamp(lw_ofr + lw_bgr2 * lw_ik2, 0.0, 1.0);
+      lw_org = clamp(lw_ofg + lw_bgg2 * lw_ik2, 0.0, 1.0);
+      lw_orb = clamp(lw_ofb + lw_bgb2 * lw_ik2, 0.0, 1.0);
+      lw_ora = clamp(lw_sa + lw_bga2 * lw_ik2, 0.0, 1.0);
+    }
+  }
+  r = lw_orr;
+  g = lw_org;
+  b = lw_orb;
+  a = lw_ora;
+}

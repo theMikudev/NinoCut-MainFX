@@ -1,0 +1,244 @@
+// DefocusPrism - NinoCut MainFX (v3)
+// Clean-room remake of Boris FX Sapphire 2027 "DefocusPrism" (S_DefocusPrism) from public docs.
+// Fuel-aware single shader: 9 fixed taps (center + 8 ring taps), one channel read per ring tap,
+// nearest sampling, no trig for Circle, and noise / gauss / gamma paths only run when enabled.
+output rgba8;
+
+fn dp_polyf(ang, sides) =
+  (sides < 2.5) ? 1.0 :
+  (cos(3.14159265359 / sides) / max(cos(mod(ang + 3.14159265359 / sides, 6.28318530718 / sides) - 3.14159265359 / sides), 0.0001));
+
+fn dp_iris_r(ang, sides, rnd) =
+  (sides < 2.5) ? 1.0 :
+  max(0.15, mix(dp_polyf(ang, sides), 1.0, clamp(rnd, 0.0, 1.0))
+    * ((rnd < 0.0) ? (1.0 - 0.35 * rnd * cos(sides * ang)) :
+       ((rnd > 1.0) ? (1.0 - 0.15 * (rnd - 1.0) * cos(sides * ang)) : 1.0)));
+
+fn dp_ca(k) =
+  (k == 1.0) ? 1.0 : ((k == 2.0) ? 0.70710678 : ((k == 3.0) ? 0.0 : ((k == 4.0) ? -0.70710678 : ((k == 5.0) ? -1.0 : ((k == 6.0) ? -0.70710678 : ((k == 7.0) ? 0.0 : 0.70710678))))));
+
+fn dp_sa(k) =
+  (k == 1.0) ? 0.0 : ((k == 2.0) ? 0.70710678 : ((k == 3.0) ? 1.0 : ((k == 4.0) ? 0.70710678 : ((k == 5.0) ? 0.0 : ((k == 6.0) ? -0.70710678 : ((k == 7.0) ? -1.0 : -0.70710678))))));
+
+fn dp_wrapc(c, size, mode) =
+  (size <= 1.0) ? 0.0 :
+  ((mode < 1.5) ? mod(c, size) :
+  ((mod(c, 2.0 * (size - 1.0)) <= (size - 1.0)) ? mod(c, 2.0 * (size - 1.0)) : (2.0 * (size - 1.0)) - mod(c, 2.0 * (size - 1.0))));
+
+fn dp_wrapx(px, em) = (em > 0.5) ? dp_wrapc(px, width, em) : px;
+
+fn dp_wrapy(py, em) = (em > 0.5) ? dp_wrapc(py, height, em) : py;
+
+fn dp_inb(px, py, em) = (em > 0.5) || ((px >= 0.0) && (px <= width - 1.0) && (py >= 0.0) && (py <= height - 1.0));
+
+fn dp_preval(v, al, pref) = (pref > 0.5) ? v : ((al > 0.00001) ? clamp(v / al, 0.0, 1.0) : 0.0);
+
+fn dp_tap_r(px, py, em, pref) = dp_inb(px, py, em) ? dp_preval(input_r("source", dp_wrapx(px, em), dp_wrapy(py, em), 0.0, 0.0), input_a("source", dp_wrapx(px, em), dp_wrapy(py, em), 0.0, 0.0), pref) : 0.0;
+
+fn dp_tap_g(px, py, em, pref) = dp_inb(px, py, em) ? dp_preval(input_g("source", dp_wrapx(px, em), dp_wrapy(py, em), 0.0, 0.0), input_a("source", dp_wrapx(px, em), dp_wrapy(py, em), 0.0, 0.0), pref) : 0.0;
+
+fn dp_tap_b(px, py, em, pref) = dp_inb(px, py, em) ? dp_preval(input_b("source", dp_wrapx(px, em), dp_wrapy(py, em), 0.0, 0.0), input_a("source", dp_wrapx(px, em), dp_wrapy(py, em), 0.0, 0.0), pref) : 0.0;
+
+fn dp_mask_raw(px, py, use_alpha) =
+  clamp((use_alpha > 0.5) ? input_a("mask", px, py, 0.0, 0.0)
+    : (0.2126 * input_r("mask", px, py, 0.0, 0.0) + 0.7152 * input_g("mask", px, py, 0.0, 0.0) + 0.0722 * input_b("mask", px, py, 0.0, 0.0)), 0.0, 1.0);
+
+shader {
+  let d_w = clamp(param("defocus_width"), 0.0, 2.0);
+  let d_gb = clamp(param("gauss_blur"), 0.0, 4.0);
+  let d_sides = (param_enum("shape") < 0.5) ? 0.0 : (param_enum("shape") + 2.0);
+  let d_rnd = clamp(param("roundness"), -4.0, 4.0);
+  let d_rot = radians(clamp(param("rotate"), -360.0, 360.0));
+  let d_relh = clamp(param("rel_height"), 0.01, 8.0);
+  let d_minwh = max(min(width, height), 1.0);
+  let d_rad = d_w * 0.5 * d_minwh;
+
+  if (param_bool("show_shape")) {
+    let d_vr = clamp(d_w * 0.5, 0.02, 0.45) * d_minwh;
+    let d_vx = (x + 0.5 - width * 0.5) / d_vr;
+    let d_vy = (y + 0.5 - height * 0.5) / (d_vr * d_relh);
+    let d_rd = hypot(d_vx, d_vy);
+    let d_ra = atan2(d_vy, d_vx) - d_rot;
+    let d_ir = dp_iris_r(d_ra, d_sides, d_rnd);
+    let d_shp = clamp((d_ir - d_rd) * 6.0 + 0.5, 0.0, 1.0);
+    let d_bk0 = clamp(param("bokeh"), -1.0, 1.0);
+    let d_shv = clamp(d_shp * (1.0 + d_bk0 * 0.5 * (1.0 - d_rd * d_rd)), 0.0, 1.0);
+    r = d_shv;
+    g = d_shv;
+    b = d_shv;
+    a = 1.0;
+  } else if ((d_rad <= 0.0001) && (d_gb <= 0.0001)) {
+    r = r;
+    g = g;
+    b = b;
+    a = a;
+  } else {
+    let d_allop = param_enum_is("opacity", "All Opaque");
+    let d_pre = param_enum_is("opacity", "As Premult");
+    let d_pref = d_pre ? 1.0 : 0.0;
+    let d_em = param_enum("edge_mode");
+    let d_sep = clamp(param("chroma_sep"), -1.0, 1.0);
+    let d_thick = clamp(param("chroma_ringthick"), 0.01, 1.0);
+    let d_bk = clamp(param("bokeh"), -1.0, 1.0);
+    let d_wc = clamp(0.25 + 0.2 * d_bk, 0.02, 0.45);
+    let d_wr = (1.0 - d_wc) * 0.125;
+    let d_gbf = (d_gb > 0.0001) ? ((d_gb / (1.0 + d_gb)) * 0.6) : 0.0;
+    let d_gam = clamp(param("use_gamma"), 0.1, 4.0);
+    let d_useg = abs(d_gam - 1.0) > 0.0001;
+    let d_invg = 1.0 / d_gam;
+    let d_boost = clamp(param("boost_highlights"), 0.0, 4.0);
+    let d_hthr = max(param("hilight_threshold"), 0.0);
+    let d_ln = clamp(param("lens_noise"), 0.0, 4.0);
+    let d_nf = clamp(param("noise_freq"), 0.01, 200.0);
+    let d_nrx = clamp(param("noise_freq_rel_x"), 0.01, 16.0);
+    let d_ns = max(param("noise_seed"), 0.0);
+    let d_cd = clamp(param("chroma_distort"), -8.0, 8.0);
+    let d_usecd = abs(d_cd) > 0.00001;
+    let d_fcx = 0.5 * (width - 1.0);
+    let d_fcy = 0.5 * (height - 1.0);
+    let d_iw = 1.0 / max(0.5 * width, 1.0);
+    let d_ih = 1.0 / max(0.5 * height, 1.0);
+    let d_thin = max(0.05, 1.0 - 0.5 * d_thick);
+    let d_thout = 1.0 + 0.5 * d_thick;
+    let d_sxf = 1.0 + 0.5 * d_sep;
+    let d_sxb = 1.0 - 0.5 * d_sep;
+
+    // Center tap: working straight RGB (Normal / All Opaque) or stored RGB (As Premult).
+    let d_ca0 = clamp(input_a("source", x, y, 0.0, 0.0), 0.0, 1.0);
+    let d_cinv = d_pre ? 1.0 : ((d_ca0 > 0.00001) ? (1.0 / d_ca0) : 0.0);
+    let d_r0 = clamp(input_r("source", x, y, 0.0, 0.0) * d_cinv, 0.0, 1.0);
+    let d_g0 = clamp(input_g("source", x, y, 0.0, 0.0) * d_cinv, 0.0, 1.0);
+    let d_b0 = clamp(input_b("source", x, y, 0.0, 0.0) * d_cinv, 0.0, 1.0);
+    let d_l0 = 0.2126 * d_r0 + 0.7152 * d_g0 + 0.0722 * d_b0;
+    let d_gn0 = (d_boost > 0.0 && d_l0 > d_hthr) ? (1.0 + d_boost * (d_l0 - d_hthr)) : 1.0;
+    let d_tr0 = clamp(d_r0 * d_gn0, 0.0, 1.0);
+    let d_tg0 = clamp(d_g0 * d_gn0, 0.0, 1.0);
+    let d_tb0 = clamp(d_b0 * d_gn0, 0.0, 1.0);
+    let d_vr0 = d_useg ? pow(max(d_tr0, 0.0), d_gam) : d_tr0;
+    let d_vg0 = d_useg ? pow(max(d_tg0, 0.0), d_gam) : d_tg0;
+    let d_vb0 = d_useg ? pow(max(d_tb0, 0.0), d_gam) : d_tb0;
+
+    let d_ar = d_wc * d_vr0;
+    let d_ag = d_wc * d_vg0;
+    let d_ab = d_wc * d_vb0;
+
+    // 8 ring taps at fixed 45-degree directions; alternate inner / outer band radius per channel.
+    for (let d_k = 1.0; d_k <= 8.0; d_k = d_k + 1.0) {
+      let d_ck = dp_ca(d_k);
+      let d_sk = dp_sa(d_k);
+      let d_la = (d_k - 1.0) * 0.78539816339 - d_rot;
+      let d_ir = dp_iris_r(d_la, d_sides, d_rnd);
+      let d_tf = (mod(d_k, 2.0) > 0.5) ? d_thin : d_thout;
+      let d_rg = d_rad * d_ir * d_tf;
+      let d_rr = d_rg * d_sxf;
+      let d_rb = d_rg * d_sxb;
+      let d_wt = d_wr;
+      if (d_ln > 0.0001) {
+        let d_nz = noise2((x + d_ck * d_rg) / max(width, 1.0) * d_nf * d_nrx, (y + d_sk * d_rg * d_relh) / max(height, 1.0) * d_nf, d_ns);
+        d_wt = d_wr * max(0.0, 1.0 + d_ln * 0.8 * (d_nz - 0.5));
+      }
+      if (d_wt > 0.0) {
+        let d_pxr = x + d_ck * d_rr;
+        let d_pyr = y + d_sk * d_rr * d_relh;
+        let d_pxg = x + d_ck * d_rg;
+        let d_pyg = y + d_sk * d_rg * d_relh;
+        let d_pxb = x + d_ck * d_rb;
+        let d_pyb = y + d_sk * d_rb * d_relh;
+        if (d_usecd) {
+          let d_nxr = (d_pxr - d_fcx) * d_iw;
+          let d_nyr = (d_pyr - d_fcy) * d_ih;
+          let d_scr = 1.0 + 0.05 * d_cd * (d_nxr * d_nxr + d_nyr * d_nyr);
+          d_pxr = d_fcx + (d_pxr - d_fcx) * d_scr;
+          d_pyr = d_fcy + (d_pyr - d_fcy) * d_scr;
+          let d_nxb = (d_pxb - d_fcx) * d_iw;
+          let d_nyb = (d_pyb - d_fcy) * d_ih;
+          let d_scb = 1.0 - 0.05 * d_cd * (d_nxb * d_nxb + d_nyb * d_nyb);
+          d_pxb = d_fcx + (d_pxb - d_fcx) * d_scb;
+          d_pyb = d_fcy + (d_pyb - d_fcy) * d_scb;
+        }
+        let d_srx = dp_tap_r(d_pxr, d_pyr, d_em, d_pref);
+        let d_sgx = dp_tap_g(d_pxg, d_pyg, d_em, d_pref);
+        let d_sbx = dp_tap_b(d_pxb, d_pyb, d_em, d_pref);
+        let d_sl = 0.2126 * d_srx + 0.7152 * d_sgx + 0.0722 * d_sbx;
+        let d_sgn = (d_boost > 0.0 && d_sl > d_hthr) ? (1.0 + d_boost * (d_sl - d_hthr)) : 1.0;
+        let d_er = clamp(d_srx * d_sgn, 0.0, 1.0);
+        let d_eg = clamp(d_sgx * d_sgn, 0.0, 1.0);
+        let d_eb = clamp(d_sbx * d_sgn, 0.0, 1.0);
+        if (d_useg) {
+          d_ar = d_ar + d_wt * pow(max(d_er, 0.0), d_gam);
+          d_ag = d_ag + d_wt * pow(max(d_eg, 0.0), d_gam);
+          d_ab = d_ab + d_wt * pow(max(d_eb, 0.0), d_gam);
+        } else {
+          d_ar = d_ar + d_wt * d_er;
+          d_ag = d_ag + d_wt * d_eg;
+          d_ab = d_ab + d_wt * d_eb;
+        }
+      }
+    }
+
+    let d_br = d_useg ? pow(max(d_ar, 0.0), d_invg) : d_ar;
+    let d_bg = d_useg ? pow(max(d_ag, 0.0), d_invg) : d_ag;
+    let d_bb = d_useg ? pow(max(d_ab, 0.0), d_invg) : d_ab;
+
+    // Compact Gauss Blur approximation: blend with a 5-tap cross average of the straight source.
+    if (d_gbf > 0.0001) {
+      let d_gx = d_rad * 0.5;
+      let d_gy = d_rad * 0.5 * d_relh;
+      let d_qr = d_r0;
+      let d_qg = d_g0;
+      let d_qb = d_b0;
+      for (let d_j = 1.0; d_j <= 4.0; d_j = d_j + 1.0) {
+        let d_jx = x + dp_ca(d_j) * d_gx;
+        let d_jy = y + dp_sa(d_j) * d_gy;
+        d_qr = d_qr + 0.60653066 * dp_tap_r(d_jx, d_jy, d_em, d_pref);
+        d_qg = d_qg + 0.60653066 * dp_tap_g(d_jx, d_jy, d_em, d_pref);
+        d_qb = d_qb + 0.60653066 * dp_tap_b(d_jx, d_jy, d_em, d_pref);
+      }
+      let d_ginv = 1.0 / 3.42612264;
+      d_br = mix(d_br, d_qr * d_ginv, d_gbf);
+      d_bg = mix(d_bg, d_qg * d_ginv, d_gbf);
+      d_bb = mix(d_bb, d_qb * d_ginv, d_gbf);
+    }
+
+    let d_bri = clamp(param("brightness"), 0.0, 4.0);
+    let d_od = clamp(param("offset_darks"), -1.0, 1.0);
+    let d_mx = clamp(param("mix_with_source"), 0.0, 1.0);
+    let d_kr = clamp(param_r("scale_color"), 0.0, 4.0);
+    let d_kg = clamp(param_g("scale_color"), 0.0, 4.0);
+    let d_kb = clamp(param_b("scale_color"), 0.0, 4.0);
+    let d_fr = clamp(d_br * d_bri, 0.0, 4.0);
+    let d_fg = clamp(d_bg * d_bri, 0.0, 4.0);
+    let d_fb = clamp(d_bb * d_bri, 0.0, 4.0);
+    d_fr = clamp((d_fr + d_od * max(1.0 - d_fr, 0.0)) * d_kr, 0.0, 1.0);
+    d_fg = clamp((d_fg + d_od * max(1.0 - d_fg, 0.0)) * d_kg, 0.0, 1.0);
+    d_fb = clamp((d_fb + d_od * max(1.0 - d_fb, 0.0)) * d_kb, 0.0, 1.0);
+    d_fr = mix(d_fr, d_r0, d_mx);
+    d_fg = mix(d_fg, d_g0, d_mx);
+    d_fb = mix(d_fb, d_b0, d_mx);
+
+    let d_oa = d_allop ? 1.0 : d_ca0;
+    let d_resr = d_allop ? clamp(d_fr, 0.0, 1.0) : ((d_pre) ? clamp(d_fr, 0.0, d_oa) : clamp(d_fr, 0.0, 1.0) * d_oa);
+    let d_resg = d_allop ? clamp(d_fg, 0.0, 1.0) : ((d_pre) ? clamp(d_fg, 0.0, d_oa) : clamp(d_fg, 0.0, 1.0) * d_oa);
+    let d_resb = d_allop ? clamp(d_fb, 0.0, 1.0) : ((d_pre) ? clamp(d_fb, 0.0, d_oa) : clamp(d_fb, 0.0, 1.0) * d_oa);
+    let d_resa = d_oa;
+
+    if (input_available("mask")) {
+      let d_mv = dp_mask_raw(x, y, param_enum("mask_use"));
+      if (param_bool("invert_mask")) {
+        d_mv = 1.0 - d_mv;
+      }
+      let d_ir0 = clamp(input_r("source", x, y, 0.0, 0.0), 0.0, 1.0);
+      let d_ig0 = clamp(input_g("source", x, y, 0.0, 0.0), 0.0, 1.0);
+      let d_ib0 = clamp(input_b("source", x, y, 0.0, 0.0), 0.0, 1.0);
+      let d_ia0 = clamp(input_a("source", x, y, 0.0, 0.0), 0.0, 1.0);
+      d_resr = mix(d_ir0, d_resr, d_mv);
+      d_resg = mix(d_ig0, d_resg, d_mv);
+      d_resb = mix(d_ib0, d_resb, d_mv);
+      d_resa = mix(d_ia0, d_resa, d_mv);
+    }
+    r = clamp(d_resr, 0.0, 1.0);
+    g = clamp(d_resg, 0.0, 1.0);
+    b = clamp(d_resb, 0.0, 1.0);
+    a = clamp(d_resa, 0.0, 1.0);
+  }
+}

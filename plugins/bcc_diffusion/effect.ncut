@@ -1,0 +1,144 @@
+// BCC+ Diffusion - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 documentation of the controls.
+// Single-pass: procedural diffusion texture + 5-tap cross diffusion of thresholded highlights,
+// shadows or both, screen-composited over the source with optional contrast/saturation trim.
+// The official texture library is approximated by a built-in two-octave value-noise field.
+output rgba8;
+
+fn df_lum(rr, gg, bb) = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
+
+// Luma glow mask. tgt: 0 = Highlights, 1 = Shadows, 2 = Both. pos = threshold 0..1, hw = half ramp width.
+fn df_mask(l, pos, hw, tgt) =
+  (tgt > 1.5) ? 1.0 :
+  (tgt > 0.5)
+    ? (1.0 - smoothstep(0.0, 1.0, clamp((l - (pos - hw)) / max(2.0 * hw, 0.0001), 0.0, 1.0)))
+    : smoothstep(0.0, 1.0, clamp((l - (pos - hw)) / max(2.0 * hw, 0.0001), 0.0, 1.0));
+
+shader {
+  let df_view_matte = param_enum_is("view", "Matte");
+  let df_view_tex = param_enum_is("view", "Texture");
+  let df_amt = clamp(param("amount"), 0.0, 100.0) / 100.0;
+  let df_mix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+
+  if (df_view_matte || df_view_tex || (df_amt > 0.0001 && df_mix < 0.9999)) {
+    let df_sa = clamp(a, 0.0, 1.0);
+    let df_inva = (df_sa > 0.000001) ? 1.0 / df_sa : 0.0;
+    let df_sr = clamp(r * df_inva, 0.0, 1.0);
+    let df_sg = clamp(g * df_inva, 0.0, 1.0);
+    let df_sb = clamp(b * df_inva, 0.0, 1.0);
+    let df_min = max(min(width, height), 1.0);
+
+    // Procedural texture layer: two-octave value noise, cell size 2..96 px (exponential).
+    let df_tsc = clamp(param("texture_scale"), 0.0, 100.0) / 100.0;
+    let df_cell = 2.0 * pow(48.0, df_tsc);
+    let df_tx = (x + 0.5) / df_cell;
+    let df_ty = (y + 0.5) / df_cell;
+    let df_tex = clamp(0.65 * noise2(df_tx, df_ty, 13.7) + 0.35 * noise2(df_tx * 2.3 + 5.1, df_ty * 2.3 + 9.2, 29.3), 0.0, 1.0);
+
+    let df_pos = clamp(param("position"), 0.0, 100.0) / 100.0;
+    let df_rng = clamp(param("range"), 0.0, 100.0) / 100.0;
+    let df_hw = max(df_rng * 0.5, 0.01);
+    let df_tgt = param_enum("target");
+
+    if (df_view_matte) {
+      let df_ml = df_mask(df_lum(df_sr, df_sg, df_sb), df_pos, df_hw, df_tgt);
+      r = df_ml * df_sa;
+      g = df_ml * df_sa;
+      b = df_ml * df_sa;
+      a = df_sa;
+    } else {
+      if (df_view_tex) {
+        r = df_tex * df_sa;
+        g = df_tex * df_sa;
+        b = df_tex * df_sa;
+        a = df_sa;
+      } else {
+        let df_tr = clamp(param_r("color"), 0.0, 1.0);
+        let df_tg = clamp(param_g("color"), 0.0, 1.0);
+        let df_tb = clamp(param_b("color"), 0.0, 1.0);
+        let df_off = min((clamp(param("blur"), 0.0, 100.0) / 100.0) * 0.06 * df_min, 128.0);
+
+        // 5-tap cross average of masked, tinted emission: centre 0.36 + four axis taps 0.16 each.
+        let df_ar = 0.0;
+        let df_ag = 0.0;
+        let df_ab = 0.0;
+        let df_aa = 0.0;
+        for (let df_k = 0.0; df_k < 5.0; df_k += 1.0) {
+          let df_ox = 0.0;
+          let df_oy = 0.0;
+          let df_wk = 0.36;
+          if (df_k > 0.5) {
+            df_wk = 0.16;
+            if (df_k < 1.5) { df_ox = -df_off; }
+            else {
+              if (df_k < 2.5) { df_ox = df_off; }
+              else {
+                if (df_k < 3.5) { df_oy = -df_off; }
+                else { df_oy = df_off; }
+              }
+            }
+          }
+          let df_pr = sample_r(df_ox, df_oy);
+          let df_pg = sample_g(df_ox, df_oy);
+          let df_pb = sample_b(df_ox, df_oy);
+          let df_pa = clamp(sample_a(df_ox, df_oy), 0.0, 1.0);
+          let df_pia = (df_pa > 0.000001) ? 1.0 / df_pa : 0.0;
+          let df_xr = clamp(df_pr * df_pia, 0.0, 1.0);
+          let df_xg = clamp(df_pg * df_pia, 0.0, 1.0);
+          let df_xb = clamp(df_pb * df_pia, 0.0, 1.0);
+          let df_xm = df_mask(df_lum(df_xr, df_xg, df_xb), df_pos, df_hw, df_tgt);
+          let df_ew = df_wk * df_xm * df_pa;
+          df_ar = df_ar + df_ew * df_xr;
+          df_ag = df_ag + df_ew * df_xg;
+          df_ab = df_ab + df_ew * df_xb;
+          df_aa = df_aa + df_wk * df_pa;
+        }
+        let df_invb = (df_aa > 0.000001) ? 1.0 / df_aa : 0.0;
+        let df_br = clamp(df_ar * df_invb, 0.0, 1.0);
+        let df_bg = clamp(df_ag * df_invb, 0.0, 1.0);
+        let df_bb = clamp(df_ab * df_invb, 0.0, 1.0);
+
+        // Tint + procedural texture modulation of the diffused layer.
+        let df_tmod = mix(1.0, 0.6 + 0.8 * df_tex, clamp(param("texture_amount"), 0.0, 100.0) / 100.0);
+        let df_gain = df_amt * 1.2;
+        let df_gr = df_br * df_tr * df_tmod * df_gain;
+        let df_gg = df_bg * df_tg * df_tmod * df_gain;
+        let df_gb = df_bb * df_tb * df_tmod * df_gain;
+
+        // Screen the diffusion over the source.
+        let df_or = df_sr + df_gr - df_sr * df_gr;
+        let df_og = df_sg + df_gg - df_sg * df_gg;
+        let df_ob = df_sb + df_gb - df_sb * df_gb;
+
+        // Atmospheric contrast reduction around mid-gray, then optional Contrast/Saturation trim.
+        let df_cf = 1.0 - 0.20 * df_amt;
+        df_or = 0.5 + (df_or - 0.5) * df_cf;
+        df_og = 0.5 + (df_og - 0.5) * df_cf;
+        df_ob = 0.5 + (df_ob - 0.5) * df_cf;
+
+        let df_con = clamp(param("contrast"), -100.0, 100.0) / 100.0;
+        if (abs(df_con) > 0.000001) {
+          let df_cg = 1.0 + df_con;
+          df_or = 0.5 + (df_or - 0.5) * df_cg;
+          df_og = 0.5 + (df_og - 0.5) * df_cg;
+          df_ob = 0.5 + (df_ob - 0.5) * df_cg;
+        }
+        let df_sat = clamp(param("saturation"), -100.0, 100.0) / 100.0;
+        if (abs(df_sat) > 0.000001) {
+          let df_sl = df_lum(df_or, df_og, df_ob);
+          let df_sf = 1.0 + df_sat;
+          df_or = df_sl + (df_or - df_sl) * df_sf;
+          df_og = df_sl + (df_og - df_sl) * df_sf;
+          df_ob = df_sl + (df_ob - df_sl) * df_sf;
+        }
+        let df_fr = clamp(mix(clamp(df_or, 0.0, 1.0), df_sr, df_mix), 0.0, 1.0);
+        let df_fg = clamp(mix(clamp(df_og, 0.0, 1.0), df_sg, df_mix), 0.0, 1.0);
+        let df_fb = clamp(mix(clamp(df_ob, 0.0, 1.0), df_sb, df_mix), 0.0, 1.0);
+        r = df_fr * df_sa;
+        g = df_fg * df_sa;
+        b = df_fb * df_sa;
+        a = df_sa;
+      }
+    }
+  }
+}

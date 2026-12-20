@@ -1,0 +1,269 @@
+// DissolveZap - NinoCut MainFX (v3)
+// Clean-room remake of the documented Boris FX Sapphire 2027 DissolveZap (S_DissolveZap) transition.
+// pass zp_geom builds a bounded 116-segment lightning table once per frame (pixel 0,0) from Start/End/Vary Endpoint,
+// seeded jagged 3-segment paths and optional single branch segments. The final shader adds capsule cores, quadratic
+// bolt glow, a 5-tap input-derived background bloom and the midpoint-compressed dissolve, with exact 0/1 early-outs.
+output rgba8;
+
+buffer ZP_AX[128];
+buffer ZP_AY[128];
+buffer ZP_BX[128];
+buffer ZP_BY[128];
+buffer ZP_HW[128];
+buffer ZP_IW[128];
+buffer ZP_META[2];
+
+fn zp_speed(p, speed) = clamp((p - 0.5) * speed + 0.5, 0.0, 1.0);
+
+fn zp_pathx(ax, bx, px, j1, j2, u) =
+  ax + (bx - ax) * u + px * (j1 * sin(3.14159265359 * u) + j2 * sin(6.28318530718 * u));
+
+fn zp_pathy(ay, by, py, j1, j2, u) =
+  ay + (by - ay) * u + py * (j1 * sin(3.14159265359 * u) + j2 * sin(6.28318530718 * u));
+
+// Geometry pass: fills segment buffers once at pixel (0,0); passes zero RGBA.
+pass zp_geom : rgba8 {
+  r = 0.0;
+  g = 0.0;
+  b = 0.0;
+  a = 0.0;
+  if ((x < 0.5) && (y < 0.5)) {
+    let zp_raw = clamp(param("progress"), 0.0, 1.0);
+    if (param_bool("auto_trans")) {
+      let zp_tot = duration * fps;
+      zp_raw = (zp_tot > 1.000001) ? clamp(frame / (zp_tot - 1.0), 0.0, 1.0) : 0.0;
+    }
+    let zp_q = zp_raw;
+    if (param_enum_is("transition_dir", "Dissolve On from Bg")) { zp_q = 1.0 - zp_q; }
+    let zp_env = clamp(sin(3.14159265359 * zp_q), 0.0, 1.0);
+    let zp_n = clamp(round(param("max_bolts")), 1.0, 40.0);
+    let zp_seed = clamp(round(param("rand_seed")), 0.0, 10000.0);
+    let zp_fseed = zp_seed * 1.37 + 11.0;
+    let zp_rad = max(0.5 * min(width, height), 1.0);
+    let zp_cx = (width - 1.0) * 0.5;
+    let zp_cy = (height - 1.0) * 0.5;
+    let zp_sx = zp_cx + clamp(param_x("start"), -8.0, 8.0) * zp_rad;
+    let zp_sy = zp_cy + clamp(param_y("start"), -8.0, 8.0) * zp_rad;
+    let zp_exb = zp_cx + clamp(param_x("end"), -8.0, 8.0) * zp_rad;
+    let zp_eyb = zp_cy + clamp(param_y("end"), -8.0, 8.0) * zp_rad;
+    let zp_vary = clamp(param("vary_endpoint"), 0.0, 8.0);
+    let zp_hwb = clamp(param("bolt_width"), 0.0, 2.0) * 0.10 * zp_rad;
+    let zp_branchp = clamp(param("branchiness"), 0.0, 20.0) / 20.0;
+    let zp_u0 = clamp(param("start_offset"), 0.0, 1.0);
+    let zp_u1 = clamp(param("start_offset") + param("length"), 0.0, 1.0);
+    let zp_du = zp_u1 - zp_u0;
+    let zp_count = 0.0;
+    if ((zp_env > 0.0001) && (zp_du > 0.0005) && ((zp_hwb > 0.00001) || (param("zap_glow_bright") > 0.00001))) {
+      for (let zp_i = 0.0; zp_i < zp_n; zp_i += 1.0) {
+        let zp_thr = (zp_i + 0.5) / zp_n;
+        let zp_vis = smoothstep(zp_thr - 0.12, zp_thr + 0.12, zp_env);
+        if (zp_vis > 0.001) {
+          // Scatter the endpoint in a disk of radius Vary Endpoint; angle drifts slowly and jitters per frame.
+          let zp_er = zp_vary * sqrt(hash2(zp_i * 3.71 + zp_fseed, zp_seed + 1.0)) * zp_rad;
+          let zp_ea = 6.28318530718 * hash2(zp_i * 5.13 + zp_fseed + 9.0, zp_seed + 2.0) + frame * 0.19 * (0.4 + hash2(zp_i + 4.0, zp_seed + 9.0));
+          let zp_ja = 0.10 * (noise1(frame * 0.37 + zp_i * 3.1, zp_seed + 5.0) * 2.0 - 1.0);
+          let zp_ex = zp_exb + cos(zp_ea + zp_ja) * zp_er;
+          let zp_ey = zp_eyb + sin(zp_ea + zp_ja) * zp_er;
+          let zp_dx = zp_ex - zp_sx;
+          let zp_dy = zp_ey - zp_sy;
+          let zp_len = max(hypot(zp_dx, zp_dy), 0.001);
+          let zp_ux = zp_dx / zp_len;
+          let zp_uy = zp_dy / zp_len;
+          let zp_perpx = -zp_uy;
+          let zp_perpy = zp_ux;
+
+          // Seeded bend amplitudes with per-frame flicker; bounded by 22% of length and 20% of half-min frame.
+          let zp_fk = 0.55 + 0.45 * (noise1(frame * 0.53 + zp_i * 7.31, zp_seed + 11.0) * 2.0 - 1.0);
+          let zp_fk2 = 0.55 + 0.45 * (noise1(frame * 0.41 + zp_i * 5.17, zp_seed + 13.0) * 2.0 - 1.0);
+          let zp_jamp = min(zp_len * 0.22, 0.20 * zp_rad);
+          let zp_j1 = (hash2(zp_i * 9.1 + zp_fseed, zp_seed + 17.0) * 2.0 - 1.0) * zp_fk * zp_jamp;
+          let zp_j2 = (hash2(zp_i * 4.7 + zp_fseed, zp_seed + 19.0) * 2.0 - 1.0) * zp_fk2 * zp_jamp;
+
+          // Four samples along the drawn sub-range [u0, u1] give a 3-segment jagged main bolt.
+          let zp_uA = zp_u0;
+          let zp_uB = zp_u0 + zp_du / 3.0;
+          let zp_uC = zp_u0 + zp_du * 0.6666666667;
+          let zp_uD = zp_u1;
+          let zp_p0x = zp_pathx(zp_sx, zp_ex, zp_perpx, zp_j1, zp_j2, zp_uA);
+          let zp_p0y = zp_pathy(zp_sy, zp_ey, zp_perpy, zp_j1, zp_j2, zp_uA);
+          let zp_p1x = zp_pathx(zp_sx, zp_ex, zp_perpx, zp_j1, zp_j2, zp_uB);
+          let zp_p1y = zp_pathy(zp_sy, zp_ey, zp_perpy, zp_j1, zp_j2, zp_uB);
+          let zp_p2x = zp_pathx(zp_sx, zp_ex, zp_perpx, zp_j1, zp_j2, zp_uC);
+          let zp_p2y = zp_pathy(zp_sy, zp_ey, zp_perpy, zp_j1, zp_j2, zp_uC);
+          let zp_p3x = zp_pathx(zp_sx, zp_ex, zp_perpx, zp_j1, zp_j2, zp_uD);
+          let zp_p3y = zp_pathy(zp_sy, zp_ey, zp_perpy, zp_j1, zp_j2, zp_uD);
+          let zp_iw = zp_vis * (0.35 + 0.65 * zp_env);
+
+          for (let zp_s = 0.0; zp_s < 3.0; zp_s += 1.0) {
+            let zp_sax = zp_p0x;
+            let zp_say = zp_p0y;
+            let zp_sbx = zp_p1x;
+            let zp_sby = zp_p1y;
+            let zp_sw = 0.82 + 0.18 * hash2(zp_i * 3.3 + zp_s * 2.1 + zp_fseed, zp_seed + 29.0);
+            if (zp_s > 1.5) {
+              zp_sax = zp_p2x; zp_say = zp_p2y; zp_sbx = zp_p3x; zp_sby = zp_p3y;
+              zp_sw = 0.62 + 0.18 * hash2(zp_i * 3.3 + zp_s * 2.1 + zp_fseed, zp_seed + 29.0);
+            } else if (zp_s > 0.5) {
+              zp_sax = zp_p1x; zp_say = zp_p1y; zp_sbx = zp_p2x; zp_sby = zp_p2y;
+            }
+            if (zp_count < 115.5) {
+              ZP_AX[zp_count] = zp_sax;
+              ZP_AY[zp_count] = zp_say;
+              ZP_BX[zp_count] = zp_sbx;
+              ZP_BY[zp_count] = zp_sby;
+              ZP_HW[zp_count] = max(zp_hwb * zp_sw, 0.25);
+              ZP_IW[zp_count] = zp_iw * (0.85 + 0.15 * hash2(zp_i + zp_s * 4.1, zp_seed + 31.0));
+              zp_count = zp_count + 1.0;
+            }
+          }
+
+          // Optional single branch from the middle of the drawn range (probability = Branchiness / 20).
+          if ((zp_branchp > 0.00001) && (hash2(zp_i * 2.9 + zp_fseed + 1.0, zp_seed + 23.0) < zp_branchp) && (zp_count < 115.5)) {
+            let zp_ub = zp_u0 + zp_du * (0.42 + 0.22 * hash2(zp_i * 6.1 + zp_fseed, zp_seed + 37.0));
+            let zp_bsx = zp_pathx(zp_sx, zp_ex, zp_perpx, zp_j1, zp_j2, zp_ub);
+            let zp_bsy = zp_pathy(zp_sy, zp_ey, zp_perpy, zp_j1, zp_j2, zp_ub);
+            let zp_side = (hash2(zp_i * 8.3 + zp_fseed, zp_seed + 41.0) < 0.5) ? 1.0 : -1.0;
+            let zp_ba = zp_side * (0.35 + 0.5 * hash2(zp_i * 2.3 + zp_fseed, zp_seed + 43.0));
+            let zp_bca = cos(zp_ba);
+            let zp_bsa = sin(zp_ba);
+            let zp_bdx = zp_ux * zp_bca - zp_uy * zp_bsa;
+            let zp_bdy = zp_ux * zp_bsa + zp_uy * zp_bca;
+            let zp_blen = zp_len * zp_du * (0.18 + 0.2 * hash2(zp_i * 7.7 + zp_fseed, zp_seed + 47.0));
+            let zp_bperpx = -zp_bdy;
+            let zp_bperpy = zp_bdx;
+            let zp_bj = (hash2(zp_i * 5.3 + zp_fseed, zp_seed + 53.0) * 2.0 - 1.0) * 0.22 * zp_blen;
+            let zp_bex = zp_bsx + zp_bdx * zp_blen + zp_bperpx * zp_bj;
+            let zp_bey = zp_bsy + zp_bdy * zp_blen + zp_bperpy * zp_bj;
+            ZP_AX[zp_count] = zp_bsx;
+            ZP_AY[zp_count] = zp_bsy;
+            ZP_BX[zp_count] = zp_bex;
+            ZP_BY[zp_count] = zp_bey;
+            ZP_HW[zp_count] = max(zp_hwb * 0.55, 0.2);
+            ZP_IW[zp_count] = zp_iw * 0.75;
+            zp_count = zp_count + 1.0;
+          }
+        }
+      }
+    }
+    ZP_META[0] = zp_count;
+  }
+}
+
+shader {
+  let zs_raw = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let zs_tot = duration * fps;
+    zs_raw = (zs_tot > 1.000001) ? clamp(frame / (zs_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let zs_q = zs_raw;
+  if (param_enum_is("transition_dir", "Dissolve On from Bg")) { zs_q = 1.0 - zs_q; }
+
+  if (zs_q <= 0.0) {
+    r = r;
+    g = g;
+    b = b;
+    a = a;
+  } else if (zs_q >= 1.0) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    let zs_env = clamp(sin(3.14159265359 * zs_q), 0.0, 1.0);
+    let zs_d = zp_speed(zs_q, clamp(param("dissolve_speed"), 1.0, 10.0));
+
+    // Base dissolve of premultiplied RGBA8 clips.
+    let zs_br = mix(sample_r(0.0, 0.0), input_r("to", x, y, 0.0, 0.0), zs_d);
+    let zs_bg = mix(sample_g(0.0, 0.0), input_g("to", x, y, 0.0, 0.0), zs_d);
+    let zs_bb = mix(sample_b(0.0, 0.0), input_b("to", x, y, 0.0, 0.0), zs_d);
+    let zs_ba = clamp(mix(clamp(sample_a(0.0, 0.0), 0.0, 1.0), clamp(input_a("to", x, y, 0.0, 0.0), 0.0, 1.0), zs_d), 0.0, 1.0);
+
+    // Input-derived background bloom: 5-tap cross over the dissolving clips at radius Bg Glow Width * 0.5 * min(W,H).
+    let zs_bgsr = 0.0;
+    let zs_bgsg = 0.0;
+    let zs_bgsb = 0.0;
+    let zs_bgb = clamp(param("bg_glow_bright"), 0.0, 32.0);
+    if (zs_bgb > 0.00001) {
+      let zs_minwh = max(min(width, height), 1.0);
+      let zs_bgr = clamp(param("bg_glow_width"), 0.0, 4.0) * 0.5 * zs_minwh;
+      let zs_sr = 0.0;
+      let zs_sg = 0.0;
+      let zs_sb = 0.0;
+      for (let zs_k = 0.0; zs_k <= 4.0; zs_k += 1.0) {
+        let zs_ox = 0.0;
+        let zs_oy = 0.0;
+        let zs_tw = 1.0;
+        if (zs_k > 0.5) {
+          zs_tw = 0.5;
+          if (zs_k < 1.5) { zs_ox = zs_bgr; }
+          else if (zs_k < 2.5) { zs_ox = -zs_bgr; }
+          else if (zs_k < 3.5) { zs_oy = zs_bgr; }
+          else { zs_oy = -zs_bgr; }
+        }
+        let zs_qx = x + zs_ox;
+        let zs_qy = y + zs_oy;
+        let zs_pmr = mix(input_r("source", zs_qx, zs_qy, 0.0, 0.0), input_r("to", zs_qx, zs_qy, 0.0, 0.0), zs_d);
+        let zs_pmg = mix(input_g("source", zs_qx, zs_qy, 0.0, 0.0), input_g("to", zs_qx, zs_qy, 0.0, 0.0), zs_d);
+        let zs_pmb = mix(input_b("source", zs_qx, zs_qy, 0.0, 0.0), input_b("to", zs_qx, zs_qy, 0.0, 0.0), zs_d);
+        let zs_pma = clamp(mix(clamp(input_a("source", zs_qx, zs_qy, 0.0, 0.0), 0.0, 1.0), clamp(input_a("to", zs_qx, zs_qy, 0.0, 0.0), 0.0, 1.0), zs_d), 0.0, 1.0);
+        let zs_pu = (zs_pma > 0.00001) ? (1.0 / zs_pma) : 0.0;
+        let zs_str = clamp(zs_pmr * zs_pu, 0.0, 1.0);
+        let zs_stg = clamp(zs_pmg * zs_pu, 0.0, 1.0);
+        let zs_stb = clamp(zs_pmb * zs_pu, 0.0, 1.0);
+        let zs_lu = clamp(0.2126 * zs_str + 0.7152 * zs_stg + 0.0722 * zs_stb, 0.0, 1.0);
+        let zs_lw = zs_lu * zs_lu;
+        zs_sr += zs_str * zs_lw * zs_tw;
+        zs_sg += zs_stg * zs_lw * zs_tw;
+        zs_sb += zs_stb * zs_lw * zs_tw;
+      }
+      let zs_bggain = zs_bgb * zs_env * 0.25 / 3.0;
+      zs_bgsr = zs_sr * zs_bggain * clamp(param_r("bg_glow_color"), 0.0, 1.0);
+      zs_bgsg = zs_sg * zs_bggain * clamp(param_g("bg_glow_color"), 0.0, 1.0);
+      zs_bgsb = zs_sb * zs_bggain * clamp(param_b("bg_glow_color"), 0.0, 1.0);
+    }
+
+    // Bounded segment scan: capsule core + quadratic glow, maximum across segments (no additive blow-out).
+    let zs_core = 0.0;
+    let zs_glow = 0.0;
+    let zs_nseg = ZP_META[0];
+    if ((zs_nseg > 0.5) && (zs_env > 0.0001)) {
+      let zs_grad = clamp(param("zap_glow_width"), 0.0, 4.0) * 0.25 * max(min(width, height), 1.0);
+      for (let zs_i = 0.0; zs_i < zs_nseg; zs_i += 1.0) {
+        let zs_iw = ZP_IW[zs_i];
+        if (zs_iw > 0.001) {
+          let zs_ax = ZP_AX[zs_i];
+          let zs_ay = ZP_AY[zs_i];
+          let zs_bx = ZP_BX[zs_i];
+          let zs_by = ZP_BY[zs_i];
+          let zs_abx = zs_bx - zs_ax;
+          let zs_aby = zs_by - zs_ay;
+          let zs_ab2 = zs_abx * zs_abx + zs_aby * zs_aby;
+          let zs_tt = clamp(((x - zs_ax) * zs_abx + (y - zs_ay) * zs_aby) / max(zs_ab2, 0.000001), 0.0, 1.0);
+          let zs_dd = hypot(x - (zs_ax + zs_abx * zs_tt), y - (zs_ay + zs_aby * zs_tt));
+          let zs_hw = ZP_HW[zs_i];
+          let zs_cc = clamp(zs_hw + 0.75 - zs_dd, 0.0, 1.0) * zs_iw;
+          let zs_gr = max(zs_grad + zs_hw, 0.001);
+          let zs_gt = clamp(1.0 - zs_dd / zs_gr, 0.0, 1.0);
+          let zs_gg = zs_gt * zs_gt * zs_iw;
+          zs_core = max(zs_core, zs_cc);
+          zs_glow = max(zs_glow, zs_gg);
+        }
+      }
+    }
+
+    let zs_eb = 0.35 + 0.65 * zs_env;
+    let zs_zb = clamp(param("zap_bright"), 0.0, 16.0);
+    let zs_zgb = clamp(param("zap_glow_bright"), 0.0, 16.0);
+    let zs_lr = (zs_core * zs_zb * clamp(param_r("zap_color"), 0.0, 1.0) + zs_glow * zs_zgb * clamp(param_r("zap_glow_color"), 0.0, 1.0)) * zs_eb + zs_bgsr;
+    let zs_lg = (zs_core * zs_zb * clamp(param_g("zap_color"), 0.0, 1.0) + zs_glow * zs_zgb * clamp(param_g("zap_glow_color"), 0.0, 1.0)) * zs_eb + zs_bgsg;
+    let zs_lb = (zs_core * zs_zb * clamp(param_b("zap_color"), 0.0, 1.0) + zs_glow * zs_zgb * clamp(param_b("zap_glow_color"), 0.0, 1.0)) * zs_eb + zs_bgsb;
+
+    let zs_peak = clamp(max(zs_lr, max(zs_lg, zs_lb)), 0.0, 1.0);
+    let zs_aa = clamp(param("affect_alpha"), 0.0, 4.0);
+    let zs_ao = clamp(zs_ba + zs_aa * zs_peak * (1.0 - zs_ba), 0.0, 1.0);
+    r = clamp(zs_br + zs_lr, 0.0, 1.0);
+    g = clamp(zs_bg + zs_lg, 0.0, 1.0);
+    b = clamp(zs_bb + zs_lb, 0.0, 1.0);
+    a = zs_ao;
+  }
+}

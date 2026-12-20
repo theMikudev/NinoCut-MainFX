@@ -1,0 +1,202 @@
+// BCC Lens Flare Spiked - NinoCut MainFX (v3, clean-room)
+// Star-shaped spiked flare with polygon ghosts along the Light->Pivot axis, tapered stripe and chroma fan. Direct procedural light; nearest sampling; bounded loops <= 12; exact 0/1 early-outs.
+output rgba8;
+
+fn ls_luma(cr, cg, cb) = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
+fn ls_hue(h, o) = 0.5 + 0.5 * cos(6.28318530718 * (h + o));
+
+shader {
+  let ls_raw = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  if (param_enum_is("animation", "Auto")) {
+    let ls_tot = duration * fps;
+    ls_raw = (ls_tot > 1.000001) ? clamp(frame / (ls_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  if (ls_raw <= 0.000001) {
+    r = r; g = g; b = b; a = a;
+  } else if (ls_raw >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    // Flash envelope from Flash Ease In / Mid / Out.
+    let ls_ei = clamp(param("flash_ease_in"), 0.0, 100.0) / 100.0;
+    let ls_em = clamp(param("flash_ease_mid"), 0.0, 100.0) / 100.0;
+    let ls_eo = clamp(param("flash_ease_out"), 0.0, 100.0) / 100.0;
+    let ls_u = mix(ls_raw, ls_raw * ls_raw, ls_ei);
+    ls_u = mix(ls_u, 1.0 - (1.0 - ls_u) * (1.0 - ls_u), ls_eo);
+    let ls_env = pow(max(4.0 * ls_u * (1.0 - ls_u), 0.0), 1.0 + ls_em);
+
+    // Underlying dissolve timed by Dissolve Duration.
+    let ls_dd = max(clamp(param("dissolve_duration"), 0.0, 100.0) / 100.0, 0.0001);
+    let ls_d = clamp(0.5 + (ls_raw - 0.5) / ls_dd, 0.0, 1.0);
+    let ls_otr = input_r("to", x, y, 0.0, 0.0);
+    let ls_otg = input_g("to", x, y, 0.0, 0.0);
+    let ls_otb = input_b("to", x, y, 0.0, 0.0);
+    let ls_ota = input_a("to", x, y, 0.0, 0.0);
+    let ls_br = mix(r, ls_otr, ls_d);
+    let ls_bg = mix(g, ls_otg, ls_d);
+    let ls_bb = mix(b, ls_otb, ls_d);
+    let ls_ba = clamp(mix(a, ls_ota, ls_d), 0.0, 1.0);
+
+    // Color Group peaks at mid-transition.
+    let ls_bp = 1.0 + (clamp(param("brightness_peak"), 0.0, 200.0) / 100.0 - 1.0) * ls_env;
+    let ls_cp = 1.0 + (clamp(param("contrast_peak"), 0.0, 200.0) / 100.0 - 1.0) * ls_env;
+    let ls_sp = 1.0 + (clamp(param("saturation_peak"), 0.0, 200.0) / 100.0 - 1.0) * ls_env;
+    let ls_gr = ((ls_br - 0.5) * ls_cp + 0.5) * ls_bp;
+    let ls_gg = ((ls_bg - 0.5) * ls_cp + 0.5) * ls_bp;
+    let ls_gb = ((ls_bb - 0.5) * ls_cp + 0.5) * ls_bp;
+    let ls_gl = ls_luma(ls_gr, ls_gg, ls_gb);
+    ls_gr = mix(ls_gl, ls_gr, ls_sp);
+    ls_gg = mix(ls_gl, ls_gg, ls_sp);
+    ls_gb = mix(ls_gl, ls_gb, ls_sp);
+
+    // Animated source point and Pivot Point in pixel space.
+    let ls_px0 = clamp(param_x("position_start"), 0.0, 1.0) * (width - 1.0);
+    let ls_py0 = clamp(param_y("position_start"), 0.0, 1.0) * (height - 1.0);
+    let ls_px1 = clamp(param_x("position_end"), 0.0, 1.0) * (width - 1.0);
+    let ls_py1 = clamp(param_y("position_end"), 0.0, 1.0) * (height - 1.0);
+    let ls_px = ls_px0;
+    let ls_py = ls_py0;
+    if (param_enum_is("source_point_animation", "Start -> End")) {
+      ls_px = mix(ls_px0, ls_px1, ls_raw);
+      ls_py = mix(ls_py0, ls_py1, ls_raw);
+    } else if (param_enum_is("source_point_animation", "End -> Start")) {
+      ls_px = mix(ls_px1, ls_px0, ls_raw);
+      ls_py = mix(ls_py1, ls_py0, ls_raw);
+    } else if (param_enum_is("source_point_animation", "End")) {
+      ls_px = ls_px1;
+      ls_py = ls_py1;
+    }
+    let ls_pvx = clamp(param_x("pivot_point"), 0.0, 1.0) * (width - 1.0);
+    let ls_pvy = clamp(param_y("pivot_point"), 0.0, 1.0) * (height - 1.0);
+
+    // Deterministic flicker and global scale/intensity.
+    let ls_seed = clamp(param("flicker_seed"), 0.0, 9999.0);
+    let ls_fspeed = clamp(param("flicker_speed"), 0.0, 20.0);
+    let ls_fphase = time * ls_fspeed * 6.28318530718 + ls_seed * 1.618;
+    let ls_fick = clamp(1.0 + clamp(param("flicker_amount"), 0.0, 100.0) / 100.0 * (0.55 * sin(ls_fphase * 1.7 + ls_seed * 0.37) + 0.45 * sin(ls_fphase * 3.11 + ls_seed * 0.71 + 1.3)), 0.05, 2.0);
+    let ls_fint = clamp(param("flare_intensity"), 0.0, 400.0) / 100.0 * ls_env * ls_fick;
+    let ls_sc = max(min(width, height), 1.0);
+    let ls_scl = clamp(param("flare_scale"), 0.1, 4.0);
+    let ls_sclsc = ls_sc * ls_scl;
+    let ls_fr = param_r("flare_color");
+    let ls_fg = param_g("flare_color");
+    let ls_fb = param_b("flare_color");
+    let ls_dx = x - ls_px;
+    let ls_dy = y - ls_py;
+    let ls_rad = hypot(ls_dx, ls_dy);
+    let ls_ar = 0.0;
+    let ls_ag = 0.0;
+    let ls_ab = 0.0;
+
+    // Star-shaped spiked core: 8 long/short axes + 16 fine spikes + 4 long cardinal spikes, plus 3 Gaussian halos.
+    let ls_rot = time * 0.12 + ls_raw * 0.9 + ls_seed * 0.3;
+    let ls_ta = atan2(ls_dy, ls_dx) + ls_rot;
+    let ls_sa = pow(max(cos(ls_ta * 4.0), 0.0), 14.0);
+    let ls_sb = pow(max(cos(ls_ta * 8.0 + 0.4), 0.0), 26.0);
+    let ls_scn = pow(max(cos(ls_ta * 2.0 + 0.2), 0.0), 40.0);
+    let ls_rd1 = exp(-ls_rad / max(0.22 * ls_sclsc, 1.0));
+    let ls_rd2 = exp(-ls_rad / max(0.55 * ls_sclsc, 1.0));
+    let ls_star = (ls_sa * 0.85 + ls_sb * 0.55 + ls_scn * 1.10) * (ls_rd1 + 0.25 * ls_rd2) * 1.6;
+    let ls_c1 = ls_rad / max(0.075 * ls_sclsc, 1.0);
+    let ls_c2 = ls_rad / max(0.28 * ls_sclsc, 1.0);
+    let ls_c3 = ls_rad / max(0.80 * ls_sclsc, 1.0);
+    let ls_core = (exp(-ls_c1 * ls_c1) * 1.9 + exp(-ls_c2 * ls_c2) * 0.75 + exp(-ls_c3) * 0.32 + ls_star) * ls_fint;
+    ls_ar += ls_fr * ls_core;
+    ls_ag += ls_fg * ls_core;
+    ls_ab += ls_fb * ls_core;
+
+    // Polygons Group: bounded loop <= 12 regular polygon ghosts along the Light -> Pivot axis.
+    let ls_pn = clamp(floor(param("polygon_count") + 0.5), 0.0, 12.0);
+    let ls_pint = clamp(param("polygon_intensity"), 0.0, 300.0) / 100.0;
+    if ((ls_pn > 0.5) && (ls_pint > 0.0001)) {
+      let ls_axx = ls_pvx - ls_px;
+      let ls_axy = ls_pvy - ls_py;
+      let ls_psz = max(ls_sc * 0.07 * ls_scl * clamp(param("polygon_scale"), 0.1, 4.0), 1.0);
+      let ls_sides = param_enum_is("polygon_shape", "Pentagon") ? 5.0 : 6.0;
+      let ls_step = 6.28318530718 / ls_sides;
+      let ls_ch = cos(0.5 * ls_step);
+      let ls_pcr = param_r("polygon_color");
+      let ls_pcg = param_g("polygon_color");
+      let ls_pcb = param_b("polygon_color");
+      for (let ls_k = 0.0; ls_k < ls_pn; ls_k += 1.0) {
+        let ls_h1 = hash1(ls_k * 5.17 + ls_seed * 0.131 + 1.7);
+        let ls_h2 = hash1(ls_k * 9.31 + ls_seed * 0.217 + 4.3);
+        let ls_h3 = hash1(ls_k * 3.73 + ls_seed * 0.071 + 8.9);
+        let ls_tk = 0.55 + ((ls_k + 0.5) / ls_pn) * 1.7;
+        let ls_gx = ls_px + ls_axx * ls_tk;
+        let ls_gy = ls_py + ls_axy * ls_tk;
+        let ls_gdx = x - ls_gx;
+        let ls_gdy = y - ls_gy;
+        let ls_gr = hypot(ls_gdx, ls_gdy);
+        let ls_grot = (ls_h2 - 0.5) * 1.2 + time * 0.08 + ls_k * 0.37;
+        let ls_ga = atan2(ls_gdy, ls_gdx) - ls_grot;
+        let ls_la = mod(ls_ga + 0.5 * ls_step, ls_step) - 0.5 * ls_step;
+        let ls_size = max(1.0, ls_psz * (0.55 + 0.65 * ls_h1));
+        let ls_pq = ls_gr * max(cos(ls_la), 0.05) / max(ls_size * ls_ch, 0.5);
+        let ls_pm = (1.0 - smoothstep(0.80, 1.0, ls_pq)) * (0.62 + 0.38 * smoothstep(0.30, 0.92, ls_pq));
+        let ls_pw = ls_pm * ls_pint * ls_fint * (0.65 + 0.45 * ls_h3);
+        ls_ar += ls_pcr * ls_pw;
+        ls_ag += ls_pcg * ls_pw;
+        ls_ab += ls_pcb * ls_pw;
+      }
+    }
+
+    // Stripe Group: tapered colored stripe through the flare center, bulging at its middle.
+    let ls_sti = clamp(param("stripe_intensity"), 0.0, 300.0) / 100.0;
+    if (ls_sti > 0.0001) {
+      let ls_sang = radians(clamp(param("stripe_angle"), -360.0, 360.0));
+      let ls_su = ls_dx * cos(ls_sang) + ls_dy * sin(ls_sang);
+      let ls_sv = -ls_dx * sin(ls_sang) + ls_dy * cos(ls_sang);
+      let ls_len = max(1.0, 0.475 * ls_sc * clamp(param("stripe_length"), 0.0, 200.0) / 100.0 * ls_scl);
+      let ls_ssf = clamp(param("stripe_softness"), 0.0, 100.0) / 100.0;
+      let ls_sw = max(0.7, ls_sc * 0.015 * ls_scl * (0.25 + 2.2 * ls_ssf));
+      let ls_uq = clamp(abs(ls_su) / ls_len, 0.0, 1.0);
+      let ls_ctr = exp(-pow(ls_su / max(0.30 * ls_len, 1.0), 2.0));
+      let ls_wu = ls_sw * (1.0 - 0.68 * ls_uq * ls_uq) * (1.0 + 0.50 * ls_sti * ls_ctr);
+      let ls_uf = exp(-ls_uq * ls_uq * ls_uq * 1.8) * (1.0 - smoothstep(0.86, 1.0, ls_uq));
+      let ls_vf = exp(-abs(ls_sv) / max(ls_wu, 0.5));
+      let ls_swt = ls_uf * ls_vf * ls_sti * ls_fint;
+      ls_ar += param_r("stripe_color") * ls_swt;
+      ls_ag += param_g("stripe_color") * ls_swt;
+      ls_ab += param_b("stripe_color") * ls_swt;
+    }
+
+    // Chroma Fan Group: dual multicolor split-prism arcs around the light center.
+    let ls_fi = clamp(param("chroma_fan_intensity"), 0.0, 300.0) / 100.0;
+    if (ls_fi > 0.0001) {
+      let ls_fscale = clamp(param("chroma_fan_scale"), 0.1, 4.0);
+      let ls_frot = radians(clamp(param("chroma_fan_angle"), -360.0, 360.0)) + time * 0.12 + ls_raw * 0.7;
+      let ls_fa = atan2(ls_dy, ls_dx) - ls_frot;
+      let ls_ad = abs(ls_fa);
+      let ls_darc = min(ls_ad, 3.14159265359 - ls_ad);
+      let ls_halfarc = mix(0.35, 1.57079632679, clamp(param("chroma_fan_spread"), 0.0, 100.0) / 100.0);
+      let ls_arc = 1.0 - smoothstep(ls_halfarc * 0.70, ls_halfarc, ls_darc);
+      let ls_dens = clamp(param("chroma_fan_density"), 0.0, 100.0) / 100.0;
+      let ls_nsp = mix(5.0, 34.0, ls_dens);
+      let ls_pat = 0.5 + 0.5 * cos(ls_fa * ls_nsp + ls_frot * 0.5);
+      let ls_thr = 1.0 - ls_dens;
+      let ls_spike = (ls_dens >= 0.995) ? 1.0 : smoothstep(ls_thr, ls_thr + max(0.05, (1.0 - ls_thr) * 0.45), ls_pat);
+      let ls_frr = ls_sc * ls_fscale * (0.14 + 0.42 * clamp(param("chroma_fan_radial_offset"), 0.0, 200.0) / 100.0);
+      let ls_fband = max(1.0, 0.10 * ls_sc * ls_fscale);
+      let ls_fd = (ls_rad - ls_frr) / ls_fband;
+      let ls_frad = exp(-ls_fd * ls_fd);
+      let ls_huev = ls_fa / 6.28318530718 + 0.13 * ls_raw + 0.05 * time;
+      let ls_fcr = mix(ls_fr, ls_hue(ls_huev, 0.0), 0.75);
+      let ls_fcg = mix(ls_fg, ls_hue(ls_huev, 0.3333333), 0.75);
+      let ls_fcb = mix(ls_fb, ls_hue(ls_huev, 0.6666667), 0.75);
+      let ls_fwt = ls_arc * ls_spike * ls_frad * ls_fi * ls_fint;
+      ls_ar += ls_fcr * ls_fwt;
+      ls_ag += ls_fcg * ls_fwt;
+      ls_ab += ls_fcb * ls_fwt;
+    }
+
+    // Add flare light over the graded dissolve; light contributes matching alpha on transparent frames.
+    let ls_oa = clamp(ls_ba + clamp(0.75 * ls_luma(ls_ar, ls_ag, ls_ab), 0.0, 1.0), 0.0, 1.0);
+    r = clamp(ls_gr + ls_ar, 0.0, ls_oa);
+    g = clamp(ls_gg + ls_ag, 0.0, ls_oa);
+    b = clamp(ls_gb + ls_ab, 0.0, ls_oa);
+    a = ls_oa;
+  }
+}

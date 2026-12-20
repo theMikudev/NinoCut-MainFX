@@ -1,0 +1,176 @@
+// BCC+ Net - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 control documentation.
+// Pass 1/2: separable 5-tap Gaussian diffusion (horizontal, vertical). Final shader mixes the
+// diffusion into the original by Opacity, applies the Color Correct group and Mix with Original.
+output rgba8;
+
+fn net_luma(rr, gg, bb) = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
+
+// Pass 1: horizontal 5-tap Gaussian diffusion (sigma = Blur X).
+pass net_h : rgba32f {
+  let nh_bx = clamp(param("blur_x"), 0.0, 100.0);
+  let nh_by = param_bool("blur_gang") ? nh_bx : clamp(param("blur_y"), 0.0, 100.0);
+  let nh_op = clamp(param("opacity"), 0.0, 100.0);
+  let nh_r = 0.0;
+  let nh_g = 0.0;
+  let nh_b = 0.0;
+  let nh_a = 0.0;
+  if ((nh_op <= 0.0001) || (nh_bx <= 0.25) || ((nh_bx + nh_by) <= 0.5)) {
+    nh_r = sample_r(0.0, 0.0);
+    nh_g = sample_g(0.0, 0.0);
+    nh_b = sample_b(0.0, 0.0);
+    nh_a = sample_a(0.0, 0.0);
+  } else {
+    let nh_ws = 0.0;
+    for (let nh_k = -2.0; nh_k <= 2.0; nh_k += 1.0) {
+      let nh_w = exp(-0.5 * nh_k * nh_k);
+      let nh_off = nh_k * nh_bx;
+      nh_ws = nh_ws + nh_w;
+      nh_r = nh_r + nh_w * sample_r(nh_off, 0.0);
+      nh_g = nh_g + nh_w * sample_g(nh_off, 0.0);
+      nh_b = nh_b + nh_w * sample_b(nh_off, 0.0);
+      nh_a = nh_a + nh_w * sample_a(nh_off, 0.0);
+    }
+    nh_r = nh_r / nh_ws;
+    nh_g = nh_g / nh_ws;
+    nh_b = nh_b / nh_ws;
+    nh_a = nh_a / nh_ws;
+  }
+  r = nh_r;
+  g = nh_g;
+  b = nh_b;
+  a = nh_a;
+}
+
+// Pass 2: vertical 5-tap Gaussian diffusion (sigma = Blur Y, or Blur X when Blur Gang is on).
+pass net_v : rgba32f {
+  let nv_bx = clamp(param("blur_x"), 0.0, 100.0);
+  let nv_by = param_bool("blur_gang") ? nv_bx : clamp(param("blur_y"), 0.0, 100.0);
+  let nv_r = 0.0;
+  let nv_g = 0.0;
+  let nv_b = 0.0;
+  let nv_a = 0.0;
+  if ((nv_by <= 0.25) || ((nv_bx + nv_by) <= 0.5)) {
+    nv_r = pass_r("net_h", 0.0, 0.0, 0.0, 0.0);
+    nv_g = pass_g("net_h", 0.0, 0.0, 0.0, 0.0);
+    nv_b = pass_b("net_h", 0.0, 0.0, 0.0, 0.0);
+    nv_a = pass_a("net_h", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    let nv_ws = 0.0;
+    for (let nv_k = -2.0; nv_k <= 2.0; nv_k += 1.0) {
+      let nv_w = exp(-0.5 * nv_k * nv_k);
+      let nv_off = nv_k * nv_by;
+      nv_ws = nv_ws + nv_w;
+      nv_r = nv_r + nv_w * pass_r("net_h", 0.0, nv_off, 0.0, 0.0);
+      nv_g = nv_g + nv_w * pass_g("net_h", 0.0, nv_off, 0.0, 0.0);
+      nv_b = nv_b + nv_w * pass_b("net_h", 0.0, nv_off, 0.0, 0.0);
+      nv_a = nv_a + nv_w * pass_a("net_h", 0.0, nv_off, 0.0, 0.0);
+    }
+    nv_r = nv_r / nv_ws;
+    nv_g = nv_g / nv_ws;
+    nv_b = nv_b / nv_ws;
+    nv_a = nv_a / nv_ws;
+  }
+  r = nv_r;
+  g = nv_g;
+  b = nv_b;
+  a = nv_a;
+}
+
+shader {
+  let ns_op = clamp(param("opacity"), 0.0, 100.0) / 100.0;
+  let ns_mix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  let ns_bx = clamp(param("blur_x"), 0.0, 100.0);
+  let ns_by = param_bool("blur_gang") ? ns_bx : clamp(param("blur_y"), 0.0, 100.0);
+  let ns_hue = clamp(param("hue"), -180.0, 180.0);
+  let ns_sat = clamp(param("saturation"), -100.0, 100.0) / 100.0;
+  let ns_bri = clamp(param("brightness"), -100.0, 100.0) / 100.0;
+  let ns_con = clamp(param("contrast"), -100.0, 100.0) / 100.0;
+  let ns_gam = clamp(param("gamma"), -100.0, 100.0) / 100.0;
+  let ns_tmp = clamp(param("temperature"), -100.0, 100.0) / 100.0;
+  let ns_cm = clamp(param("cyan_magenta"), -100.0, 100.0) / 100.0;
+  let ns_red = clamp(param("red"), -100.0, 100.0) / 100.0;
+  let ns_grn = clamp(param("green"), -100.0, 100.0) / 100.0;
+  let ns_blu = clamp(param("blue"), -100.0, 100.0) / 100.0;
+  let ns_ccsum = abs(ns_hue) + abs(ns_sat) + abs(ns_bri) + abs(ns_con) + abs(ns_gam) + abs(ns_tmp) + abs(ns_cm) + abs(ns_red) + abs(ns_grn) + abs(ns_blu);
+  let ns_sa = clamp(a, 0.0, 1.0);
+
+  if ((ns_mix >= 0.9999) || ((ns_op <= 0.0001) && (ns_ccsum <= 0.000001)) || ((ns_bx <= 0.25 && ns_by <= 0.25) && (ns_ccsum <= 0.000001))) {
+    // Neutral early-outs: original source.
+    r = clamp(sample_r(0.0, 0.0), 0.0, 1.0);
+    g = clamp(sample_g(0.0, 0.0), 0.0, 1.0);
+    b = clamp(sample_b(0.0, 0.0), 0.0, 1.0);
+    a = ns_sa;
+  } else {
+    let ns_inv = (ns_sa > 0.00001) ? (1.0 / ns_sa) : 0.0;
+    let ns_sr = clamp(r * ns_inv, 0.0, 1.0);
+    let ns_sg = clamp(g * ns_inv, 0.0, 1.0);
+    let ns_sb = clamp(b * ns_inv, 0.0, 1.0);
+
+    // Diffusion layer: straight color of the blurred premultiplied source, mixed by Opacity.
+    let ns_dr = ns_sr;
+    let ns_dg = ns_sg;
+    let ns_db = ns_sb;
+    if (ns_op > 0.0001) {
+      let ns_ba = clamp(pass_a("net_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+      let ns_binv = (ns_ba > 0.00001) ? (1.0 / ns_ba) : 0.0;
+      let ns_br = clamp(pass_r("net_v", 0.0, 0.0, 0.0, 0.0) * ns_binv, 0.0, 1.0);
+      let ns_bg = clamp(pass_g("net_v", 0.0, 0.0, 0.0, 0.0) * ns_binv, 0.0, 1.0);
+      let ns_bb = clamp(pass_b("net_v", 0.0, 0.0, 0.0, 0.0) * ns_binv, 0.0, 1.0);
+      ns_dr = mix(ns_sr, ns_br, ns_op);
+      ns_dg = mix(ns_sg, ns_bg, ns_op);
+      ns_db = mix(ns_sb, ns_bb, ns_op);
+    }
+
+    // Color Correct Group.
+    let ns_cr = ns_dr;
+    let ns_cg = ns_dg;
+    let ns_cb = ns_db;
+    if (abs(ns_hue) > 0.000001) {
+      let ns_ang = radians(ns_hue);
+      let ns_hc = cos(ns_ang);
+      let ns_hs = sin(ns_ang);
+      let ns_hr = (0.213 + 0.787 * ns_hc - 0.213 * ns_hs) * ns_cr + (0.715 - 0.715 * ns_hc - 0.715 * ns_hs) * ns_cg + (0.072 - 0.072 * ns_hc + 0.928 * ns_hs) * ns_cb;
+      let ns_hg = (0.213 - 0.213 * ns_hc + 0.143 * ns_hs) * ns_cr + (0.715 + 0.285 * ns_hc + 0.140 * ns_hs) * ns_cg + (0.072 - 0.072 * ns_hc - 0.283 * ns_hs) * ns_cb;
+      let ns_hb = (0.213 - 0.213 * ns_hc - 0.787 * ns_hs) * ns_cr + (0.715 - 0.715 * ns_hc + 0.715 * ns_hs) * ns_cg + (0.072 + 0.928 * ns_hc + 0.072 * ns_hs) * ns_cb;
+      ns_cr = ns_hr;
+      ns_cg = ns_hg;
+      ns_cb = ns_hb;
+    }
+    if (abs(ns_sat) > 0.000001) {
+      let ns_sl = net_luma(ns_cr, ns_cg, ns_cb);
+      let ns_sf = 1.0 + ns_sat;
+      ns_cr = ns_sl + (ns_cr - ns_sl) * ns_sf;
+      ns_cg = ns_sl + (ns_cg - ns_sl) * ns_sf;
+      ns_cb = ns_sl + (ns_cb - ns_sl) * ns_sf;
+    }
+    ns_cr = ns_cr + ns_bri;
+    ns_cg = ns_cg + ns_bri;
+    ns_cb = ns_cb + ns_bri;
+    let ns_cgain = 1.0 + ns_con;
+    ns_cr = 0.5 + (ns_cr - 0.5) * ns_cgain;
+    ns_cg = 0.5 + (ns_cg - 0.5) * ns_cgain;
+    ns_cb = 0.5 + (ns_cb - 0.5) * ns_cgain;
+    if (abs(ns_gam) > 0.000001) {
+      let ns_gexp = exp2(-ns_gam);
+      ns_cr = pow(clamp(ns_cr, 0.0, 1.0), ns_gexp);
+      ns_cg = pow(clamp(ns_cg, 0.0, 1.0), ns_gexp);
+      ns_cb = pow(clamp(ns_cb, 0.0, 1.0), ns_gexp);
+    }
+    ns_cr = ns_cr * (1.0 - 0.25 * ns_tmp) + 0.18 * ns_cm + 0.25 * ns_red;
+    ns_cg = ns_cg * (1.0 + 0.04 * ns_tmp) - 0.18 * ns_cm + 0.25 * ns_grn;
+    ns_cb = ns_cb * (1.0 + 0.25 * ns_tmp) + 0.18 * ns_cm + 0.25 * ns_blu;
+    ns_cr = clamp(ns_cr, 0.0, 1.0);
+    ns_cg = clamp(ns_cg, 0.0, 1.0);
+    ns_cb = clamp(ns_cb, 0.0, 1.0);
+
+    // Mix with Original: 0 = full effect, 100 = original source.
+    ns_cr = mix(ns_cr, ns_sr, ns_mix);
+    ns_cg = mix(ns_cg, ns_sg, ns_mix);
+    ns_cb = mix(ns_cb, ns_sb, ns_mix);
+    r = clamp(ns_cr, 0.0, 1.0) * ns_sa;
+    g = clamp(ns_cg, 0.0, 1.0) * ns_sa;
+    b = clamp(ns_cb, 0.0, 1.0) * ns_sa;
+    a = ns_sa;
+  }
+}

@@ -1,0 +1,186 @@
+// BCC+ Silk - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 control documentation.
+// Single shader pass: compact 5-tap edge-aware (luma-range-weighted) cross filter for fine-detail
+// smoothing, optional matte limit (extracted from the source or optional matte input), then the
+// Color Correct group; diagnostic Matte view.
+output rgba8;
+
+fn silk_luma(rr, gg, bb) = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
+
+shader {
+  let sk_sa = clamp(a, 0.0, 1.0);
+  let sk_inv = (sk_sa > 0.00001) ? (1.0 / sk_sa) : 0.0;
+  let sk_sr = clamp(r * sk_inv, 0.0, 1.0);
+  let sk_sg = clamp(g * sk_inv, 0.0, 1.0);
+  let sk_sb = clamp(b * sk_inv, 0.0, 1.0);
+  let sk_ds = clamp(param("detail_smoothing"), 0.0, 100.0) / 100.0;
+  let sk_hue = clamp(param("hue"), -180.0, 180.0);
+  let sk_sat = clamp(param("saturation"), -100.0, 100.0) / 100.0;
+  let sk_bri = clamp(param("brightness"), -100.0, 100.0) / 100.0;
+  let sk_con = clamp(param("contrast"), -100.0, 100.0) / 100.0;
+  let sk_gam = clamp(param("gamma"), -100.0, 100.0) / 100.0;
+  let sk_tmp = clamp(param("temperature"), -100.0, 100.0) / 100.0;
+  let sk_cm = clamp(param("cyan_magenta"), -100.0, 100.0) / 100.0;
+  let sk_red = clamp(param("red"), -100.0, 100.0) / 100.0;
+  let sk_grn = clamp(param("green"), -100.0, 100.0) / 100.0;
+  let sk_blu = clamp(param("blue"), -100.0, 100.0) / 100.0;
+  let sk_ccsum = abs(sk_hue) + abs(sk_sat) + abs(sk_bri) + abs(sk_con) + abs(sk_gam) + abs(sk_tmp) + abs(sk_cm) + abs(sk_red) + abs(sk_grn) + abs(sk_blu);
+
+  // Matte mask: 1 = smoothing allowed everywhere unless Matte Enable is on.
+  let sk_mask = 1.0;
+  if (param_bool("matte_enable")) {
+    let sk_pos = clamp(param("matte_position"), 0.0, 100.0) / 100.0;
+    let sk_rng = clamp(param("matte_range"), 0.0, 100.0) / 100.0;
+    let sk_bl = clamp(param("matte_blur"), 0.0, 100.0) / 100.0;
+    let sk_m = 0.0;
+    if (input_available("matte")) {
+      // Optional matte input: Rec.709 luminance is the matte directly (white = smoothing).
+      let sk_mu = clamp((x + 0.5) / width, 0.0, 1.0) * input_width("matte") - 0.5;
+      let sk_mv = clamp((y + 0.5) / height, 0.0, 1.0) * input_height("matte") - 0.5;
+      let sk_mr = clamp(input_r("matte", sk_mu, sk_mv, 0.0, 0.0), 0.0, 1.0);
+      let sk_mg = clamp(input_g("matte", sk_mu, sk_mv, 0.0, 0.0), 0.0, 1.0);
+      let sk_mb = clamp(input_b("matte", sk_mu, sk_mv, 0.0, 0.0), 0.0, 1.0);
+      sk_m = smoothstep(0.0, 1.0, clamp(silk_luma(sk_mr, sk_mg, sk_mb), 0.0, 1.0));
+    } else {
+      // Extract On: source property band around Position, Range = band half-width, Blur softens the edge.
+      let sk_max = max(sk_sr, max(sk_sg, sk_sb));
+      let sk_min = min(sk_sr, min(sk_sg, sk_sb));
+      let sk_del = sk_max - sk_min;
+      let sk_satv = (sk_max > 0.00001) ? (sk_del / sk_max) : 0.0;
+      let sk_hu = 0.0;
+      if (sk_del > 0.00001) {
+        if (sk_max == sk_sr) {
+          sk_hu = fract((sk_sg - sk_sb) / (6.0 * sk_del));
+        } else if (sk_max == sk_sg) {
+          sk_hu = fract((sk_sb - sk_sr) / (6.0 * sk_del) + 0.3333333);
+        } else {
+          sk_hu = fract((sk_sr - sk_sg) / (6.0 * sk_del) + 0.6666667);
+        }
+      }
+      let sk_ex = param_enum("extract_on");
+      let sk_diff = 0.0;
+      if (sk_ex < 0.5) {
+        sk_diff = abs(silk_luma(sk_sr, sk_sg, sk_sb) - sk_pos);
+      } else if (sk_ex < 1.5) {
+        let sk_hd0 = abs(sk_hu - sk_pos);
+        let sk_hd1 = (sk_hd0 > 0.5) ? (1.0 - sk_hd0) : sk_hd0;
+        sk_diff = sk_hd1 * 2.0;
+      } else if (sk_ex < 2.5) {
+        sk_diff = abs(sk_satv - sk_pos);
+      } else if (sk_ex < 3.5) {
+        sk_diff = abs((sk_sr + sk_sg + sk_sb) / 3.0 - sk_pos);
+      } else if (sk_ex < 4.5) {
+        sk_diff = abs(sk_sr - sk_pos);
+      } else if (sk_ex < 5.5) {
+        sk_diff = abs(sk_sg - sk_pos);
+      } else if (sk_ex < 6.5) {
+        sk_diff = abs(sk_sb - sk_pos);
+      } else if (sk_ex < 7.5) {
+        sk_diff = abs((1.0 - sk_sr) * 0.5 * (sk_sg + sk_sb) - sk_pos);
+      } else if (sk_ex < 8.5) {
+        sk_diff = abs((1.0 - sk_sg) * 0.5 * (sk_sr + sk_sb) - sk_pos);
+      } else {
+        sk_diff = abs((1.0 - sk_sb) * 0.5 * (sk_sr + sk_sg) - sk_pos);
+      }
+      let sk_lo = max(0.0, sk_rng - 0.25 * sk_bl);
+      let sk_hi = max(sk_lo + 0.002, sk_rng + 0.06 + 0.50 * sk_bl);
+      sk_m = 1.0 - smoothstep(sk_lo, sk_hi, sk_diff);
+    }
+    sk_mask = param_bool("matte_invert") ? (1.0 - sk_m) : sk_m;
+  }
+  sk_mask = clamp(sk_mask, 0.0, 1.0);
+
+  if (param_enum_is("view", "Matte")) {
+    r = sk_mask * sk_sa;
+    g = sk_mask * sk_sa;
+    b = sk_mask * sk_sa;
+    a = sk_sa;
+  } else if ((sk_ds <= 0.0001 && sk_ccsum <= 0.000001) || (sk_mask <= 0.0001 && sk_ccsum <= 0.000001)) {
+    // Neutral early-outs: no smoothing and neutral grade, or matte fully blocks smoothing.
+    r = clamp(sample_r(0.0, 0.0), 0.0, 1.0);
+    g = clamp(sample_g(0.0, 0.0), 0.0, 1.0);
+    b = clamp(sample_b(0.0, 0.0), 0.0, 1.0);
+    a = sk_sa;
+  } else {
+    // Edge-aware detail smoothing: 5-tap cross (center + 4 taps at radius r = 1..16 px).
+    let sk_amt = sk_ds * sk_mask;
+    let sk_smr = sk_sr;
+    let sk_smg = sk_sg;
+    let sk_smb = sk_sb;
+    if (sk_amt > 0.0001) {
+      let sk_rad = 1.0 + 15.0 * sk_ds;
+      let sk_sig = 0.05 + 0.10 * sk_ds;
+      let sk_l0 = silk_luma(sk_sr, sk_sg, sk_sb);
+      let sk_ws = 1.0;
+      let sk_ar = sk_sr;
+      let sk_ag = sk_sg;
+      let sk_ab = sk_sb;
+      for (let sk_i = 0.0; sk_i < 4.0; sk_i += 1.0) {
+        let sk_ox = (sk_i < 0.5) ? sk_rad : ((sk_i < 1.5) ? -sk_rad : 0.0);
+        let sk_oy = (sk_i < 1.5) ? 0.0 : ((sk_i < 2.5) ? sk_rad : -sk_rad);
+        let sk_qx = x + sk_ox;
+        let sk_qy = y + sk_oy;
+        let sk_qa = clamp(input_a("source", sk_qx, sk_qy, 0.0, 0.0), 0.0, 1.0);
+        let sk_qinv = (sk_qa > 0.00001) ? (1.0 / sk_qa) : 0.0;
+        let sk_qr = clamp(input_r("source", sk_qx, sk_qy, 0.0, 0.0) * sk_qinv, 0.0, 1.0);
+        let sk_qg = clamp(input_g("source", sk_qx, sk_qy, 0.0, 0.0) * sk_qinv, 0.0, 1.0);
+        let sk_qb = clamp(input_b("source", sk_qx, sk_qy, 0.0, 0.0) * sk_qinv, 0.0, 1.0);
+        let sk_dl = silk_luma(sk_qr, sk_qg, sk_qb) - sk_l0;
+        let sk_w = exp(-(sk_dl * sk_dl) / (2.0 * sk_sig * sk_sig)) * 0.9;
+        sk_ws = sk_ws + sk_w;
+        sk_ar = sk_ar + sk_w * sk_qr;
+        sk_ag = sk_ag + sk_w * sk_qg;
+        sk_ab = sk_ab + sk_w * sk_qb;
+      }
+      let sk_er = sk_ar / sk_ws;
+      let sk_eg = sk_ag / sk_ws;
+      let sk_eb = sk_ab / sk_ws;
+      sk_smr = mix(sk_sr, sk_er, sk_amt);
+      sk_smg = mix(sk_sg, sk_eg, sk_amt);
+      sk_smb = mix(sk_sb, sk_eb, sk_amt);
+    }
+
+    // Color Correct Group on the smoothed color.
+    let sk_cr = sk_smr;
+    let sk_cg = sk_smg;
+    let sk_cb = sk_smb;
+    if (abs(sk_hue) > 0.000001) {
+      let sk_ang = radians(sk_hue);
+      let sk_hc = cos(sk_ang);
+      let sk_hs = sin(sk_ang);
+      let sk_hr = (0.213 + 0.787 * sk_hc - 0.213 * sk_hs) * sk_cr + (0.715 - 0.715 * sk_hc - 0.715 * sk_hs) * sk_cg + (0.072 - 0.072 * sk_hc + 0.928 * sk_hs) * sk_cb;
+      let sk_hg = (0.213 - 0.213 * sk_hc + 0.143 * sk_hs) * sk_cr + (0.715 + 0.285 * sk_hc + 0.140 * sk_hs) * sk_cg + (0.072 - 0.072 * sk_hc - 0.283 * sk_hs) * sk_cb;
+      let sk_hb = (0.213 - 0.213 * sk_hc - 0.787 * sk_hs) * sk_cr + (0.715 - 0.715 * sk_hc + 0.715 * sk_hs) * sk_cg + (0.072 + 0.928 * sk_hc + 0.072 * sk_hs) * sk_cb;
+      sk_cr = sk_hr;
+      sk_cg = sk_hg;
+      sk_cb = sk_hb;
+    }
+    if (abs(sk_sat) > 0.000001) {
+      let sk_sl = silk_luma(sk_cr, sk_cg, sk_cb);
+      let sk_sf = 1.0 + sk_sat;
+      sk_cr = sk_sl + (sk_cr - sk_sl) * sk_sf;
+      sk_cg = sk_sl + (sk_cg - sk_sl) * sk_sf;
+      sk_cb = sk_sl + (sk_cb - sk_sl) * sk_sf;
+    }
+    sk_cr = sk_cr + sk_bri;
+    sk_cg = sk_cg + sk_bri;
+    sk_cb = sk_cb + sk_bri;
+    let sk_cgain = 1.0 + sk_con;
+    sk_cr = 0.5 + (sk_cr - 0.5) * sk_cgain;
+    sk_cg = 0.5 + (sk_cg - 0.5) * sk_cgain;
+    sk_cb = 0.5 + (sk_cb - 0.5) * sk_cgain;
+    if (abs(sk_gam) > 0.000001) {
+      let sk_gexp = exp2(-sk_gam);
+      sk_cr = pow(clamp(sk_cr, 0.0, 1.0), sk_gexp);
+      sk_cg = pow(clamp(sk_cg, 0.0, 1.0), sk_gexp);
+      sk_cb = pow(clamp(sk_cb, 0.0, 1.0), sk_gexp);
+    }
+    sk_cr = sk_cr * (1.0 - 0.25 * sk_tmp) + 0.18 * sk_cm + 0.25 * sk_red;
+    sk_cg = sk_cg * (1.0 + 0.04 * sk_tmp) - 0.18 * sk_cm + 0.25 * sk_grn;
+    sk_cb = sk_cb * (1.0 + 0.25 * sk_tmp) + 0.18 * sk_cm + 0.25 * sk_blu;
+    r = clamp(sk_cr, 0.0, 1.0) * sk_sa;
+    g = clamp(sk_cg, 0.0, 1.0) * sk_sa;
+    b = clamp(sk_cb, 0.0, 1.0) * sk_sa;
+    a = sk_sa;
+  }
+}

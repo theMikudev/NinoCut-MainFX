@@ -1,0 +1,101 @@
+// BCC Color Shadow - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 documentation of the controls.
+// Closed-form per-pixel shader (zero texture taps): high-contrast luma silhouette over/under a
+// procedural Color 1 -> Color 2 gradient with Type, Size, Angle and four-corner quad mapping.
+output rgba8;
+
+shader {
+  let cs_sa = clamp(a, 0.0, 1.0);
+  let cs_inva = (cs_sa > 0.00001) ? 1.0 / cs_sa : 0.0;
+  let cs_sr = clamp(r * cs_inva, 0.0, 1.0);
+  let cs_sg = clamp(g * cs_inva, 0.0, 1.0);
+  let cs_sb = clamp(b * cs_inva, 0.0, 1.0);
+  let cs_keep = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+
+  // Normalized frame coordinates (pixel centres map to 0.5).
+  let cs_px = (x + 0.5) / max(width, 1.0);
+  let cs_py = (y + 0.5) / max(height, 1.0);
+
+  // Four-corner gradient quad: UL, UR, LR, LL in normalized frame coordinates.
+  let cs_ulx = param_x("upper_left");
+  let cs_uly = param_y("upper_left");
+  let cs_urx = param_x("upper_right");
+  let cs_ury = param_y("upper_right");
+  let cs_lrx = param_x("lower_right");
+  let cs_lry = param_y("lower_right");
+  let cs_llx = param_x("lower_left");
+  let cs_lly = param_y("lower_left");
+  let cs_qa = cs_px;
+  let cs_qb = cs_py;
+  let cs_def = (abs(cs_ulx) < 0.00001 && abs(cs_uly) < 0.00001 && abs(cs_urx - 1.0) < 0.00001 && abs(cs_ury) < 0.00001 && abs(cs_lrx - 1.0) < 0.00001 && abs(cs_lry - 1.0) < 0.00001 && abs(cs_llx) < 0.00001 && abs(cs_lly - 1.0) < 0.00001);
+  if (!cs_def) {
+    // Inverse bilinear quad mapping: 3 Newton iterations from the quad centre.
+    cs_qa = 0.5;
+    cs_qb = 0.5;
+    for (let cs_it = 0.0; cs_it < 3.0; cs_it += 1.0) {
+      let cs_oa = 1.0 - cs_qa;
+      let cs_ob = 1.0 - cs_qb;
+      let cs_qx = cs_oa * cs_ob * cs_ulx + cs_qa * cs_ob * cs_urx + cs_qa * cs_qb * cs_lrx + cs_oa * cs_qb * cs_llx;
+      let cs_qy = cs_oa * cs_ob * cs_uly + cs_qa * cs_ob * cs_ury + cs_qa * cs_qb * cs_lry + cs_oa * cs_qb * cs_lly;
+      let cs_ax = cs_ob * (cs_urx - cs_ulx) + cs_qb * (cs_lrx - cs_llx);
+      let cs_ay = cs_ob * (cs_ury - cs_uly) + cs_qb * (cs_lry - cs_lly);
+      let cs_bx = cs_oa * (cs_llx - cs_ulx) + cs_qa * (cs_lrx - cs_urx);
+      let cs_by = cs_oa * (cs_lly - cs_uly) + cs_qa * (cs_lry - cs_ury);
+      let cs_det = cs_ax * cs_by - cs_ay * cs_bx;
+      let cs_idet = (abs(cs_det) > 0.000001) ? 1.0 / cs_det : 0.0;
+      let cs_ex = cs_px - cs_qx;
+      let cs_ey = cs_py - cs_qy;
+      cs_qa = clamp(cs_qa + (cs_ex * cs_by - cs_ey * cs_bx) * cs_idet, -2.0, 3.0);
+      cs_qb = clamp(cs_qb + (cs_ax * cs_ey - cs_ay * cs_ex) * cs_idet, -2.0, 3.0);
+    }
+  }
+
+  // Size (zoom around centre) and Angle (rotation around centre).
+  let cs_size = max(clamp(param("size"), 0.05, 8.0), 0.05);
+  let cs_ang = radians(clamp(param("angle"), -360.0, 360.0));
+  let cs_ca = cos(cs_ang);
+  let cs_sna = sin(cs_ang);
+  let cs_dx = cs_qa - 0.5;
+  let cs_dy = cs_qb - 0.5;
+  let cs_u = 0.5 + (cs_dx * cs_ca - cs_dy * cs_sna) / cs_size;
+  let cs_v = 0.5 + (cs_dx * cs_sna + cs_dy * cs_ca) / cs_size;
+
+  // Gradient parameter t from Type (enum index 0..5).
+  let cs_type = param("type");
+  let cs_t = cs_v;
+  if (cs_type > 0.5 && cs_type < 1.5) { cs_t = 1.0 - cs_v; }
+  if (cs_type > 1.5 && cs_type < 2.5) { cs_t = cs_u; }
+  if (cs_type > 2.5 && cs_type < 3.5) { cs_t = 1.0 - cs_u; }
+  if (cs_type > 3.5 && cs_type < 4.5) { cs_t = abs(2.0 * cs_v - 1.0); }
+  if (cs_type > 4.5) { cs_t = abs(2.0 * cs_u - 1.0); }
+  cs_t = clamp(cs_t, 0.0, 1.0);
+
+  let cs_gr = mix(clamp(param_r("color_1"), 0.0, 1.0), clamp(param_r("color_2"), 0.0, 1.0), cs_t);
+  let cs_gg = mix(clamp(param_g("color_1"), 0.0, 1.0), clamp(param_g("color_2"), 0.0, 1.0), cs_t);
+  let cs_gb = mix(clamp(param_b("color_1"), 0.0, 1.0), clamp(param_b("color_2"), 0.0, 1.0), cs_t);
+
+  // High-contrast detail mask: foreground detail where luma exceeds (1 - threshold/100).
+  let cs_luma = 0.2126 * cs_sr + 0.7152 * cs_sg + 0.0722 * cs_sb;
+  let cs_cut = 1.0 - clamp(param("threshold"), 0.0, 100.0) / 100.0;
+  let cs_m = smoothstep(cs_cut - 0.06, cs_cut + 0.06, cs_luma);
+  let cs_bgr = clamp(param_r("background_color"), 0.0, 1.0);
+  let cs_bgg = clamp(param_g("background_color"), 0.0, 1.0);
+  let cs_bgb = clamp(param_b("background_color"), 0.0, 1.0);
+
+  // Invert off: gradient behind, Background Color in front. Invert on: swapped.
+  let cs_inv = param_bool("invert");
+  let cs_outr = cs_inv ? mix(cs_bgr, cs_gr, cs_m) : mix(cs_gr, cs_bgr, cs_m);
+  let cs_outg = cs_inv ? mix(cs_bgg, cs_gg, cs_m) : mix(cs_gg, cs_bgg, cs_m);
+  let cs_outb = cs_inv ? mix(cs_bgb, cs_gb, cs_m) : mix(cs_gb, cs_bgb, cs_m);
+  if (param_enum_is("view", "Grad")) {
+    cs_outr = cs_gr;
+    cs_outg = cs_gg;
+    cs_outb = cs_gb;
+  }
+
+  // Premultiply by source alpha, then Mix with Original (premultiplied RGBA).
+  r = clamp(mix(cs_outr * cs_sa, r, cs_keep), 0.0, 1.0);
+  g = clamp(mix(cs_outg * cs_sa, g, cs_keep), 0.0, 1.0);
+  b = clamp(mix(cs_outb * cs_sa, b, cs_keep), 0.0, 1.0);
+  a = cs_sa;
+}

@@ -1,0 +1,154 @@
+// BCC Chroma Key - NinoCut MainFX (v3, clean-room)
+// Single-shader chroma key: weighted chroma distance to key_color -> matte base ->
+// density/balance/lightness shaping -> crop-gated chroma despill + tone mix ->
+// composite over optional background -> mix with original. No passes, no loops.
+output rgba8;
+
+fn ck_y(rr, gg, bb) = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
+
+shader {
+  let ck_pr = sample_r(0.0, 0.0);
+  let ck_pg = sample_g(0.0, 0.0);
+  let ck_pb = sample_b(0.0, 0.0);
+  let ck_sa = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+  let ck_inv = (ck_sa > 0.0) ? (1.0 / ck_sa) : 0.0;
+  let ck_sr = clamp(ck_pr * ck_inv, 0.0, 1.0);
+  let ck_sg = clamp(ck_pg * ck_inv, 0.0, 1.0);
+  let ck_sb = clamp(ck_pb * ck_inv, 0.0, 1.0);
+
+  // ---- 1. Weighted chroma distance matte ----
+  let ck_wr = clamp(param("color_weight_red"), 0.0, 4.0);
+  let ck_wg = clamp(param("color_weight_green"), 0.0, 4.0);
+  let ck_wb = clamp(param("color_weight_blue"), 0.0, 4.0);
+  let ck_kr = clamp(param_r("key_color"), 0.0, 1.0);
+  let ck_kg = clamp(param_g("key_color"), 0.0, 1.0);
+  let ck_kb = clamp(param_b("key_color"), 0.0, 1.0);
+  let ck_kwr = ck_kr * ck_wr;
+  let ck_kwg = ck_kg * ck_wg;
+  let ck_kwb = ck_kb * ck_wb;
+  let ck_ky = ck_y(ck_kwr, ck_kwg, ck_kwb);
+  let ck_kcb = ck_kwb - ck_ky;
+  let ck_kcr = ck_kwr - ck_ky;
+  let ck_klen = sqrt(ck_kcb * ck_kcb + ck_kcr * ck_kcr);
+
+  let ck_wpr = ck_sr * ck_wr;
+  let ck_wpg = ck_sg * ck_wg;
+  let ck_wpb = ck_sb * ck_wb;
+  let ck_dist = 0.0;
+  if (ck_klen > 0.001) {
+    let ck_wpy = ck_y(ck_wpr, ck_wpg, ck_wpb);
+    let ck_pcb = ck_wpb - ck_wpy;
+    let ck_pcr = ck_wpr - ck_wpy;
+    let ck_dcb = ck_pcb - ck_kcb;
+    let ck_dcr = ck_pcr - ck_kcr;
+    ck_dist = sqrt(ck_dcb * ck_dcb + ck_dcr * ck_dcr) / ck_klen;
+  } else {
+    let ck_dr = ck_wpr - ck_kwr;
+    let ck_dg = ck_wpg - ck_kwg;
+    let ck_db = ck_wpb - ck_kwb;
+    ck_dist = sqrt(ck_dr * ck_dr + ck_dg * ck_dg + ck_db * ck_db) / 1.7320508;
+  }
+  let ck_base = smoothstep(0.06, 0.62, ck_dist);
+
+  // ---- 2. Density / Balance / Lightness matte shaping ----
+  let ck_D = clamp(param("density"), -100.0, 100.0) / 100.0;
+  let ck_B = clamp(param("balance"), -100.0, 100.0) / 100.0;
+  let ck_L = clamp(param("lightness"), -100.0, 100.0) / 100.0;
+  let ck_pivot = 0.5 + 0.25 * ck_B;
+  let ck_gain = (ck_D >= 0.0) ? (1.0 + 2.0 * ck_D) : (1.0 / (1.0 - 2.0 * ck_D));
+  let ck_m1 = clamp((ck_base - ck_pivot) * ck_gain + ck_pivot, 0.0, 1.0);
+  let ck_matte = clamp(ck_m1 - 0.5 * ck_L * (1.0 - 0.25 * ck_B), 0.0, 1.0);
+
+  let ck_outr = 0.0;
+  let ck_outg = 0.0;
+  let ck_outb = 0.0;
+  let ck_outa = 1.0;
+
+  if (param_enum_is("output", "Show Matte")) {
+    ck_outr = ck_matte;
+    ck_outg = ck_matte;
+    ck_outb = ck_matte;
+    ck_outa = 1.0;
+  } else {
+    // ---- 3. Crop-gated spill suppression and tone mix ----
+    let ck_sp = clamp(param("spill_ratio"), 0.0, 100.0) / 100.0;
+    let ck_tm = clamp(param("tone_mix"), 0.0, 100.0) / 100.0;
+    let ck_fr = ck_sr;
+    let ck_fg = ck_sg;
+    let ck_fb = ck_sb;
+    if ((ck_sp > 0.0001 || ck_tm > 0.0001) && (ck_sa > 0.0)) {
+      let ck_tlx = clamp(param_x("crop_top_left"), 0.0, 1.0);
+      let ck_tly = clamp(param_y("crop_top_left"), 0.0, 1.0);
+      let ck_brx = clamp(param_x("crop_bot_right"), 0.0, 1.0);
+      let ck_bry = clamp(param_y("crop_bot_right"), 0.0, 1.0);
+      let ck_x0 = min(ck_tlx, ck_brx);
+      let ck_x1 = max(ck_tlx, ck_brx);
+      let ck_y0 = min(ck_tly, ck_bry);
+      let ck_y1 = max(ck_tly, ck_bry);
+      let ck_px = (x + 0.5) / max(width, 1.0);
+      let ck_py = (y + 0.5) / max(height, 1.0);
+      if ((ck_px >= ck_x0) && (ck_px <= ck_x1) && (ck_py >= ck_y0) && (ck_py <= ck_y1)) {
+        let ck_tr = ck_sr;
+        let ck_tg = ck_sg;
+        let ck_tb = ck_sb;
+        let ck_sy = ck_y(ck_sr, ck_sg, ck_sb);
+        let ck_kcy = ck_y(ck_kr, ck_kg, ck_kb);
+        let ck_kcb2 = ck_kb - ck_kcy;
+        let ck_kcr2 = ck_kr - ck_kcy;
+        let ck_kl2 = sqrt(ck_kcb2 * ck_kcb2 + ck_kcr2 * ck_kcr2);
+        if (ck_kl2 > 0.001) {
+          if (ck_sp > 0.0001) {
+            let ck_cb = ck_sb - ck_sy;
+            let ck_cr = ck_sr - ck_sy;
+            let ck_proj = (ck_cb * ck_kcb2 + ck_cr * ck_kcr2) / ck_kl2;
+            let ck_ratio = clamp(ck_proj / ck_kl2, 0.0, 1.0);
+            let ck_scale = 1.0 - ck_sp * ck_ratio;
+            let ck_cb2 = ck_cb * ck_scale;
+            let ck_cr2 = ck_cr * ck_scale;
+            ck_tr = clamp(ck_sy + ck_cr2, 0.0, 1.0);
+            ck_tb = clamp(ck_sy + ck_cb2, 0.0, 1.0);
+            ck_tg = clamp((ck_sy - 0.2126 * ck_tr - 0.0722 * ck_tb) / 0.7152, 0.0, 1.0);
+          }
+          if (ck_tm > 0.0001) {
+            let ck_tgd = clamp(param("tone_range"), 0.0, 100.0) / 100.0;
+            let ck_tmask = (1.0 - smoothstep(ck_tgd - 0.08, ck_tgd + 0.08, ck_sy)) * ck_tm;
+            ck_tr = mix(ck_tr, ck_kr, ck_tmask);
+            ck_tg = mix(ck_tg, ck_kg, ck_tmask);
+            ck_tb = mix(ck_tb, ck_kb, ck_tmask);
+          }
+        }
+        ck_fr = ck_tr;
+        ck_fg = ck_tg;
+        ck_fb = ck_tb;
+      }
+    }
+
+    // ---- 4. Composite keyed foreground over optional background ----
+    let ck_oa = clamp(ck_sa * ck_matte, 0.0, 1.0);
+    let ck_resr = ck_fr * ck_oa;
+    let ck_resg = ck_fg * ck_oa;
+    let ck_resb = ck_fb * ck_oa;
+    let ck_resa = ck_oa;
+    if (input_available("background")) {
+      let ck_bgr = input_r("background", x, y, 0.0, 0.0);
+      let ck_bgg = input_g("background", x, y, 0.0, 0.0);
+      let ck_bgb = input_b("background", x, y, 0.0, 0.0);
+      let ck_bga = clamp(input_a("background", x, y, 0.0, 0.0), 0.0, 1.0);
+      let ck_ik = 1.0 - ck_oa;
+      ck_resr = ck_resr + ck_bgr * ck_ik;
+      ck_resg = ck_resg + ck_bgg * ck_ik;
+      ck_resb = ck_resb + ck_bgb * ck_ik;
+      ck_resa = ck_oa + ck_bga * ck_ik;
+    }
+    // ---- 5. Mix with Original ----
+    let ck_mx = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+    ck_outr = clamp(mix(ck_resr, ck_pr, ck_mx), 0.0, 1.0);
+    ck_outg = clamp(mix(ck_resg, ck_pg, ck_mx), 0.0, 1.0);
+    ck_outb = clamp(mix(ck_resb, ck_pb, ck_mx), 0.0, 1.0);
+    ck_outa = clamp(mix(ck_resa, ck_sa, ck_mx), 0.0, 1.0);
+  }
+  r = ck_outr;
+  g = ck_outg;
+  b = ck_outb;
+  a = ck_outa;
+}

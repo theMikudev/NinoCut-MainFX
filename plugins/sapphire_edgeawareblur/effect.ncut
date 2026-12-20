@@ -1,0 +1,151 @@
+// EdgeAwareBlur - NinoCut MainFX (v3)
+// Clean-room remake of Boris FX Sapphire 2027 "EdgeAwareBlur" (S_EdgeAwareBlur) from public docs.
+// Fuel-aware: pass 1 builds a 1-channel edge-strength map from the Edge Source (4 luma probes);
+// final shader is a compact 9-tap bilateral-style blur (center + 4 axial + 4 diagonal) with range
+// gating by color distance and edge map, nearest taps (bilinear only for Sharp Edges + Subpixel).
+output rgba8;
+
+fn ea_lum(rr, gg, bb) = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
+
+fn ea_L(px, py, onf) =
+  (onf > 0.5) ? (0.2126 * input_r("edge_source", px, py, 0.0, 0.0) + 0.7152 * input_g("edge_source", px, py, 0.0, 0.0) + 0.0722 * input_b("edge_source", px, py, 0.0, 0.0))
+              : (0.2126 * input_r("source", px, py, 0.0, 0.0) + 0.7152 * input_g("source", px, py, 0.0, 0.0) + 0.0722 * input_b("source", px, py, 0.0, 0.0));
+
+fn ea_A(px, py, onf) = (onf > 0.5) ? clamp(input_a("edge_source", px, py, 0.0, 0.0), 0.0, 1.0) : clamp(input_a("source", px, py, 0.0, 0.0), 0.0, 1.0);
+
+fn ea_ca(k) =
+  (k == 1.0) ? 1.0 : ((k == 2.0) ? 0.70710678 : ((k == 3.0) ? 0.0 : ((k == 4.0) ? -0.70710678 : ((k == 5.0) ? -1.0 : ((k == 6.0) ? -0.70710678 : ((k == 7.0) ? 0.0 : 0.70710678))))));
+
+fn ea_sa(k) =
+  (k == 1.0) ? 0.0 : ((k == 2.0) ? 0.70710678 : ((k == 3.0) ? 1.0 : ((k == 4.0) ? 0.70710678 : ((k == 5.0) ? 0.0 : ((k == 6.0) ? -0.70710678 : ((k == 7.0) ? -1.0 : -0.70710678))))));
+
+fn ea_sp(u, filt) =
+  (filt < 0.5) ? 1.0 : ((filt < 1.5) ? (1.0 - u) : ((filt < 2.5) ? exp(-4.5 * u * u) : exp(-2.25 * u * u)));
+
+fn ea_pr(v, al, pref) = (pref > 0.5) ? v : ((al > 0.00001) ? clamp(v / al, 0.0, 1.0) : 0.0);
+
+fn ea_matte_raw(px, py, use_alpha) =
+  clamp((use_alpha > 0.5) ? input_a("matte", px, py, 0.0, 0.0)
+    : (0.2126 * input_r("matte", px, py, 0.0, 0.0) + 0.7152 * input_g("matte", px, py, 0.0, 0.0) + 0.0722 * input_b("matte", px, py, 0.0, 0.0)), 0.0, 1.0);
+
+// Pass 1: edge strength map from Edge Source (or the main source when Edge Source is not connected).
+pass ea_e : rgba32f {
+  let ep_thr = clamp(param("edge_threshold"), 0.0, 1.0);
+  let ep_on = input_available("edge_source") ? 1.0 : 0.0;
+  let ep_ua = param_bool("use_alpha_edges");
+  let ep_gx = abs(ea_L(x + 1.0, y, ep_on) - ea_L(x - 1.0, y, ep_on)) * 0.5;
+  let ep_gy = abs(ea_L(x, y + 1.0, ep_on) - ea_L(x, y - 1.0, ep_on)) * 0.5;
+  let ep_ga = 0.0;
+  if (ep_ua) {
+    ep_ga = (abs(ea_A(x + 1.0, y, ep_on) - ea_A(x - 1.0, y, ep_on)) + abs(ea_A(x, y + 1.0, ep_on) - ea_A(x, y - 1.0, ep_on))) * 0.5;
+  }
+  let ep_e = clamp((ep_gx + ep_gy + ep_ga - ep_thr * 0.5) * 8.0, 0.0, 1.0);
+  r = ep_e;
+  g = ep_e;
+  b = ep_e;
+  a = 1.0;
+}
+
+shader {
+  let e_amt = clamp(param("blur_amount"), 0.0, 2.0);
+  let e_rx = clamp(param_x("blur_rel"), 0.0, 4.0);
+  let e_ry = clamp(param_y("blur_rel"), 0.0, 4.0);
+  let e_radx = 0.5 * e_amt * e_rx * width;
+  let e_rady = 0.5 * e_amt * e_ry * height;
+
+  // Center working values (straight RGB for Normal / All Opaque, stored RGB for As Premult).
+  let e_allop = param_enum_is("opacity", "All Opaque");
+  let e_pre = param_enum_is("opacity", "As Premult");
+  let e_pref = e_pre ? 1.0 : 0.0;
+  let e_ca = clamp(a, 0.0, 1.0);
+  let e_cinv = e_pre ? 1.0 : ((e_ca > 0.00001) ? (1.0 / e_ca) : 0.0);
+  let e_cr = clamp(r * e_cinv, 0.0, 1.0);
+  let e_cg = clamp(g * e_cinv, 0.0, 1.0);
+  let e_cb = clamp(b * e_cinv, 0.0, 1.0);
+
+  if ((e_amt <= 0.0001) || ((e_radx < 0.5) && (e_rady < 0.5))) {
+    r = r;
+    g = g;
+    b = b;
+    a = a;
+  } else {
+    let e_et = clamp(param("edge_threshold"), 0.0, 1.0);
+    let e_et2 = max(e_et, 0.01);
+    let e_bt = param_enum("blur_type");
+    let e_filt = param_enum("filter");
+    let e_bilin = (e_bt < 0.5) && param_bool("subpixel");
+    let e_fl = e_bilin ? 1.0 : 0.0;
+    let e_ce = pass_r("ea_e", 0.0, 0.0, 0.0, 0.0);
+
+    let e_sr = e_cr;
+    let e_sg = e_cg;
+    let e_sb = e_cb;
+    let e_ws = 1.0;
+
+    for (let e_k = 1.0; e_k <= 8.0; e_k = e_k + 1.0) {
+      let e_ox = ea_ca(e_k) * e_radx;
+      let e_oy = ea_sa(e_k) * e_rady;
+      if (!e_bilin) {
+        e_ox = round(e_ox);
+        e_oy = round(e_oy);
+      }
+      let e_qx = x + e_ox;
+      let e_qy = y + e_oy;
+      let e_ta = clamp(input_a("source", e_qx, e_qy, e_fl, 0.0), 0.0, 1.0);
+      let e_tr = ea_pr(input_r("source", e_qx, e_qy, e_fl, 0.0), e_ta, e_pref);
+      let e_tg = ea_pr(input_g("source", e_qx, e_qy, e_fl, 0.0), e_ta, e_pref);
+      let e_tb = ea_pr(input_b("source", e_qx, e_qy, e_fl, 0.0), e_ta, e_pref);
+      let e_d = max(max(abs(e_tr - e_cr), abs(e_tg - e_cg)), abs(e_tb - e_cb));
+      let e_te = pass_r("ea_e", e_ox, e_oy, 0.0, 0.0);
+      let e_emx = max(e_ce, e_te);
+      let e_rw = 0.0;
+      if (e_bt < 0.5) {
+        e_rw = (1.0 - smoothstep(e_et2 * 0.85, e_et2 * 1.15, e_d)) * (1.0 - e_emx);
+      } else if (e_bt < 1.5) {
+        e_rw = 1.0 - smoothstep(e_et2 * 0.5, e_et2 * 1.5, e_d);
+      } else {
+        e_rw = (1.0 - smoothstep(e_et2 * 1.0, e_et2 * 3.0, e_d)) * (1.0 - 0.5 * e_emx);
+      }
+      let e_u = (mod(e_k, 2.0) > 0.5) ? 1.0 : 0.70710678;
+      let e_w = ea_sp(e_u, e_filt) * e_rw;
+      e_sr = e_sr + e_w * e_tr;
+      e_sg = e_sg + e_w * e_tg;
+      e_sb = e_sb + e_w * e_tb;
+      e_ws = e_ws + e_w;
+    }
+
+    let e_inv = 1.0 / max(e_ws, 0.000001);
+    let e_br = clamp(e_sr * e_inv, 0.0, 1.0);
+    let e_bg = clamp(e_sg * e_inv, 0.0, 1.0);
+    let e_bb = clamp(e_sb * e_inv, 0.0, 1.0);
+
+    // Optional matte: blur only bright matte areas, mix with the center working value elsewhere.
+    let e_mv = 1.0;
+    if (input_available("matte")) {
+      e_mv = ea_matte_raw(x, y, param_enum("matte_use"));
+      if (param_bool("invert_matte")) {
+        e_mv = 1.0 - e_mv;
+      }
+    }
+    let e_mr = mix(e_cr, e_br, e_mv);
+    let e_mg = mix(e_cg, e_bg, e_mv);
+    let e_mb = mix(e_cb, e_bb, e_mv);
+
+    if (e_allop) {
+      r = clamp(e_mr, 0.0, 1.0);
+      g = clamp(e_mg, 0.0, 1.0);
+      b = clamp(e_mb, 0.0, 1.0);
+      a = 1.0;
+    } else if (e_pre) {
+      r = clamp(e_mr, 0.0, e_ca);
+      g = clamp(e_mg, 0.0, e_ca);
+      b = clamp(e_mb, 0.0, e_ca);
+      a = e_ca;
+    } else {
+      r = clamp(e_mr, 0.0, 1.0) * e_ca;
+      g = clamp(e_mg, 0.0, 1.0) * e_ca;
+      b = clamp(e_mb, 0.0, 1.0) * e_ca;
+      a = e_ca;
+    }
+  }
+}

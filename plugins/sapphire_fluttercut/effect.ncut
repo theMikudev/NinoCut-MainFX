@@ -1,0 +1,172 @@
+// FlutterCut - NinoCut MainFX (v3)
+// Clean-room remake of the documented Boris FX Sapphire 2027 FlutterCut (S_FlutterCut) transition.
+// Single pass, no loops. Cycles are evenly distributed across the timeline; nearest sampling only (0-4 input reads/pixel).
+output rgba8;
+
+shader {
+  let fc_raw = clamp(param("progress"), 0.0, 1.0);
+  let fc_n = max(round(duration * fps), 1.0);
+  if (param_bool("auto_trans")) {
+    fc_raw = (fc_n > 1.5) ? clamp(frame / (fc_n - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let fc_p = fc_raw;
+  if (param_enum_is("transition_dir", "Flutter On from Bg")) {
+    fc_p = 1.0 - fc_p;
+  }
+
+  if (fc_p <= 0.000001) {
+    r = r;
+    g = g;
+    b = b;
+    a = a;
+  } else if (fc_p >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    let fc_fs = max(round(param_int("from_start_frames")), 1.0);
+    let fc_fe = max(round(param_int("from_end_frames")), 1.0);
+    let fc_fa = max(param("from_acceleration"), 1.0);
+    let fc_ts = max(round(param_int("to_start_frames")), 1.0);
+    let fc_te = max(round(param_int("to_end_frames")), 1.0);
+    let fc_ta = max(param("to_acceleration"), 1.0);
+    let fc_c1f = max(round(param_int("color1_frames")), 0.0);
+    let fc_c2f = max(round(param_int("color2_frames")), 0.0);
+    let fc_c1_bef = param_enum_is("color1_pos", "Before From");
+    let fc_c1_mid = param_enum_is("color1_pos", "After From") || param_enum_is("color1_pos", "After Both");
+    let fc_c1_ab = param_enum_is("color1_pos", "After Both");
+    let fc_c1_endm = param_enum_is("color1_pos", "After To") || fc_c1_ab;
+    let fc_c2_bef = param_enum_is("color2_pos", "Before From");
+    let fc_c2_mid = param_enum_is("color2_pos", "After From") || param_enum_is("color2_pos", "After Both");
+    let fc_c2_ab = param_enum_is("color2_pos", "After Both");
+    let fc_c2_endm = param_enum_is("color2_pos", "After To") || fc_c2_ab;
+
+    // Average cycle length chooses a bounded cycle count; cycles then share the transition timeline evenly.
+    let fc_m1 = (fc_c1_bef ? 1.0 : 0.0) + (fc_c1_mid ? 1.0 : 0.0) + (fc_c1_endm ? 1.0 : 0.0);
+    let fc_m2 = (fc_c2_bef ? 1.0 : 0.0) + (fc_c2_mid ? 1.0 : 0.0) + (fc_c2_endm ? 1.0 : 0.0);
+    let fc_avglen = max(0.5 * (fc_fs + fc_fe) + 0.5 * (fc_ts + fc_te) + fc_c1f * fc_m1 + fc_c2f * fc_m2, 1.0);
+    let fc_cycles = clamp(round(fc_n / fc_avglen), 1.0, 64.0);
+    let fc_phase = fc_p * fc_cycles;
+    let fc_ci = clamp(floor(fc_phase), 0.0, fc_cycles - 1.0);
+    let fc_u = fc_phase - fc_ci;
+    let fc_last = fc_ci >= fc_cycles - 0.5;
+
+    let fc_v = (fc_cycles > 1.5) ? (fc_ci / (fc_cycles - 1.0)) : 0.0;
+    let fc_fv = 1.0 - pow(1.0 - fc_v, fc_fa);
+    let fc_tv = 1.0 - pow(1.0 - fc_v, fc_ta);
+    let fc_fi = max(round(mix(fc_fs, fc_fe, fc_fv)), 1.0);
+    let fc_ti = max(round(mix(fc_ts, fc_te, fc_tv)), 1.0);
+
+    let fc_c1b = fc_c1_bef ? fc_c1f : 0.0;
+    let fc_c1m = fc_c1_mid ? fc_c1f : 0.0;
+    let fc_c1e = (fc_c1_endm && (!fc_c1_ab || !fc_last)) ? fc_c1f : 0.0;
+    let fc_c2b = fc_c2_bef ? fc_c2f : 0.0;
+    let fc_c2m = fc_c2_mid ? fc_c2f : 0.0;
+    let fc_c2e = (fc_c2_endm && (!fc_c2_ab || !fc_last)) ? fc_c2f : 0.0;
+    let fc_bef = fc_c1b + fc_c2b;
+    let fc_mid = fc_c1m + fc_c2m;
+    let fc_end = fc_c1e + fc_c2e;
+    let fc_len = max(fc_fi + fc_ti + fc_bef + fc_mid + fc_end, 1.0);
+    let fc_lp = fc_u * fc_len;
+
+    // kind: 0 = Color1, 1 = Color2, 2 = From clip, 3 = To clip
+    let fc_kind = 0.0;
+    let fc_rem = fc_lp;
+    if (fc_rem < fc_bef) {
+      fc_kind = (fc_rem < fc_c1b) ? 0.0 : 1.0;
+    } else {
+      fc_rem -= fc_bef;
+      if (fc_rem < fc_fi) {
+        fc_kind = 2.0;
+      } else {
+        fc_rem -= fc_fi;
+        if (fc_rem < fc_mid) {
+          fc_kind = (fc_rem < fc_c1m) ? 0.0 : 1.0;
+        } else {
+          fc_rem -= fc_mid;
+          if (fc_rem < fc_ti) {
+            fc_kind = 3.0;
+          } else {
+            fc_rem -= fc_ti;
+            fc_kind = (fc_rem < fc_c1e) ? 0.0 : 1.0;
+          }
+        }
+      }
+    }
+
+    let fc_inv = (fc_p < 0.0);
+    if (param_enum_is("invert", "From Clip")) {
+      fc_inv = (fc_kind > 1.5) && (fc_kind < 2.5);
+    } else if (param_enum_is("invert", "To Clip")) {
+      fc_inv = (fc_kind > 2.5);
+    } else if (param_enum_is("invert", "Both Clips")) {
+      fc_inv = (fc_kind > 1.5);
+    } else if (param_enum_is("invert", "Custom Pattern")) {
+      let fc_il = max(round(param_int("invert_length")), 0.0);
+      let fc_nb = max(round(param_int("normal_before")), 0.0);
+      let fc_na = max(round(param_int("normal_after")), 0.0);
+      let fc_per = max(fc_nb + fc_il + fc_na, 1.0);
+      let fc_gf = floor(clamp(fc_p * max(fc_n - 1.0, 1.0), 0.0, max(fc_n - 1.0, 0.0)) + 0.00001);
+      let fc_gmod = mod(fc_gf, fc_per);
+      fc_inv = (fc_il > 0.5) && (fc_gmod >= fc_nb - 0.0001) && (fc_gmod < fc_nb + fc_il - 0.0001);
+    }
+
+    let fc_orr = 0.0;
+    let fc_og = 0.0;
+    let fc_ob = 0.0;
+    let fc_oa = 1.0;
+    if (fc_kind < 0.5) {
+      let fc_c1r = clamp(param_r("color1"), 0.0, 1.0);
+      let fc_c1g = clamp(param_g("color1"), 0.0, 1.0);
+      let fc_c1b = clamp(param_b("color1"), 0.0, 1.0);
+      fc_orr = fc_inv ? (1.0 - fc_c1r) : fc_c1r;
+      fc_og = fc_inv ? (1.0 - fc_c1g) : fc_c1g;
+      fc_ob = fc_inv ? (1.0 - fc_c1b) : fc_c1b;
+      fc_oa = 1.0;
+    } else if (fc_kind < 1.5) {
+      let fc_c2r = clamp(param_r("color2"), 0.0, 1.0);
+      let fc_c2g = clamp(param_g("color2"), 0.0, 1.0);
+      let fc_c2b = clamp(param_b("color2"), 0.0, 1.0);
+      fc_orr = fc_inv ? (1.0 - fc_c2r) : fc_c2r;
+      fc_og = fc_inv ? (1.0 - fc_c2g) : fc_c2g;
+      fc_ob = fc_inv ? (1.0 - fc_c2b) : fc_c2b;
+      fc_oa = 1.0;
+    } else if (fc_kind < 2.5) {
+      let fc_fa_raw = clamp(a, 0.0, 1.0);
+      if (fc_inv) {
+        let fc_fu = (fc_fa_raw > 0.00001) ? (1.0 / fc_fa_raw) : 0.0;
+        fc_orr = (1.0 - clamp(r * fc_fu, 0.0, 1.0)) * fc_fa_raw;
+        fc_og = (1.0 - clamp(g * fc_fu, 0.0, 1.0)) * fc_fa_raw;
+        fc_ob = (1.0 - clamp(b * fc_fu, 0.0, 1.0)) * fc_fa_raw;
+        fc_oa = fc_fa_raw;
+      } else {
+        fc_orr = r;
+        fc_og = g;
+        fc_ob = b;
+        fc_oa = a;
+      }
+    } else {
+      let fc_traw_r = input_r("to", x, y, 0.0, 0.0);
+      let fc_traw_g = input_g("to", x, y, 0.0, 0.0);
+      let fc_traw_b = input_b("to", x, y, 0.0, 0.0);
+      let fc_ta_raw = clamp(input_a("to", x, y, 0.0, 0.0), 0.0, 1.0);
+      if (fc_inv) {
+        let fc_tu = (fc_ta_raw > 0.00001) ? (1.0 / fc_ta_raw) : 0.0;
+        fc_orr = (1.0 - clamp(fc_traw_r * fc_tu, 0.0, 1.0)) * fc_ta_raw;
+        fc_og = (1.0 - clamp(fc_traw_g * fc_tu, 0.0, 1.0)) * fc_ta_raw;
+        fc_ob = (1.0 - clamp(fc_traw_b * fc_tu, 0.0, 1.0)) * fc_ta_raw;
+        fc_oa = fc_ta_raw;
+      } else {
+        fc_orr = fc_traw_r;
+        fc_og = fc_traw_g;
+        fc_ob = fc_traw_b;
+        fc_oa = fc_ta_raw;
+      }
+    }
+    r = clamp(fc_orr, 0.0, 1.0);
+    g = clamp(fc_og, 0.0, 1.0);
+    b = clamp(fc_ob, 0.0, 1.0);
+    a = clamp(fc_oa, 0.0, 1.0);
+  }
+}

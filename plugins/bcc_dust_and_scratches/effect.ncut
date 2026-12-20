@@ -1,0 +1,53 @@
+// BCC Dust and Scratches - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 documentation of the controls.
+// Compact 5-tap defect filter: center plus four nearest axial neighbours at +/-Radius.
+// Replaces pixels whose premultiplied RGB differs from the neighbours' trimmed mean by more
+// than Threshold; Mix with Original blends the replacement with the source. Alpha is preserved.
+output rgba8;
+
+shader {
+  let ds_rad = clamp(param("radius"), 0.0, 8.0);
+  let ds_thr = clamp(param("threshold"), 0.0, 1.0);
+  let ds_keep = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  let ds_sa = clamp(a, 0.0, 1.0);
+
+  // Neutral early-outs: sub-pixel radius collapses onto the center, Threshold 1 cannot be
+  // exceeded by normalized RGB, Mix 100 returns the source, and transparent pixels pass through.
+  if ((ds_rad >= 0.5001) && (ds_thr < 0.9999) && (ds_keep < 0.9999) && (ds_sa > 0.00001)) {
+    // Four nearest axial neighbours (clamped edges). center + 4 neighbours = 5 taps total.
+    let ds_rl = sample_r(-ds_rad, 0.0);
+    let ds_rr = sample_r(ds_rad, 0.0);
+    let ds_ru = sample_r(0.0, -ds_rad);
+    let ds_rd = sample_r(0.0, ds_rad);
+    let ds_gl = sample_g(-ds_rad, 0.0);
+    let ds_gr = sample_g(ds_rad, 0.0);
+    let ds_gu = sample_g(0.0, -ds_rad);
+    let ds_gd = sample_g(0.0, ds_rad);
+    let ds_bl = sample_b(-ds_rad, 0.0);
+    let ds_br = sample_b(ds_rad, 0.0);
+    let ds_bu = sample_b(0.0, -ds_rad);
+    let ds_bd = sample_b(0.0, ds_rad);
+
+    // Per-channel trimmed mean of the four neighbours: drop the lowest and highest, average the
+    // two middle values. This is a single-outlier-resistant replacement with cheap min/max math.
+    let ds_rmin = min(min(ds_rl, ds_rr), min(ds_ru, ds_rd));
+    let ds_rmax = max(max(ds_rl, ds_rr), max(ds_ru, ds_rd));
+    let ds_argb = (ds_rl + ds_rr + ds_ru + ds_rd - ds_rmin - ds_rmax) * 0.5;
+    let ds_gmin = min(min(ds_gl, ds_gr), min(ds_gu, ds_gd));
+    let ds_gmax = max(max(ds_gl, ds_gr), max(ds_gu, ds_gd));
+    let ds_agrb = (ds_gl + ds_gr + ds_gu + ds_gd - ds_gmin - ds_gmax) * 0.5;
+    let ds_bmin = min(min(ds_bl, ds_br), min(ds_bu, ds_bd));
+    let ds_bmax = max(max(ds_bl, ds_br), max(ds_bu, ds_bd));
+    let ds_abgb = (ds_bl + ds_br + ds_bu + ds_bd - ds_bmin - ds_bmax) * 0.5;
+
+    // Replace only when the center deviates from the clean-neighbour estimate by > Threshold.
+    let ds_diff = max(max(abs(ds_argb - r), abs(ds_agrb - g)), abs(ds_abgb - b));
+    if (ds_diff > ds_thr) {
+      // Mix with Original: 0 = filtered replacement, 100 = source.
+      r = clamp(mix(ds_argb, r, ds_keep), 0.0, 1.0);
+      g = clamp(mix(ds_agrb, g, ds_keep), 0.0, 1.0);
+      b = clamp(mix(ds_abgb, b, ds_keep), 0.0, 1.0);
+      a = ds_sa;
+    }
+  }
+}

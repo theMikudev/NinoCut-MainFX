@@ -1,0 +1,171 @@
+// BCC+ Depth of Field - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 documentation.
+// Pass 1/2: separable 5-tap Gaussian defocus. Final shader derives a per-pixel depth weight
+// (Matte luma band, Grad ramp, or optional depth image input) and blends sharp vs. defocused.
+output rgba8;
+
+fn dof_luma(rr, gg, bb) = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
+
+// Pass 1: horizontal 5-tap Gaussian defocus (sigma = Blur X).
+pass dof_h : rgba32f {
+  let dofh_bx = clamp(param("blur_x"), 0.0, 100.0);
+  let dofh_by = param_bool("blur_gang") ? dofh_bx : clamp(param("blur_y"), 0.0, 100.0);
+  let dofh_ar = 0.0;
+  let dofh_ag = 0.0;
+  let dofh_ab = 0.0;
+  let dofh_aa = 0.0;
+  if ((dofh_bx <= 0.25) || ((dofh_bx + dofh_by) <= 0.5)) {
+    // Early-out: no horizontal spread needed, copy the source pixel.
+    dofh_ar = sample_r(0.0, 0.0);
+    dofh_ag = sample_g(0.0, 0.0);
+    dofh_ab = sample_b(0.0, 0.0);
+    dofh_aa = sample_a(0.0, 0.0);
+  } else {
+    let dofh_ws = 0.0;
+    for (let dofh_k = -2.0; dofh_k <= 2.0; dofh_k += 1.0) {
+      let dofh_w = exp(-0.5 * dofh_k * dofh_k);
+      let dofh_off = dofh_k * dofh_bx;
+      dofh_ws = dofh_ws + dofh_w;
+      dofh_ar = dofh_ar + dofh_w * sample_r(dofh_off, 0.0);
+      dofh_ag = dofh_ag + dofh_w * sample_g(dofh_off, 0.0);
+      dofh_ab = dofh_ab + dofh_w * sample_b(dofh_off, 0.0);
+      dofh_aa = dofh_aa + dofh_w * sample_a(dofh_off, 0.0);
+    }
+    dofh_ar = dofh_ar / dofh_ws;
+    dofh_ag = dofh_ag / dofh_ws;
+    dofh_ab = dofh_ab / dofh_ws;
+    dofh_aa = dofh_aa / dofh_ws;
+  }
+  r = dofh_ar;
+  g = dofh_ag;
+  b = dofh_ab;
+  a = dofh_aa;
+}
+
+// Pass 2: vertical 5-tap Gaussian defocus (sigma = Blur Y, or Blur X when Blur Gang is on).
+pass dof_v : rgba32f {
+  let dofv_bx = clamp(param("blur_x"), 0.0, 100.0);
+  let dofv_by = param_bool("blur_gang") ? dofv_bx : clamp(param("blur_y"), 0.0, 100.0);
+  let dofv_ar = 0.0;
+  let dofv_ag = 0.0;
+  let dofv_ab = 0.0;
+  let dofv_aa = 0.0;
+  if ((dofv_by <= 0.25) || ((dofv_bx + dofv_by) <= 0.5)) {
+    dofv_ar = pass_r("dof_h", 0.0, 0.0, 0.0, 0.0);
+    dofv_ag = pass_g("dof_h", 0.0, 0.0, 0.0, 0.0);
+    dofv_ab = pass_b("dof_h", 0.0, 0.0, 0.0, 0.0);
+    dofv_aa = pass_a("dof_h", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    let dofv_ws = 0.0;
+    for (let dofv_k = -2.0; dofv_k <= 2.0; dofv_k += 1.0) {
+      let dofv_w = exp(-0.5 * dofv_k * dofv_k);
+      let dofv_off = dofv_k * dofv_by;
+      dofv_ws = dofv_ws + dofv_w;
+      dofv_ar = dofv_ar + dofv_w * pass_r("dof_h", 0.0, dofv_off, 0.0, 0.0);
+      dofv_ag = dofv_ag + dofv_w * pass_g("dof_h", 0.0, dofv_off, 0.0, 0.0);
+      dofv_ab = dofv_ab + dofv_w * pass_b("dof_h", 0.0, dofv_off, 0.0, 0.0);
+      dofv_aa = dofv_aa + dofv_w * pass_a("dof_h", 0.0, dofv_off, 0.0, 0.0);
+    }
+    dofv_ar = dofv_ar / dofv_ws;
+    dofv_ag = dofv_ag / dofv_ws;
+    dofv_ab = dofv_ab / dofv_ws;
+    dofv_aa = dofv_aa / dofv_ws;
+  }
+  r = dofv_ar;
+  g = dofv_ag;
+  b = dofv_ab;
+  a = dofv_aa;
+}
+
+shader {
+  let dfs_view_depth = param_enum_is("view", "Depth");
+  let dfs_bx = clamp(param("blur_x"), 0.0, 100.0);
+  let dfs_by = param_bool("blur_gang") ? dfs_bx : clamp(param("blur_y"), 0.0, 100.0);
+  let dfs_sa = clamp(a, 0.0, 1.0);
+  let dfs_inv = (dfs_sa > 0.00001) ? (1.0 / dfs_sa) : 0.0;
+  let dfs_sr = clamp(r * dfs_inv, 0.0, 1.0);
+  let dfs_sg = clamp(g * dfs_inv, 0.0, 1.0);
+  let dfs_sb = clamp(b * dfs_inv, 0.0, 1.0);
+  let dfs_src = param_enum("depth_source");
+  let dfs_w = 1.0;
+
+  if (dfs_src < 0.5) {
+    // Matte: luminance band around Position (clean-room window: 1 inside Range, soft edge).
+    let dfs_val = dof_luma(dfs_sr, dfs_sg, dfs_sb);
+    let dfs_pos = clamp(param("matte_position"), 0.0, 100.0) / 100.0;
+    let dfs_rng = clamp(param("matte_range"), 0.0, 100.0) / 100.0;
+    let dfs_bl = clamp(param("matte_blur"), 0.0, 100.0) / 100.0;
+    let dfs_lo = max(0.0, dfs_rng - 0.25 * dfs_bl);
+    let dfs_hi = max(dfs_lo + 0.002, dfs_rng + 0.04 + 0.50 * dfs_bl);
+    let dfs_m = 1.0 - smoothstep(dfs_lo, dfs_hi, abs(dfs_val - dfs_pos));
+    dfs_w = param_bool("matte_invert") ? (1.0 - dfs_m) : dfs_m;
+  } else if (dfs_src < 1.5) {
+    // Grad: directional or strip gradient ramp; Enable off = fully defocused.
+    if (param_bool("grad_enable")) {
+      let dfs_u = ((x + 0.5) / width) - 0.5;
+      let dfs_v = ((y + 0.5) / height) - 0.5;
+      let dfs_ang = radians(clamp(param("grad_angle"), -180.0, 180.0));
+      let dfs_c = cos(dfs_ang);
+      let dfs_s = sin(dfs_ang);
+      let dfs_ur = dfs_u * dfs_c + dfs_v * dfs_s;
+      let dfs_vr = -dfs_u * dfs_s + dfs_v * dfs_c;
+      let dfs_gt = param_enum("grad_type");
+      let dfs_t = 0.0;
+      if (dfs_gt < 0.5) {
+        dfs_t = clamp(dfs_vr + 0.5, 0.0, 1.0);
+      } else if (dfs_gt < 1.5) {
+        dfs_t = clamp(0.5 - dfs_vr, 0.0, 1.0);
+      } else if (dfs_gt < 2.5) {
+        dfs_t = clamp(dfs_ur + 0.5, 0.0, 1.0);
+      } else if (dfs_gt < 3.5) {
+        dfs_t = clamp(0.5 - dfs_ur, 0.0, 1.0);
+      } else if (dfs_gt < 4.5) {
+        dfs_t = clamp(abs(dfs_vr) * 2.0, 0.0, 1.0);
+      } else {
+        dfs_t = clamp(abs(dfs_ur) * 2.0, 0.0, 1.0);
+      }
+      let dfs_sz = clamp(param("grad_size"), 0.0, 100.0) / 100.0;
+      let dfs_start = max(0.0, 1.0 - dfs_sz);
+      let dfs_end = min(1.0, dfs_start + max(0.06, dfs_sz));
+      dfs_w = smoothstep(dfs_start, max(dfs_start + 0.002, dfs_end), dfs_t);
+    } else {
+      dfs_w = 1.0;
+    }
+  } else {
+    // Input: optional depth image rescaled to the source grid, else source luminance.
+    if (input_available("depth")) {
+      let dfs_du = clamp((x + 0.5) / width, 0.0, 1.0) * input_width("depth") - 0.5;
+      let dfs_dv = clamp((y + 0.5) / height, 0.0, 1.0) * input_height("depth") - 0.5;
+      let dfs_dr = clamp(input_r("depth", dfs_du, dfs_dv, 0.0, 0.0), 0.0, 1.0);
+      let dfs_dg = clamp(input_g("depth", dfs_du, dfs_dv, 0.0, 0.0), 0.0, 1.0);
+      let dfs_db = clamp(input_b("depth", dfs_du, dfs_dv, 0.0, 0.0), 0.0, 1.0);
+      dfs_w = clamp(dof_luma(dfs_dr, dfs_dg, dfs_db), 0.0, 1.0);
+    } else {
+      dfs_w = dof_luma(dfs_sr, dfs_sg, dfs_sb);
+    }
+  }
+  dfs_w = clamp(dfs_w, 0.0, 1.0);
+
+  if (dfs_view_depth) {
+    // Diagnostic depth map: white = fully defocused, black = in focus.
+    r = dfs_w * dfs_sa;
+    g = dfs_w * dfs_sa;
+    b = dfs_w * dfs_sa;
+    a = dfs_sa;
+  } else if ((dfs_bx <= 0.25 && dfs_by <= 0.25) || dfs_w <= 0.0001) {
+    // Neutral early-outs: no blur configured or pixel fully in focus.
+    r = clamp(sample_r(0.0, 0.0), 0.0, 1.0);
+    g = clamp(sample_g(0.0, 0.0), 0.0, 1.0);
+    b = clamp(sample_b(0.0, 0.0), 0.0, 1.0);
+    a = dfs_sa;
+  } else {
+    let dfs_br = max(pass_r("dof_v", 0.0, 0.0, 0.0, 0.0), 0.0);
+    let dfs_bg = max(pass_g("dof_v", 0.0, 0.0, 0.0, 0.0), 0.0);
+    let dfs_bb = max(pass_b("dof_v", 0.0, 0.0, 0.0, 0.0), 0.0);
+    let dfs_ba = clamp(pass_a("dof_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    r = clamp(mix(r, dfs_br, dfs_w), 0.0, 1.0);
+    g = clamp(mix(g, dfs_bg, dfs_w), 0.0, 1.0);
+    b = clamp(mix(b, dfs_bb, dfs_w), 0.0, 1.0);
+    a = clamp(mix(dfs_sa, dfs_ba, dfs_w), 0.0, 1.0);
+  }
+}

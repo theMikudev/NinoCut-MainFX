@@ -1,0 +1,128 @@
+// GrainRemove - NinoCut MainFX (v3)
+// Clean-room remake of Boris FX Sapphire 2027 "GrainRemove" (S_GrainRemove) from public docs.
+// Fuel-aware single shader: luma-gradient edge map (4 luma probes) + compact 9-tap YCbCr smoother
+// with separate luma/chroma amounts and range gates; nearest clamped taps; early-out at Smooth 0.
+output rgba8;
+
+fn gr_lum(rr, gg, bb) = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
+
+fn gr_sv(v, al) = (al > 0.00001) ? clamp(v / al, 0.0, 1.0) : 0.0;
+
+fn gr_ls_a(px, py, al) =
+  gr_lum(gr_sv(input_r("source", px, py, 0.0, 0.0), al), gr_sv(input_g("source", px, py, 0.0, 0.0), al), gr_sv(input_b("source", px, py, 0.0, 0.0), al));
+
+fn gr_ls(px, py) = gr_ls_a(px, py, input_a("source", px, py, 0.0, 0.0));
+
+fn gr_tr(px, py) = gr_sv(input_r("source", px, py, 0.0, 0.0), input_a("source", px, py, 0.0, 0.0));
+
+fn gr_tg(px, py) = gr_sv(input_g("source", px, py, 0.0, 0.0), input_a("source", px, py, 0.0, 0.0));
+
+fn gr_tb(px, py) = gr_sv(input_b("source", px, py, 0.0, 0.0), input_a("source", px, py, 0.0, 0.0));
+
+fn gr_tl(px, py) = gr_lum(gr_tr(px, py), gr_tg(px, py), gr_tb(px, py));
+
+fn gr_ca(k) =
+  (k == 1.0) ? 1.0 : ((k == 2.0) ? 0.70710678 : ((k == 3.0) ? 0.0 : ((k == 4.0) ? -0.70710678 : ((k == 5.0) ? -1.0 : ((k == 6.0) ? -0.70710678 : ((k == 7.0) ? 0.0 : 0.70710678))))));
+
+fn gr_sa(k) =
+  (k == 1.0) ? 0.0 : ((k == 2.0) ? 0.70710678 : ((k == 3.0) ? 1.0 : ((k == 4.0) ? 0.70710678 : ((k == 5.0) ? 0.0 : ((k == 6.0) ? -0.70710678 : ((k == 7.0) ? -1.0 : -0.70710678))))));
+
+fn gr_mask_raw(px, py, use_alpha) =
+  clamp((use_alpha > 0.5) ? input_a("mask", px, py, 0.0, 0.0)
+    : (0.2126 * input_r("mask", px, py, 0.0, 0.0) + 0.7152 * input_g("mask", px, py, 0.0, 0.0) + 0.0722 * input_b("mask", px, py, 0.0, 0.0)), 0.0, 1.0);
+
+shader {
+  let g_sm = clamp(param("smooth"), 0.0, 2.0);
+  let g_sl = clamp(param("smooth_luma"), 0.0, 4.0);
+  let g_sc = clamp(param("smooth_chroma"), 0.0, 4.0);
+  let g_ew = clamp(param("edges_width"), 0.0, 2.0);
+  let g_es = clamp(param("edges_scale"), 0.0, 4.0);
+  let g_et = clamp(param("edges_threshold"), 0.0, 4.0);
+  let g_rad = g_sm * 0.5 * min(width, height);
+
+  // Center working straight RGB (source alpha is preserved and used to re-premultiply).
+  let g_a0 = clamp(input_a("source", x, y, 0.0, 0.0), 0.0, 1.0);
+  let g_inv = (g_a0 > 0.00001) ? (1.0 / g_a0) : 0.0;
+  let g_r0 = clamp(input_r("source", x, y, 0.0, 0.0) * g_inv, 0.0, 1.0);
+  let g_g0 = clamp(input_g("source", x, y, 0.0, 0.0) * g_inv, 0.0, 1.0);
+  let g_b0 = clamp(input_b("source", x, y, 0.0, 0.0) * g_inv, 0.0, 1.0);
+  let g_y0 = gr_lum(g_r0, g_g0, g_b0);
+  let g_u0 = g_b0 - g_y0;
+  let g_v0 = g_r0 - g_y0;
+
+  // Edge image: luma difference across Edges Width (nearest clamped probes), thresholded and scaled.
+  let g_ex = round(g_ew * 0.5 * width);
+  let g_ey = round(g_ew * 0.5 * height);
+  let g_gx = abs(gr_ls(x + g_ex, y) - gr_ls(x - g_ex, y));
+  let g_gy = abs(gr_ls(x, y + g_ey) - gr_ls(x, y - g_ey));
+  let g_eret = clamp((g_gx + g_gy - g_et) * g_es * 4.0, 0.0, 1.0);
+
+  if (param_enum_is("show", "Edges")) {
+    r = g_eret;
+    g = g_eret;
+    b = g_eret;
+    a = 1.0;
+  } else {
+    let g_ay = clamp(g_sm * g_sl * 2.0, 0.0, 1.0) * (1.0 - g_eret);
+    let g_ac = clamp(g_sm * g_sc * 2.0, 0.0, 1.0) * (1.0 - g_eret);
+    let g_resr = clamp(r, 0.0, 1.0);
+    let g_resg = clamp(g, 0.0, 1.0);
+    let g_resb = clamp(b, 0.0, 1.0);
+    let g_resa = g_a0;
+    if ((g_rad > 0.05) && ((g_ay > 0.0001) || (g_ac > 0.0001))) {
+      let g_toly = max(g_et * 0.5, 0.02);
+      let g_tolc = max(g_et, 0.05);
+      let g_sy = g_y0;
+      let g_wy = 1.0;
+      let g_su = g_u0;
+      let g_sv = g_v0;
+      let g_wc = 1.0;
+      for (let g_k = 1.0; g_k <= 8.0; g_k = g_k + 1.0) {
+        let g_ox = round(gr_ca(g_k) * g_rad);
+        let g_oy = round(gr_sa(g_k) * g_rad);
+        let g_sp = (mod(g_k, 2.0) > 0.5) ? 0.5 : 0.25;
+        let g_tr = gr_tr(x + g_ox, y + g_oy);
+        let g_tg = gr_tg(x + g_ox, y + g_oy);
+        let g_tb = gr_tb(x + g_ox, y + g_oy);
+        let g_ty = gr_lum(g_tr, g_tg, g_tb);
+        let g_dy = abs(g_ty - g_y0);
+        let g_gate_y = clamp(1.0 - g_dy / g_toly, 0.0, 1.0);
+        let g_gate_c = clamp(1.0 - g_dy / g_tolc, 0.0, 1.0);
+        let g_ww = g_sp * g_gate_y;
+        let g_wv = g_sp * g_gate_c;
+        g_sy = g_sy + g_ww * g_ty;
+        g_wy = g_wy + g_ww;
+        g_su = g_su + g_wv * (g_tb - g_ty);
+        g_sv = g_sv + g_wv * (g_tr - g_ty);
+        g_wc = g_wc + g_wv;
+      }
+      let g_yo = mix(g_y0, g_sy / max(g_wy, 0.0001), g_ay);
+      let g_uo = mix(g_u0, g_su / max(g_wc, 0.0001), g_ac);
+      let g_vo = mix(g_v0, g_sv / max(g_wc, 0.0001), g_ac);
+      let g_ro = clamp(g_yo + g_vo, 0.0, 1.0);
+      let g_bo = clamp(g_yo + g_uo, 0.0, 1.0);
+      let g_go = clamp((g_yo - 0.2126 * g_ro - 0.0722 * g_bo) / 0.7152, 0.0, 1.0);
+      g_resr = g_ro * g_a0;
+      g_resg = g_go * g_a0;
+      g_resb = g_bo * g_a0;
+    }
+    if (input_available("mask")) {
+      let g_mv = gr_mask_raw(x, y, param_enum("mask_use"));
+      if (param_bool("invert_mask")) {
+        g_mv = 1.0 - g_mv;
+      }
+      let g_ir0 = clamp(input_r("source", x, y, 0.0, 0.0), 0.0, 1.0);
+      let g_ig0 = clamp(input_g("source", x, y, 0.0, 0.0), 0.0, 1.0);
+      let g_ib0 = clamp(input_b("source", x, y, 0.0, 0.0), 0.0, 1.0);
+      let g_ia0 = clamp(input_a("source", x, y, 0.0, 0.0), 0.0, 1.0);
+      g_resr = mix(g_ir0, g_resr, g_mv);
+      g_resg = mix(g_ig0, g_resg, g_mv);
+      g_resb = mix(g_ib0, g_resb, g_mv);
+      g_resa = mix(g_ia0, g_resa, g_mv);
+    }
+    r = clamp(g_resr, 0.0, 1.0);
+    g = clamp(g_resg, 0.0, 1.0);
+    b = clamp(g_resb, 0.0, 1.0);
+    a = clamp(g_resa, 0.0, 1.0);
+  }
+}

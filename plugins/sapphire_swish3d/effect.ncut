@@ -1,0 +1,276 @@
+// Swish3D - NinoCut MainFX (v3, clean-room)
+// Vendor reference: Boris FX Sapphire 2027, Other Transitions (S_Swish3D).
+// Clean-room two-input 3D-transform cross-dissolve: perspective swivel/tilt, rotate, shear, shift, zoom/scale, fade modes and 3-tap warp blur or radial chroma warp.
+output rgba8;
+
+fn sw3_wrapc(c, size, mode) =
+  (size <= 1.0) ? 0.0 :
+  ((mode < 0.5) ? clamp(c, 0.0, size - 1.0) :
+  ((mode < 1.5) ? mod(c, size) :
+  ((mod(c, 2.0 * (size - 1.0)) <= (size - 1.0)) ? mod(c, 2.0 * (size - 1.0)) : (2.0 * (size - 1.0)) - mod(c, 2.0 * (size - 1.0)))));
+
+fn sw3_cov(c, size, mode) = ((c >= 0.0 && c <= size - 1.0) || (mode > 0.5)) ? 1.0 : 0.0;
+
+fn sw3_ease(p, si, so) =
+  clamp((p * p * p - 2.0 * p * p + p) * (1.0 - si) + (-2.0 * p * p * p + 3.0 * p * p) + (p * p * p - p * p) * (1.0 - so), 0.0, 1.0);
+
+fn sw3_fade(e, mid) =
+  (mid >= 0.999999) ? 0.0 : ((mid <= 0.000001) ? 1.0 : pow(clamp(e, 0.0, 1.0), log(0.5) / log(mid)));
+
+shader {
+  let sw3_raw = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let sw3_tf = duration * fps;
+    sw3_raw = (sw3_tf > 1.000001) ? clamp(frame / (sw3_tf - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let sw3_p0 = sw3_raw;
+  if (param_enum_is("transition_dir", "Wipe On from Bg")) {
+    sw3_p0 = 1.0 - sw3_p0;
+  }
+
+  if (sw3_p0 <= 0.000001) {
+    r = r; g = g; b = b; a = a;
+  } else if (sw3_p0 >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    let sw3_w = max(width, 1.0);
+    let sw3_h = max(height, 1.0);
+    let sw3_tw = max(input_width("to"), 1.0);
+    let sw3_th = max(input_height("to"), 1.0);
+    let sw3_px = (width - 1.0) * 0.5 + clamp(param_x("center"), -4.0, 4.0) * sw3_w;
+    let sw3_py = (height - 1.0) * 0.5 + clamp(param_y("center"), -4.0, 4.0) * sw3_h;
+    let sw3_fmid = clamp(param("fade_mid_time"), 0.0, 1.0);
+    let sw3_si = clamp(param("slow_in"), 0.0, 1.0);
+    let sw3_so = clamp(param("slow_out"), 0.0, 1.0);
+    let sw3_mb = clamp(param("motion_blur"), 0.0, 8.0);
+    let sw3_chroma = param_enum_is("mode", "Chroma Warp");
+    let sw3_nt = (sw3_chroma || sw3_mb <= 0.0001) ? 1.0 : 3.0;
+    let sw3_mbstep = sw3_mb * 0.02;
+    let sw3_minwh = max(min(sw3_w, sw3_h), 1.0);
+    let sw3_camd = 2.0 / clamp(param("perspective_amount"), 0.25, 4.0);
+    let sw3_relf = clamp(param("rel_amp_from"), -8.0, 8.0);
+    let sw3_relt = clamp(param("rel_amp_to"), -8.0, 8.0);
+    let sw3_rot = clamp(param("rotate"), -1440.0, 1440.0);
+    let sw3_swiv = clamp(param("swivel"), -720.0, 720.0);
+    let sw3_tilt = clamp(param("tilt"), -720.0, 720.0);
+    let sw3_shx = clamp(param_x("shift"), -8.0, 8.0);
+    let sw3_shy = clamp(param_y("shift"), -8.0, 8.0);
+    let sw3_sc = clamp(param("scale"), 0.0001, 2.0);
+    let sw3_rlx = clamp(param_x("scale_rel"), 0.0001, 2.0);
+    let sw3_rly = clamp(param_y("scale_rel"), 0.0001, 2.0);
+    let sw3_shrx = clamp(param_x("shear"), -4.0, 4.0);
+    let sw3_shry = clamp(param_y("shear"), -4.0, 4.0);
+    let sw3_zd = clamp(param("z_dist"), 0.001, 16.0);
+    let sw3_wrapf = param_enum("wrap_from");
+    let sw3_wrapt = param_enum("wrap_to");
+    let sw3_all = param_enum_is("opacity", "All Opaque");
+    let sw3_apm = param_enum_is("opacity", "As Premult");
+    let sw3_chramp = sw3_chroma ? (sw3_mb * 0.02 * sw3_minwh) : 0.0;
+    let sw3_rdx = x - sw3_px;
+    let sw3_rdy = y - sw3_py;
+    let sw3_rlen = max(hypot(sw3_rdx, sw3_rdy), 1.0);
+
+    let sw3_ar = 0.0;
+    let sw3_ag = 0.0;
+    let sw3_ab = 0.0;
+    let sw3_aa = 0.0;
+    for (let sw3_k = 0.0; sw3_k < sw3_nt; sw3_k += 1.0) {
+      let sw3_kf = (sw3_nt > 1.5) ? (sw3_k / (sw3_nt - 1.0) - 0.5) : 0.0;
+      let sw3_pt = clamp(sw3_p0 + sw3_kf * sw3_mbstep, 0.0, 1.0);
+      let sw3_wt = (sw3_nt > 1.5) ? ((abs(sw3_k - 1.0) < 0.5) ? 0.5 : 0.25) : 1.0;
+      let sw3_e = sw3_ease(sw3_pt, sw3_si, sw3_so);
+      let sw3_env = clamp(sin(3.14159265359 * sw3_e), 0.0, 1.0);
+      let sw3_fm = sw3_fade(sw3_e, sw3_fmid);
+      let sw3_uf = sw3_env * sw3_relf;
+      let sw3_ut = sw3_env * sw3_relt;
+      let sw3_chx = sw3_chramp * sw3_env * sw3_rdx / sw3_rlen;
+      let sw3_chy = sw3_chramp * sw3_env * sw3_rdy / sw3_rlen;
+
+      // ---- From clip: target transform amount uf (identity at 0). ----
+      let sw3_rotf = radians(sw3_rot * sw3_uf);
+      let sw3_swf = radians(sw3_swiv * sw3_uf);
+      let sw3_tif = radians(sw3_tilt * sw3_uf);
+      let sw3_zf = max(pow(sw3_zd, sw3_uf), 0.0001);
+      let sw3_scf = pow(sw3_sc, sw3_uf);
+      let sw3_zxf = max(0.02, sw3_scf * pow(sw3_rlx, sw3_uf) / sw3_zf);
+      let sw3_zyf = max(0.02, sw3_scf * pow(sw3_rly, sw3_uf) / sw3_zf);
+      let sw3_shxf = sw3_shrx * sw3_uf;
+      let sw3_shyf = sw3_shry * sw3_uf;
+      let sw3_dxf = x - sw3_px;
+      let sw3_dyf = y - sw3_py;
+      let sw3_crf = cos(sw3_rotf);
+      let sw3_srf = sin(sw3_rotf);
+      let sw3_sxr = sw3_dxf * sw3_crf + sw3_dyf * sw3_srf;
+      let sw3_syr = -sw3_dxf * sw3_srf + sw3_dyf * sw3_crf;
+      let sw3_sx = sw3_sxr - sw3_shx * sw3_uf * sw3_w;
+      let sw3_sy = sw3_syr - sw3_shy * sw3_uf * sw3_h;
+      let sw3_dtf = 1.0 - sw3_shxf * sw3_shyf;
+      let sw3_dtsf = (abs(sw3_dtf) < 0.05) ? ((sw3_dtf >= 0.0) ? 0.05 : -0.05) : sw3_dtf;
+      let sw3_uxf = (sw3_sx - sw3_shxf * sw3_sy) / sw3_dtsf;
+      let sw3_uyf = (sw3_sy - sw3_shyf * sw3_sx) / sw3_dtsf;
+      let sw3_cbf = cos(sw3_swf);
+      let sw3_sbf = sin(sw3_swf);
+      let sw3_caf = cos(sw3_tif);
+      let sw3_saf = sin(sw3_tif);
+      let sw3_a1f = sw3_sbf;
+      let sw3_a2f = -sw3_saf * sw3_cbf;
+      let sw3_a3f = sw3_caf * sw3_cbf;
+      let sw3_dnf0 = sw3_a3f * sw3_camd - sw3_a1f * sw3_uxf - sw3_a2f * sw3_uyf;
+      let sw3_dnf = (abs(sw3_dnf0) < 0.001) ? ((sw3_dnf0 >= 0.0) ? 0.001 : -0.001) : sw3_dnf0;
+      let sw3_kfz = sw3_a3f * sw3_camd / sw3_dnf;
+      let sw3_ppxf = sw3_uxf * sw3_kfz;
+      let sw3_ppyf = sw3_uyf * sw3_kfz;
+      let sw3_ppzf = sw3_camd * (1.0 - sw3_kfz);
+      let sw3_pxf = sw3_cbf * sw3_ppxf + sw3_sbf * (sw3_saf * sw3_ppyf - sw3_caf * sw3_ppzf);
+      let sw3_pyf = sw3_caf * sw3_ppyf + sw3_saf * sw3_ppzf;
+      let sw3_qxf = sw3_px + sw3_pxf / sw3_zxf;
+      let sw3_qyf = sw3_py + sw3_pyf / sw3_zyf;
+
+      // ---- To clip: opposite target transform scaled by ut (default -env; positive rel_amp_to moves same way). ----
+      let sw3_rott = radians(sw3_rot * sw3_ut);
+      let sw3_swt = radians(sw3_swiv * sw3_ut);
+      let sw3_tit = radians(sw3_tilt * sw3_ut);
+      let sw3_zt = max(pow(sw3_zd, sw3_ut), 0.0001);
+      let sw3_sct = pow(sw3_sc, sw3_ut);
+      let sw3_zxt = max(0.02, sw3_sct * pow(sw3_rlx, sw3_ut) / sw3_zt);
+      let sw3_zyt = max(0.02, sw3_sct * pow(sw3_rly, sw3_ut) / sw3_zt);
+      let sw3_shxt = sw3_shrx * sw3_ut;
+      let sw3_shyt = sw3_shry * sw3_ut;
+      let sw3_dxt = x - sw3_px;
+      let sw3_dyt = y - sw3_py;
+      let sw3_crt = cos(sw3_rott);
+      let sw3_srt = sin(sw3_rott);
+      let sw3_txr = sw3_dxt * sw3_crt + sw3_dyt * sw3_srt;
+      let sw3_tyr = -sw3_dxt * sw3_srt + sw3_dyt * sw3_crt;
+      let sw3_tx = sw3_txr - sw3_shx * sw3_ut * sw3_w;
+      let sw3_ty = sw3_tyr - sw3_shy * sw3_ut * sw3_h;
+      let sw3_dtt = 1.0 - sw3_shxt * sw3_shyt;
+      let sw3_dtst = (abs(sw3_dtt) < 0.05) ? ((sw3_dtt >= 0.0) ? 0.05 : -0.05) : sw3_dtt;
+      let sw3_uxt = (sw3_tx - sw3_shxt * sw3_ty) / sw3_dtst;
+      let sw3_uyt = (sw3_ty - sw3_shyt * sw3_tx) / sw3_dtst;
+      let sw3_cbt = cos(sw3_swt);
+      let sw3_sbt = sin(sw3_swt);
+      let sw3_cat = cos(sw3_tit);
+      let sw3_sat = sin(sw3_tit);
+      let sw3_a1t = sw3_sbt;
+      let sw3_a2t = -sw3_sat * sw3_cbt;
+      let sw3_a3t = sw3_cat * sw3_cbt;
+      let sw3_dnt0 = sw3_a3t * sw3_camd - sw3_a1t * sw3_uxt - sw3_a2t * sw3_uyt;
+      let sw3_dnt = (abs(sw3_dnt0) < 0.001) ? ((sw3_dnt0 >= 0.0) ? 0.001 : -0.001) : sw3_dnt0;
+      let sw3_ktz = sw3_a3t * sw3_camd / sw3_dnt;
+      let sw3_ppxt = sw3_uxt * sw3_ktz;
+      let sw3_ppyt = sw3_uyt * sw3_ktz;
+      let sw3_ppzt = sw3_camd * (1.0 - sw3_ktz);
+      let sw3_pxt = sw3_cbt * sw3_ppxt + sw3_sbt * (sw3_sat * sw3_ppyt - sw3_cat * sw3_ppzt);
+      let sw3_pyt = sw3_cat * sw3_ppyt + sw3_sat * sw3_ppzt;
+      let sw3_qxt = sw3_px + sw3_pxt / sw3_zxt;
+      let sw3_qyt = sw3_py + sw3_pyt / sw3_zyt;
+
+      // ---- Nearest sampling for From (Blur Warp: common coord; Chroma Warp: per-channel radial offset). ----
+      let sw3_cvf = sw3_cov(sw3_qxf, sw3_w, sw3_wrapf) * sw3_cov(sw3_qyf, sw3_h, sw3_wrapf);
+      let sw3_fr = 0.0; let sw3_fg = 0.0; let sw3_fb = 0.0; let sw3_fa = 0.0;
+      if (sw3_cvf > 0.5) {
+        let sw3_fgx = sw3_wrapc(sw3_qxf, sw3_w, sw3_wrapf);
+        let sw3_fgy = sw3_wrapc(sw3_qyf, sw3_h, sw3_wrapf);
+        sw3_fg = input_g("source", sw3_fgx, sw3_fgy, 0.0, 0.0);
+        sw3_fa = clamp(input_a("source", sw3_fgx, sw3_fgy, 0.0, 0.0), 0.0, 1.0);
+        if (sw3_chroma) {
+          let sw3_frx = sw3_qxf + sw3_chx;
+          let sw3_fry = sw3_qyf + sw3_chy;
+          let sw3_fbx = sw3_qxf - sw3_chx;
+          let sw3_fby = sw3_qyf - sw3_chy;
+          if (sw3_cov(sw3_frx, sw3_w, sw3_wrapf) * sw3_cov(sw3_fry, sw3_h, sw3_wrapf) > 0.5) {
+            sw3_fr = input_r("source", sw3_wrapc(sw3_frx, sw3_w, sw3_wrapf), sw3_wrapc(sw3_fry, sw3_h, sw3_wrapf), 0.0, 0.0);
+          }
+          if (sw3_cov(sw3_fbx, sw3_w, sw3_wrapf) * sw3_cov(sw3_fby, sw3_h, sw3_wrapf) > 0.5) {
+            sw3_fb = input_b("source", sw3_wrapc(sw3_fbx, sw3_w, sw3_wrapf), sw3_wrapc(sw3_fby, sw3_h, sw3_wrapf), 0.0, 0.0);
+          }
+        } else {
+          sw3_fr = input_r("source", sw3_fgx, sw3_fgy, 0.0, 0.0);
+          sw3_fb = input_b("source", sw3_fgx, sw3_fgy, 0.0, 0.0);
+        }
+      }
+
+      // ---- Nearest sampling for To. ----
+      let sw3_cvt = sw3_cov(sw3_qxt, sw3_tw, sw3_wrapt) * sw3_cov(sw3_qyt, sw3_th, sw3_wrapt);
+      let sw3_tr = 0.0; let sw3_tg = 0.0; let sw3_tb = 0.0; let sw3_ta = 0.0;
+      if (sw3_cvt > 0.5) {
+        let sw3_tgx = sw3_wrapc(sw3_qxt, sw3_tw, sw3_wrapt);
+        let sw3_tgy = sw3_wrapc(sw3_qyt, sw3_th, sw3_wrapt);
+        sw3_tg = input_g("to", sw3_tgx, sw3_tgy, 0.0, 0.0);
+        sw3_ta = clamp(input_a("to", sw3_tgx, sw3_tgy, 0.0, 0.0), 0.0, 1.0);
+        if (sw3_chroma) {
+          let sw3_trx = sw3_qxt + sw3_chx;
+          let sw3_try = sw3_qyt + sw3_chy;
+          let sw3_tbx = sw3_qxt - sw3_chx;
+          let sw3_tby = sw3_qyt - sw3_chy;
+          if (sw3_cov(sw3_trx, sw3_tw, sw3_wrapt) * sw3_cov(sw3_try, sw3_th, sw3_wrapt) > 0.5) {
+            sw3_tr = input_r("to", sw3_wrapc(sw3_trx, sw3_tw, sw3_wrapt), sw3_wrapc(sw3_try, sw3_th, sw3_wrapt), 0.0, 0.0);
+          }
+          if (sw3_cov(sw3_tbx, sw3_tw, sw3_wrapt) * sw3_cov(sw3_tby, sw3_th, sw3_wrapt) > 0.5) {
+            sw3_tb = input_b("to", sw3_wrapc(sw3_tbx, sw3_tw, sw3_wrapt), sw3_wrapc(sw3_tby, sw3_th, sw3_wrapt), 0.0, 0.0);
+          }
+        } else {
+          sw3_tr = input_r("to", sw3_tgx, sw3_tgy, 0.0, 0.0);
+          sw3_tb = input_b("to", sw3_tgx, sw3_tgy, 0.0, 0.0);
+        }
+      }
+
+      // Convert sampled clips to premultiplied-style RGBA for the selected Opacity mode.
+      let sw3_fpr = 0.0; let sw3_fpg = 0.0; let sw3_fpb = 0.0; let sw3_fpa = 0.0;
+      let sw3_tpr = 0.0; let sw3_tpg = 0.0; let sw3_tpb = 0.0; let sw3_tpa = 0.0;
+      if (sw3_all) {
+        sw3_fpr = clamp(sw3_fr, 0.0, 1.0) * sw3_cvf; sw3_fpg = clamp(sw3_fg, 0.0, 1.0) * sw3_cvf; sw3_fpb = clamp(sw3_fb, 0.0, 1.0) * sw3_cvf; sw3_fpa = sw3_cvf;
+        sw3_tpr = clamp(sw3_tr, 0.0, 1.0) * sw3_cvt; sw3_tpg = clamp(sw3_tg, 0.0, 1.0) * sw3_cvt; sw3_tpb = clamp(sw3_tb, 0.0, 1.0) * sw3_cvt; sw3_tpa = sw3_cvt;
+      } else if (sw3_apm) {
+        sw3_fpr = clamp(sw3_fr, 0.0, 1.0) * sw3_cvf; sw3_fpg = clamp(sw3_fg, 0.0, 1.0) * sw3_cvf; sw3_fpb = clamp(sw3_fb, 0.0, 1.0) * sw3_cvf; sw3_fpa = sw3_fa * sw3_cvf;
+        sw3_tpr = clamp(sw3_tr, 0.0, 1.0) * sw3_cvt; sw3_tpg = clamp(sw3_tg, 0.0, 1.0) * sw3_cvt; sw3_tpb = clamp(sw3_tb, 0.0, 1.0) * sw3_cvt; sw3_tpa = sw3_ta * sw3_cvt;
+      } else {
+        let sw3_fsa = sw3_fa * sw3_cvf;
+        let sw3_fsi = (sw3_fsa > 0.00001) ? (1.0 / sw3_fsa) : 0.0;
+        sw3_fpr = clamp(sw3_fr * sw3_fsi, 0.0, 1.0) * sw3_fsa; sw3_fpg = clamp(sw3_fg * sw3_fsi, 0.0, 1.0) * sw3_fsa; sw3_fpb = clamp(sw3_fb * sw3_fsi, 0.0, 1.0) * sw3_fsa; sw3_fpa = sw3_fsa;
+        let sw3_tsa = sw3_ta * sw3_cvt;
+        let sw3_tsi = (sw3_tsa > 0.00001) ? (1.0 / sw3_tsa) : 0.0;
+        sw3_tpr = clamp(sw3_tr * sw3_tsi, 0.0, 1.0) * sw3_tsa; sw3_tpg = clamp(sw3_tg * sw3_tsi, 0.0, 1.0) * sw3_tsa; sw3_tpb = clamp(sw3_tb * sw3_tsi, 0.0, 1.0) * sw3_tsa; sw3_tpa = sw3_tsa;
+      }
+
+      // Fade modes.
+      let sw3_mr = 0.0; let sw3_mg = 0.0; let sw3_mb2 = 0.0; let sw3_ma = 0.0;
+      if (param_enum_is("fade", "Only From")) {
+        let sw3_aw = 1.0 - sw3_fm;
+        let sw3_ta1 = sw3_fpa * sw3_aw;
+        sw3_mr = sw3_fpr * sw3_aw + sw3_tpr * (1.0 - sw3_ta1);
+        sw3_mg = sw3_fpg * sw3_aw + sw3_tpg * (1.0 - sw3_ta1);
+        sw3_mb2 = sw3_fpb * sw3_aw + sw3_tpb * (1.0 - sw3_ta1);
+        sw3_ma = sw3_ta1 + sw3_tpa * (1.0 - sw3_ta1);
+      } else if (param_enum_is("fade", "Only To")) {
+        let sw3_ta1 = sw3_tpa * sw3_fm;
+        sw3_mr = sw3_tpr * sw3_fm + sw3_fpr * (1.0 - sw3_ta1);
+        sw3_mg = sw3_tpg * sw3_fm + sw3_fpg * (1.0 - sw3_ta1);
+        sw3_mb2 = sw3_tpb * sw3_fm + sw3_fpb * (1.0 - sw3_ta1);
+        sw3_ma = sw3_ta1 + sw3_fpa * (1.0 - sw3_ta1);
+      } else {
+        sw3_mr = sw3_fpr * (1.0 - sw3_fm) + sw3_tpr * sw3_fm;
+        sw3_mg = sw3_fpg * (1.0 - sw3_fm) + sw3_tpg * sw3_fm;
+        sw3_mb2 = sw3_fpb * (1.0 - sw3_fm) + sw3_tpb * sw3_fm;
+        sw3_ma = sw3_fpa * (1.0 - sw3_fm) + sw3_tpa * sw3_fm;
+      }
+      sw3_ar += sw3_wt * sw3_mr;
+      sw3_ag += sw3_wt * sw3_mg;
+      sw3_ab += sw3_wt * sw3_mb2;
+      sw3_aa += sw3_wt * sw3_ma;
+    }
+
+    let sw3_e0 = sw3_ease(sw3_p0, sw3_si, sw3_so);
+    let sw3_env0 = clamp(sin(3.14159265359 * sw3_e0), 0.0, 1.0);
+    let sw3_bri = clamp(param("brightness"), 0.0, 8.0) * mix(1.0, clamp(param("mid_brightness"), 0.0, 8.0), sw3_env0);
+    let sw3_inv = 1.0 / sw3_nt;
+    r = clamp(sw3_ar * sw3_inv * sw3_bri, 0.0, 1.0);
+    g = clamp(sw3_ag * sw3_inv * sw3_bri, 0.0, 1.0);
+    b = clamp(sw3_ab * sw3_inv * sw3_bri, 0.0, 1.0);
+    a = sw3_all ? 1.0 : clamp(sw3_aa * sw3_inv, 0.0, 1.0);
+  }
+}

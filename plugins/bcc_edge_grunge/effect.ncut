@@ -1,0 +1,298 @@
+// BCC Edge Grunge - NinoCut MainFX (v3)
+// Clean-room implementation from the public Boris FX Continuum 2027 control list.
+// Compact kernels: 5-tap alpha cross for erosion/burn, two 3-tap separable glow passes, compositing shader.
+output rgba8;
+
+// Outside-frame alpha handling during erosion: 0 Repeat, 1 Mirror, 2 Transparent, 3 Opaque.
+// Inside-frame sampling is nearest at absolute pixel coords.
+fn border_a(qx, qy, mode) =
+  (qx < 0.0 || qx > width - 1.0 || qy < 0.0 || qy > height - 1.0)
+    ? (mode < 0.5 ? input_a("source", qx, qy, 0.0, 1.0) :
+      (mode < 1.5 ? input_a("source", qx, qy, 0.0, 2.0) :
+      (mode < 2.5 ? 0.0 : 1.0)))
+    : input_a("source", qx, qy, 0.0, 0.0);
+
+// Blend straight backdrop s with straight top t using Apply Mode option index.
+fn blend_chan(s, t, mode) =
+  mode < 0.5 ? t :
+  (mode < 1.5 ? clamp(s + t, 0.0, 1.0) :
+  (mode < 2.5 ? s * t :
+  (mode < 3.5 ? 1.0 - (1.0 - s) * (1.0 - t) :
+  (mode < 4.5 ? (s < 0.5 ? 2.0 * s * t : 1.0 - 2.0 * (1.0 - s) * (1.0 - t)) :
+  (mode < 5.5 ? (t < 0.5 ? s - (1.0 - 2.0 * t) * s * (1.0 - s) : s + (2.0 * t - 1.0) * (sqrt(s) - s)) :
+  (mode < 6.5 ? (t < 0.5 ? 2.0 * s * t : 1.0 - 2.0 * (1.0 - s) * (1.0 - t)) :
+  (mode < 7.5 ? min(s, t) :
+  (mode < 8.5 ? max(s, t) : abs(s - t)))))))));
+
+// Pass 1: 5-tap alpha cross erosion, texture roughness, four-color burn bands, RGB and alpha composite.
+pass grunge : rgba32f {
+  let a0 = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+  let inva = (a0 > 0.0001) ? 1.0 / a0 : 0.0;
+  let sr = clamp(r * inva, 0.0, 1.0);
+  let sg = clamp(g * inva, 0.0, 1.0);
+  let sb = clamp(b * inva, 0.0, 1.0);
+
+  let prog = clamp(param("burn_progression"), 0.0, 100.0) / 100.0;
+  let bw = clamp(param("burn_width"), 0.0, 64.0);
+  let rad = max(1.0, bw + prog * 1.25 * hypot(width, height));
+  let bmode = param("layer_border_options");
+
+  // 5-tap cross: center + 4 alpha neighbors at distance rad.
+  let aL = clamp(border_a(x - rad, y, bmode), 0.0, 1.0);
+  let aR = clamp(border_a(x + rad, y, bmode), 0.0, 1.0);
+  let aU = clamp(border_a(x, y - rad, bmode), 0.0, 1.0);
+  let aD = clamp(border_a(x, y + rad, bmode), 0.0, 1.0);
+  let nbmin = min(aL, min(aR, min(aU, aD)));
+
+  // 2-octave value-noise texture at Texture Grain Size (fixed deterministic seed).
+  let gs = clamp(param("texture_grain_size"), 0.5, 64.0);
+  let tex = fbm2(x / gs + 3.17, y / gs + 7.41, 13.7, 2.0);
+  let tamt = clamp(param("texture_amount"), 0.0, 100.0) / 100.0;
+  let nb_eff = clamp(nbmin + (tex - 0.5) * tamt * 1.4, 0.0, 1.0);
+  let er = clamp(a0 - nb_eff, 0.0, 1.0);
+  let burn = clamp(a0 - er, 0.0, 1.0);
+
+  // Optional matte input (matte alpha masks erosion; absent matte samples 0).
+  if (param_bool("use_matte")) {
+    let mm = clamp(input_a("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+    er = mix(a0, er, mm);
+    burn = clamp(a0 - er, 0.0, 1.0);
+  }
+
+  // Fade Width shapes burn coverage (0 = hard).
+  let fade = clamp(param("fade_width"), 0.0, 100.0) / 100.0;
+  let bvis = burn;
+  if (fade > 0.001) {
+    bvis = smoothstep(0.5 - fade * 0.5, 0.5 + fade * 0.5, burn);
+  }
+
+  // Burn band parameter: outer edge (burn = 1) -> 0 = Color 1, inner (burn -> 0) -> 1 = Color 4.
+  let bt = clamp(1.0 - burn, 0.0, 1.0);
+  let c1r = clamp(param_r("color_1"), 0.0, 1.0);
+  let c1g = clamp(param_g("color_1"), 0.0, 1.0);
+  let c1b = clamp(param_b("color_1"), 0.0, 1.0);
+  let c2r = clamp(param_r("color_2"), 0.0, 1.0);
+  let c2g = clamp(param_g("color_2"), 0.0, 1.0);
+  let c2b = clamp(param_b("color_2"), 0.0, 1.0);
+  let c3r = clamp(param_r("color_3"), 0.0, 1.0);
+  let c3g = clamp(param_g("color_3"), 0.0, 1.0);
+  let c3b = clamp(param_b("color_3"), 0.0, 1.0);
+  let c4r = clamp(param_r("color_4"), 0.0, 1.0);
+  let c4g = clamp(param_g("color_4"), 0.0, 1.0);
+  let c4b = clamp(param_b("color_4"), 0.0, 1.0);
+
+  // Piecewise-linear gradient band color.
+  let lr = 0.0;
+  let lg = 0.0;
+  let lb = 0.0;
+  if (bt < 0.33333334) {
+    let k = bt * 3.0;
+    lr = mix(c1r, c2r, k);
+    lg = mix(c1g, c2g, k);
+    lb = mix(c1b, c2b, k);
+  } else if (bt < 0.6666667) {
+    let k = (bt - 0.33333334) * 3.0;
+    lr = mix(c2r, c3r, k);
+    lg = mix(c2g, c3g, k);
+    lb = mix(c2b, c3b, k);
+  } else {
+    let k = (bt - 0.6666667) * 3.0;
+    lr = mix(c3r, c4r, k);
+    lg = mix(c3g, c4g, k);
+    lb = mix(c3b, c4b, k);
+  }
+
+  // Stepped band color nearest band center 0, 1/3, 2/3, 1.
+  let dr = c4r;
+  let dg = c4g;
+  let db = c4b;
+  if (bt < 0.1666667) {
+    dr = c1r; dg = c1g; db = c1b;
+  } else if (bt < 0.5) {
+    dr = c2r; dg = c2g; db = c2b;
+  } else if (bt < 0.8333333) {
+    dr = c3r; dg = c3g; db = c3b;
+  }
+  let cb = clamp(param("color_blend"), 0.0, 100.0) / 100.0;
+  let bcr = clamp(mix(dr, lr, cb), 0.0, 1.0);
+  let bcg = clamp(mix(dg, lg, cb), 0.0, 1.0);
+  let bcb = clamp(mix(db, lb, cb), 0.0, 1.0);
+
+  // Burn colors: intensity scales generated band, Add Original adds remaining source.
+  let bi = clamp(param("burn_intensity"), 0.0, 100.0) / 100.0;
+  let ado = clamp(param("add_original"), 0.0, 100.0) / 100.0;
+  let brr = clamp(bcr * (0.35 + 0.65 * bi) + sr * ado * (1.0 - bi), 0.0, 1.0);
+  let brg = clamp(bcg * (0.35 + 0.65 * bi) + sg * ado * (1.0 - bi), 0.0, 1.0);
+  let brb = clamp(bcb * (0.35 + 0.65 * bi) + sb * ado * (1.0 - bi), 0.0, 1.0);
+
+  // RGB: burn band replaces source by shaped burn coverage.
+  let cr = mix(sr, brr, bvis);
+  let cg = mix(sg, brg, bvis);
+  let cbv = mix(sb, brb, bvis);
+
+  // Alpha: conform vs growth, disappearing edge, vanish at Burn Progression 100.
+  let oa = er;
+  if (!param_bool("conform_alpha")) {
+    let growth = clamp((1.0 - nbmin) * tex * tamt * 0.5, 0.0, 0.8);
+    oa = clamp(er + growth, 0.0, 1.0);
+  }
+  if (!param_bool("disappearing_edge")) {
+    oa = max(oa, a0);
+  } else {
+    oa = oa * (1.0 - smoothstep(0.97, 1.0, prog));
+  }
+
+  r = clamp(cr, 0.0, 1.0);
+  g = clamp(cg, 0.0, 1.0);
+  b = clamp(cbv, 0.0, 1.0);
+  a = clamp(oa, 0.0, 1.0);
+}
+
+// Pass 2: glow seed from thresholded desaturated grunge RGB plus optional alpha coverage.
+pass glow_prep : rgba32f {
+  let gr = clamp(pass_r("grunge", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+  let gg = clamp(pass_g("grunge", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+  let gb = clamp(pass_b("grunge", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+  let ga = clamp(pass_a("grunge", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+  let desat = clamp(param("glow_desaturation"), 0.0, 100.0) / 100.0;
+  let glum = 0.2126 * gr + 0.7152 * gg + 0.0722 * gb;
+  let dr = mix(gr, glum, desat);
+  let dg = mix(gg, glum, desat);
+  let db = mix(gb, glum, desat);
+  let seedv = max(dr, max(dg, db));
+  let thr = clamp(param("glow_threshold"), 0.0, 95.0) / 100.0;
+  let gv = clamp((seedv - thr) / max(1.0 - thr, 0.05), 0.0, 1.0);
+  if (param_bool("glow_from_alpha")) {
+    gv = max(gv, ga);
+  }
+  // Burn Progression 100 fully vanishes the glow as well.
+  let prog = clamp(param("burn_progression"), 0.0, 100.0) / 100.0;
+  gv = gv * (1.0 - smoothstep(0.97, 1.0, prog));
+  r = gv;
+  g = gv;
+  b = gv;
+  a = 1.0;
+}
+
+// Pass 3: horizontal 3-tap glow blur [0.25, 0.5, 0.25], bilinear at Glow Radius * 0.5 px.
+pass glow_h : rgba32f {
+  let rad = clamp(param("glow_radius"), 0.0, 64.0) * 0.5;
+  let acc = 0.0;
+  if (rad < 0.5) {
+    acc = pass_r("glow_prep", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    acc = 0.5 * pass_r("glow_prep", 0.0, 0.0, 1.0, 0.0)
+        + 0.25 * pass_r("glow_prep", -rad, 0.0, 1.0, 0.0)
+        + 0.25 * pass_r("glow_prep", rad, 0.0, 1.0, 0.0);
+  }
+  r = acc;
+  g = acc;
+  b = acc;
+  a = 1.0;
+}
+
+// Pass 4: vertical 3-tap glow blur [0.25, 0.5, 0.25].
+pass glow_v : rgba32f {
+  let rad = clamp(param("glow_radius"), 0.0, 64.0) * 0.5;
+  let acc = 0.0;
+  if (rad < 0.5) {
+    acc = pass_r("glow_h", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    acc = 0.5 * pass_r("glow_h", 0.0, 0.0, 1.0, 0.0)
+        + 0.25 * pass_r("glow_h", 0.0, -rad, 1.0, 0.0)
+        + 0.25 * pass_r("glow_h", 0.0, rad, 1.0, 0.0);
+  }
+  r = acc;
+  g = acc;
+  b = acc;
+  a = 1.0;
+}
+
+shader {
+  let base_r = clamp(pass_r("grunge", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+  let base_g = clamp(pass_g("grunge", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+  let base_b = clamp(pass_b("grunge", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+  let oa = clamp(pass_a("grunge", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+
+  let gv = clamp(pass_r("glow_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+  let gi = clamp(param("glow_intensity"), 0.0, 400.0) / 100.0;
+  let gcr = clamp(param_r("glow_color"), 0.0, 1.0);
+  let gcg = clamp(param_g("glow_color"), 0.0, 1.0);
+  let gcb = clamp(param_b("glow_color"), 0.0, 1.0);
+  let gca = clamp(param_a("glow_color"), 0.0, 1.0);
+  let glow_r = clamp(gcr * gv * gi * gca, 0.0, 1.0);
+  let glow_g = clamp(gcg * gv * gi * gca, 0.0, 1.0);
+  let glow_b = clamp(gcb * gv * gi * gca, 0.0, 1.0);
+  let glow_a = clamp(max(glow_r, max(glow_g, glow_b)), 0.0, 1.0);
+
+  // Avoid Clipping emulation: when off, glow is masked to the grunge alpha footprint.
+  if (!param_bool("avoid_clipping")) {
+    let cm = step(0.0001, oa);
+    glow_r = glow_r * cm;
+    glow_g = glow_g * cm;
+    glow_b = glow_b * cm;
+    glow_a = glow_a * cm;
+  }
+
+  let pr = 0.0;
+  let pg = 0.0;
+  let pb = 0.0;
+  let pa = 1.0;
+
+  if (param_enum_is("view", "Glow")) {
+    pr = glow_r;
+    pg = glow_g;
+    pb = glow_b;
+    pa = glow_a;
+  } else if (param_enum_is("view", "Threshold")) {
+    let tv = clamp(pass_r("glow_prep", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    pr = tv;
+    pg = tv;
+    pb = tv;
+    pa = 1.0;
+  } else if (param_enum_is("view", "Threshold w Boost + Desat")) {
+    let tv = clamp(pass_r("glow_prep", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    let bv = clamp(tv * (1.0 + gi), 0.0, 1.0);
+    pr = bv;
+    pg = bv;
+    pb = bv;
+    pa = 1.0;
+  } else {
+    // Output: source opacity, then glow over/under mix.
+    let so = clamp(param("source_opacity"), 0.0, 100.0) / 100.0;
+    let spr = base_r * oa * so;
+    let spg = base_g * oa * so;
+    let spb = base_b * oa * so;
+    let spa = clamp(oa * so, 0.0, 1.0);
+
+    let na = clamp(spa + glow_a * (1.0 - spa), 0.0, 1.0);
+    let ov_r = clamp(glow_r + spr * (1.0 - glow_a), 0.0, 1.0);
+    let ov_g = clamp(glow_g + spg * (1.0 - glow_a), 0.0, 1.0);
+    let ov_b = clamp(glow_b + spb * (1.0 - glow_a), 0.0, 1.0);
+    let un_r = clamp(spr + glow_r * (1.0 - spa), 0.0, 1.0);
+    let un_g = clamp(spg + glow_g * (1.0 - spa), 0.0, 1.0);
+    let un_b = clamp(spb + glow_b * (1.0 - spa), 0.0, 1.0);
+    let uw = clamp(param("glow_under_source"), 0.0, 100.0) / 100.0;
+    pr = mix(ov_r, un_r, uw);
+    pg = mix(ov_g, un_g, uw);
+    pb = mix(ov_b, un_b, uw);
+    pa = na;
+
+    // Apply Mode / Apply Mix: blend straight grunge color with Glow Color, mixed with Normal premultiplied result.
+    let md = param("apply_mode");
+    if (md > 0.5) {
+      let am = clamp(param("apply_mix"), 0.0, 100.0) / 100.0;
+      pr = mix(pr, blend_chan(base_r, gcr, md) * na, am);
+      pg = mix(pg, blend_chan(base_g, gcg, md) * na, am);
+      pb = mix(pb, blend_chan(base_b, gcb, md) * na, am);
+    }
+  }
+
+  // Mix with Original on premultiplied RGBA.
+  let mx = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  let sa = clamp(a, 0.0, 1.0);
+  r = clamp(mix(pr, clamp(r, 0.0, 1.0), mx), 0.0, 1.0);
+  g = clamp(mix(pg, clamp(g, 0.0, 1.0), mx), 0.0, 1.0);
+  b = clamp(mix(pb, clamp(b, 0.0, 1.0), mx), 0.0, 1.0);
+  a = clamp(mix(pa, sa, mx), 0.0, 1.0);
+}

@@ -1,0 +1,290 @@
+// BCC+ Halo - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 control documentation.
+// Passes: halo_h/halo_v = 5-tap separable Gaussian halo blur; mist_h/mist_v = highlight-extraction
+// (matte threshold) emission with mist color, 5-tap separable Gaussian blur. Final shader grades
+// the image, mixes the halo layer by Opacity, blends the mist glow (Add/Screen) and applies Mix.
+output rgba8;
+
+fn halo_luma(rr, gg, bb) = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
+
+// Pass 1: horizontal 5-tap halo blur (sigma = Halo Blur X).
+pass halo_h : rgba32f {
+  let hh_op = clamp(param("opacity"), 0.0, 100.0);
+  let hh_bx = clamp(param("blur_x"), 0.0, 100.0);
+  let hh_by = param_bool("blur_gang") ? hh_bx : clamp(param("blur_y"), 0.0, 100.0);
+  let hh_r = 0.0;
+  let hh_g = 0.0;
+  let hh_b = 0.0;
+  let hh_a = 0.0;
+  if ((hh_op <= 0.0001) || (hh_bx <= 0.25) || ((hh_bx + hh_by) <= 0.5)) {
+    hh_r = sample_r(0.0, 0.0);
+    hh_g = sample_g(0.0, 0.0);
+    hh_b = sample_b(0.0, 0.0);
+    hh_a = sample_a(0.0, 0.0);
+  } else {
+    let hh_ws = 0.0;
+    for (let hh_k = -2.0; hh_k <= 2.0; hh_k += 1.0) {
+      let hh_w = exp(-0.5 * hh_k * hh_k);
+      let hh_off = hh_k * hh_bx;
+      hh_ws = hh_ws + hh_w;
+      hh_r = hh_r + hh_w * sample_r(hh_off, 0.0);
+      hh_g = hh_g + hh_w * sample_g(hh_off, 0.0);
+      hh_b = hh_b + hh_w * sample_b(hh_off, 0.0);
+      hh_a = hh_a + hh_w * sample_a(hh_off, 0.0);
+    }
+    hh_r = hh_r / hh_ws;
+    hh_g = hh_g / hh_ws;
+    hh_b = hh_b / hh_ws;
+    hh_a = hh_a / hh_ws;
+  }
+  r = hh_r;
+  g = hh_g;
+  b = hh_b;
+  a = hh_a;
+}
+
+// Pass 2: vertical 5-tap halo blur (sigma = Halo Blur Y, or X when gang is on).
+pass halo_v : rgba32f {
+  let hv_bx = clamp(param("blur_x"), 0.0, 100.0);
+  let hv_by = param_bool("blur_gang") ? hv_bx : clamp(param("blur_y"), 0.0, 100.0);
+  let hv_r = 0.0;
+  let hv_g = 0.0;
+  let hv_b = 0.0;
+  let hv_a = 0.0;
+  if ((hv_by <= 0.25) || ((hv_bx + hv_by) <= 0.5)) {
+    hv_r = pass_r("halo_h", 0.0, 0.0, 0.0, 0.0);
+    hv_g = pass_g("halo_h", 0.0, 0.0, 0.0, 0.0);
+    hv_b = pass_b("halo_h", 0.0, 0.0, 0.0, 0.0);
+    hv_a = pass_a("halo_h", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    let hv_ws = 0.0;
+    for (let hv_k = -2.0; hv_k <= 2.0; hv_k += 1.0) {
+      let hv_w = exp(-0.5 * hv_k * hv_k);
+      let hv_off = hv_k * hv_by;
+      hv_ws = hv_ws + hv_w;
+      hv_r = hv_r + hv_w * pass_r("halo_h", 0.0, hv_off, 0.0, 0.0);
+      hv_g = hv_g + hv_w * pass_g("halo_h", 0.0, hv_off, 0.0, 0.0);
+      hv_b = hv_b + hv_w * pass_b("halo_h", 0.0, hv_off, 0.0, 0.0);
+      hv_a = hv_a + hv_w * pass_a("halo_h", 0.0, hv_off, 0.0, 0.0);
+    }
+    hv_r = hv_r / hv_ws;
+    hv_g = hv_g / hv_ws;
+    hv_b = hv_b / hv_ws;
+    hv_a = hv_a / hv_ws;
+  }
+  r = hv_r;
+  g = hv_g;
+  b = hv_b;
+  a = hv_a;
+}
+
+// Pass 3: highlight extraction + mist color + horizontal 5-tap mist blur.
+// rgb = premultiplied tinted emission, a = blurred highlight matte (not premultiplied).
+pass mist_h : rgba32f {
+  let mh_bri = clamp(param("mist_brightness"), 0.0, 400.0);
+  let mh_bx = clamp(param("mist_blur_x"), 0.0, 100.0);
+  let mh_pos = clamp(param("matte_position"), 0.0, 100.0) / 100.0;
+  let mh_rng = clamp(param("matte_range"), 0.0, 100.0) / 100.0;
+  let mh_bl = clamp(param("matte_blur"), 0.0, 100.0) / 100.0;
+  let mh_lo = max(0.0, mh_pos - mh_rng - 0.5 * mh_bl);
+  let mh_hi = min(1.0, mh_pos + mh_rng + 0.5 * mh_bl);
+  let mh_hi2 = max(mh_hi, mh_lo + 0.001);
+  let mh_cr = clamp(param_r("mist_color"), 0.0, 1.0);
+  let mh_cg = clamp(param_g("mist_color"), 0.0, 1.0);
+  let mh_cb = clamp(param_b("mist_color"), 0.0, 1.0);
+  let mh_r = 0.0;
+  let mh_g = 0.0;
+  let mh_b = 0.0;
+  let mh_m = 0.0;
+  if (mh_bri > 0.0001) {
+    if (mh_bx <= 0.25) {
+      let mh_sa = clamp(a, 0.0, 1.0);
+      let mh_inv = (mh_sa > 0.00001) ? (1.0 / mh_sa) : 0.0;
+      let mh_sr = clamp(r * mh_inv, 0.0, 1.0);
+      let mh_sg = clamp(g * mh_inv, 0.0, 1.0);
+      let mh_sb = clamp(b * mh_inv, 0.0, 1.0);
+      let mh_mas = smoothstep(mh_lo, mh_hi2, halo_luma(mh_sr, mh_sg, mh_sb));
+      mh_r = mh_sr * mh_mas * mh_cr * mh_sa;
+      mh_g = mh_sg * mh_mas * mh_cg * mh_sa;
+      mh_b = mh_sb * mh_mas * mh_cb * mh_sa;
+      mh_m = mh_mas;
+    } else {
+      let mh_ws = 0.0;
+      for (let mh_k = -2.0; mh_k <= 2.0; mh_k += 1.0) {
+        let mh_w = exp(-0.5 * mh_k * mh_k);
+        let mh_qx = x + mh_k * mh_bx;
+        let mh_qa = clamp(input_a("source", mh_qx, y, 0.0, 0.0), 0.0, 1.0);
+        let mh_qinv = (mh_qa > 0.00001) ? (1.0 / mh_qa) : 0.0;
+        let mh_qr = clamp(input_r("source", mh_qx, y, 0.0, 0.0) * mh_qinv, 0.0, 1.0);
+        let mh_qg = clamp(input_g("source", mh_qx, y, 0.0, 0.0) * mh_qinv, 0.0, 1.0);
+        let mh_qb = clamp(input_b("source", mh_qx, y, 0.0, 0.0) * mh_qinv, 0.0, 1.0);
+        let mh_qm = smoothstep(mh_lo, mh_hi2, halo_luma(mh_qr, mh_qg, mh_qb));
+        mh_ws = mh_ws + mh_w;
+        mh_r = mh_r + mh_w * mh_qr * mh_qm * mh_cr * mh_qa;
+        mh_g = mh_g + mh_w * mh_qg * mh_qm * mh_cg * mh_qa;
+        mh_b = mh_b + mh_w * mh_qb * mh_qm * mh_cb * mh_qa;
+        mh_m = mh_m + mh_w * mh_qm;
+      }
+      mh_r = mh_r / mh_ws;
+      mh_g = mh_g / mh_ws;
+      mh_b = mh_b / mh_ws;
+      mh_m = mh_m / mh_ws;
+    }
+  }
+  r = mh_r;
+  g = mh_g;
+  b = mh_b;
+  a = mh_m;
+}
+
+// Pass 4: vertical 5-tap mist blur (sigma = Mist Blur Y, or Mist Blur X when gang is on).
+pass mist_v : rgba32f {
+  let mv_bri = clamp(param("mist_brightness"), 0.0, 400.0);
+  let mv_bx = clamp(param("mist_blur_x"), 0.0, 100.0);
+  let mv_by = param_bool("mist_blur_gang") ? mv_bx : clamp(param("mist_blur_y"), 0.0, 100.0);
+  let mv_r = 0.0;
+  let mv_g = 0.0;
+  let mv_b = 0.0;
+  let mv_a = 0.0;
+  if (mv_bri <= 0.0001) {
+    mv_r = 0.0;
+    mv_g = 0.0;
+    mv_b = 0.0;
+    mv_a = 0.0;
+  } else if ((mv_by <= 0.25) || ((mv_bx + mv_by) <= 0.5)) {
+    mv_r = pass_r("mist_h", 0.0, 0.0, 0.0, 0.0);
+    mv_g = pass_g("mist_h", 0.0, 0.0, 0.0, 0.0);
+    mv_b = pass_b("mist_h", 0.0, 0.0, 0.0, 0.0);
+    mv_a = pass_a("mist_h", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    let mv_ws = 0.0;
+    for (let mv_k = -2.0; mv_k <= 2.0; mv_k += 1.0) {
+      let mv_w = exp(-0.5 * mv_k * mv_k);
+      let mv_off = mv_k * mv_by;
+      mv_ws = mv_ws + mv_w;
+      mv_r = mv_r + mv_w * pass_r("mist_h", 0.0, mv_off, 0.0, 0.0);
+      mv_g = mv_g + mv_w * pass_g("mist_h", 0.0, mv_off, 0.0, 0.0);
+      mv_b = mv_b + mv_w * pass_b("mist_h", 0.0, mv_off, 0.0, 0.0);
+      mv_a = mv_a + mv_w * pass_a("mist_h", 0.0, mv_off, 0.0, 0.0);
+    }
+    mv_r = mv_r / mv_ws;
+    mv_g = mv_g / mv_ws;
+    mv_b = mv_b / mv_ws;
+    mv_a = mv_a / mv_ws;
+  }
+  r = mv_r;
+  g = mv_g;
+  b = mv_b;
+  a = mv_a;
+}
+
+shader {
+  let hs_op = clamp(param("opacity"), 0.0, 100.0) / 100.0;
+  let hs_bri = clamp(param("mist_brightness"), 0.0, 400.0) / 100.0;
+  let hs_mix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  let hs_sa = clamp(a, 0.0, 1.0);
+  let hs_inv = (hs_sa > 0.00001) ? (1.0 / hs_sa) : 0.0;
+  let hs_sr = clamp(r * hs_inv, 0.0, 1.0);
+  let hs_sg = clamp(g * hs_inv, 0.0, 1.0);
+  let hs_sb = clamp(b * hs_inv, 0.0, 1.0);
+  let hs_hue = clamp(param("hue"), -180.0, 180.0);
+  let hs_sat = clamp(param("saturation"), -100.0, 100.0) / 100.0;
+  let hs_bright = clamp(param("brightness"), -100.0, 100.0) / 100.0;
+  let hs_con = clamp(param("contrast"), -100.0, 100.0) / 100.0;
+  let hs_gam = clamp(param("gamma"), -100.0, 100.0) / 100.0;
+  let hs_tmp = clamp(param("temperature"), -100.0, 100.0) / 100.0;
+  let hs_cm = clamp(param("cyan_magenta"), -100.0, 100.0) / 100.0;
+  let hs_red = clamp(param("red"), -100.0, 100.0) / 100.0;
+  let hs_grn = clamp(param("green"), -100.0, 100.0) / 100.0;
+  let hs_blu = clamp(param("blue"), -100.0, 100.0) / 100.0;
+  let hs_ccsum = abs(hs_hue) + abs(hs_sat) + abs(hs_bright) + abs(hs_con) + abs(hs_gam) + abs(hs_tmp) + abs(hs_cm) + abs(hs_red) + abs(hs_grn) + abs(hs_blu);
+
+  if (param_enum_is("view", "Matte")) {
+    let hs_m = clamp(pass_a("mist_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    r = hs_m * hs_sa;
+    g = hs_m * hs_sa;
+    b = hs_m * hs_sa;
+    a = hs_sa;
+  } else if ((hs_mix >= 0.9999) || ((hs_op <= 0.0001) && (hs_bri <= 0.0001) && (hs_ccsum <= 0.000001))) {
+    // Neutral early-out: pure original.
+    r = clamp(sample_r(0.0, 0.0), 0.0, 1.0);
+    g = clamp(sample_g(0.0, 0.0), 0.0, 1.0);
+    b = clamp(sample_b(0.0, 0.0), 0.0, 1.0);
+    a = hs_sa;
+  } else {
+    // Color Correct Group on the straight source color.
+    let hs_cr = hs_sr;
+    let hs_cg = hs_sg;
+    let hs_cb = hs_sb;
+    if (abs(hs_hue) > 0.000001) {
+      let hs_ang = radians(hs_hue);
+      let hs_hc = cos(hs_ang);
+      let hs_hs = sin(hs_ang);
+      let hs_hr = (0.213 + 0.787 * hs_hc - 0.213 * hs_hs) * hs_cr + (0.715 - 0.715 * hs_hc - 0.715 * hs_hs) * hs_cg + (0.072 - 0.072 * hs_hc + 0.928 * hs_hs) * hs_cb;
+      let hs_hg = (0.213 - 0.213 * hs_hc + 0.143 * hs_hs) * hs_cr + (0.715 + 0.285 * hs_hc + 0.140 * hs_hs) * hs_cg + (0.072 - 0.072 * hs_hc - 0.283 * hs_hs) * hs_cb;
+      let hs_hb = (0.213 - 0.213 * hs_hc - 0.787 * hs_hs) * hs_cr + (0.715 - 0.715 * hs_hc + 0.715 * hs_hs) * hs_cg + (0.072 + 0.928 * hs_hc + 0.072 * hs_hs) * hs_cb;
+      hs_cr = hs_hr;
+      hs_cg = hs_hg;
+      hs_cb = hs_hb;
+    }
+    if (abs(hs_sat) > 0.000001) {
+      let hs_sl = halo_luma(hs_cr, hs_cg, hs_cb);
+      let hs_sf = 1.0 + hs_sat;
+      hs_cr = hs_sl + (hs_cr - hs_sl) * hs_sf;
+      hs_cg = hs_sl + (hs_cg - hs_sl) * hs_sf;
+      hs_cb = hs_sl + (hs_cb - hs_sl) * hs_sf;
+    }
+    hs_cr = hs_cr + hs_bright;
+    hs_cg = hs_cg + hs_bright;
+    hs_cb = hs_cb + hs_bright;
+    let hs_cgain = 1.0 + hs_con;
+    hs_cr = 0.5 + (hs_cr - 0.5) * hs_cgain;
+    hs_cg = 0.5 + (hs_cg - 0.5) * hs_cgain;
+    hs_cb = 0.5 + (hs_cb - 0.5) * hs_cgain;
+    if (abs(hs_gam) > 0.000001) {
+      let hs_gexp = exp2(-hs_gam);
+      hs_cr = pow(clamp(hs_cr, 0.0, 1.0), hs_gexp);
+      hs_cg = pow(clamp(hs_cg, 0.0, 1.0), hs_gexp);
+      hs_cb = pow(clamp(hs_cb, 0.0, 1.0), hs_gexp);
+    }
+    hs_cr = hs_cr * (1.0 - 0.25 * hs_tmp) + 0.18 * hs_cm + 0.25 * hs_red;
+    hs_cg = hs_cg * (1.0 + 0.04 * hs_tmp) - 0.18 * hs_cm + 0.25 * hs_grn;
+    hs_cb = hs_cb * (1.0 + 0.25 * hs_tmp) + 0.18 * hs_cm + 0.25 * hs_blu;
+    hs_cr = clamp(hs_cr, 0.0, 1.0);
+    hs_cg = clamp(hs_cg, 0.0, 1.0);
+    hs_cb = clamp(hs_cb, 0.0, 1.0);
+
+    // Halo layer: straight color of the blurred premultiplied source, mixed by Opacity.
+    let hs_ha = clamp(pass_a("halo_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    let hs_hinv = (hs_ha > 0.00001) ? (1.0 / hs_ha) : 0.0;
+    let hs_hr = clamp(pass_r("halo_v", 0.0, 0.0, 0.0, 0.0) * hs_hinv, 0.0, 1.0);
+    let hs_hg = clamp(pass_g("halo_v", 0.0, 0.0, 0.0, 0.0) * hs_hinv, 0.0, 1.0);
+    let hs_hb = clamp(pass_b("halo_v", 0.0, 0.0, 0.0, 0.0) * hs_hinv, 0.0, 1.0);
+    hs_cr = mix(hs_cr, hs_hr, hs_op);
+    hs_cg = mix(hs_cg, hs_hg, hs_op);
+    hs_cb = mix(hs_cb, hs_hb, hs_op);
+
+    // Mist highlight glow (premultiplied emission from mist_v), then Add or Screen.
+    let hs_mr = max(pass_r("mist_v", 0.0, 0.0, 0.0, 0.0), 0.0) * hs_bri;
+    let hs_mg = max(pass_g("mist_v", 0.0, 0.0, 0.0, 0.0), 0.0) * hs_bri;
+    let hs_mb = max(pass_b("mist_v", 0.0, 0.0, 0.0, 0.0), 0.0) * hs_bri;
+    if (param_enum_is("mist_blend", "Add")) {
+      hs_cr = clamp(hs_cr + hs_mr, 0.0, 1.0);
+      hs_cg = clamp(hs_cg + hs_mg, 0.0, 1.0);
+      hs_cb = clamp(hs_cb + hs_mb, 0.0, 1.0);
+    } else {
+      hs_cr = clamp(hs_cr + hs_mr - hs_cr * hs_mr, 0.0, 1.0);
+      hs_cg = clamp(hs_cg + hs_mg - hs_cg * hs_mg, 0.0, 1.0);
+      hs_cb = clamp(hs_cb + hs_mb - hs_cb * hs_mb, 0.0, 1.0);
+    }
+
+    // Mix with Original: 0 = full effect, 100 = original source.
+    hs_cr = mix(hs_cr, hs_sr, hs_mix);
+    hs_cg = mix(hs_cg, hs_sg, hs_mix);
+    hs_cb = mix(hs_cb, hs_sb, hs_mix);
+    r = clamp(hs_cr, 0.0, 1.0) * hs_sa;
+    g = clamp(hs_cg, 0.0, 1.0) * hs_sa;
+    b = clamp(hs_cb, 0.0, 1.0) * hs_sa;
+    a = hs_sa;
+  }
+}

@@ -1,0 +1,255 @@
+// RackDefocus - NinoCut MainFX (v3)
+// Clean-room remake of Boris FX Sapphire 2027 "RackDefocus" (S_RackDefocus) from public docs.
+// Fuel-aware single shader: 9 fixed taps (center + 8 iris-boundary taps), per-channel nearest reads,
+// fixed-direction constants (no trig except polygon radius), optional branches for mono, lens noise,
+// gauss blend, gamma, chroma distort, color fringing and mask.
+output rgba8;
+
+fn rd_polyf(ang, sides) =
+  (sides < 2.5) ? 1.0 :
+  (cos(3.14159265359 / sides) / max(cos(mod(ang + 3.14159265359 / sides, 6.28318530718 / sides) - 3.14159265359 / sides), 0.0001));
+
+fn rd_iris_r(ang, sides, rnd) =
+  (sides < 2.5) ? 1.0 :
+  max(0.15, mix(rd_polyf(ang, sides), 1.0, clamp(rnd, 0.0, 1.0))
+    * ((rnd < 0.0) ? (1.0 - 0.35 * rnd * cos(sides * ang)) :
+       ((rnd > 1.0) ? (1.0 - 0.15 * (rnd - 1.0) * cos(sides * ang)) : 1.0)));
+
+fn rd_ca(k) =
+  (k == 1.0) ? 1.0 : ((k == 2.0) ? 0.70710678 : ((k == 3.0) ? 0.0 : ((k == 4.0) ? -0.70710678 : ((k == 5.0) ? -1.0 : ((k == 6.0) ? -0.70710678 : ((k == 7.0) ? 0.0 : 0.70710678))))));
+
+fn rd_sa(k) =
+  (k == 1.0) ? 0.0 : ((k == 2.0) ? 0.70710678 : ((k == 3.0) ? 1.0 : ((k == 4.0) ? 0.70710678 : ((k == 5.0) ? 0.0 : ((k == 6.0) ? -0.70710678 : ((k == 7.0) ? -1.0 : -0.70710678))))));
+
+fn rd_wrapc(c, size, mode) =
+  (size <= 1.0) ? 0.0 :
+  ((mode < 1.5) ? mod(c, size) :
+  ((mod(c, 2.0 * (size - 1.0)) <= (size - 1.0)) ? mod(c, 2.0 * (size - 1.0)) : (2.0 * (size - 1.0)) - mod(c, 2.0 * (size - 1.0))));
+
+fn rd_wrapx(px, em) = (em > 0.5) ? rd_wrapc(px, width, em) : px;
+
+fn rd_wrapy(py, em) = (em > 0.5) ? rd_wrapc(py, height, em) : py;
+
+fn rd_inb(px, py, em) = (em > 0.5) || ((px >= 0.0) && (px <= width - 1.0) && (py >= 0.0) && (py <= height - 1.0));
+
+fn rd_preval(v, al, pref) = (pref > 0.5) ? v : ((al > 0.00001) ? clamp(v / al, 0.0, 1.0) : 0.0);
+
+fn rd_tap_r(px, py, em, pref) = rd_inb(px, py, em) ? rd_preval(input_r("source", rd_wrapx(px, em), rd_wrapy(py, em), 0.0, 0.0), input_a("source", rd_wrapx(px, em), rd_wrapy(py, em), 0.0, 0.0), pref) : 0.0;
+
+fn rd_tap_g(px, py, em, pref) = rd_inb(px, py, em) ? rd_preval(input_g("source", rd_wrapx(px, em), rd_wrapy(py, em), 0.0, 0.0), input_a("source", rd_wrapx(px, em), rd_wrapy(py, em), 0.0, 0.0), pref) : 0.0;
+
+fn rd_tap_b(px, py, em, pref) = rd_inb(px, py, em) ? rd_preval(input_b("source", rd_wrapx(px, em), rd_wrapy(py, em), 0.0, 0.0), input_a("source", rd_wrapx(px, em), rd_wrapy(py, em), 0.0, 0.0), pref) : 0.0;
+
+fn rd_mask_raw(px, py, use_alpha) =
+  clamp((use_alpha > 0.5) ? input_a("mask", px, py, 0.0, 0.0)
+    : (0.2126 * input_r("mask", px, py, 0.0, 0.0) + 0.7152 * input_g("mask", px, py, 0.0, 0.0) + 0.0722 * input_b("mask", px, py, 0.0, 0.0)), 0.0, 1.0);
+
+shader {
+  let r_w = clamp(param("defocus_width"), 0.0, 2.0);
+  let r_gb = clamp(param("gauss_blur"), 0.0, 4.0);
+  let r_sides = (param_enum("shape") < 0.5) ? 0.0 : (param_enum("shape") + 2.0);
+  let r_rnd = clamp(param("roundness"), -4.0, 4.0);
+  let r_rot = radians(clamp(param("rotate"), -360.0, 360.0));
+  let r_relh = clamp(param("rel_height"), 0.01, 8.0);
+  let r_minwh = max(min(width, height), 1.0);
+  let r_rad = r_w * 0.5 * r_minwh;
+
+  if (param_bool("show_shape")) {
+    let r_vr = clamp(r_w * 0.5, 0.02, 0.45) * r_minwh;
+    let r_vx = (x + 0.5 - width * 0.5) / r_vr;
+    let r_vy = (y + 0.5 - height * 0.5) / (r_vr * r_relh);
+    let r_rd = hypot(r_vx, r_vy);
+    let r_ra = atan2(r_vy, r_vx) - r_rot;
+    let r_ir = rd_iris_r(r_ra, r_sides, r_rnd);
+    let r_shp = clamp((r_ir - r_rd) * 6.0 + 0.5, 0.0, 1.0);
+    let r_bk0 = clamp(param("bokeh"), -1.0, 1.0);
+    let r_shv = clamp(r_shp * (1.0 + r_bk0 * 0.5 * (1.0 - r_rd * r_rd)), 0.0, 1.0);
+    r = r_shv;
+    g = r_shv;
+    b = r_shv;
+    a = 1.0;
+  } else if ((r_rad <= 0.0001) && (r_gb <= 0.0001)) {
+    r = r;
+    g = g;
+    b = b;
+    a = a;
+  } else {
+    let r_mono = param_enum_is("mode", "Defocus Mono");
+    let r_allop = param_enum_is("opacity", "All Opaque");
+    let r_pre = param_enum_is("opacity", "As Premult");
+    let r_pref = r_pre ? 1.0 : 0.0;
+    let r_em = param_bool("soft_borders") ? 0.0 : param_enum("edge_mode");
+    let r_bk = clamp(param("bokeh"), -1.0, 1.0);
+    let r_wc = clamp(0.25 + 0.2 * r_bk, 0.02, 0.45);
+    let r_wr = (1.0 - r_wc) * 0.125;
+    let r_gbf = (r_gb > 0.0001) ? ((r_gb / (1.0 + r_gb)) * 0.6) : 0.0;
+    let r_gam = clamp(param("use_gamma"), 0.1, 4.0);
+    let r_useg = abs(r_gam - 1.0) > 0.0001;
+    let r_invg = 1.0 / r_gam;
+    let r_boost = clamp(param("boost_highlights"), 0.0, 4.0);
+    let r_hthr = max(param("hilight_threshold"), 0.0);
+    let r_ln = clamp(param("lens_noise"), 0.0, 4.0);
+    let r_nf = clamp(param("noise_freq"), 0.01, 200.0);
+    let r_nrx = clamp(param("noise_freq_rel_x"), 0.01, 16.0);
+    let r_ns = max(param("noise_seed"), 0.0);
+    let r_cd = clamp(param("chroma_distort"), -8.0, 8.0);
+    let r_usecd = abs(r_cd) > 0.00001;
+    let r_cf = clamp(param("color_fringing"), -4.0, 4.0);
+    let r_sxr = r_mono ? 1.0 : max(0.05, 1.0 + 0.2 * r_cf);
+    let r_sxb = r_mono ? 1.0 : max(0.05, 1.0 - 0.2 * r_cf);
+    let r_fcx = 0.5 * (width - 1.0);
+    let r_fcy = 0.5 * (height - 1.0);
+    let r_iw = 1.0 / max(0.5 * width, 1.0);
+    let r_ih = 1.0 / max(0.5 * height, 1.0);
+
+    // Center tap.
+    let r_ca0 = clamp(input_a("source", x, y, 0.0, 0.0), 0.0, 1.0);
+    let r_cinv = r_pre ? 1.0 : ((r_ca0 > 0.00001) ? (1.0 / r_ca0) : 0.0);
+    let r_r0 = clamp(input_r("source", x, y, 0.0, 0.0) * r_cinv, 0.0, 1.0);
+    let r_g0 = clamp(input_g("source", x, y, 0.0, 0.0) * r_cinv, 0.0, 1.0);
+    let r_b0 = clamp(input_b("source", x, y, 0.0, 0.0) * r_cinv, 0.0, 1.0);
+    let r_l0 = 0.2126 * r_r0 + 0.7152 * r_g0 + 0.0722 * r_b0;
+    let r_gn0 = (r_boost > 0.0 && r_l0 > r_hthr) ? (1.0 + r_boost * (r_l0 - r_hthr)) : 1.0;
+    let r_tr0 = clamp(r_r0 * r_gn0, 0.0, 1.0);
+    let r_tg0 = clamp(r_g0 * r_gn0, 0.0, 1.0);
+    let r_tb0 = clamp(r_b0 * r_gn0, 0.0, 1.0);
+    if (r_mono) {
+      let r_lm0 = clamp(0.2126 * r_tr0 + 0.7152 * r_tg0 + 0.0722 * r_tb0, 0.0, 1.0);
+      r_tr0 = r_lm0;
+      r_tg0 = r_lm0;
+      r_tb0 = r_lm0;
+    }
+    let r_vr0 = r_useg ? pow(max(r_tr0, 0.0), r_gam) : r_tr0;
+    let r_vg0 = r_useg ? pow(max(r_tg0, 0.0), r_gam) : r_tg0;
+    let r_vb0 = r_useg ? pow(max(r_tb0, 0.0), r_gam) : r_tb0;
+
+    let r_ar = r_wc * r_vr0;
+    let r_ag = r_wc * r_vg0;
+    let r_ab = r_wc * r_vb0;
+
+    // 8 iris-boundary taps at fixed 45-degree directions; iris radius evaluated in the rotated frame.
+    for (let r_k = 1.0; r_k <= 8.0; r_k = r_k + 1.0) {
+      let r_ck = rd_ca(r_k);
+      let r_sk = rd_sa(r_k);
+      let r_la = (r_k - 1.0) * 0.78539816339 - r_rot;
+      let r_ir = rd_iris_r(r_la, r_sides, r_rnd);
+      let r_rg = r_rad * r_ir;
+      let r_rr = r_rg * r_sxr;
+      let r_rb = r_rg * r_sxb;
+      let r_wt = r_wr;
+      if (r_ln > 0.0001) {
+        let r_nz = noise2((x + r_ck * r_rg) / max(width, 1.0) * r_nf * r_nrx, (y + r_sk * r_rg * r_relh) / max(height, 1.0) * r_nf, r_ns);
+        r_wt = r_wr * max(0.0, 1.0 + r_ln * 0.8 * (r_nz - 0.5));
+      }
+      if (r_wt > 0.0) {
+        let r_pxr = x + r_ck * r_rr;
+        let r_pyr = y + r_sk * r_rr * r_relh;
+        let r_pxg = x + r_ck * r_rg;
+        let r_pyg = y + r_sk * r_rg * r_relh;
+        let r_pxb = x + r_ck * r_rb;
+        let r_pyb = y + r_sk * r_rb * r_relh;
+        if (r_usecd) {
+          let r_nxr = (r_pxr - r_fcx) * r_iw;
+          let r_nyr = (r_pyr - r_fcy) * r_ih;
+          let r_scr = 1.0 + 0.05 * r_cd * (r_nxr * r_nxr + r_nyr * r_nyr);
+          r_pxr = r_fcx + (r_pxr - r_fcx) * r_scr;
+          r_pyr = r_fcy + (r_pyr - r_fcy) * r_scr;
+          let r_nxb = (r_pxb - r_fcx) * r_iw;
+          let r_nyb = (r_pyb - r_fcy) * r_ih;
+          let r_scb = 1.0 - 0.05 * r_cd * (r_nxb * r_nxb + r_nyb * r_nyb);
+          r_pxb = r_fcx + (r_pxb - r_fcx) * r_scb;
+          r_pyb = r_fcy + (r_pyb - r_fcy) * r_scb;
+        }
+        let r_srx = rd_tap_r(r_pxr, r_pyr, r_em, r_pref);
+        let r_sgx = rd_tap_g(r_pxg, r_pyg, r_em, r_pref);
+        let r_sbx = rd_tap_b(r_pxb, r_pyb, r_em, r_pref);
+        let r_sl = 0.2126 * r_srx + 0.7152 * r_sgx + 0.0722 * r_sbx;
+        let r_sgn = (r_boost > 0.0 && r_sl > r_hthr) ? (1.0 + r_boost * (r_sl - r_hthr)) : 1.0;
+        let r_er = clamp(r_srx * r_sgn, 0.0, 1.0);
+        let r_eg = clamp(r_sgx * r_sgn, 0.0, 1.0);
+        let r_eb = clamp(r_sbx * r_sgn, 0.0, 1.0);
+        if (r_mono) {
+          let r_lm = clamp(0.2126 * r_er + 0.7152 * r_eg + 0.0722 * r_eb, 0.0, 1.0);
+          r_er = r_lm;
+          r_eg = r_lm;
+          r_eb = r_lm;
+        }
+        if (r_useg) {
+          r_ar = r_ar + r_wt * pow(max(r_er, 0.0), r_gam);
+          r_ag = r_ag + r_wt * pow(max(r_eg, 0.0), r_gam);
+          r_ab = r_ab + r_wt * pow(max(r_eb, 0.0), r_gam);
+        } else {
+          r_ar = r_ar + r_wt * r_er;
+          r_ag = r_ag + r_wt * r_eg;
+          r_ab = r_ab + r_wt * r_eb;
+        }
+      }
+    }
+
+    let r_br = r_useg ? pow(max(r_ar, 0.0), r_invg) : r_ar;
+    let r_bg = r_useg ? pow(max(r_ag, 0.0), r_invg) : r_ag;
+    let r_bb = r_useg ? pow(max(r_ab, 0.0), r_invg) : r_ab;
+
+    // Compact Gauss Blur approximation: blend with a 5-tap cross average of the straight source.
+    if (r_gbf > 0.0001) {
+      let r_gx = r_rad * 0.5;
+      let r_gy = r_rad * 0.5 * r_relh;
+      let r_qr = r_mono ? r_l0 : r_r0;
+      let r_qg = r_mono ? r_l0 : r_g0;
+      let r_qb = r_mono ? r_l0 : r_b0;
+      for (let r_j = 1.0; r_j <= 4.0; r_j = r_j + 1.0) {
+        let r_jx = x + rd_ca(r_j) * r_gx;
+        let r_jy = y + rd_sa(r_j) * r_gy;
+        let r_ur0 = rd_tap_r(r_jx, r_jy, r_em, r_pref);
+        let r_ug0 = rd_tap_g(r_jx, r_jy, r_em, r_pref);
+        let r_ub0 = rd_tap_b(r_jx, r_jy, r_em, r_pref);
+        let r_um = 0.2126 * r_ur0 + 0.7152 * r_ug0 + 0.0722 * r_ub0;
+        r_qr = r_qr + 0.60653066 * (r_mono ? r_um : r_ur0);
+        r_qg = r_qg + 0.60653066 * (r_mono ? r_um : r_ug0);
+        r_qb = r_qb + 0.60653066 * (r_mono ? r_um : r_ub0);
+      }
+      let r_ginv = 1.0 / 3.42612264;
+      r_br = mix(r_br, r_qr * r_ginv, r_gbf);
+      r_bg = mix(r_bg, r_qg * r_ginv, r_gbf);
+      r_bb = mix(r_bb, r_qb * r_ginv, r_gbf);
+    }
+
+    let r_bri = clamp(param("brightness"), 0.0, 4.0);
+    let r_od = clamp(param("offset_darks"), -1.0, 1.0);
+    let r_mx = clamp(param("mix_with_source"), 0.0, 1.0);
+    let r_fr = clamp(r_br * r_bri, 0.0, 4.0);
+    let r_fg = clamp(r_bg * r_bri, 0.0, 4.0);
+    let r_fb = clamp(r_bb * r_bri, 0.0, 4.0);
+    r_fr = clamp(r_fr + r_od * max(1.0 - r_fr, 0.0), 0.0, 1.0);
+    r_fg = clamp(r_fg + r_od * max(1.0 - r_fg, 0.0), 0.0, 1.0);
+    r_fb = clamp(r_fb + r_od * max(1.0 - r_fb, 0.0), 0.0, 1.0);
+    r_fr = mix(r_fr, r_r0, r_mx);
+    r_fg = mix(r_fg, r_g0, r_mx);
+    r_fb = mix(r_fb, r_b0, r_mx);
+
+    let r_oa = r_allop ? 1.0 : r_ca0;
+    let r_resr = r_allop ? clamp(r_fr, 0.0, 1.0) : ((r_pre) ? clamp(r_fr, 0.0, r_oa) : clamp(r_fr, 0.0, 1.0) * r_oa);
+    let r_resg = r_allop ? clamp(r_fg, 0.0, 1.0) : ((r_pre) ? clamp(r_fg, 0.0, r_oa) : clamp(r_fg, 0.0, 1.0) * r_oa);
+    let r_resb = r_allop ? clamp(r_fb, 0.0, 1.0) : ((r_pre) ? clamp(r_fb, 0.0, r_oa) : clamp(r_fb, 0.0, 1.0) * r_oa);
+    let r_resa = r_oa;
+
+    if (input_available("mask")) {
+      let r_mv = rd_mask_raw(x, y, param_enum("mask_use"));
+      if (param_bool("invert_mask")) {
+        r_mv = 1.0 - r_mv;
+      }
+      let r_ir0 = clamp(input_r("source", x, y, 0.0, 0.0), 0.0, 1.0);
+      let r_ig0 = clamp(input_g("source", x, y, 0.0, 0.0), 0.0, 1.0);
+      let r_ib0 = clamp(input_b("source", x, y, 0.0, 0.0), 0.0, 1.0);
+      let r_ia0 = clamp(input_a("source", x, y, 0.0, 0.0), 0.0, 1.0);
+      r_resr = mix(r_ir0, r_resr, r_mv);
+      r_resg = mix(r_ig0, r_resg, r_mv);
+      r_resb = mix(r_ib0, r_resb, r_mv);
+      r_resa = mix(r_ia0, r_resa, r_mv);
+    }
+    r = clamp(r_resr, 0.0, 1.0);
+    g = clamp(r_resg, 0.0, 1.0);
+    b = clamp(r_resb, 0.0, 1.0);
+    a = clamp(r_resa, 0.0, 1.0);
+  }
+}

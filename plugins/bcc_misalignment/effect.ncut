@@ -1,0 +1,86 @@
+// BCC Misalignment - NinoCut MainFX (v3)
+// Clean-room implementation from the public Boris FX Continuum 2027 control list.
+// Compact kernel: 3 shifted sample positions (R, G, B), each reading color + alpha; no passes.
+output rgba8;
+
+// Blend straight backdrop s with straight top t using Apply Mode option index.
+fn blend_chan(s, t, mode) =
+  mode < 0.5 ? t :
+  (mode < 1.5 ? clamp(s + t, 0.0, 1.0) :
+  (mode < 2.5 ? s * t :
+  (mode < 3.5 ? 1.0 - (1.0 - s) * (1.0 - t) :
+  (mode < 4.5 ? (s < 0.5 ? 2.0 * s * t : 1.0 - 2.0 * (1.0 - s) * (1.0 - t)) :
+  (mode < 5.5 ? (t < 0.5 ? s - (1.0 - 2.0 * t) * s * (1.0 - s) : s + (2.0 * t - 1.0) * (sqrt(s) - s)) :
+  (mode < 6.5 ? (t < 0.5 ? 2.0 * s * t : 1.0 - 2.0 * (1.0 - s) * (1.0 - t)) :
+  (mode < 7.5 ? min(s, t) :
+  (mode < 8.5 ? max(s, t) : abs(s - t)))))))));
+
+shader {
+  // Offsets are clamped -256..256 px; positive offsets move the channel right/down.
+  let rox = clamp(param_x("red_offset"), -256.0, 256.0);
+  let roy = clamp(param_y("red_offset"), -256.0, 256.0);
+  let gox = clamp(param_x("green_offset"), -256.0, 256.0);
+  let goy = clamp(param_y("green_offset"), -256.0, 256.0);
+  let box = clamp(param_x("blue_offset"), -256.0, 256.0);
+  let boy = clamp(param_y("blue_offset"), -256.0, 256.0);
+
+  // Reflect Edges: wrap 2 = mirror; off: wrap 0 = clamp nearest edge.
+  let wrapm = param_bool("reflect_edges") ? 2.0 : 0.0;
+
+  // Three shifted sample positions, each a nearest RGB + alpha fetch.
+  let qrx = x - rox;
+  let qry = y - roy;
+  let qgx = x - gox;
+  let qgy = y - goy;
+  let qbx = x - box;
+  let qby = y - boy;
+
+  let rr = input_r("source", qrx, qry, 0.0, wrapm);
+  let ra = clamp(input_a("source", qrx, qry, 0.0, wrapm), 0.0, 1.0);
+  let gg = input_g("source", qgx, qgy, 0.0, wrapm);
+  let ga = clamp(input_a("source", qgx, qgy, 0.0, wrapm), 0.0, 1.0);
+  let bb = input_b("source", qbx, qby, 0.0, wrapm);
+  let ba = clamp(input_a("source", qbx, qby, 0.0, wrapm), 0.0, 1.0);
+
+  let ri = clamp(param("red_intensity"), 0.0, 200.0) / 100.0;
+  let gi = clamp(param("green_intensity"), 0.0, 200.0) / 100.0;
+  let bi = clamp(param("blue_intensity"), 0.0, 200.0) / 100.0;
+
+  // Un-premultiply each channel with its own sampled alpha, apply Intensity and clamp.
+  let cr = clamp(((ra > 0.0001) ? rr / ra : 0.0) * ri, 0.0, 1.0);
+  let cg = clamp(((ga > 0.0001) ? gg / ga : 0.0) * gi, 0.0, 1.0);
+  let cb = clamp(((ba > 0.0001) ? bb / ba : 0.0) * bi, 0.0, 1.0);
+
+  // Alpha handling, with intensity factor min(intensity, 1) so zero intensity removes that channel's coverage.
+  let oa = 1.0;
+  if (param_enum_is("alpha", "Single Channel")) {
+    oa = clamp((ra * min(ri, 1.0) + ga * min(gi, 1.0) + ba * min(bi, 1.0)) / 3.0, 0.0, 1.0);
+  } else {
+    oa = clamp(max(ra * min(ri, 1.0), max(ga * min(gi, 1.0), ba * min(bi, 1.0))), 0.0, 1.0);
+  }
+
+  // Original source straight colors for non-Normal Apply Modes.
+  let sa = clamp(a, 0.0, 1.0);
+  let invs = (sa > 0.0001) ? 1.0 / sa : 0.0;
+  let sr = clamp(r * invs, 0.0, 1.0);
+  let sg = clamp(g * invs, 0.0, 1.0);
+  let sb = clamp(b * invs, 0.0, 1.0);
+
+  // Normal = shifted channels replace source RGB; other modes blend with source and mix by Apply Mix.
+  let fr = cr;
+  let fg = cg;
+  let fb = cb;
+  let md = param("apply_mode");
+  if (md > 0.5) {
+    let am = clamp(param("apply_mix"), 0.0, 100.0) / 100.0;
+    fr = mix(cr, blend_chan(sr, cr, md), am);
+    fg = mix(cg, blend_chan(sg, cg, md), am);
+    fb = mix(cb, blend_chan(sb, cb, md), am);
+  }
+
+  // Premultiplied output with the computed misalignment alpha.
+  r = clamp(fr * oa, 0.0, 1.0);
+  g = clamp(fg * oa, 0.0, 1.0);
+  b = clamp(fb * oa, 0.0, 1.0);
+  a = oa;
+}

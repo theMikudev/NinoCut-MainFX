@@ -1,0 +1,89 @@
+// BCC+ Flashing - NinoCut MainFX clean-room remake (v3)
+// Photographic film flashing from public Boris FX Continuum 2027 control documentation.
+// Single pass: luma Position/Range mattes, colored shadow lift, colored highlight softening.
+output rgba8;
+
+fn fl_lum(rr, gg, bb) = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
+
+// Shadow palettes (enum: 0 Custom, 1 Neutral, 2 Warm, 3 Cool, 4 Amber, 5 Rose)
+fn fl_sh_r(s, c) = (s == 1.0) ? 0.62 : (s == 2.0) ? 0.80 : (s == 3.0) ? 0.38 : (s == 4.0) ? 0.95 : (s == 5.0) ? 0.86 : c;
+fn fl_sh_g(s, c) = (s == 1.0) ? 0.62 : (s == 2.0) ? 0.55 : (s == 3.0) ? 0.60 : (s == 4.0) ? 0.62 : (s == 5.0) ? 0.46 : c;
+fn fl_sh_b(s, c) = (s == 1.0) ? 0.62 : (s == 2.0) ? 0.36 : (s == 3.0) ? 0.84 : (s == 4.0) ? 0.25 : (s == 5.0) ? 0.56 : c;
+
+// Highlight palettes (same enum order)
+fn fl_hl_r(s, c) = (s == 1.0) ? 0.94 : (s == 2.0) ? 1.00 : (s == 3.0) ? 0.80 : (s == 4.0) ? 1.00 : (s == 5.0) ? 1.00 : c;
+fn fl_hl_g(s, c) = (s == 1.0) ? 0.94 : (s == 2.0) ? 0.90 : (s == 3.0) ? 0.90 : (s == 4.0) ? 0.84 : (s == 5.0) ? 0.82 : c;
+fn fl_hl_b(s, c) = (s == 1.0) ? 0.94 : (s == 2.0) ? 0.76 : (s == 3.0) ? 1.00 : (s == 4.0) ? 0.55 : (s == 5.0) ? 0.88 : c;
+
+shader {
+  let fl_view = param_enum("view");
+  let fl_sa = clamp(a, 0.0, 1.0);
+  let fl_inva = (fl_sa > 0.000001) ? 1.0 / fl_sa : 0.0;
+  let fl_sr = clamp(r * fl_inva, 0.0, 1.0);
+  let fl_sg = clamp(g * fl_inva, 0.0, 1.0);
+  let fl_sb = clamp(b * fl_inva, 0.0, 1.0);
+
+  let fl_lum0 = fl_lum(fl_sr, fl_sg, fl_sb);
+  let fl_pos_s = clamp(param("shadow_position"), 0.0, 100.0) / 100.0;
+  let fl_rng_s = 0.03 + 0.47 * clamp(param("shadow_range"), 0.0, 100.0) / 100.0;
+  let fl_pos_h = clamp(param("highlight_position"), 0.0, 100.0) / 100.0;
+  let fl_rng_h = 0.03 + 0.47 * clamp(param("highlight_range"), 0.0, 100.0) / 100.0;
+  let fl_wsh = 1.0 - smoothstep(fl_pos_s - fl_rng_s, fl_pos_s + fl_rng_s, fl_lum0);
+  let fl_whl = smoothstep(fl_pos_h - fl_rng_h, fl_pos_h + fl_rng_h, fl_lum0);
+  let fl_mask = input_available("matte") ? clamp(input_a("matte", x, y, 1.0, 0.0), 0.0, 1.0) : 1.0;
+
+  if (fl_view == 1.0) {
+    // Shadows matte view.
+    r = fl_wsh * fl_sa;
+    g = fl_wsh * fl_sa;
+    b = fl_wsh * fl_sa;
+    a = fl_sa;
+  } else if (fl_view == 2.0) {
+    // Threshold (highlight) matte view.
+    r = fl_whl * fl_sa;
+    g = fl_whl * fl_sa;
+    b = fl_whl * fl_sa;
+    a = fl_sa;
+  } else {
+    let fl_amt_s = clamp(param("shadow_brightness"), 0.0, 100.0) / 100.0;
+    let fl_amt_h = clamp(param("highlight_brightness"), 0.0, 100.0) / 100.0;
+    let fl_mx = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+    if (fl_sa <= 0.000001 || fl_mx >= 0.999999 || (fl_amt_s <= 0.000001 && fl_amt_h <= 0.000001)) {
+      // Neutral early-out: source unchanged.
+      r = clamp(sample_r(0.0, 0.0), 0.0, 1.0);
+      g = clamp(sample_g(0.0, 0.0), 0.0, 1.0);
+      b = clamp(sample_b(0.0, 0.0), 0.0, 1.0);
+      a = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+    } else {
+      let fl_ps = param_enum("shadow_preset");
+      let fl_ph = param_enum("highlight_preset");
+      let fl_csr = fl_sh_r(fl_ps, clamp(param_r("shadow_color"), 0.0, 1.0));
+      let fl_csg = fl_sh_g(fl_ps, clamp(param_g("shadow_color"), 0.0, 1.0));
+      let fl_csb = fl_sh_b(fl_ps, clamp(param_b("shadow_color"), 0.0, 1.0));
+      let fl_chr = fl_hl_r(fl_ph, clamp(param_r("highlight_color"), 0.0, 1.0));
+      let fl_chg = fl_hl_g(fl_ph, clamp(param_g("highlight_color"), 0.0, 1.0));
+      let fl_chb = fl_hl_b(fl_ph, clamp(param_b("highlight_color"), 0.0, 1.0));
+
+      // Shadow flash: additive colored lift, strongest in blacks, fading as the pixel brightens.
+      let fl_lift = fl_amt_s * fl_wsh * fl_mask;
+      let fl_tr = fl_sr + fl_lift * fl_csr * (1.0 - fl_sr);
+      let fl_tg = fl_sg + fl_lift * fl_csg * (1.0 - fl_sg);
+      let fl_tb = fl_sb + fl_lift * fl_csb * (1.0 - fl_sb);
+
+      // Highlight flash: pull highs toward the flash color (softens whites and adds a cast).
+      let fl_hb = fl_amt_h * fl_whl * fl_mask;
+      let fl_hr = fl_tr + fl_hb * (fl_chr - fl_tr);
+      let fl_hg = fl_tg + fl_hb * (fl_chg - fl_tg);
+      let fl_hbl = fl_tb + fl_hb * (fl_chb - fl_tb);
+
+      // Mix with Original (0 = full flashed result, 100 = source), clamp, premultiply.
+      let fl_orr = clamp(mix(fl_hr, fl_sr, fl_mx), 0.0, 1.0);
+      let fl_org = clamp(mix(fl_hg, fl_sg, fl_mx), 0.0, 1.0);
+      let fl_orb = clamp(mix(fl_hbl, fl_sb, fl_mx), 0.0, 1.0);
+      r = fl_orr * fl_sa;
+      g = fl_org * fl_sa;
+      b = fl_orb * fl_sa;
+      a = fl_sa;
+    }
+  }
+}

@@ -1,0 +1,191 @@
+// BCC RGB Displacement Dissolve - NinoCut MainFX (v3, clean-room)
+// Two-input displacement/region dissolve with animated RGB channel misalignment. Direct map, bounded 5-tap pre-blur and nearest sampling; exact 0/1 early-outs.
+output rgba8;
+
+fn rg_luma(cr, cg, cb) = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
+fn rg_pick(cr, cg, cb, ca, k) = (k < 0.5) ? cr : ((k < 1.5) ? cg : ((k < 2.5) ? cb : ((k < 3.5) ? (0.2126 * cr + 0.7152 * cg + 0.0722 * cb) : ca)));
+fn rg_blend(fb, fs, fm) = (fm < 0.5) ? fs : ((fm < 1.5) ? min(1.0, fb + fs) : ((fm < 2.5) ? (1.0 - (1.0 - fb) * (1.0 - fs)) : ((fm < 3.5) ? (fb * fs) : ((fb < 0.5) ? (2.0 * fb * fs) : (1.0 - 2.0 * (1.0 - fb) * (1.0 - fs))))));
+fn rg_refl(c, size) = (size <= 1.0) ? 0.0 : ((mod(c, 2.0 * (size - 1.0)) <= (size - 1.0)) ? mod(c, 2.0 * (size - 1.0)) : (2.0 * (size - 1.0)) - mod(c, 2.0 * (size - 1.0)));
+
+shader {
+  let rg_raw = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  if (param_enum_is("animation", "Auto")) {
+    let rg_tot = duration * fps;
+    rg_raw = (rg_tot > 1.000001) ? clamp(frame / (rg_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  if (rg_raw <= 0.000001) {
+    r = r; g = g; b = b; a = a;
+  } else if (rg_raw >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    // Animation envelope and timed dissolve.
+    let rg_ei = clamp(param("ease_in"), 0.0, 100.0) / 100.0;
+    let rg_em = clamp(param("ease_mid"), 0.0, 100.0) / 100.0;
+    let rg_eo = clamp(param("ease_out"), 0.0, 100.0) / 100.0;
+    let rg_u = mix(rg_raw, rg_raw * rg_raw, rg_ei);
+    rg_u = mix(rg_u, 1.0 - (1.0 - rg_u) * (1.0 - rg_u), rg_eo);
+    let rg_env = pow(max(4.0 * rg_u * (1.0 - rg_u), 0.0), 1.0 + rg_em);
+    let rg_dd = max(clamp(param("dissolve_duration"), 0.0, 100.0) / 100.0, 0.0001);
+    let rg_d = clamp(0.5 + (rg_raw - 0.5) / rg_dd, 0.0, 1.0);
+
+    // Region reveal matte (0 = source, 1 = to).
+    let rg_cx = clamp(param_x("center_point"), 0.0, 1.0) * (width - 1.0);
+    let rg_cy = clamp(param_y("center_point"), 0.0, 1.0) * (height - 1.0);
+    let rg_dxx = x - rg_cx;
+    let rg_dyy = y - rg_cy;
+    let rg_r = 0.0;
+    if (param_enum_is("region_type", "Linear")) {
+      let rg_da = radians(clamp(param("direction"), -360.0, 360.0));
+      let rg_span = max(abs(0.5 * (width - 1.0) * cos(rg_da)) + abs(0.5 * (height - 1.0) * sin(rg_da)), 0.0001);
+      rg_r = clamp(0.5 + 0.5 * (rg_dxx * cos(rg_da) + rg_dyy * sin(rg_da)) / rg_span, 0.0, 1.0);
+    } else {
+      let rg_rmax = max(max(hypot(rg_cx, rg_cy), hypot((width - 1.0) - rg_cx, rg_cy)), max(hypot(rg_cx, (height - 1.0) - rg_cy), hypot((width - 1.0) - rg_cx, (height - 1.0) - rg_cy)));
+      rg_r = clamp(hypot(rg_dxx, rg_dyy) / max(rg_rmax, 1.0), 0.0, 1.0);
+    }
+    if (param_enum_is("animation_type", "Reverse")) {
+      rg_r = 1.0 - rg_r;
+    }
+    let rg_m = rg_d;
+    if (param_bool("region_animation")) {
+      let rg_sw = 0.001 + 0.45 * clamp(param("softness"), 0.0, 100.0) / 100.0;
+      rg_m = 1.0 - smoothstep(rg_d - rg_sw, rg_d + rg_sw, rg_r);
+    }
+    rg_m = clamp(rg_m, 0.0, 1.0);
+
+    // Displacement group: map sampled from source (5-tap cross pre-blur when needed).
+    let rg_ddx = 0.0;
+    let rg_ddy = 0.0;
+    if (param_bool("render_displacement")) {
+      let rg_pb = clamp(param("pre_blur"), 0.0, 100.0) / 100.0 * 24.0;
+      let rg_taps = (rg_pb > 0.001) ? 5.0 : 1.0;
+      let rg_hc = param_enum("horiz_channel");
+      let rg_vc = param_enum("vert_channel");
+      let rg_hs = 0.0;
+      let rg_vs = 0.0;
+      let rg_ws = 0.0;
+      for (let rg_k = 0.0; rg_k < rg_taps; rg_k += 1.0) {
+        let rg_ox = (rg_k < 0.5) ? 0.0 : ((rg_k < 1.5) ? -rg_pb : ((rg_k < 2.5) ? rg_pb : 0.0));
+        let rg_oy = (rg_k < 0.5) ? 0.0 : ((rg_k < 1.5) ? 0.0 : ((rg_k < 2.5) ? 0.0 : ((rg_k < 3.5) ? -rg_pb : rg_pb)));
+        let rg_w = ((rg_k < 0.5) && (rg_taps > 1.5)) ? 2.0 : 1.0;
+        let rg_msr = input_r("source", x + rg_ox, y + rg_oy, 0.0, 0.0);
+        let rg_msg = input_g("source", x + rg_ox, y + rg_oy, 0.0, 0.0);
+        let rg_msb = input_b("source", x + rg_ox, y + rg_oy, 0.0, 0.0);
+        let rg_msa = input_a("source", x + rg_ox, y + rg_oy, 0.0, 0.0);
+        rg_hs += rg_w * rg_pick(rg_msr, rg_msg, rg_msb, rg_msa, rg_hc);
+        rg_vs += rg_w * rg_pick(rg_msr, rg_msg, rg_msb, rg_msa, rg_vc);
+        rg_ws += rg_w;
+      }
+      let rg_blk = clamp(param("map_black_level"), 0.0, 1.0);
+      let rg_wht = clamp(param("map_white_level"), 0.0, 1.0);
+      let rg_gam = clamp(param("map_gamma"), 0.1, 4.0);
+      let rg_h = clamp((rg_hs / max(rg_ws, 0.0001) - rg_blk) / max(rg_wht - rg_blk, 0.0001), 0.0, 1.0);
+      let rg_v = clamp((rg_vs / max(rg_ws, 0.0001) - rg_blk) / max(rg_wht - rg_blk, 0.0001), 0.0, 1.0);
+      rg_h = pow(rg_h, 1.0 / rg_gam);
+      rg_v = pow(rg_v, 1.0 / rg_gam);
+      let rg_bt = clamp(param("blur_threshold"), 0.0, 100.0) / 100.0;
+      rg_h = mix(rg_h, rg_h * rg_h * (3.0 - 2.0 * rg_h), rg_bt);
+      rg_v = mix(rg_v, rg_v * rg_v * (3.0 - 2.0 * rg_v), rg_bt);
+      let rg_md = clamp(param("master_displacement"), 0.0, 200.0) / 100.0;
+      let rg_maxoff = 0.25 * max(min(width, height), 1.0);
+      let rg_dsx = rg_md * rg_env * (0.35 + 0.65 * rg_m);
+      rg_ddx = clamp(clamp(param("max_horiz_displacement"), -500.0, 500.0) * rg_dsx * (rg_h - clamp(param("horiz_reference_level"), 0.0, 1.0)), -rg_maxoff, rg_maxoff);
+      rg_ddy = clamp(clamp(param("max_vert_displacement"), -500.0, 500.0) * rg_dsx * (rg_v - clamp(param("vert_reference_level"), 0.0, 1.0)), -rg_maxoff, rg_maxoff);
+    }
+
+    // Displaced center base pixel.
+    let rg_csx = x + rg_ddx;
+    let rg_csy = y + rg_ddy;
+    let rg_s0r = input_r("source", rg_csx, rg_csy, 0.0, 0.0);
+    let rg_s0g = input_g("source", rg_csx, rg_csy, 0.0, 0.0);
+    let rg_s0b = input_b("source", rg_csx, rg_csy, 0.0, 0.0);
+    let rg_s0a = input_a("source", rg_csx, rg_csy, 0.0, 0.0);
+    let rg_t0r = input_r("to", rg_csx, rg_csy, 0.0, 0.0);
+    let rg_t0g = input_g("to", rg_csx, rg_csy, 0.0, 0.0);
+    let rg_t0b = input_b("to", rg_csx, rg_csy, 0.0, 0.0);
+    let rg_t0a = input_a("to", rg_csx, rg_csy, 0.0, 0.0);
+    let rg_b0r = clamp(mix(rg_s0r, rg_t0r, rg_m), 0.0, 1.0);
+    let rg_b0g = clamp(mix(rg_s0g, rg_t0g, rg_m), 0.0, 1.0);
+    let rg_b0b = clamp(mix(rg_s0b, rg_t0b, rg_m), 0.0, 1.0);
+    let rg_oa = clamp(mix(rg_s0a, rg_t0a, rg_m), 0.0, 1.0);
+
+    // RGB Misalignment Group.
+    let rg_fr = rg_b0r;
+    let rg_fg = rg_b0g;
+    let rg_fb = rg_b0b;
+    if (param_bool("render_misalignment")) {
+      let rg_mop = clamp(param("misalignment_opacity"), 0.0, 100.0) / 100.0;
+      let rg_offa = 1.0;
+      let rg_opa = rg_mop;
+      if (param_enum_is("misalignment_animation", "Misalignment Opacity")) {
+        rg_opa = rg_mop * rg_env;
+      } else if (param_enum_is("misalignment_animation", "Red/Green/Blue Offset")) {
+        rg_offa = rg_env;
+      } else {
+        rg_opa = rg_mop * rg_env;
+        rg_offa = rg_env;
+      }
+      if (rg_opa > 0.00001) {
+        let rg_ref = param_bool("reflect_edges");
+        let rg_wto = max(input_width("to"), 1.0);
+        let rg_hto = max(input_height("to"), 1.0);
+
+        // Red channel sample at Red Offset.
+        let rg_rx = x + rg_offa * param_x("red_offset") + rg_ddx;
+        let rg_ry = y + rg_offa * param_y("red_offset") + rg_ddy;
+        let rg_rsx = rg_ref ? rg_refl(rg_rx, width) : rg_rx;
+        let rg_rsy = rg_ref ? rg_refl(rg_ry, height) : rg_ry;
+        let rg_rtx = rg_ref ? rg_refl(rg_rx, rg_wto) : rg_rx;
+        let rg_rty = rg_ref ? rg_refl(rg_ry, rg_hto) : rg_ry;
+        let rg_rok = rg_ref ? 1.0 : (((rg_rx >= 0.0) && (rg_rx <= width - 1.0) && (rg_ry >= 0.0) && (rg_ry <= height - 1.0)) ? 1.0 : 0.0);
+        let rg_rtok = rg_ref ? 1.0 : (((rg_rx >= 0.0) && (rg_rx <= rg_wto - 1.0) && (rg_ry >= 0.0) && (rg_ry <= rg_hto - 1.0)) ? 1.0 : 0.0);
+        let rg_rs = input_r("source", rg_rsx, rg_rsy, 0.0, 0.0) * rg_rok;
+        let rg_rt = input_r("to", rg_rtx, rg_rty, 0.0, 0.0) * rg_rtok;
+        let rg_rv = clamp(clamp(mix(rg_rs, rg_rt, rg_m) * clamp(param("red_intensity"), 0.0, 200.0) / 100.0, 0.0, 1.0) * rg_opa + rg_b0r * (1.0 - rg_opa), 0.0, 1.0);
+
+        // Green channel sample at Green Offset.
+        let rg_gx = x + rg_offa * param_x("green_offset") + rg_ddx;
+        let rg_gy = y + rg_offa * param_y("green_offset") + rg_ddy;
+        let rg_gsx = rg_ref ? rg_refl(rg_gx, width) : rg_gx;
+        let rg_gsy = rg_ref ? rg_refl(rg_gy, height) : rg_gy;
+        let rg_gtx = rg_ref ? rg_refl(rg_gx, rg_wto) : rg_gx;
+        let rg_gty = rg_ref ? rg_refl(rg_gy, rg_hto) : rg_gy;
+        let rg_gok = rg_ref ? 1.0 : (((rg_gx >= 0.0) && (rg_gx <= width - 1.0) && (rg_gy >= 0.0) && (rg_gy <= height - 1.0)) ? 1.0 : 0.0);
+        let rg_gtok = rg_ref ? 1.0 : (((rg_gx >= 0.0) && (rg_gx <= rg_wto - 1.0) && (rg_gy >= 0.0) && (rg_gy <= rg_hto - 1.0)) ? 1.0 : 0.0);
+        let rg_gs = input_g("source", rg_gsx, rg_gsy, 0.0, 0.0) * rg_gok;
+        let rg_gt = input_g("to", rg_gtx, rg_gty, 0.0, 0.0) * rg_gtok;
+        let rg_gv = clamp(clamp(mix(rg_gs, rg_gt, rg_m) * clamp(param("green_intensity"), 0.0, 200.0) / 100.0, 0.0, 1.0) * rg_opa + rg_b0g * (1.0 - rg_opa), 0.0, 1.0);
+
+        // Blue channel sample at Blue Offset.
+        let rg_bx = x + rg_offa * param_x("blue_offset") + rg_ddx;
+        let rg_by = y + rg_offa * param_y("blue_offset") + rg_ddy;
+        let rg_bsx = rg_ref ? rg_refl(rg_bx, width) : rg_bx;
+        let rg_bsy = rg_ref ? rg_refl(rg_by, height) : rg_by;
+        let rg_btx = rg_ref ? rg_refl(rg_bx, rg_wto) : rg_bx;
+        let rg_bty = rg_ref ? rg_refl(rg_by, rg_hto) : rg_by;
+        let rg_bok = rg_ref ? 1.0 : (((rg_bx >= 0.0) && (rg_bx <= width - 1.0) && (rg_by >= 0.0) && (rg_by <= height - 1.0)) ? 1.0 : 0.0);
+        let rg_btok = rg_ref ? 1.0 : (((rg_bx >= 0.0) && (rg_bx <= rg_wto - 1.0) && (rg_by >= 0.0) && (rg_by <= rg_hto - 1.0)) ? 1.0 : 0.0);
+        let rg_bs = input_b("source", rg_bsx, rg_bsy, 0.0, 0.0) * rg_bok;
+        let rg_bt = input_b("to", rg_btx, rg_bty, 0.0, 0.0) * rg_btok;
+        let rg_bv = clamp(clamp(mix(rg_bs, rg_bt, rg_m) * clamp(param("blue_intensity"), 0.0, 200.0) / 100.0, 0.0, 1.0) * rg_opa + rg_b0b * (1.0 - rg_opa), 0.0, 1.0);
+
+        // Apply Mode / Apply Mix composites the misaligned image with the pre-misalignment image.
+        let rg_am = param_enum("apply_mode");
+        let rg_amx = clamp(param("apply_mix"), 0.0, 100.0) / 100.0;
+        rg_fr = clamp(mix(rg_b0r, rg_blend(rg_b0r, rg_rv, rg_am), rg_amx), 0.0, 1.0);
+        rg_fg = clamp(mix(rg_b0g, rg_blend(rg_b0g, rg_gv, rg_am), rg_amx), 0.0, 1.0);
+        rg_fb = clamp(mix(rg_b0b, rg_blend(rg_b0b, rg_bv, rg_am), rg_amx), 0.0, 1.0);
+      }
+    }
+
+    // Brightness/Contrast Peak grade interpolated by the midpoint envelope.
+    let rg_bp = 1.0 + (clamp(param("brightness_peak"), 0.0, 200.0) / 100.0 - 1.0) * rg_env;
+    let rg_cp = 1.0 + (clamp(param("contrast_peak"), 0.0, 200.0) / 100.0 - 1.0) * rg_env;
+    r = clamp(((rg_fr - 0.5) * rg_cp + 0.5) * rg_bp, 0.0, rg_oa);
+    g = clamp(((rg_fg - 0.5) * rg_cp + 0.5) * rg_bp, 0.0, rg_oa);
+    b = clamp(((rg_fb - 0.5) * rg_cp + 0.5) * rg_bp, 0.0, rg_oa);
+    a = rg_oa;
+  }
+}

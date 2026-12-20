@@ -1,0 +1,253 @@
+// ParallaxStripsTransition - NinoCut MainFX (v3, clean-room)
+// Vendor reference: Boris FX Sapphire 2027, Other Transitions (S_ParallaxStripsTransition).
+// Clean-room two-input transition: parallax glass strips on a rotated hash grid (Rectangular Strips) or growing vertical strips revealing the incoming clip (Linear Strips).
+output rgba8;
+
+fn pst_wrapc(c, size, mode) =
+  (size <= 1.0) ? 0.0 :
+  ((mode < 0.5) ? clamp(c, 0.0, size - 1.0) :
+  ((mode < 1.5) ? mod(c, size) :
+  ((mod(c, 2.0 * (size - 1.0)) <= (size - 1.0)) ? mod(c, 2.0 * (size - 1.0)) : (2.0 * (size - 1.0)) - mod(c, 2.0 * (size - 1.0)))));
+
+fn pst_cov(c, size, mode) = ((c >= 0.0 && c <= size - 1.0) || (mode > 0.5)) ? 1.0 : 0.0;
+
+fn pst_ease(g, slow) = clamp(pow(clamp(g, 0.0, 1.0), 1.0 + 2.0 * clamp(slow, 0.0, 2.0)), 0.0, 1.0);
+
+shader {
+  let pst_raw = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let pst_tf = duration * fps;
+    pst_raw = (pst_tf > 1.000001) ? clamp(frame / (pst_tf - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let pst_p = pst_raw;
+  if (param_enum_is("transition_dir", "Transition On from Bg")) {
+    pst_p = 1.0 - pst_p;
+  }
+
+  if (pst_p <= 0.000001) {
+    r = r; g = g; b = b; a = a;
+  } else if (pst_p >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    let pst_w = max(width, 1.0);
+    let pst_h = max(height, 1.0);
+    let pst_tw = max(input_width("to"), 1.0);
+    let pst_th = max(input_height("to"), 1.0);
+    let pst_cx = (width - 1.0) * 0.5;
+    let pst_cy = (height - 1.0) * 0.5;
+    let pst_seed = max(param("seed"), 0.0) * 17.0;
+    let pst_show = param_enum("show");
+    let pst_wrap = param_enum("wrap");
+    let pst_flip = param_bool("flip_tiles");
+    let pst_z = clamp(param("z_dist"), 0.001, 16.0);
+    let pst_ds = clamp(param("dissolve_speed"), 1.0, 10.0);
+    let pst_c = clamp((pst_p - 0.5) * pst_ds + 0.5, 0.0, 1.0);
+    let pst_size = clamp(param("size"), 0.01, 4.0);
+    let pst_relh = clamp(param("rel_height"), 0.001, 4.0);
+    let pst_slowfade = clamp(param("slow_fade"), 0.0, 2.0);
+    let pst_slowgrow = clamp(param("slow_grow"), 0.0, 2.0);
+    let pst_fadespan = clamp(0.5 + 0.2 * pst_slowfade, 0.05, 0.95);
+    let pst_vis = smoothstep(0.0, pst_fadespan, pst_p) * (1.0 - smoothstep(1.0 - pst_fadespan, 1.0, pst_p));
+    let pst_shiftamt = clamp(param("shift_amount"), -8.0, 8.0);
+    let pst_shiftvary = clamp(param("shift_vary"), 0.0, 4.0);
+    let pst_depthamt = clamp(param("depth"), 0.0, 8.0);
+    let pst_speed = clamp(param("strip_speed"), -8.0, 8.0);
+    let pst_speedvary = clamp(param("strip_speed_vary"), 0.0, 4.0);
+
+    if (param_enum_is("mode", "Rectangular Strips")) {
+      let pr_rx = clamp(param_x("size_vary"), 0.0, 1.0);
+      let pr_ry = clamp(param_y("size_vary"), 0.0, 1.0);
+      let pr_asx = clamp(param_x("all_strips_shift"), -4.0, 4.0);
+      let pr_asy = clamp(param_y("all_strips_shift"), -4.0, 4.0);
+      let pr_ang = radians(clamp(param("angle"), -360.0, 360.0));
+      let pr_ca = cos(pr_ang);
+      let pr_sa = sin(pr_ang);
+      let pr_dx = x - pst_cx;
+      let pr_dy = y - pst_cy;
+      let pr_u = pr_dx * pr_ca + pr_dy * pr_sa;
+      let pr_v = -pr_dx * pr_sa + pr_dy * pr_ca;
+      let pr_ns = clamp(round(param_int("n_strips")), 1.0, 1000.0);
+      let pr_nx = max(1.0, round(sqrt(pr_ns * pst_w / pst_h)));
+      let pr_ny = max(1.0, ceil(pr_ns / pr_nx));
+      let pr_cw = pst_w / pr_nx;
+      let pr_ch = pst_h / pr_ny;
+      let pr_move = pst_speed * 1.5 * pst_w * (pst_p - 0.5);
+      let pr_asu = pr_asx * pst_w * pr_ca + pr_asy * pst_h * pr_sa;
+      let pr_asv = -pr_asx * pst_w * pr_sa + pr_asy * pst_h * pr_ca;
+      let pr_uc = pr_u - pr_move - pr_asu;
+      let pr_vc = pr_v - pr_asv;
+      let pr_iu0 = floor((pr_uc + pst_w * 0.5) / pr_cw);
+      let pr_iv0 = floor((pr_vc + pst_h * 0.5) / pr_ch);
+      let pr_grow = 0.25 + 0.75 * pst_ease(clamp(pst_p / 0.45, 0.0, 1.0), pst_slowgrow);
+      let pr_depthf = 1.0 + 0.05 * pst_depthamt;
+
+      // 3x3 hash-grid candidate search; frontmost strip = largest depth hash.
+      let pr_best = -1.0;
+      let pr_bdu = 0.0; let pr_bdv = 0.0; let pr_bhw = 1.0; let pr_bhh = 1.0;
+      let pr_bh3 = 0.0; let pr_bh4 = 0.0; let pr_bh5 = 0.0;
+      for (let pr_ii = -1.0; pr_ii <= 1.0; pr_ii += 1.0) {
+        for (let pr_jj = -1.0; pr_jj <= 1.0; pr_jj += 1.0) {
+          let pr_ci = pr_iu0 + pr_ii;
+          let pr_cj = pr_iv0 + pr_jj;
+          let pr_h1 = hash2(pr_ci * 1.73 + pst_seed + 0.37, pr_cj * 2.31 + 7.91);
+          let pr_h2 = hash2(pr_ci * 3.17 + 4.13, pr_cj * 1.61 + pst_seed + 2.27);
+          let pr_h3 = hash2(pr_ci * 5.31 + pst_seed * 0.71 + 1.93, pr_cj * 4.77 + 8.49);
+          let pr_h4 = hash2(pr_ci * 7.11 + 2.39, pr_cj * 6.03 + pst_seed * 0.47 + 5.11);
+          let pr_h5 = hash2(pr_ci * 2.53 + pst_seed * 0.33 + 9.27, pr_cj * 8.17 + 3.77);
+          let pr_h6 = hash2(pr_ci * 9.43 + 6.41, pr_cj * 3.67 + pst_seed * 0.59 + 0.53);
+          let pr_dp = pr_h3;
+          let pr_df = 1.0 + pr_dp * 0.05 * pst_depthamt;
+          let pr_extra = clamp(pst_speed * pst_speedvary * (pr_h6 - 0.5) * 0.04, -0.08, 0.08) * pr_cw;
+          let pr_ccu = -pst_w * 0.5 + (pr_ci + 0.5 + (pr_h1 - 0.5) * 0.36) * pr_cw + pr_extra;
+          let pr_ccv = -pst_h * 0.5 + (pr_cj + 0.5 + (pr_h2 - 0.5) * 0.36) * pr_ch;
+          let pr_cuh = 0.5 * pr_cw * clamp(0.20 + 0.80 * pst_size, 0.2, 0.85) * (1.0 + (pr_h4 - 0.5) * 2.0 * pr_rx * 0.4) * pr_df * pr_grow;
+          let pr_cvh = 0.5 * pr_ch * clamp(0.20 + 1.40 * pst_relh, 0.2, 0.85) * (1.0 + (pr_h5 - 0.5) * 2.0 * pr_ry * 0.4) * pr_df * pr_grow;
+          let pr_hw = min(pr_cuh, pr_cw * 0.70);
+          let pr_hh = min(pr_cvh, pr_ch * 0.70);
+          let pr_du = pr_uc - pr_ccu;
+          let pr_dv = pr_vc - pr_ccv;
+          if (abs(pr_du) <= pr_hw && abs(pr_dv) <= pr_hh && pr_dp > pr_best) {
+            pr_best = pr_dp; pr_bdu = pr_du; pr_bdv = pr_dv; pr_bhw = pr_hw; pr_bhh = pr_hh;
+            pr_bh3 = pr_h3; pr_bh4 = pr_h4; pr_bh5 = pr_h5;
+          }
+        }
+      }
+
+      // Base frame samples and crossfade.
+      let pr_sr0 = input_r("source", x, y, 0.0, 0.0);
+      let pr_sg0 = input_g("source", x, y, 0.0, 0.0);
+      let pr_sb0 = input_b("source", x, y, 0.0, 0.0);
+      let pr_sa0 = input_a("source", x, y, 0.0, 0.0);
+      let pr_tr0 = input_r("to", x, y, 0.0, 0.0);
+      let pr_tg0 = input_g("to", x, y, 0.0, 0.0);
+      let pr_tb0 = input_b("to", x, y, 0.0, 0.0);
+      let pr_ta0 = input_a("to", x, y, 0.0, 0.0);
+      let pr_omr = mix(pr_sr0, pr_tr0, pst_c);
+      let pr_omg = mix(pr_sg0, pr_tg0, pst_c);
+      let pr_omb = mix(pr_sb0, pr_tb0, pst_c);
+      let pr_oma = mix(pr_sa0, pr_ta0, pst_c);
+
+      if (pr_best >= 0.0) {
+        if (pst_show > 0.5) {
+          let pr_gray = 0.22 + 0.68 * pr_best;
+          pr_omr = pr_gray; pr_omg = pr_gray; pr_omb = pr_gray; pr_oma = 1.0;
+        } else {
+          // Glass strip sample: shift content inside the strip, zoom with Z Dist, dissolve source/to with base c.
+          let pr_shift = clamp(pst_shiftamt * (1.0 + (pr_bh3 - 0.5) * 2.0 * pst_shiftvary) * (1.0 - pst_p) * (0.65 + 0.45 * pr_best) * pst_w, -2.0 * pst_w, 2.0 * pst_w);
+          let pr_psu = (pr_u - pr_shift) / pst_z;
+          let pr_psv = ((pst_flip && pr_best >= 0.5) ? -1.0 : 1.0) * pr_v / pst_z;
+          let pr_qsx = pst_cx + pr_psu * pr_ca - pr_psv * pr_sa;
+          let pr_qsy = pst_cy + pr_psu * pr_sa + pr_psv * pr_ca;
+          let pr_tcx = (pst_tw - 1.0) * 0.5;
+          let pr_tcy = (pst_th - 1.0) * 0.5;
+          let pr_qtx = pr_tcx + pr_psu * pr_ca - pr_psv * pr_sa;
+          let pr_qty = pr_tcy + pr_psu * pr_sa + pr_psv * pr_ca;
+          let pr_fr = 0.0; let pr_fg = 0.0; let pr_fb = 0.0; let pr_fa = 0.0;
+          if (pst_cov(pr_qsx, pst_w, pst_wrap) * pst_cov(pr_qsy, pst_h, pst_wrap) > 0.5) {
+            let pr_gxs = pst_wrapc(pr_qsx, pst_w, pst_wrap);
+            let pr_gys = pst_wrapc(pr_qsy, pst_h, pst_wrap);
+            pr_fr = input_r("source", pr_gxs, pr_gys, 0.0, 0.0);
+            pr_fg = input_g("source", pr_gxs, pr_gys, 0.0, 0.0);
+            pr_fb = input_b("source", pr_gxs, pr_gys, 0.0, 0.0);
+            pr_fa = input_a("source", pr_gxs, pr_gys, 0.0, 0.0);
+          }
+          let pr_xr = 0.0; let pr_xg = 0.0; let pr_xb = 0.0; let pr_xa = 0.0;
+          if (pst_cov(pr_qtx, pst_tw, pst_wrap) * pst_cov(pr_qty, pst_th, pst_wrap) > 0.5) {
+            let pr_gxt = pst_wrapc(pr_qtx, pst_tw, pst_wrap);
+            let pr_gyt = pst_wrapc(pr_qty, pst_th, pst_wrap);
+            pr_xr = input_r("to", pr_gxt, pr_gyt, 0.0, 0.0);
+            pr_xg = input_g("to", pr_gxt, pr_gyt, 0.0, 0.0);
+            pr_xb = input_b("to", pr_gxt, pr_gyt, 0.0, 0.0);
+            pr_xa = input_a("to", pr_gxt, pr_gyt, 0.0, 0.0);
+          }
+          let pr_smr = mix(pr_fr, pr_xr, pst_c);
+          let pr_smg = mix(pr_fg, pr_xg, pst_c);
+          let pr_smb = mix(pr_fb, pr_xb, pst_c);
+          let pr_sma = mix(pr_fa, pr_xa, pst_c);
+          let pr_da = clamp(pst_depthamt * 0.5, 0.0, 1.0);
+          let pr_edge = 1.0 - smoothstep(0.0, 0.18, min((pr_bhw - abs(pr_bdu)) / max(pr_bhw, 0.0001), (pr_bhh - abs(pr_bdv)) / max(pr_bhh, 0.0001)));
+          let pr_tone = 1.0 + 0.06 * (pr_best - 0.5) * pr_da + 0.10 * pr_edge * (0.4 + 0.6 * pr_best);
+          pr_omr = mix(pr_omr, pr_smr * pr_tone, pst_vis);
+          pr_omg = mix(pr_omg, pr_smg * pr_tone, pst_vis);
+          pr_omb = mix(pr_omb, pr_smb * pr_tone, pst_vis);
+          pr_oma = mix(pr_oma, pr_sma, pst_vis);
+        }
+      } else if (pst_show > 0.5) {
+        if (pst_show < 1.5) {
+          pr_omr = pr_sr0; pr_omg = pr_sg0; pr_omb = pr_sb0; pr_oma = pr_sa0;
+        } else {
+          pr_omr = 0.0; pr_omg = 0.0; pr_omb = 0.0; pr_oma = 1.0;
+        }
+      }
+      r = clamp(pr_omr, 0.0, 1.0);
+      g = clamp(pr_omg, 0.0, 1.0);
+      b = clamp(pr_omb, 0.0, 1.0);
+      a = clamp(pr_oma, 0.0, 1.0);
+    } else {
+      // Linear Strips: full-height vertical strips grown from the horizontal center line reveal the incoming clip.
+      let pl_nb = clamp(round(param_int("n_strips")), 1.0, 1000.0);
+      let pl_rx = clamp(param_x("size_vary"), 0.0, 1.0);
+      let pl_ry = clamp(param_y("size_vary"), 0.0, 1.0);
+      let pl_lx = (x + 0.5) / pst_w;
+      let pl_n0 = floor(pl_lx * pl_nb);
+      let pl_b0 = pl_n0 / pl_nb + (hash1(pl_n0 * 12.9898 + pst_seed) - 0.5) * 2.0 * pl_rx * 0.35 / pl_nb;
+      let pl_b1 = (pl_n0 + 1.0) / pl_nb + (hash1((pl_n0 + 1.0) * 12.9898 + pst_seed) - 0.5) * 2.0 * pl_rx * 0.35 / pl_nb;
+      let pl_band = pl_n0;
+      if (pl_lx < pl_b0) {
+        pl_band = pl_n0 - 1.0;
+      } else if (pl_lx >= pl_b1) {
+        pl_band = pl_n0 + 1.0;
+      }
+      let pl_rank = hash1(pl_band * 7.31 + pst_seed * 3.1 + 0.37);
+      let pl_hb = hash2(pl_band * 5.13 + pst_seed * 0.3 + 0.71, 3.71);
+      let pl_gd = 0.58;
+      let pl_rawg = clamp((pst_p - pl_rank * (1.0 - pl_gd)) / pl_gd, 0.0, 1.0);
+      let pl_ge = clamp(mix(pl_rawg, pl_rawg * pl_rawg, clamp(pst_slowgrow * 0.5, 0.0, 1.0)), 0.0, 1.0);
+      let pl_hfac = clamp(0.5 + pst_relh * 1.6666667, 0.25, 1.0);
+      let pl_half = min(pl_ge * 0.5 * pst_h * pl_hfac * (1.0 + 0.25 * pl_ry * pl_hb), pst_h * 0.55);
+      let pl_in = abs(y - pst_cy) <= pl_half;
+
+      let pl_sr = input_r("source", x, y, 0.0, 0.0);
+      let pl_sg = input_g("source", x, y, 0.0, 0.0);
+      let pl_sb = input_b("source", x, y, 0.0, 0.0);
+      let pl_sa = input_a("source", x, y, 0.0, 0.0);
+      let pl_omr = pl_sr; let pl_omg = pl_sg; let pl_omb = pl_sb; let pl_oma = pl_sa;
+      if (pl_in) {
+        if (pst_show > 0.5) {
+          let pl_gray = 0.22 + 0.68 * pl_hb;
+          pl_omr = pl_gray; pl_omg = pl_gray; pl_omb = pl_gray; pl_oma = 1.0;
+        } else {
+          let pl_shift = clamp(pst_shiftamt * (1.0 + (pl_hb - 0.5) * 2.0 * pst_shiftvary) * (1.0 - pst_p) * (0.65 + 0.45 * pl_hb) * pst_h, -2.0 * pst_h, 2.0 * pst_h);
+          let pl_tcx = (pst_tw - 1.0) * 0.5;
+          let pl_tcy = (pst_th - 1.0) * 0.5;
+          let pl_qx = pl_tcx + (x - pst_cx) / pst_z;
+          let pl_qy0 = pl_tcy + ((y - pst_cy) - pl_shift) / pst_z;
+          let pl_qy = pl_tcy + ((pst_flip && pl_hb >= 0.5) ? -(pl_qy0 - pl_tcy) : (pl_qy0 - pl_tcy));
+          if (pst_cov(pl_qx, pst_tw, pst_wrap) * pst_cov(pl_qy, pst_th, pst_wrap) > 0.5) {
+            let pl_gx = pst_wrapc(pl_qx, pst_tw, pst_wrap);
+            let pl_gy = pst_wrapc(pl_qy, pst_th, pst_wrap);
+            let pl_tr = input_r("to", pl_gx, pl_gy, 0.0, 0.0);
+            let pl_tg = input_g("to", pl_gx, pl_gy, 0.0, 0.0);
+            let pl_tb = input_b("to", pl_gx, pl_gy, 0.0, 0.0);
+            let pl_ta = input_a("to", pl_gx, pl_gy, 0.0, 0.0);
+            let pl_da = clamp(pst_depthamt * 0.5, 0.0, 1.0);
+            let pl_edge = 1.0 - smoothstep(0.0, 0.18, (pl_half - abs(y - pst_cy)) / max(pl_half, 0.0001));
+            let pl_tone = 1.0 + 0.06 * (pl_hb - 0.5) * pl_da + 0.10 * pl_edge * (0.4 + 0.6 * pl_hb);
+            pl_omr = pl_tr * pl_tone; pl_omg = pl_tg * pl_tone; pl_omb = pl_tb * pl_tone; pl_oma = pl_ta;
+          }
+        }
+      } else if (pst_show > 0.5) {
+        if (pst_show >= 1.5) {
+          pl_omr = 0.0; pl_omg = 0.0; pl_omb = 0.0; pl_oma = 1.0;
+        }
+      }
+      r = clamp(pl_omr, 0.0, 1.0);
+      g = clamp(pl_omg, 0.0, 1.0);
+      b = clamp(pl_omb, 0.0, 1.0);
+      a = clamp(pl_oma, 0.0, 1.0);
+    }
+  }
+}

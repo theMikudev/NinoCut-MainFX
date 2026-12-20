@@ -1,0 +1,122 @@
+// BCC+ Smoke and Fog - NinoCut MainFX clean-room remake (v3)
+// Procedural evolving fog and smoke from public Boris FX Continuum 2027 control documentation.
+// Single pass: two domain-warped fBm fields, shaped density layers, blend modes, optional matte.
+output rgba8;
+
+fn sf_shape(n, c) = smoothstep(
+  0.5 - 0.42 / (0.35 + 2.65 * c),
+  0.5 + 0.42 / (0.35 + 2.65 * c),
+  n
+);
+
+// Procedural smoke sprite styles: 0 Billows, 1 Wispy, 2 Dense, 3 Turbulent.
+fn sf_freq(s, sc) = (s == 1.0) ? (4.6 - 2.6 * sc) : (s == 2.0) ? (3.0 - 1.8 * sc) : (s == 3.0) ? (3.6 - 2.0 * sc) : (3.8 - 2.4 * sc);
+fn sf_warp(s) = (s == 1.0) ? 0.85 : (s == 2.0) ? 0.40 : (s == 3.0) ? 1.05 : 0.55;
+fn sf_flow(s) = (s == 1.0) ? 0.50 : (s == 2.0) ? 0.22 : (s == 3.0) ? 0.42 : 0.34;
+fn sf_sx(s) = (s == 1.0) ? 1.35 : (s == 3.0) ? 1.10 : 1.0;
+fn sf_sy(s) = (s == 1.0) ? 0.72 : (s == 3.0) ? 0.85 : 1.0;
+fn sf_octbias(s) = (s == 1.0) ? -1.0 : (s == 2.0) ? 1.0 : 0.0;
+
+shader {
+  let sf_t = time;
+  let sf_smin = max(min(width, height), 1.0);
+  let sf_cu = (x + 0.5) / sf_smin;
+  let sf_cv = (y + 0.5) / sf_smin;
+  let sf_sa = clamp(a, 0.0, 1.0);
+  let sf_inva = (sf_sa > 0.000001) ? 1.0 / sf_sa : 0.0;
+  let sf_sr = clamp(r * sf_inva, 0.0, 1.0);
+  let sf_sg = clamp(g * sf_inva, 0.0, 1.0);
+  let sf_sb = clamp(b * sf_inva, 0.0, 1.0);
+  let sf_mx = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  let sf_ops = clamp(param("smoke_opacity"), 0.0, 100.0) / 100.0;
+  let sf_opf = clamp(param("fog_opacity"), 0.0, 100.0) / 100.0;
+
+  if (sf_sa <= 0.000001 || sf_mx >= 0.999999 || (sf_ops <= 0.000001 && sf_opf <= 0.000001)) {
+    // Neutral early-out: source unchanged.
+    r = clamp(sample_r(0.0, 0.0), 0.0, 1.0);
+    g = clamp(sample_g(0.0, 0.0), 0.0, 1.0);
+    b = clamp(sample_b(0.0, 0.0), 0.0, 1.0);
+    a = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+  } else {
+    let sf_mask = input_available("matte") ? clamp(input_a("matte", x, y, 1.0, 0.0), 0.0, 1.0) : 1.0;
+    let sf_seed = clamp(param("random_seed"), 0.0, 9999.0);
+
+    // ---- Fog field: low-frequency horizontally stretched banks with a slow warp. ----
+    let sf_fsc = clamp(param("fog_scale"), 0.0, 100.0) / 100.0;
+    let sf_foct = clamp(round(param("fog_level")), 1.0, 8.0);
+    let sf_ft = sf_t * clamp(param("fog_speed"), -4.0, 4.0);
+    let sf_ffreq = 0.7 + 1.9 * (1.0 - sf_fsc);
+    let sf_fu = sf_cu * sf_ffreq * 1.15 + 31.7 + sf_ft * 0.14;
+    let sf_fv = sf_cv * sf_ffreq * 0.80 - 12.4 - sf_ft * 0.07;
+    let sf_fwarp = fbm2(sf_fu * 0.5 + 3.1, sf_fv * 0.5 + 7.4 + sf_ft * 0.03, sf_seed + 71.0, 2.0);
+    let sf_fn = fbm2(
+      sf_fu + (sf_fwarp - 0.5) * 1.15,
+      sf_fv + (sf_fwarp - 0.5) * 0.42 + sf_ft * 0.05,
+      sf_seed + 97.0,
+      sf_foct
+    );
+    let sf_fc = clamp(param("fog_contrast"), 0.0, 100.0) / 100.0;
+    let sf_fshape = sf_shape(sf_fn, sf_fc);
+    let sf_fa = param_bool("use_source_alpha") ? sf_sa : 1.0;
+    let sf_fd = clamp(sf_opf * sf_fshape * sf_mask * sf_fa, 0.0, 1.0);
+    let sf_fcr = clamp(param_r("fog_color"), 0.0, 1.0);
+    let sf_fcg = clamp(param_g("fog_color"), 0.0, 1.0);
+    let sf_fcb = clamp(param_b("fog_color"), 0.0, 1.0);
+
+    // Fog layer blends: 0 Normal (alpha mix), 1 Add, 2 Screen.
+    let sf_bmode = param_enum("fog_blend");
+    let sf_frr = sf_fcr * sf_fd;
+    let sf_frg = sf_fcg * sf_fd;
+    let sf_frb = sf_fcb * sf_fd;
+    let sf_bnr = mix(sf_sr, sf_fcr, sf_fd);
+    let sf_bng = mix(sf_sg, sf_fcg, sf_fd);
+    let sf_bnb = mix(sf_sb, sf_fcb, sf_fd);
+    let sf_bar = sf_sr + sf_frr;
+    let sf_bag = sf_sg + sf_frg;
+    let sf_bab = sf_sb + sf_frb;
+    let sf_bsr = 1.0 - (1.0 - sf_sr) * (1.0 - sf_frr);
+    let sf_bsg = 1.0 - (1.0 - sf_sg) * (1.0 - sf_frg);
+    let sf_bsb = 1.0 - (1.0 - sf_sb) * (1.0 - sf_frb);
+    let sf_br = (sf_bmode == 1.0) ? sf_bar : ((sf_bmode == 2.0) ? sf_bsr : sf_bnr);
+    let sf_bg = (sf_bmode == 1.0) ? sf_bag : ((sf_bmode == 2.0) ? sf_bsg : sf_bng);
+    let sf_bb = (sf_bmode == 1.0) ? sf_bab : ((sf_bmode == 2.0) ? sf_bsb : sf_bnb);
+
+    // ---- Smoke field: rising, domain-warped fBm shaped by the procedural sprite style. ----
+    let sf_style = param_enum("smoke_sprite");
+    let sf_ssc = clamp(param("smoke_scale"), 0.0, 100.0) / 100.0;
+    let sf_soct = clamp(round(param("smoke_density")) + sf_octbias(sf_style), 1.0, 8.0);
+    let sf_st = sf_t * clamp(param("smoke_speed"), -4.0, 4.0);
+    let sf_sfreq = sf_freq(sf_style, sf_ssc);
+    let sf_su = sf_cu * sf_sfreq * sf_sx(sf_style) + sf_st * 0.16 + 10.0;
+    let sf_sv = sf_cv * sf_sfreq * sf_sy(sf_style) - sf_st * sf_flow(sf_style) - 3.0;
+    let sf_scoh = clamp(param("smoke_coherence"), 0.0, 100.0) / 100.0;
+    let sf_swarp = fbm2(sf_su * 0.55 + 10.0 + sf_st * 0.05, sf_sv * 0.55 - 3.0, sf_seed + 11.0, 2.0);
+    let sf_swamt = sf_warp(sf_style) * (0.30 + 0.70 * sf_scoh);
+    let sf_sn = fbm2(
+      sf_su + (sf_swarp - 0.5) * sf_swamt * 3.0,
+      sf_sv + (sf_swarp - 0.5) * sf_swamt * 2.0 - sf_scoh * sf_st * 0.06,
+      sf_seed + 53.0,
+      sf_soct
+    );
+    let sf_sc = clamp(param("smoke_contrast"), 0.0, 100.0) / 100.0;
+    let sf_sshape = sf_shape(sf_sn, sf_sc);
+    let sf_sd = clamp(sf_ops * sf_sshape * sf_mask, 0.0, 1.0);
+    let sf_scr = clamp(param_r("smoke_color"), 0.0, 1.0);
+    let sf_scg = clamp(param_g("smoke_color"), 0.0, 1.0);
+    let sf_scb = clamp(param_b("smoke_color"), 0.0, 1.0);
+
+    // Smoke is composited over the fog result with Normal blending.
+    let sf_or = mix(sf_br, sf_scr, sf_sd);
+    let sf_og = mix(sf_bg, sf_scg, sf_sd);
+    let sf_ob = mix(sf_bb, sf_scb, sf_sd);
+
+    // Mix with Original, clamp, premultiply by untouched alpha.
+    let sf_finalr = clamp(mix(clamp(sf_or, 0.0, 1.0), sf_sr, sf_mx), 0.0, 1.0);
+    let sf_finalg = clamp(mix(clamp(sf_og, 0.0, 1.0), sf_sg, sf_mx), 0.0, 1.0);
+    let sf_finalb = clamp(mix(clamp(sf_ob, 0.0, 1.0), sf_sb, sf_mx), 0.0, 1.0);
+    r = sf_finalr * sf_sa;
+    g = sf_finalg * sf_sa;
+    b = sf_finalb * sf_sa;
+    a = sf_sa;
+  }
+}

@@ -1,0 +1,64 @@
+// BCC+ Color Paste - NinoCut MainFX (v3, clean-room)
+// Single-shader luminance-to-color paste: straight source luminance -> coverage =
+// luma * fg_alpha (optional) * opacity -> colored foreground = color * coverage ->
+// over optional background (nearest) or transparency -> Mix with Original.
+output rgba8;
+
+shader {
+  let cp_pr = sample_r(0.0, 0.0);
+  let cp_pg = sample_g(0.0, 0.0);
+  let cp_pb = sample_b(0.0, 0.0);
+  let cp_sa = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+  let cp_inv = (cp_sa > 0.0) ? (1.0 / cp_sa) : 0.0;
+  let cp_fr = clamp(cp_pr * cp_inv, 0.0, 1.0);
+  let cp_fg = clamp(cp_pg * cp_inv, 0.0, 1.0);
+  let cp_fb = clamp(cp_pb * cp_inv, 0.0, 1.0);
+
+  // Foreground luminance: enum 0 = Rec.709 Luma, 1 = Average RGB, 2 = Max RGB.
+  let cp_mode = param_enum("luminance_mode");
+  let cp_lum = 0.0;
+  if (cp_mode < 0.5) {
+    cp_lum = 0.2126 * cp_fr + 0.7152 * cp_fg + 0.0722 * cp_fb;
+  } else if (cp_mode < 1.5) {
+    cp_lum = (cp_fr + cp_fg + cp_fb) / 3.0;
+  } else {
+    cp_lum = max(cp_fr, max(cp_fg, cp_fb));
+  }
+  let cp_op = clamp(param("opacity"), 0.0, 100.0) / 100.0;
+  let cp_fa = param_bool("respect_alpha") ? cp_sa : 1.0;
+  let cp_cov = clamp(cp_lum * cp_fa * cp_op, 0.0, 1.0);
+  let cp_cr = clamp(param_r("color"), 0.0, 1.0);
+  let cp_cg = clamp(param_g("color"), 0.0, 1.0);
+  let cp_cb = clamp(param_b("color"), 0.0, 1.0);
+
+  // Pasted foreground premultiplied over optional background (or transparency).
+  let cp_resr = cp_cr * cp_cov;
+  let cp_resg = cp_cg * cp_cov;
+  let cp_resb = cp_cb * cp_cov;
+  let cp_resa = cp_cov;
+  if (cp_op <= 0.000001) {
+    // Neutral early-out for the paste itself.
+    cp_resr = 0.0;
+    cp_resg = 0.0;
+    cp_resb = 0.0;
+    cp_resa = 0.0;
+  }
+  if (input_available("background")) {
+    let cp_bgr = input_r("background", x, y, 0.0, 0.0);
+    let cp_bgg = input_g("background", x, y, 0.0, 0.0);
+    let cp_bgb = input_b("background", x, y, 0.0, 0.0);
+    let cp_bga = clamp(input_a("background", x, y, 0.0, 0.0), 0.0, 1.0);
+    let cp_ik = 1.0 - cp_resa;
+    cp_resr = cp_resr + cp_bgr * cp_ik;
+    cp_resg = cp_resg + cp_bgg * cp_ik;
+    cp_resb = cp_resb + cp_bgb * cp_ik;
+    cp_resa = cp_resa + cp_bga * cp_ik;
+  }
+
+  // Mix with Original: blend result back toward original premultiplied source.
+  let cp_mx = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  r = clamp(mix(cp_resr, cp_pr, cp_mx), 0.0, 1.0);
+  g = clamp(mix(cp_resg, cp_pg, cp_mx), 0.0, 1.0);
+  b = clamp(mix(cp_resb, cp_pb, cp_mx), 0.0, 1.0);
+  a = clamp(mix(cp_resa, cp_sa, cp_mx), 0.0, 1.0);
+}

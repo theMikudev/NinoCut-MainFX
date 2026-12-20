@@ -1,0 +1,257 @@
+{
+  "schema": "ninocut.plugin/v3",
+  "id": "com.themikudev.mainfx.bcc_matte_cleanup",
+  "name": "BCC Matte Cleanup",
+  "type": "effect",
+  "description": "Clean-room BCC Matte Cleanup (BCC Key and Blend): repairs imperfect mattes with local Spread/Gain edge-aware Black/White level remapping, bounded Choke (positive expands opaque, negative contracts), post-level Blend blur, optional matte input, Region of Interest, Composite/Show Matte views and Mix with Original.",
+  "author": "theMikudev",
+  "license": "MIT",
+  "skills": [
+    "SKILL.md"
+  ],
+  "effect": {
+    "name": "BCC Matte Cleanup",
+    "description": "Cleans an imperfect matte (source alpha or optional matte input alpha) in three compact stages: (1) local level adjustment inside the Spread radius using the 5-tap neighborhood min/max, where Black/White set the transparent/opaque alpha thresholds and Gain controls how strongly local edge variance adapts those thresholds; (2) Choke morphology, positive expanding opaque areas and negative contracting them; (3) Blend, a separable 3-tap bilinear blur applied after the level adjustments. Region of Interest limits the cleanup to a normalized rectangle. Composite applies the resulting matte to source RGB (mixed back toward the original by Mix with Original); Show Matte outputs opaque grayscale.",
+    "params": [
+      {
+        "name": "output",
+        "type": "enum",
+        "default": "Composite",
+        "options": [
+          "Composite",
+          "Show Matte"
+        ],
+        "label": "Output",
+        "group": "Effect Controls",
+        "animatable": false,
+        "description": "Composite = source RGB with the cleaned matte applied (premultiplied, optionally mixed with the original); Show Matte = the cleaned matte as opaque black-and-white (white = opaque)."
+      },
+      {
+        "name": "blend",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 20,
+        "label": "Blend",
+        "group": "Effect Controls",
+        "unit": "pixels",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Amount of blur applied to the matte after level adjustments and choke. Implemented as a separable 3-tap bilinear blur (weights 0.25, 0.5, 0.25) at pixel step = max(0.5, blend*0.5); values below 0.25 px skip the blur entirely. NinoCut cap 0..20 px."
+      },
+      {
+        "name": "choke",
+        "type": "float",
+        "default": 0,
+        "min": -20,
+        "max": 20,
+        "label": "Choke",
+        "group": "Effect Controls",
+        "unit": "pixels (positive expands opaque)",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Size of the opaque portion of the matte: positive values expand opaque areas (dilation, local max) and negative values contract them (erosion, local min). Bounded horizontal-then-vertical morphology: 3 bilinear taps per axis for |choke| < 2 px, else 5 taps spaced |choke|/2 px; values below 0.5 px skip choke. NinoCut cap -20..20 px."
+      },
+      {
+        "name": "black",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 100,
+        "label": "Black",
+        "group": "Levels",
+        "unit": "% alpha",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Alpha value treated as pure black (transparent): matte values at or below Black map to 0 (b = value/100). With Spread/Gain active, the effective local black threshold adapts between Black and the local minimum."
+      },
+      {
+        "name": "white",
+        "type": "float",
+        "default": 100,
+        "min": 0,
+        "max": 100,
+        "label": "White",
+        "group": "Levels",
+        "unit": "% alpha",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Alpha value treated as pure white (opaque): matte values at or above White map to 1 (w = value/100). If White <= Black, White is nudged to Black + 0.004 so the level ramp stays non-singular."
+      },
+      {
+        "name": "spread",
+        "type": "float",
+        "default": 2,
+        "min": 0,
+        "max": 10,
+        "label": "Spread",
+        "group": "Levels",
+        "unit": "pixels",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Width of the edge area used for local level adjustments. Samples 5 nearest matte taps (center + 4 axis neighbors at +/-spread px) to find local min/max; values below 0.5 px use global levels only. Spread 0..10 px."
+      },
+      {
+        "name": "gain",
+        "type": "float",
+        "default": 50,
+        "min": 0,
+        "max": 100,
+        "label": "Gain",
+        "group": "Levels",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Maximum variance permitted within the edge area before Black/White thresholds are tested. Local variance weight = (gain/100) * clamp(2*(local_max - local_min), 0, 1); local thresholds = mix(global, local min/max, weight). Higher Gain heightens the effect of Black and White on edges; 0 always uses global thresholds."
+      },
+      {
+        "name": "region_of_interest_top_left",
+        "type": "vec2",
+        "default": [
+          0,
+          0
+        ],
+        "label": "Region of Interest Top-Left",
+        "group": "Region",
+        "animatable": true,
+        "description": "Upper-left corner of the cleanup rectangle in normalized frame coordinates (0..1, clamped and ordered against the bottom-right corner). Outside the rectangle the original input matte is kept."
+      },
+      {
+        "name": "region_of_interest_bot_right",
+        "type": "vec2",
+        "default": [
+          1,
+          1
+        ],
+        "label": "Region of Interest Bot-Right",
+        "group": "Region",
+        "animatable": true,
+        "description": "Bottom-right corner of the cleanup rectangle in normalized frame coordinates. Default [1,1] covers the full frame."
+      },
+      {
+        "name": "mix_with_original",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 100,
+        "label": "Mix with Original",
+        "group": "Composite",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Blends the Composite result back toward the original premultiplied source: 0 = full cleaned matte, 100 = original untouched. Ignored by Show Matte."
+      }
+    ],
+    "inputs": [
+      {
+        "name": "matte",
+        "role": "matte",
+        "required": false,
+        "description": "Optional matte image (--effect-input matte=<image>). When supplied, its alpha channel is cleaned instead of the source alpha and is restored outside the Region of Interest; when omitted the source alpha is cleaned."
+      }
+    ],
+    "output": {
+      "formats": [
+        "rgba8"
+      ],
+      "dimensions": "same"
+    },
+    "presets": [
+      {
+        "name": "light_cleanup",
+        "description": "Gentle global tightening: Black 5%, White 95%, Spread 2 px, Gain 40%, 1 px Blend.",
+        "params": {
+          "output": "Composite",
+          "blend": 1,
+          "choke": 0,
+          "black": 5,
+          "white": 95,
+          "spread": 2,
+          "gain": 40
+        }
+      },
+      {
+        "name": "fill_holes",
+        "description": "Expand opaque areas by 2 px Choke with 0.5 px Blend and local Spread 3 px / Gain 65% to close pinholes.",
+        "params": {
+          "blend": 0.5,
+          "choke": 2,
+          "black": 10,
+          "white": 90,
+          "spread": 3,
+          "gain": 65
+        }
+      },
+      {
+        "name": "shrink_fringe",
+        "description": "Contract the matte edge by -1.5 px Choke and soften with 1.5 px Blend to remove background fringe.",
+        "params": {
+          "blend": 1.5,
+          "choke": -1.5,
+          "black": 2,
+          "white": 98,
+          "spread": 2,
+          "gain": 50
+        }
+      },
+      {
+        "name": "hard_threshold_matte",
+        "description": "Hard binary-ish matte: Black 25%, White 75%, Spread 0, Gain 0, no Choke or Blend, shown as Matte.",
+        "params": {
+          "output": "Show Matte",
+          "blend": 0,
+          "choke": 0,
+          "black": 25,
+          "white": 75,
+          "spread": 0,
+          "gain": 0
+        }
+      },
+      {
+        "name": "edge_boost",
+        "description": "Strong local edge contrast: Spread 4 px, Gain 100%, Black 15%, White 85%, no Choke or Blend.",
+        "params": {
+          "blend": 0,
+          "choke": 0,
+          "black": 15,
+          "white": 85,
+          "spread": 4,
+          "gain": 100
+        }
+      },
+      {
+        "name": "soft_feather",
+        "description": "Soften the cleaned matte with 6 px Blend, slight -0.5 px Choke and Spread 2 px / Gain 30%.",
+        "params": {
+          "blend": 6,
+          "choke": -0.5,
+          "black": 0,
+          "white": 100,
+          "spread": 2,
+          "gain": 30
+        }
+      },
+      {
+        "name": "roi_cleanup_inspect",
+        "description": "Show Matte with +1 px Choke, Spread 2 px, Gain 60%, limited to the upper-left 60% region.",
+        "params": {
+          "output": "Show Matte",
+          "blend": 0,
+          "choke": 1,
+          "black": 10,
+          "white": 90,
+          "spread": 2,
+          "gain": 60,
+          "region_of_interest_top_left": [
+            0,
+            0
+          ],
+          "region_of_interest_bot_right": [
+            0.6,
+            0.6
+          ]
+        }
+      }
+    ]
+  }
+}

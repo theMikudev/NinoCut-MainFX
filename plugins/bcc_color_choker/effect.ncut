@@ -1,0 +1,152 @@
+// BCC Color Choker - NinoCut MainFX (v3)
+// Clean-room implementation from the public Boris FX Continuum 2027 control list.
+// Compact kernels: one base pass + optional 5-tap cross post blur per channel (center + 4 axial taps).
+output rgba8;
+
+// Choke combination from Choke Mode option index:
+// 0 Choke 1, 1 Mix, 2 Difference, 3 Subtract Difference, 4 Choke 2, 5 Off.
+fn choke_amt(c1, c2, mode) =
+  mode < 0.5 ? c1 :
+  (mode < 1.5 ? 0.5 * (c1 + c2) :
+  (mode < 2.5 ? abs(c1 - c2) :
+  (mode < 3.5 ? clamp(c1 - c2, 0.0, 32.0) :
+  (mode < 4.5 ? c2 : 0.0))));
+
+// Posterize a channel with 32/c quantization steps; c < 0.5 leaves the value untouched.
+fn choke_quant(v, c) =
+  c < 0.5 ? v :
+  (floor(clamp(v, 0.0, 1.0) * max(1.0, round(32.0 / c)) + 0.5) / max(1.0, round(32.0 / c)));
+
+// Levels: Input Black / Input White before choking.
+fn choke_level(v, ib, iw) = clamp((v - ib) / max(iw - ib, 0.0001), 0.0, 1.0);
+
+// Remap Mixing option index: 0 Multiply, 1 Screen, 2 Replace.
+fn choke_remap(v, rc, mode) =
+  mode < 0.5 ? clamp(v * rc, 0.0, 1.0) :
+  (mode < 1.5 ? clamp(1.0 - (1.0 - v) * (1.0 - rc), 0.0, 1.0) :
+  mix(v, rc, clamp(v, 0.0, 1.0)));
+
+// Pass: monochrome, per-channel levels, intensity, choke posterization and optional remap.
+pass choker_base : rgba32f {
+  let inva = (a > 0.0001) ? 1.0 / a : 0.0;
+  let sr = clamp(r * inva, 0.0, 1.0);
+  let sg = clamp(g * inva, 0.0, 1.0);
+  let sb = clamp(b * inva, 0.0, 1.0);
+
+  if (param_bool("monochrome")) {
+    let lum = 0.2126 * sr + 0.7152 * sg + 0.0722 * sb;
+    sr = lum;
+    sg = lum;
+    sb = lum;
+  }
+
+  // Lock Levels to Red.
+  let lm = param_bool("lock_levels_to_red");
+  let r_ib = clamp(param("input_black"), 0.0, 1.0);
+  let r_iw = clamp(param("input_white"), 0.01, 4.0);
+  let g_ib = r_ib;
+  let g_iw = r_iw;
+  let b_ib = r_ib;
+  let b_iw = r_iw;
+  if (!lm) {
+    g_ib = clamp(param("green_input_black"), 0.0, 1.0);
+    g_iw = clamp(param("green_input_white"), 0.01, 4.0);
+    b_ib = clamp(param("blue_input_black"), 0.0, 1.0);
+    b_iw = clamp(param("blue_input_white"), 0.01, 4.0);
+  }
+
+  // Lock Chokes to Red.
+  let cm = param_bool("lock_chokes_to_red");
+  let rc1 = clamp(param("red_choke_1"), 0.0, 32.0);
+  let rc2 = clamp(param("red_choke_2"), 0.0, 32.0);
+  let rmode = param("red_choke_mode");
+  let gc1 = rc1;
+  let gc2 = rc2;
+  let gmode = rmode;
+  let bc1 = rc1;
+  let bc2 = rc2;
+  let bmode = rmode;
+  if (!cm) {
+    gc1 = clamp(param("green_choke_1"), 0.0, 32.0);
+    gc2 = clamp(param("green_choke_2"), 0.0, 32.0);
+    gmode = param("green_choke_mode");
+    bc1 = clamp(param("blue_choke_1"), 0.0, 32.0);
+    bc2 = clamp(param("blue_choke_2"), 0.0, 32.0);
+    bmode = param("blue_choke_mode");
+  }
+  let c_r = clamp(choke_amt(rc1, rc2, rmode), 0.0, 32.0);
+  let c_g = clamp(choke_amt(gc1, gc2, gmode), 0.0, 32.0);
+  let c_b = clamp(choke_amt(bc1, bc2, bmode), 0.0, 32.0);
+
+  // Levels, intensity and choke quantization.
+  let vr = choke_quant(choke_level(sr, r_ib, r_iw) * clamp(param("red_intensity"), 0.0, 200.0) / 100.0, c_r);
+  let vg = choke_quant(choke_level(sg, g_ib, g_iw) * clamp(param("green_intensity"), 0.0, 200.0) / 100.0, c_g);
+  let vb = choke_quant(choke_level(sb, b_ib, b_iw) * clamp(param("blue_intensity"), 0.0, 200.0) / 100.0, c_b);
+
+  // Optional color remapping (skipped entirely when off).
+  if (param_bool("color_remapping")) {
+    let rm = param("remap_mixing");
+    vr = choke_remap(vr, clamp(param_r("remap_red_to"), 0.0, 1.0), rm);
+    vg = choke_remap(vg, clamp(param_g("remap_green_to"), 0.0, 1.0), rm);
+    vb = choke_remap(vb, clamp(param_b("remap_blue_to"), 0.0, 1.0), rm);
+  }
+
+  r = clamp(vr, 0.0, 1.0);
+  g = clamp(vg, 0.0, 1.0);
+  b = clamp(vb, 0.0, 1.0);
+  a = clamp(a, 0.0, 1.0);
+}
+
+shader {
+  // Optional 5-tap cross post blur per channel (skipped when radius <= 0.5 px).
+  let br = clamp(param("red_post_blur"), 0.0, 32.0);
+  let bg = clamp(param("green_post_blur"), 0.0, 32.0);
+  let bb = clamp(param("blue_post_blur"), 0.0, 32.0);
+
+  let fr = pass_r("choker_base", 0.0, 0.0, 0.0, 0.0);
+  if (br > 0.5) {
+    let q = round(br);
+    fr = 0.4 * fr + 0.15 * (pass_r("choker_base", q, 0.0, 0.0, 0.0) + pass_r("choker_base", -q, 0.0, 0.0, 0.0)
+                          + pass_r("choker_base", 0.0, q, 0.0, 0.0) + pass_r("choker_base", 0.0, -q, 0.0, 0.0));
+  }
+  let fg = pass_g("choker_base", 0.0, 0.0, 0.0, 0.0);
+  if (bg > 0.5) {
+    let q = round(bg);
+    fg = 0.4 * fg + 0.15 * (pass_g("choker_base", q, 0.0, 0.0, 0.0) + pass_g("choker_base", -q, 0.0, 0.0, 0.0)
+                          + pass_g("choker_base", 0.0, q, 0.0, 0.0) + pass_g("choker_base", 0.0, -q, 0.0, 0.0));
+  }
+  let fb = pass_b("choker_base", 0.0, 0.0, 0.0, 0.0);
+  if (bb > 0.5) {
+    let q = round(bb);
+    fb = 0.4 * fb + 0.15 * (pass_b("choker_base", q, 0.0, 0.0, 0.0) + pass_b("choker_base", -q, 0.0, 0.0, 0.0)
+                          + pass_b("choker_base", 0.0, q, 0.0, 0.0) + pass_b("choker_base", 0.0, -q, 0.0, 0.0));
+  }
+
+  fr = clamp(fr, 0.0, 1.0);
+  fg = clamp(fg, 0.0, 1.0);
+  fb = clamp(fb, 0.0, 1.0);
+
+  // View: Composite or an isolated grayscale channel.
+  if (param_enum_is("view", "Red")) {
+    fg = fr;
+    fb = fr;
+  } else if (param_enum_is("view", "Green")) {
+    fr = fg;
+    fb = fg;
+  } else if (param_enum_is("view", "Blue")) {
+    fr = fb;
+    fg = fb;
+  }
+
+  let sa = clamp(a, 0.0, 1.0);
+  let pr = clamp(fr, 0.0, 1.0) * sa;
+  let pg = clamp(fg, 0.0, 1.0) * sa;
+  let pb = clamp(fb, 0.0, 1.0) * sa;
+
+  // Mix with Original on premultiplied RGBA.
+  let mx = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  r = clamp(mix(pr, clamp(r, 0.0, 1.0), mx), 0.0, 1.0);
+  g = clamp(mix(pg, clamp(g, 0.0, 1.0), mx), 0.0, 1.0);
+  b = clamp(mix(pb, clamp(b, 0.0, 1.0), mx), 0.0, 1.0);
+  a = sa;
+}

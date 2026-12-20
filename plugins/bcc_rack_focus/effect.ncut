@@ -1,0 +1,208 @@
+// BCC+ Rack Focus - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 control documentation.
+// Pass 1/2: separable 5-tap Gaussian defocus. Final shader composes the defocused base with a
+// compact 5-tap aperture bokeh gather (center + 4 outline taps on the rotated polygon/round
+// boundary) from bright highlights, limited by a luminance matte band; diagnostic Matte and
+// Aperture views.
+output rgba8;
+
+fn rf_luma(rr, gg, bb) = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
+
+// Pass 1: horizontal 5-tap Gaussian defocus (sigma = Blur X).
+pass rf_h : rgba32f {
+  let rfh_bx = clamp(param("blur_x"), 0.0, 100.0);
+  let rfh_by = param_bool("blur_gang") ? rfh_bx : clamp(param("blur_y"), 0.0, 100.0);
+  let rfh_r = 0.0;
+  let rfh_g = 0.0;
+  let rfh_b = 0.0;
+  let rfh_a = 0.0;
+  if ((rfh_bx <= 0.25) || ((rfh_bx + rfh_by) <= 0.5)) {
+    rfh_r = sample_r(0.0, 0.0);
+    rfh_g = sample_g(0.0, 0.0);
+    rfh_b = sample_b(0.0, 0.0);
+    rfh_a = sample_a(0.0, 0.0);
+  } else {
+    let rfh_ws = 0.0;
+    for (let rfh_k = -2.0; rfh_k <= 2.0; rfh_k += 1.0) {
+      let rfh_w = exp(-0.5 * rfh_k * rfh_k);
+      let rfh_off = rfh_k * rfh_bx;
+      rfh_ws = rfh_ws + rfh_w;
+      rfh_r = rfh_r + rfh_w * sample_r(rfh_off, 0.0);
+      rfh_g = rfh_g + rfh_w * sample_g(rfh_off, 0.0);
+      rfh_b = rfh_b + rfh_w * sample_b(rfh_off, 0.0);
+      rfh_a = rfh_a + rfh_w * sample_a(rfh_off, 0.0);
+    }
+    rfh_r = rfh_r / rfh_ws;
+    rfh_g = rfh_g / rfh_ws;
+    rfh_b = rfh_b / rfh_ws;
+    rfh_a = rfh_a / rfh_ws;
+  }
+  r = rfh_r;
+  g = rfh_g;
+  b = rfh_b;
+  a = rfh_a;
+}
+
+// Pass 2: vertical 5-tap Gaussian defocus (sigma = Blur Y, or Blur X when Blur Gang is on).
+pass rf_v : rgba32f {
+  let rfv_bx = clamp(param("blur_x"), 0.0, 100.0);
+  let rfv_by = param_bool("blur_gang") ? rfv_bx : clamp(param("blur_y"), 0.0, 100.0);
+  let rfv_r = 0.0;
+  let rfv_g = 0.0;
+  let rfv_b = 0.0;
+  let rfv_a = 0.0;
+  if ((rfv_by <= 0.25) || ((rfv_bx + rfv_by) <= 0.5)) {
+    rfv_r = pass_r("rf_h", 0.0, 0.0, 0.0, 0.0);
+    rfv_g = pass_g("rf_h", 0.0, 0.0, 0.0, 0.0);
+    rfv_b = pass_b("rf_h", 0.0, 0.0, 0.0, 0.0);
+    rfv_a = pass_a("rf_h", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    let rfv_ws = 0.0;
+    for (let rfv_k = -2.0; rfv_k <= 2.0; rfv_k += 1.0) {
+      let rfv_w = exp(-0.5 * rfv_k * rfv_k);
+      let rfv_off = rfv_k * rfv_by;
+      rfv_ws = rfv_ws + rfv_w;
+      rfv_r = rfv_r + rfv_w * pass_r("rf_h", 0.0, rfv_off, 0.0, 0.0);
+      rfv_g = rfv_g + rfv_w * pass_g("rf_h", 0.0, rfv_off, 0.0, 0.0);
+      rfv_b = rfv_b + rfv_w * pass_b("rf_h", 0.0, rfv_off, 0.0, 0.0);
+      rfv_a = rfv_a + rfv_w * pass_a("rf_h", 0.0, rfv_off, 0.0, 0.0);
+    }
+    rfv_r = rfv_r / rfv_ws;
+    rfv_g = rfv_g / rfv_ws;
+    rfv_b = rfv_b / rfv_ws;
+    rfv_a = rfv_a / rfv_ws;
+  }
+  r = rfv_r;
+  g = rfv_g;
+  b = rfv_b;
+  a = rfv_a;
+}
+
+shader {
+  let rs_view = param_enum("view");
+  let rs_bx = clamp(param("blur_x"), 0.0, 100.0);
+  let rs_by = param_bool("blur_gang") ? rs_bx : clamp(param("blur_y"), 0.0, 100.0);
+  let rs_sa = clamp(a, 0.0, 1.0);
+  let rs_inv = (rs_sa > 0.00001) ? (1.0 / rs_sa) : 0.0;
+  let rs_sr = clamp(r * rs_inv, 0.0, 1.0);
+  let rs_sg = clamp(g * rs_inv, 0.0, 1.0);
+  let rs_sb = clamp(b * rs_inv, 0.0, 1.0);
+  let rs_mix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  let rs_pos = clamp(param("matte_position"), 0.0, 100.0) / 100.0;
+  let rs_rng = clamp(param("matte_range"), 0.0, 100.0) / 100.0;
+  let rs_mat = 1.0 - smoothstep(rs_rng, rs_rng + 0.06, abs(rf_luma(rs_sr, rs_sg, rs_sb) - rs_pos));
+  let rs_fac = clamp(param("bokeh_facets"), 3.0, 12.0);
+  let rs_curv = clamp(param("bokeh_curvature"), 0.0, 100.0) / 100.0;
+  let rs_ang = radians(clamp(param("bokeh_angle"), -180.0, 180.0));
+  let rs_soft = clamp(param("bokeh_blur"), 0.0, 100.0) / 100.0;
+  let rs_bri = clamp(param("bokeh_brightness"), 0.0, 400.0) / 100.0;
+  let rs_cr = clamp(param_r("bokeh_color"), 0.0, 1.0);
+  let rs_cg = clamp(param_g("bokeh_color"), 0.0, 1.0);
+  let rs_cb = clamp(param_b("bokeh_color"), 0.0, 1.0);
+  let rs_rad = 0.5 * (rs_bx + rs_by);
+
+  if (rs_view > 1.5) {
+    // Aperture view: centered diagnostic of the round-to-polygon aperture shape.
+    let ra_du = x + 0.5 - width * 0.5;
+    let ra_dv = y + 0.5 - height * 0.5;
+    let ra_r = sqrt(ra_du * ra_du + ra_dv * ra_dv);
+    let ra_th = atan2(ra_dv, ra_du);
+    let ra_step = 6.28318530718 / rs_fac;
+    let ra_sector = abs(mod(ra_th, ra_step) - ra_step * 0.5);
+    let ra_poly = cos(ra_step * 0.5) / max(cos(ra_sector), 0.05);
+    let ra_vis = max(rs_rad * 2.0, 0.16 * min(width, height));
+    let ra_bnd = max(mix(ra_poly, 1.0, rs_curv) * ra_vis, 0.001);
+    let ra_d = ra_r / ra_bnd;
+    let ra_sw = 0.06 + 0.55 * rs_soft;
+    let ra_k = 1.0 - smoothstep(1.0 - ra_sw, 1.0 + ra_sw * 0.35, ra_d);
+    r = clamp(ra_k, 0.0, 1.0) * rs_sa;
+    g = clamp(ra_k, 0.0, 1.0) * rs_sa;
+    b = clamp(ra_k, 0.0, 1.0) * rs_sa;
+    a = rs_sa;
+  } else if (rs_view > 0.5) {
+    // Matte view: grayscale matte band that limits bokeh.
+    r = clamp(rs_mat, 0.0, 1.0) * rs_sa;
+    g = clamp(rs_mat, 0.0, 1.0) * rs_sa;
+    b = clamp(rs_mat, 0.0, 1.0) * rs_sa;
+    a = rs_sa;
+  } else if ((rs_bx <= 0.25 && rs_by <= 0.25) || rs_mix >= 0.9999) {
+    // Neutral early-outs: no defocus configured or Mix with Original = 100.
+    r = clamp(sample_r(0.0, 0.0), 0.0, 1.0);
+    g = clamp(sample_g(0.0, 0.0), 0.0, 1.0);
+    b = clamp(sample_b(0.0, 0.0), 0.0, 1.0);
+    a = rs_sa;
+  } else {
+    // Base defocused straight color from pass rf_v.
+    let ro_ba = clamp(pass_a("rf_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    let ro_binv = (ro_ba > 0.00001) ? (1.0 / ro_ba) : 0.0;
+    let ro_br = clamp(pass_r("rf_v", 0.0, 0.0, 0.0, 0.0) * ro_binv, 0.0, 1.0);
+    let ro_bg = clamp(pass_g("rf_v", 0.0, 0.0, 0.0, 0.0) * ro_binv, 0.0, 1.0);
+    let ro_bb = clamp(pass_b("rf_v", 0.0, 0.0, 0.0, 0.0) * ro_binv, 0.0, 1.0);
+
+    // Aperture bokeh gather: center highlight + 4 outline taps on the rotated boundary.
+    let ro_hlc = smoothstep(0.55, 0.95, rf_luma(rs_sr, rs_sg, rs_sb));
+    let ro_wc = mix(0.20, 0.55, rs_curv);
+    let ro_wr = (1.0 - ro_wc) * 0.25;
+    let ro_er = rs_sr * ro_hlc * ro_wc;
+    let ro_eg = rs_sg * ro_hlc * ro_wc;
+    let ro_eb = rs_sb * ro_hlc * ro_wc;
+    if ((rs_rad > 0.25) && (rs_bri > 0.0001)) {
+      let ro_sc = 6.28318530718 / rs_fac;
+      let ro_cosf = cos(ro_sc * 0.5);
+      let ro_ar = 0.0;
+      let ro_ag = 0.0;
+      let ro_ab = 0.0;
+      for (let ro_j = 0.0; ro_j < 4.0; ro_j += 1.0) {
+        let ro_th = rs_ang + ro_j * 1.57079632679;
+        let ro_sector = abs(mod(ro_th, ro_sc) - ro_sc * 0.5);
+        let ro_poly = ro_cosf / max(cos(ro_sector), 0.05);
+        let ro_rj = rs_rad * mix(ro_poly, 1.0, rs_curv);
+        let ro_qx = x + cos(ro_th) * ro_rj;
+        let ro_qy = y + sin(ro_th) * ro_rj;
+        let ro_qa = clamp(input_a("source", ro_qx, ro_qy, 0.0, 0.0), 0.0, 1.0);
+        let ro_qinv = (ro_qa > 0.00001) ? (1.0 / ro_qa) : 0.0;
+        let ro_qr = clamp(input_r("source", ro_qx, ro_qy, 0.0, 0.0) * ro_qinv, 0.0, 1.0);
+        let ro_qg = clamp(input_g("source", ro_qx, ro_qy, 0.0, 0.0) * ro_qinv, 0.0, 1.0);
+        let ro_qb = clamp(input_b("source", ro_qx, ro_qy, 0.0, 0.0) * ro_qinv, 0.0, 1.0);
+        let ro_hl = smoothstep(0.55, 0.95, rf_luma(ro_qr, ro_qg, ro_qb));
+        ro_ar = ro_ar + ro_qr * ro_hl;
+        ro_ag = ro_ag + ro_qg * ro_hl;
+        ro_ab = ro_ab + ro_qb * ro_hl;
+      }
+      ro_er = ro_er + ro_wr * ro_ar;
+      ro_eg = ro_eg + ro_wr * ro_ag;
+      ro_eb = ro_eb + ro_wr * ro_ab;
+    }
+
+    // Bokeh softening: mix the aperture gather with the defocused highlight glow.
+    let ro_sbh = smoothstep(0.55, 0.95, rf_luma(ro_br, ro_bg, ro_bb));
+    let ro_sft = rs_soft * 0.85;
+    let ro_gr = ro_br * ro_sbh;
+    let ro_gg = ro_bg * ro_sbh;
+    let ro_gb = ro_bb * ro_sbh;
+    let ro_kr = clamp(mix(ro_er, ro_gr, ro_sft) * rs_bri * rs_cr * rs_mat, 0.0, 4.0);
+    let ro_kg = clamp(mix(ro_eg, ro_gg, ro_sft) * rs_bri * rs_cg * rs_mat, 0.0, 4.0);
+    let ro_kb = clamp(mix(ro_eb, ro_gb, ro_sft) * rs_bri * rs_cb * rs_mat, 0.0, 4.0);
+
+    // Blend Add or Screen over the defocused base, then Mix with Original.
+    let ro_fr = ro_br;
+    let ro_fg = ro_bg;
+    let ro_fb = ro_bb;
+    if (param_enum_is("blend", "Add")) {
+      ro_fr = clamp(ro_br + ro_kr, 0.0, 1.0);
+      ro_fg = clamp(ro_bg + ro_kg, 0.0, 1.0);
+      ro_fb = clamp(ro_bb + ro_kb, 0.0, 1.0);
+    } else {
+      ro_fr = clamp(ro_br + ro_kr - ro_br * ro_kr, 0.0, 1.0);
+      ro_fg = clamp(ro_bg + ro_kg - ro_bg * ro_kg, 0.0, 1.0);
+      ro_fb = clamp(ro_bb + ro_kb - ro_bb * ro_kb, 0.0, 1.0);
+    }
+    ro_fr = mix(ro_fr, rs_sr, rs_mix);
+    ro_fg = mix(ro_fg, rs_sg, rs_mix);
+    ro_fb = mix(ro_fb, rs_sb, rs_mix);
+    r = clamp(ro_fr, 0.0, 1.0) * rs_sa;
+    g = clamp(ro_fg, 0.0, 1.0) * rs_sa;
+    b = clamp(ro_fb, 0.0, 1.0) * rs_sa;
+    a = rs_sa;
+  }
+}

@@ -1,0 +1,673 @@
+{
+  "schema": "ninocut.plugin/v3",
+  "id": "com.themikudev.mainfx.sapphire_dissolvezap",
+  "name": "DissolveZap",
+  "type": "effect",
+  "description": "Clean-room remake of Sapphire DissolveZap: two-input dissolve with expanding animated lightning bolts, bounded segment table, Gaussian-like bolt glow, input-derived background bloom, Dissolve Speed, Max Bolts, Start/End/Vary Endpoint, width/branchiness, colors, draw range, seed and Affect Alpha.",
+  "author": "theMikudev",
+  "license": "MIT",
+  "skills": [
+    "SKILL.md"
+  ],
+  "effect": {
+    "name": "DissolveZap",
+    "description": "Transitions between source (first clip) and required image input to (second clip) while a storm of up to Max Bolts animated lightning bolts radiates from Start toward randomized End points. Progress 0..1 (Auto Trans uses frame position; direction reverses the timeline). Dissolve Speed compresses the clip cross-fade around the midpoint, while bolt count, geometry visibility and brightness expand and recede with sin(pi*progress), peaking at progress 0.5. Geometry is built once per frame into a bounded 128-segment table; the shader evaluates nearest capsule core intensity and quadratic bolt glow per segment, adds a 5-tap cross bloom derived from the bright areas of the dissolving inputs, and adds lightning opacity to alpha per Affect Alpha. Exact effective progress 0/1 early-outs return raw source/to.",
+    "params": [
+      {
+        "name": "progress",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 1,
+        "label": "Progress (Dissolve Percent)",
+        "group": "Transition",
+        "unit": "normalized",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Transition progress 0..1 (Sapphire documents Dissolve Percent 0..1). 0 = raw source, 1 = raw to; intermediate values drive both the dissolve and the expanding lightning storm. Ignored when Auto Trans is on."
+      },
+      {
+        "name": "transition_dir",
+        "type": "enum",
+        "default": "Dissolve Off to Bg",
+        "options": [
+          "Dissolve Off to Bg",
+          "Dissolve On from Bg"
+        ],
+        "label": "Transition Dir",
+        "group": "Transition",
+        "animatable": false,
+        "description": "Dissolve Off to Bg transitions from source (foreground) to to (background); Dissolve On from Bg reverses direction."
+      },
+      {
+        "name": "auto_trans",
+        "type": "bool",
+        "default": false,
+        "label": "Auto Trans",
+        "group": "Transition",
+        "animatable": false,
+        "description": "Off: drive the transition with Progress. On: ramp automatically using frame/(duration_frames-1)."
+      },
+      {
+        "name": "dissolve_speed",
+        "type": "float",
+        "default": 5,
+        "min": 1,
+        "max": 10,
+        "label": "Dissolve Speed",
+        "group": "Dissolve",
+        "unit": "x",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Compresses the clip cross-fade around mid-transition: ratio = clamp((progress - 0.5)*speed + 0.5, 0, 1). 1 dissolves over the full duration; higher values snap faster while bolts still build and fade over the whole transition. Docs default 5, range 1 or greater; NinoCut cap 10."
+      },
+      {
+        "name": "max_bolts",
+        "type": "int",
+        "default": 35,
+        "min": 1,
+        "max": 40,
+        "label": "Max Bolts",
+        "group": "Bolts",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Maximum number of lightning bolts at the midpoint of the transition (storm visibility peaks at progress 0.5). Docs default 35, range 1..500; clean-room cap 40 to keep the bounded segment table and per-pixel fuel compact."
+      },
+      {
+        "name": "start",
+        "type": "vec2",
+        "default": [
+          0,
+          0
+        ],
+        "label": "Start",
+        "group": "Bolts",
+        "animatable": true,
+        "description": "Bolt origin offset from frame centre in units of 0.5*min(W,H); [0,0] is frame centre. Components clamped -8..8 in the shader."
+      },
+      {
+        "name": "end",
+        "type": "vec2",
+        "default": [
+          0,
+          0
+        ],
+        "label": "End",
+        "group": "Bolts",
+        "animatable": true,
+        "description": "Base endpoint offset from frame centre in units of 0.5*min(W,H); [0,0] is frame centre. Vary Endpoint scatters each bolt's actual endpoint around this point."
+      },
+      {
+        "name": "vary_endpoint",
+        "type": "float",
+        "default": 1.4,
+        "min": 0,
+        "max": 8,
+        "label": "Vary Endpoint",
+        "group": "Bolts",
+        "unit": "half-min",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Radius (in units of 0.5*min(W,H)) of the random disk around End in which each bolt's endpoint is scattered. Default 1.4; 0 makes every bolt end at End."
+      },
+      {
+        "name": "bolt_width",
+        "type": "float",
+        "default": 0.112,
+        "min": 0.001,
+        "max": 2,
+        "label": "Bolt Width",
+        "group": "Bolts",
+        "unit": "normalized",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Lightning core thickness. Clean-room scale: core half-width = Bolt Width * 0.10 * 0.5*min(W,H) pixels (about 6 px radius at 1080p with the 0.112 default). Docs default 0.112, range 0 or greater; cap 2."
+      },
+      {
+        "name": "branchiness",
+        "type": "float",
+        "default": 5,
+        "min": 0,
+        "max": 20,
+        "label": "Branchiness",
+        "group": "Bolts",
+        "unit": "x",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Scales how many bolts grow an extra branch segment: branch probability = Branchiness / 20 per bolt (default 5 = about 25% of bolts, 20 = every bolt). Clean-room cap one branch per bolt. Docs range 0..20."
+      },
+      {
+        "name": "zap_bright",
+        "type": "float",
+        "default": 1,
+        "min": 0,
+        "max": 16,
+        "label": "Zap Bright",
+        "group": "Lightning Color",
+        "unit": "x",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Scales the brightness of the lightning core. Docs default 1, range 0 or greater; clean-room cap 16."
+      },
+      {
+        "name": "zap_color",
+        "type": "color",
+        "default": "#ffffff",
+        "label": "Zap Color",
+        "group": "Lightning Color",
+        "animatable": true,
+        "description": "RGB color multiplier of the lightning core (documented default [1,1,1] white)."
+      },
+      {
+        "name": "zap_glow_bright",
+        "type": "float",
+        "default": 2,
+        "min": 0,
+        "max": 16,
+        "label": "Zap Glow Bright",
+        "group": "Lightning Color",
+        "unit": "x",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Scales the brightness of the soft glow around the bolts. Docs default 2, range 0 or greater; clean-room cap 16."
+      },
+      {
+        "name": "zap_glow_color",
+        "type": "color",
+        "default": "#8080ff",
+        "label": "Zap Glow Color",
+        "group": "Lightning Color",
+        "animatable": true,
+        "description": "RGB color of the lightning glow (documented default rgb [0.5,0.5,1], blue-violet)."
+      },
+      {
+        "name": "zap_glow_width",
+        "type": "float",
+        "default": 0.224,
+        "min": 0,
+        "max": 4,
+        "label": "Zap Glow Width",
+        "group": "Lightning Color",
+        "unit": "normalized",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Radius of the soft falloff around each bolt: glow radius = Bolt half-width + Zap Glow Width * 0.25 * min(W,H) pixels. Docs default 0.224, range 0 or greater; cap 4."
+      },
+      {
+        "name": "bg_glow_bright",
+        "type": "float",
+        "default": 8,
+        "min": 0,
+        "max": 32,
+        "label": "Bg Glow Bright",
+        "group": "Background Glow",
+        "unit": "x",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Scales the input-derived background bloom at the midpoint of the transition (peaks with sin(pi*progress)). 0 disables the background glow. Docs default 8, range 0 or greater; cap 32."
+      },
+      {
+        "name": "bg_glow_color",
+        "type": "color",
+        "default": "#ffffff",
+        "label": "Bg Glow Color",
+        "group": "Background Glow",
+        "animatable": true,
+        "description": "RGB color multiplier of the background glow (documented default [1,1,1] white). The glow energy itself comes from the bright areas of the dissolving clips."
+      },
+      {
+        "name": "bg_glow_width",
+        "type": "float",
+        "default": 0.4,
+        "min": 0,
+        "max": 4,
+        "label": "Bg Glow Width",
+        "group": "Background Glow",
+        "unit": "normalized",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Radius of the 5-tap cross background bloom: tap offset = Bg Glow Width * 0.5 * min(W,H) pixels. A zero width still enhances bright areas via the centre tap. Docs default 0.4; cap 4."
+      },
+      {
+        "name": "start_offset",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 1,
+        "label": "Start Offset",
+        "group": "Draw Range",
+        "unit": "normalized",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Offset along each full start-to-end bolt path where drawing begins (0 = at Start, 1 = at End). Useful for animating a strike. Docs range 0 or greater; clean-room cap 1."
+      },
+      {
+        "name": "length",
+        "type": "float",
+        "default": 1,
+        "min": 0,
+        "max": 1,
+        "label": "Length",
+        "group": "Draw Range",
+        "unit": "normalized",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Fraction of the bolt path drawn from Start Offset toward End. 1 draws to the end; less than 1 leaves a partial strike. Clean-room cap 1; 0 disables bolt geometry."
+      },
+      {
+        "name": "rand_seed",
+        "type": "int",
+        "default": 0,
+        "min": 0,
+        "max": 10000,
+        "label": "Rand Seed",
+        "group": "Random",
+        "animatable": true,
+        "description": "Deterministic seed for bolt endpoints, bends, branch placement and per-frame flicker. Same seed and frame give repeatable bolts. Docs default 0, range 0 or greater; clean-room cap 10000."
+      },
+      {
+        "name": "affect_alpha",
+        "type": "float",
+        "default": 1,
+        "min": 0,
+        "max": 4,
+        "label": "Affect Alpha",
+        "group": "Output",
+        "unit": "x",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Adds opacity from the lightning, glow and background bloom to output alpha: a = baseA + Affect Alpha * clamp(max(R,G,B) of additive light, 0, 1) * (1 - baseA). 0 leaves alpha as the dissolved clips only. Docs default 1, range 0 or greater; cap 4."
+      }
+    ],
+    "output": {
+      "formats": [
+        "rgba8"
+      ],
+      "dimensions": "same"
+    },
+    "inputs": [
+      {
+        "name": "to",
+        "role": "image",
+        "required": true,
+        "description": "Second/background clip (--effect-input to=<image>) that dissolves in under the lightning storm as Progress advances in Dissolve Off to Bg."
+      }
+    ],
+    "presets": [
+      {
+        "name": "start",
+        "description": "0%: exact source output (Off to Bg), no lightning.",
+        "params": {
+          "progress": 0,
+          "transition_dir": "Dissolve Off to Bg",
+          "auto_trans": false,
+          "dissolve_speed": 5,
+          "max_bolts": 35,
+          "start": [
+            0,
+            0
+          ],
+          "end": [
+            0,
+            0
+          ],
+          "vary_endpoint": 1.4,
+          "bolt_width": 0.112,
+          "branchiness": 5,
+          "zap_bright": 1,
+          "zap_color": "#ffffff",
+          "zap_glow_bright": 2,
+          "zap_glow_color": "#8080ff",
+          "zap_glow_width": 0.224,
+          "bg_glow_bright": 8,
+          "bg_glow_color": "#ffffff",
+          "bg_glow_width": 0.4,
+          "start_offset": 0,
+          "length": 1,
+          "rand_seed": 0,
+          "affect_alpha": 1
+        }
+      },
+      {
+        "name": "quarter_build",
+        "description": "25%: storm building, partial dissolve with default Dissolve Speed 5.",
+        "params": {
+          "progress": 0.25,
+          "transition_dir": "Dissolve Off to Bg",
+          "auto_trans": false,
+          "dissolve_speed": 5,
+          "max_bolts": 35,
+          "start": [
+            0,
+            0
+          ],
+          "end": [
+            0,
+            0
+          ],
+          "vary_endpoint": 1.4,
+          "bolt_width": 0.112,
+          "branchiness": 5,
+          "zap_bright": 1,
+          "zap_color": "#ffffff",
+          "zap_glow_bright": 2,
+          "zap_glow_color": "#8080ff",
+          "zap_glow_width": 0.224,
+          "bg_glow_bright": 8,
+          "bg_glow_color": "#ffffff",
+          "bg_glow_width": 0.4,
+          "start_offset": 0,
+          "length": 1,
+          "rand_seed": 0,
+          "affect_alpha": 1
+        }
+      },
+      {
+        "name": "half_defaults",
+        "description": "50%: peak storm with documented defaults (35 bolts, Dissolve Speed 5, blue-violet glow).",
+        "params": {
+          "progress": 0.5,
+          "transition_dir": "Dissolve Off to Bg",
+          "auto_trans": false,
+          "dissolve_speed": 5,
+          "max_bolts": 35,
+          "start": [
+            0,
+            0
+          ],
+          "end": [
+            0,
+            0
+          ],
+          "vary_endpoint": 1.4,
+          "bolt_width": 0.112,
+          "branchiness": 5,
+          "zap_bright": 1,
+          "zap_color": "#ffffff",
+          "zap_glow_bright": 2,
+          "zap_glow_color": "#8080ff",
+          "zap_glow_width": 0.224,
+          "bg_glow_bright": 8,
+          "bg_glow_color": "#ffffff",
+          "bg_glow_width": 0.4,
+          "start_offset": 0,
+          "length": 1,
+          "rand_seed": 0,
+          "affect_alpha": 1
+        }
+      },
+      {
+        "name": "half_slow_dissolve",
+        "description": "50% peak storm with Dissolve Speed 1 so the clips dissolve across the whole transition.",
+        "params": {
+          "progress": 0.5,
+          "transition_dir": "Dissolve Off to Bg",
+          "auto_trans": false,
+          "dissolve_speed": 1,
+          "max_bolts": 35,
+          "start": [
+            0,
+            0
+          ],
+          "end": [
+            0,
+            0
+          ],
+          "vary_endpoint": 1.4,
+          "bolt_width": 0.112,
+          "branchiness": 5,
+          "zap_bright": 1,
+          "zap_color": "#ffffff",
+          "zap_glow_bright": 2,
+          "zap_glow_color": "#8080ff",
+          "zap_glow_width": 0.224,
+          "bg_glow_bright": 8,
+          "bg_glow_color": "#ffffff",
+          "bg_glow_width": 0.4,
+          "start_offset": 0,
+          "length": 1,
+          "rand_seed": 0,
+          "affect_alpha": 1
+        }
+      },
+      {
+        "name": "half_dense_branches",
+        "description": "50% with the 40-bolt clean-room cap and heavy branching (Branchiness 12).",
+        "params": {
+          "progress": 0.5,
+          "transition_dir": "Dissolve Off to Bg",
+          "auto_trans": false,
+          "dissolve_speed": 5,
+          "max_bolts": 40,
+          "start": [
+            0,
+            0
+          ],
+          "end": [
+            0,
+            0
+          ],
+          "vary_endpoint": 1.4,
+          "bolt_width": 0.112,
+          "branchiness": 12,
+          "zap_bright": 1,
+          "zap_color": "#ffffff",
+          "zap_glow_bright": 2,
+          "zap_glow_color": "#8080ff",
+          "zap_glow_width": 0.224,
+          "bg_glow_bright": 8,
+          "bg_glow_color": "#ffffff",
+          "bg_glow_width": 0.4,
+          "start_offset": 0,
+          "length": 1,
+          "rand_seed": 0,
+          "affect_alpha": 1
+        }
+      },
+      {
+        "name": "half_thick_bolts",
+        "description": "50% with thicker 0.18 bolts and wider 0.5 lightning glow.",
+        "params": {
+          "progress": 0.5,
+          "transition_dir": "Dissolve Off to Bg",
+          "auto_trans": false,
+          "dissolve_speed": 5,
+          "max_bolts": 35,
+          "start": [
+            0,
+            0
+          ],
+          "end": [
+            0,
+            0
+          ],
+          "vary_endpoint": 1.4,
+          "bolt_width": 0.18,
+          "branchiness": 5,
+          "zap_bright": 1,
+          "zap_color": "#ffffff",
+          "zap_glow_bright": 3,
+          "zap_glow_color": "#8080ff",
+          "zap_glow_width": 0.5,
+          "bg_glow_bright": 8,
+          "bg_glow_color": "#ffffff",
+          "bg_glow_width": 0.4,
+          "start_offset": 0,
+          "length": 1,
+          "rand_seed": 0,
+          "affect_alpha": 1
+        }
+      },
+      {
+        "name": "half_violet_storm",
+        "description": "50% with a violet core glow and warm amber input bloom.",
+        "params": {
+          "progress": 0.5,
+          "transition_dir": "Dissolve Off to Bg",
+          "auto_trans": false,
+          "dissolve_speed": 5,
+          "max_bolts": 35,
+          "start": [
+            0,
+            0
+          ],
+          "end": [
+            0,
+            0
+          ],
+          "vary_endpoint": 1.4,
+          "bolt_width": 0.112,
+          "branchiness": 5,
+          "zap_bright": 1,
+          "zap_color": "#ffffff",
+          "zap_glow_bright": 2,
+          "zap_glow_color": "#b478ff",
+          "zap_glow_width": 0.224,
+          "bg_glow_bright": 12,
+          "bg_glow_color": "#ffc078",
+          "bg_glow_width": 0.4,
+          "start_offset": 0,
+          "length": 1,
+          "rand_seed": 0,
+          "affect_alpha": 1
+        }
+      },
+      {
+        "name": "half_partial_strike",
+        "description": "50% with Start Offset 0.2 and Length 0.55 for a partial lightning strike.",
+        "params": {
+          "progress": 0.5,
+          "transition_dir": "Dissolve Off to Bg",
+          "auto_trans": false,
+          "dissolve_speed": 5,
+          "max_bolts": 35,
+          "start": [
+            0,
+            0
+          ],
+          "end": [
+            0,
+            0
+          ],
+          "vary_endpoint": 1.4,
+          "bolt_width": 0.112,
+          "branchiness": 5,
+          "zap_bright": 1,
+          "zap_color": "#ffffff",
+          "zap_glow_bright": 2,
+          "zap_glow_color": "#8080ff",
+          "zap_glow_width": 0.224,
+          "bg_glow_bright": 8,
+          "bg_glow_color": "#ffffff",
+          "bg_glow_width": 0.4,
+          "start_offset": 0.2,
+          "length": 0.55,
+          "rand_seed": 0,
+          "affect_alpha": 1
+        }
+      },
+      {
+        "name": "reverse_quarter",
+        "description": "Reverse direction (Dissolve On from Bg) at 25% progress.",
+        "params": {
+          "progress": 0.25,
+          "transition_dir": "Dissolve On from Bg",
+          "auto_trans": false,
+          "dissolve_speed": 5,
+          "max_bolts": 35,
+          "start": [
+            0,
+            0
+          ],
+          "end": [
+            0,
+            0
+          ],
+          "vary_endpoint": 1.4,
+          "bolt_width": 0.112,
+          "branchiness": 5,
+          "zap_bright": 1,
+          "zap_color": "#ffffff",
+          "zap_glow_bright": 2,
+          "zap_glow_color": "#8080ff",
+          "zap_glow_width": 0.224,
+          "bg_glow_bright": 8,
+          "bg_glow_color": "#ffffff",
+          "bg_glow_width": 0.4,
+          "start_offset": 0,
+          "length": 1,
+          "rand_seed": 0,
+          "affect_alpha": 1
+        }
+      },
+      {
+        "name": "three_quarter",
+        "description": "75%: storm receding with defaults.",
+        "params": {
+          "progress": 0.75,
+          "transition_dir": "Dissolve Off to Bg",
+          "auto_trans": false,
+          "dissolve_speed": 5,
+          "max_bolts": 35,
+          "start": [
+            0,
+            0
+          ],
+          "end": [
+            0,
+            0
+          ],
+          "vary_endpoint": 1.4,
+          "bolt_width": 0.112,
+          "branchiness": 5,
+          "zap_bright": 1,
+          "zap_color": "#ffffff",
+          "zap_glow_bright": 2,
+          "zap_glow_color": "#8080ff",
+          "zap_glow_width": 0.224,
+          "bg_glow_bright": 8,
+          "bg_glow_color": "#ffffff",
+          "bg_glow_width": 0.4,
+          "start_offset": 0,
+          "length": 1,
+          "rand_seed": 0,
+          "affect_alpha": 1
+        }
+      },
+      {
+        "name": "full",
+        "description": "100%: exact to output (Off to Bg), no lightning.",
+        "params": {
+          "progress": 1,
+          "transition_dir": "Dissolve Off to Bg",
+          "auto_trans": false,
+          "dissolve_speed": 5,
+          "max_bolts": 35,
+          "start": [
+            0,
+            0
+          ],
+          "end": [
+            0,
+            0
+          ],
+          "vary_endpoint": 1.4,
+          "bolt_width": 0.112,
+          "branchiness": 5,
+          "zap_bright": 1,
+          "zap_color": "#ffffff",
+          "zap_glow_bright": 2,
+          "zap_glow_color": "#8080ff",
+          "zap_glow_width": 0.224,
+          "bg_glow_bright": 8,
+          "bg_glow_color": "#ffffff",
+          "bg_glow_width": 0.4,
+          "start_offset": 0,
+          "length": 1,
+          "rand_seed": 0,
+          "affect_alpha": 1
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,87 @@
+// BCC Overexpose - NinoCut MainFX (v3, clean-room)
+// Clean-room film-stop overexposure: exposure gain, 9-tap highlight bloom with
+// adjustable radius, highlight desaturation and a soft filmic shoulder.
+output rgba8;
+
+fn oe_luma(rr, gg, bb) = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
+fn oe_tone(xx) = (xx <= 0.75) ? xx : (0.75 + 0.25 * (1.0 - exp(-(xx - 0.75) / 0.25)));
+
+shader {
+  let oe_amt = clamp(param("amount"), 0.0, 100.0) / 100.0;
+  let oe_int = clamp(param("intensity"), 0.0, 400.0) / 100.0;
+  let oe_mix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  // Early-out: neutral controls copy the source unchanged.
+  if ((oe_amt <= 0.0001) || (oe_int <= 0.0001) || (oe_mix <= 0.0001)) {
+    r = r; g = g; b = b; a = a;
+  } else {
+    let oe_sa = clamp(a, 0.0, 1.0);
+    let oe_safe = max(oe_sa, 0.00001);
+    let oe_sr = clamp(r / oe_safe, 0.0, 1.0);
+    let oe_sg = clamp(g / oe_safe, 0.0, 1.0);
+    let oe_sb = clamp(b / oe_safe, 0.0, 1.0);
+
+    // Film-stop gain and highlight extraction threshold.
+    let oe_gain = 1.0 + oe_int * (0.25 + 1.75 * oe_amt);
+    let oe_thr = mix(0.82, 0.28, oe_amt);
+    let oe_bsig = clamp(param("blur"), 0.0, 100.0) / 100.0;
+    let oe_short = max(min(width, height), 1.0);
+    let oe_rad = max(oe_bsig * oe_short * 0.075, 0.5);
+
+    // Bounded 9-tap bilinear bloom: center, 4 axial, 4 diagonal (3x3 grid, diagonal at 0.7r).
+    let oe_bl_r = 0.0;
+    let oe_bl_g = 0.0;
+    let oe_bl_b = 0.0;
+    let oe_norm = max(1.0 - oe_thr, 0.0001);
+    for (let oe_k = 0.0; oe_k < 9.0; oe_k += 1.0) {
+      let oe_ox = 0.0;
+      let oe_oy = 0.0;
+      let oe_w = 0.2;
+      if (oe_k > 0.5 && oe_k < 1.5) { oe_ox = 1.0; oe_w = 0.1; }
+      if (oe_k > 1.5 && oe_k < 2.5) { oe_ox = -1.0; oe_w = 0.1; }
+      if (oe_k > 2.5 && oe_k < 3.5) { oe_oy = 1.0; oe_w = 0.1; }
+      if (oe_k > 3.5 && oe_k < 4.5) { oe_oy = -1.0; oe_w = 0.1; }
+      if (oe_k > 4.5 && oe_k < 5.5) { oe_ox = 0.7; oe_oy = 0.7; oe_w = 0.1; }
+      if (oe_k > 5.5 && oe_k < 6.5) { oe_ox = -0.7; oe_oy = 0.7; oe_w = 0.1; }
+      if (oe_k > 6.5 && oe_k < 7.5) { oe_ox = 0.7; oe_oy = -0.7; oe_w = 0.1; }
+      if (oe_k > 7.5) { oe_ox = -0.7; oe_oy = -0.7; oe_w = 0.1; }
+      let oe_qx = x + oe_ox * oe_rad;
+      let oe_qy = y + oe_oy * oe_rad;
+      let oe_pr = input_r("source", oe_qx, oe_qy, 1.0, 0.0);
+      let oe_pg = input_g("source", oe_qx, oe_qy, 1.0, 0.0);
+      let oe_pb = input_b("source", oe_qx, oe_qy, 1.0, 0.0);
+      let oe_pa = clamp(input_a("source", oe_qx, oe_qy, 1.0, 0.0), 0.0, 1.0);
+      let oe_pi = (oe_pa > 0.00001) ? (1.0 / oe_pa) : 0.0;
+      let oe_tsr = clamp(oe_pr * oe_pi, 0.0, 1.0);
+      let oe_tsg = clamp(oe_pg * oe_pi, 0.0, 1.0);
+      let oe_tsb = clamp(oe_pb * oe_pi, 0.0, 1.0);
+      let oe_tl = oe_luma(oe_tsr * oe_gain, oe_tsg * oe_gain, oe_tsb * oe_gain);
+      let oe_hi = max(oe_tl - oe_thr, 0.0) * max(oe_pa, 0.15) / oe_norm;
+      oe_bl_r += oe_tsr * oe_hi * oe_w;
+      oe_bl_g += oe_tsg * oe_hi * oe_w;
+      oe_bl_b += oe_tsb * oe_hi * oe_w;
+    }
+
+    // Exposure + bloom energy.
+    let oe_er = oe_sr * oe_gain + oe_bl_r * oe_amt * oe_int * 1.15 + 0.045 * oe_amt * oe_int;
+    let oe_eg = oe_sg * oe_gain + oe_bl_g * oe_amt * oe_int * 1.15 + 0.045 * oe_amt * oe_int;
+    let oe_eb = oe_sb * oe_gain + oe_bl_b * oe_amt * oe_int * 1.15 + 0.045 * oe_amt * oe_int;
+
+    // Clipped highlights lose saturation and lift toward white.
+    let oe_l0 = oe_luma(oe_er, oe_eg, oe_eb);
+    let oe_hot = smoothstep(0.72, 1.02, oe_l0) * oe_amt;
+    let oe_ds = clamp(0.20 * oe_amt + 0.70 * oe_hot, 0.0, 0.92);
+    let oe_mr = mix(oe_er, oe_l0, oe_ds) + 0.16 * oe_hot;
+    let oe_mg = mix(oe_eg, oe_l0, oe_ds) + 0.16 * oe_hot;
+    let oe_mb = mix(oe_eb, oe_l0, oe_ds) + 0.16 * oe_hot;
+
+    // Filmic shoulder keeps new highlights soft instead of hard-clipping.
+    let oe_or = clamp(oe_tone(max(oe_mr, 0.0)), 0.0, 1.0);
+    let oe_og = clamp(oe_tone(max(oe_mg, 0.0)), 0.0, 1.0);
+    let oe_ob = clamp(oe_tone(max(oe_mb, 0.0)), 0.0, 1.0);
+
+    r = clamp(mix(r, oe_or * oe_sa, oe_mix), 0.0, 1.0);
+    g = clamp(mix(g, oe_og * oe_sa, oe_mix), 0.0, 1.0);
+    b = clamp(mix(b, oe_ob * oe_sa, oe_mix), 0.0, 1.0);
+    a = oe_sa;
+  }
+}

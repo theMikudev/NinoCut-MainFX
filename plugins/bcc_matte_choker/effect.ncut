@@ -1,0 +1,250 @@
+// BCC Matte Choker - NinoCut MainFX (v3, clean-room)
+// Up to 6 iterative stages (passes 1..5 + final shader), each: 5-tap cross blur
+// (Blur Quality -> radius/center weight/filter) + soft threshold (Choke, Gray Level Softness).
+// Inactive stages copy the previous matte. Region of Interest + inward blend -> View Matte or
+// premultiply adjusted matte -> Mix with Original.
+output rgba8;
+
+fn bmtc_rad(q) =
+  (q < 0.5) ? 1.0 :
+  ((q < 1.5) ? 1.4 :
+  ((q < 2.5) ? 1.0 :
+  ((q < 3.5) ? 1.6 :
+  ((q < 4.5) ? 2.2 :
+  ((q < 5.5) ? 2.8 : 3.4)))));
+
+fn bmtc_wc(q) =
+  (q < 0.5) ? 0.40 :
+  ((q < 1.5) ? 0.44 :
+  ((q < 2.5) ? 0.36 :
+  ((q < 3.5) ? 0.32 :
+  ((q < 4.5) ? 0.28 :
+  ((q < 5.5) ? 0.24 : 0.20)))));
+
+fn bmtc_flt(q) = (q < 0.5) ? 0.0 : 1.0;
+
+pass bmtc_p1 : rgba32f {
+  let b1_on = param("iterations") > 0.5;
+  let b1_q = param_enum("blur_quality");
+  let b1_r = bmtc_rad(b1_q);
+  let b1_wc = bmtc_wc(b1_q);
+  let b1_wa = 0.25 * (1.0 - b1_wc);
+  let b1_flt = bmtc_flt(b1_q);
+  let b1_use = input_available("matte");
+  let b1_chk = clamp(param("choke"), -10.0, 10.0);
+  let b1_gry = clamp(param("gray_level_softness"), 0.0, 100.0);
+  let b1_lev = clamp(0.5 + b1_chk / (4.0 * max(b1_r, 1.0)), 0.0, 1.0);
+  let b1_hw = 0.5 * b1_gry / 100.0;
+  let b1_lo = clamp(b1_lev - b1_hw, 0.0, 1.0);
+  let b1_hi = clamp(b1_lev + b1_hw, 0.0, 1.0);
+  let b1_m = 0.0;
+  if (b1_on) {
+    let b1_bl = b1_wc * (b1_use ? input_a("matte", x, y, b1_flt, 0.0) : input_a("source", x, y, b1_flt, 0.0)) + b1_wa * ((b1_use ? input_a("matte", x - b1_r, y, b1_flt, 0.0) : input_a("source", x - b1_r, y, b1_flt, 0.0)) + (b1_use ? input_a("matte", x + b1_r, y, b1_flt, 0.0) : input_a("source", x + b1_r, y, b1_flt, 0.0)) + (b1_use ? input_a("matte", x, y - b1_r, b1_flt, 0.0) : input_a("source", x, y - b1_r, b1_flt, 0.0)) + (b1_use ? input_a("matte", x, y + b1_r, b1_flt, 0.0) : input_a("source", x, y + b1_r, b1_flt, 0.0)));
+    if (b1_hi > b1_lo + 0.0001) {
+      b1_m = clamp((b1_bl - b1_lo) / (b1_hi - b1_lo), 0.0, 1.0);
+    } else {
+      b1_m = (b1_bl > b1_lev) ? 1.0 : 0.0;
+    }
+  } else {
+    b1_m = b1_use ? input_a("matte", x, y, b1_flt, 0.0) : input_a("source", x, y, b1_flt, 0.0);
+  }
+  r = clamp(b1_m, 0.0, 1.0);
+  g = r;
+  b = r;
+  a = 1.0;
+}
+
+pass bmtc_p2 : rgba32f {
+  let b2_on = param("iterations") > 1.5;
+  let b2_q = param_enum("blur_quality");
+  let b2_r = bmtc_rad(b2_q);
+  let b2_wc = bmtc_wc(b2_q);
+  let b2_wa = 0.25 * (1.0 - b2_wc);
+  let b2_flt = bmtc_flt(b2_q);
+  let b2_chk = clamp(param("choke"), -10.0, 10.0);
+  let b2_gry = clamp(param("gray_level_softness"), 0.0, 100.0);
+  let b2_lev = clamp(0.5 + b2_chk / (4.0 * max(b2_r, 1.0)), 0.0, 1.0);
+  let b2_hw = 0.5 * b2_gry / 100.0;
+  let b2_lo = clamp(b2_lev - b2_hw, 0.0, 1.0);
+  let b2_hi = clamp(b2_lev + b2_hw, 0.0, 1.0);
+  let b2_m = 0.0;
+  if (b2_on) {
+    let b2_bl = b2_wc * (pass_r("bmtc_p1", 0.0, 0.0, b2_flt, 0.0)) + b2_wa * ((pass_r("bmtc_p1", -b2_r, 0.0, b2_flt, 0.0)) + (pass_r("bmtc_p1", b2_r, 0.0, b2_flt, 0.0)) + (pass_r("bmtc_p1", 0.0, -b2_r, b2_flt, 0.0)) + (pass_r("bmtc_p1", 0.0, b2_r, b2_flt, 0.0)));
+    if (b2_hi > b2_lo + 0.0001) {
+      b2_m = clamp((b2_bl - b2_lo) / (b2_hi - b2_lo), 0.0, 1.0);
+    } else {
+      b2_m = (b2_bl > b2_lev) ? 1.0 : 0.0;
+    }
+  } else {
+    b2_m = pass_r("bmtc_p1", 0.0, 0.0, b2_flt, 0.0);
+  }
+  r = clamp(b2_m, 0.0, 1.0);
+  g = r;
+  b = r;
+  a = 1.0;
+}
+
+pass bmtc_p3 : rgba32f {
+  let b3_on = param("iterations") > 2.5;
+  let b3_q = param_enum("blur_quality");
+  let b3_r = bmtc_rad(b3_q);
+  let b3_wc = bmtc_wc(b3_q);
+  let b3_wa = 0.25 * (1.0 - b3_wc);
+  let b3_flt = bmtc_flt(b3_q);
+  let b3_chk = clamp(param("choke"), -10.0, 10.0);
+  let b3_gry = clamp(param("gray_level_softness"), 0.0, 100.0);
+  let b3_lev = clamp(0.5 + b3_chk / (4.0 * max(b3_r, 1.0)), 0.0, 1.0);
+  let b3_hw = 0.5 * b3_gry / 100.0;
+  let b3_lo = clamp(b3_lev - b3_hw, 0.0, 1.0);
+  let b3_hi = clamp(b3_lev + b3_hw, 0.0, 1.0);
+  let b3_m = 0.0;
+  if (b3_on) {
+    let b3_bl = b3_wc * (pass_r("bmtc_p2", 0.0, 0.0, b3_flt, 0.0)) + b3_wa * ((pass_r("bmtc_p2", -b3_r, 0.0, b3_flt, 0.0)) + (pass_r("bmtc_p2", b3_r, 0.0, b3_flt, 0.0)) + (pass_r("bmtc_p2", 0.0, -b3_r, b3_flt, 0.0)) + (pass_r("bmtc_p2", 0.0, b3_r, b3_flt, 0.0)));
+    if (b3_hi > b3_lo + 0.0001) {
+      b3_m = clamp((b3_bl - b3_lo) / (b3_hi - b3_lo), 0.0, 1.0);
+    } else {
+      b3_m = (b3_bl > b3_lev) ? 1.0 : 0.0;
+    }
+  } else {
+    b3_m = pass_r("bmtc_p2", 0.0, 0.0, b3_flt, 0.0);
+  }
+  r = clamp(b3_m, 0.0, 1.0);
+  g = r;
+  b = r;
+  a = 1.0;
+}
+
+pass bmtc_p4 : rgba32f {
+  let b4_on = param("iterations") > 3.5;
+  let b4_q = param_enum("blur_quality");
+  let b4_r = bmtc_rad(b4_q);
+  let b4_wc = bmtc_wc(b4_q);
+  let b4_wa = 0.25 * (1.0 - b4_wc);
+  let b4_flt = bmtc_flt(b4_q);
+  let b4_chk = clamp(param("choke"), -10.0, 10.0);
+  let b4_gry = clamp(param("gray_level_softness"), 0.0, 100.0);
+  let b4_lev = clamp(0.5 + b4_chk / (4.0 * max(b4_r, 1.0)), 0.0, 1.0);
+  let b4_hw = 0.5 * b4_gry / 100.0;
+  let b4_lo = clamp(b4_lev - b4_hw, 0.0, 1.0);
+  let b4_hi = clamp(b4_lev + b4_hw, 0.0, 1.0);
+  let b4_m = 0.0;
+  if (b4_on) {
+    let b4_bl = b4_wc * (pass_r("bmtc_p3", 0.0, 0.0, b4_flt, 0.0)) + b4_wa * ((pass_r("bmtc_p3", -b4_r, 0.0, b4_flt, 0.0)) + (pass_r("bmtc_p3", b4_r, 0.0, b4_flt, 0.0)) + (pass_r("bmtc_p3", 0.0, -b4_r, b4_flt, 0.0)) + (pass_r("bmtc_p3", 0.0, b4_r, b4_flt, 0.0)));
+    if (b4_hi > b4_lo + 0.0001) {
+      b4_m = clamp((b4_bl - b4_lo) / (b4_hi - b4_lo), 0.0, 1.0);
+    } else {
+      b4_m = (b4_bl > b4_lev) ? 1.0 : 0.0;
+    }
+  } else {
+    b4_m = pass_r("bmtc_p3", 0.0, 0.0, b4_flt, 0.0);
+  }
+  r = clamp(b4_m, 0.0, 1.0);
+  g = r;
+  b = r;
+  a = 1.0;
+}
+
+pass bmtc_p5 : rgba32f {
+  let b5_on = param("iterations") > 4.5;
+  let b5_q = param_enum("blur_quality");
+  let b5_r = bmtc_rad(b5_q);
+  let b5_wc = bmtc_wc(b5_q);
+  let b5_wa = 0.25 * (1.0 - b5_wc);
+  let b5_flt = bmtc_flt(b5_q);
+  let b5_chk = clamp(param("choke"), -10.0, 10.0);
+  let b5_gry = clamp(param("gray_level_softness"), 0.0, 100.0);
+  let b5_lev = clamp(0.5 + b5_chk / (4.0 * max(b5_r, 1.0)), 0.0, 1.0);
+  let b5_hw = 0.5 * b5_gry / 100.0;
+  let b5_lo = clamp(b5_lev - b5_hw, 0.0, 1.0);
+  let b5_hi = clamp(b5_lev + b5_hw, 0.0, 1.0);
+  let b5_m = 0.0;
+  if (b5_on) {
+    let b5_bl = b5_wc * (pass_r("bmtc_p4", 0.0, 0.0, b5_flt, 0.0)) + b5_wa * ((pass_r("bmtc_p4", -b5_r, 0.0, b5_flt, 0.0)) + (pass_r("bmtc_p4", b5_r, 0.0, b5_flt, 0.0)) + (pass_r("bmtc_p4", 0.0, -b5_r, b5_flt, 0.0)) + (pass_r("bmtc_p4", 0.0, b5_r, b5_flt, 0.0)));
+    if (b5_hi > b5_lo + 0.0001) {
+      b5_m = clamp((b5_bl - b5_lo) / (b5_hi - b5_lo), 0.0, 1.0);
+    } else {
+      b5_m = (b5_bl > b5_lev) ? 1.0 : 0.0;
+    }
+  } else {
+    b5_m = pass_r("bmtc_p4", 0.0, 0.0, b5_flt, 0.0);
+  }
+  r = clamp(b5_m, 0.0, 1.0);
+  g = r;
+  b = r;
+  a = 1.0;
+}
+
+shader {
+  // Stage 6 (active when iterations == 6), same kernel and ramp as passes 1..5.
+  let b6_q = param_enum("blur_quality");
+  let b6_r = bmtc_rad(b6_q);
+  let b6_wc = bmtc_wc(b6_q);
+  let b6_wa = 0.25 * (1.0 - b6_wc);
+  let b6_flt = bmtc_flt(b6_q);
+  let b6_chk = clamp(param("choke"), -10.0, 10.0);
+  let b6_gry = clamp(param("gray_level_softness"), 0.0, 100.0);
+  let b6_lev = clamp(0.5 + b6_chk / (4.0 * max(b6_r, 1.0)), 0.0, 1.0);
+  let b6_hw = 0.5 * b6_gry / 100.0;
+  let b6_lo = clamp(b6_lev - b6_hw, 0.0, 1.0);
+  let b6_hi = clamp(b6_lev + b6_hw, 0.0, 1.0);
+  let b6_adj = clamp(pass_r("bmtc_p5", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+  if (param("iterations") > 5.5) {
+    let b6_bl = b6_wc * pass_r("bmtc_p5", 0.0, 0.0, b6_flt, 0.0) + b6_wa * (pass_r("bmtc_p5", -b6_r, 0.0, b6_flt, 0.0) + pass_r("bmtc_p5", b6_r, 0.0, b6_flt, 0.0) + pass_r("bmtc_p5", 0.0, -b6_r, b6_flt, 0.0) + pass_r("bmtc_p5", 0.0, b6_r, b6_flt, 0.0));
+    if (b6_hi > b6_lo + 0.0001) {
+      b6_adj = clamp((b6_bl - b6_lo) / (b6_hi - b6_lo), 0.0, 1.0);
+    } else {
+      b6_adj = (b6_bl > b6_lev) ? 1.0 : 0.0;
+    }
+  }
+
+  // Original matte before choker: optional matte input alpha else source alpha.
+  let b6_sa = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+  let b6_om = input_available("matte") ? clamp(input_a("matte", x, y, 0.0, 0.0), 0.0, 1.0) : b6_sa;
+
+  // Region of Interest gate with inward feathering.
+  let b6_tlx = clamp(param_x("region_of_interest_top_left"), 0.0, 1.0);
+  let b6_tly = clamp(param_y("region_of_interest_top_left"), 0.0, 1.0);
+  let b6_brx = clamp(param_x("region_of_interest_bot_right"), 0.0, 1.0);
+  let b6_bry = clamp(param_y("region_of_interest_bot_right"), 0.0, 1.0);
+  let b6_x0 = min(b6_tlx, b6_brx);
+  let b6_x1 = max(b6_tlx, b6_brx);
+  let b6_y0 = min(b6_tly, b6_bry);
+  let b6_y1 = max(b6_tly, b6_bry);
+  let b6_px = (x + 0.5) / max(width, 1.0);
+  let b6_py = (y + 0.5) / max(height, 1.0);
+  let b6_d = min(min(b6_px - b6_x0, b6_x1 - b6_px), min(b6_py - b6_y0, b6_y1 - b6_py));
+  let b6_fw = clamp(param("region_blend"), 0.0, 100.0) / 100.0 * 0.5 * min(b6_x1 - b6_x0, b6_y1 - b6_y0);
+  let b6_rm = 0.0;
+  if (b6_d >= 0.0) {
+    if (b6_fw <= 0.000001) {
+      b6_rm = 1.0;
+    } else {
+      b6_rm = smoothstep(0.0, b6_fw, b6_d);
+    }
+  }
+  let b6_matte = clamp(mix(b6_om, b6_adj, b6_rm), 0.0, 1.0);
+
+  if (param_bool("view_matte")) {
+    r = b6_matte;
+    g = b6_matte;
+    b = b6_matte;
+    a = 1.0;
+  } else {
+    let b6_pr = sample_r(0.0, 0.0);
+    let b6_pg = sample_g(0.0, 0.0);
+    let b6_pb = sample_b(0.0, 0.0);
+    let b6_inv = (b6_sa > 0.0) ? (1.0 / b6_sa) : 0.0;
+    let b6_sr = clamp(b6_pr * b6_inv, 0.0, 1.0);
+    let b6_sg = clamp(b6_pg * b6_inv, 0.0, 1.0);
+    let b6_sb = clamp(b6_pb * b6_inv, 0.0, 1.0);
+    let b6_mx = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+    let b6_orr = clamp(mix(b6_sr * b6_matte, b6_pr, b6_mx), 0.0, 1.0);
+    let b6_org = clamp(mix(b6_sg * b6_matte, b6_pg, b6_mx), 0.0, 1.0);
+    let b6_orb = clamp(mix(b6_sb * b6_matte, b6_pb, b6_mx), 0.0, 1.0);
+    let b6_ora = clamp(mix(b6_matte, b6_sa, b6_mx), 0.0, 1.0);
+    r = b6_orr;
+    g = b6_org;
+    b = b6_orb;
+    a = b6_ora;
+  }
+}

@@ -1,0 +1,127 @@
+// DissolveWaves - NinoCut MainFX (v3)
+// Clean-room remake of the documented Boris FX Sapphire 2027 DissolveWaves (S_DissolveWaves) transition.
+// Single shader: Hermite-eased dissolve + sine wave warp along Angle / Displace Angle for source and to,
+// explicit No/Tile/Reflect wrap, nearest single-sample lookups and exact 0/1 early-outs.
+output rgba8;
+
+fn dw_wrapc(c, size, mode) =
+  (size <= 1.0) ? 0.0 :
+  ((mode < 0.5) ? clamp(c, 0.0, size - 1.0) :
+  ((mode < 1.5) ? mod(c, size) :
+  ((mod(c, 2.0 * (size - 1.0)) <= (size - 1.0)) ? mod(c, 2.0 * (size - 1.0)) : (2.0 * (size - 1.0)) - mod(c, 2.0 * (size - 1.0)))));
+
+shader {
+  let dw_prog = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let dw_tot = duration * fps;
+    dw_prog = (dw_tot > 1.000001) ? clamp(frame / (dw_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let dw_m0 = 1.0 - clamp(param("slow_in"), 0.0, 1.0);
+  let dw_m1 = 1.0 - clamp(param("slow_out"), 0.0, 1.0);
+  let dw_p2 = dw_prog * dw_prog;
+  let dw_p3 = dw_p2 * dw_prog;
+  let dw_p = clamp((dw_p3 - 2.0 * dw_p2 + dw_prog) * dw_m0 + (-2.0 * dw_p3 + 3.0 * dw_p2) + (dw_p3 - dw_p2) * dw_m1, 0.0, 1.0);
+  if (param_enum_is("transition_dir", "Dissolve On from Bg")) {
+    dw_p = 1.0 - dw_p;
+  }
+
+  if (dw_p <= 0.0) {
+    r = r;
+    g = g;
+    b = b;
+    a = a;
+  } else if (dw_p >= 1.0) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    let dw_env = clamp(sin(3.14159265359 * dw_p), 0.0, 1.0);
+    let dw_minwh = max(min(width, height), 1.0);
+    let dw_dx = x - (width - 1.0) * 0.5;
+    let dw_dy = y - (height - 1.0) * 0.5;
+
+    // Wave pattern coordinate s along Angle, in units of the frame's minimum dimension.
+    let dw_ang = radians(clamp(param("angle"), -360.0, 360.0));
+    let dw_s = (dw_dx * cos(dw_ang) + dw_dy * sin(dw_ang)) / dw_minwh;
+    let dw_freq = clamp(param("frequency"), 0.01, 64.0);
+    let dw_pstart = clamp(param("phase_start"), -64.0, 64.0);
+    let dw_pspeed = clamp(param("phase_speed"), -16.0, 16.0);
+    let dw_phase = 6.28318530718 * (dw_freq * dw_s - dw_pspeed * dw_p + dw_pstart);
+    let dw_wave = sin(dw_phase);
+
+    // Displacement direction = Angle + Displace Angle.
+    let dw_phi = radians(clamp(param("angle"), -360.0, 360.0) + clamp(param("displace_angle"), -360.0, 360.0));
+    let dw_ux = cos(dw_phi);
+    let dw_uy = sin(dw_phi);
+    let dw_amp = clamp(param("amplitude"), -4.0, 4.0);
+    let dw_ra2 = clamp(param("rel_amp2"), -4.0, 4.0);
+    let dw_common = dw_amp * dw_env * dw_wave * 0.09 * dw_minwh;
+    let dw_ws = dw_common;
+    let dw_wt = dw_common * dw_ra2;
+    let dw_sx = x + dw_ux * dw_ws;
+    let dw_sy = y + dw_uy * dw_ws;
+    let dw_tx = x + dw_ux * dw_wt;
+    let dw_ty = y + dw_uy * dw_wt;
+
+    // Explicit wrap policy; mode 0 (No) is transparent black beyond the border.
+    let dw_mx = param_enum("wrap_x");
+    let dw_my = param_enum("wrap_y");
+    let dw_w = max(width, 1.0);
+    let dw_h = max(height, 1.0);
+    let dw_twi = max(input_width("to"), 1.0);
+    let dw_thi = max(input_height("to"), 1.0);
+    let dw_qsx = dw_wrapc(dw_sx, dw_w, dw_mx);
+    let dw_qsy = dw_wrapc(dw_sy, dw_h, dw_my);
+    let dw_qtx = dw_wrapc(dw_tx, dw_twi, dw_mx);
+    let dw_qty = dw_wrapc(dw_ty, dw_thi, dw_my);
+    let dw_ins = ((dw_mx > 0.5) || ((dw_sx >= 0.0) && (dw_sx <= dw_w - 1.0))) && ((dw_my > 0.5) || ((dw_sy >= 0.0) && (dw_sy <= dw_h - 1.0)));
+    let dw_int = ((dw_mx > 0.5) || ((dw_tx >= 0.0) && (dw_tx <= dw_twi - 1.0))) && ((dw_my > 0.5) || ((dw_ty >= 0.0) && (dw_ty <= dw_thi - 1.0)));
+    let dw_ms = dw_ins ? 1.0 : 0.0;
+    let dw_mt = dw_int ? 1.0 : 0.0;
+
+    // Nearest-neighbour lookups (filter 0).
+    let dw_sr = input_r("source", dw_qsx, dw_qsy, 0.0, 0.0) * dw_ms;
+    let dw_sg = input_g("source", dw_qsx, dw_qsy, 0.0, 0.0) * dw_ms;
+    let dw_sb = input_b("source", dw_qsx, dw_qsy, 0.0, 0.0) * dw_ms;
+    let dw_sa = clamp(input_a("source", dw_qsx, dw_qsy, 0.0, 0.0) * dw_ms, 0.0, 1.0);
+    let dw_tr = input_r("to", dw_qtx, dw_qty, 0.0, 0.0) * dw_mt;
+    let dw_tg = input_g("to", dw_qtx, dw_qty, 0.0, 0.0) * dw_mt;
+    let dw_tb = input_b("to", dw_qtx, dw_qty, 0.0, 0.0) * dw_mt;
+    let dw_ta = clamp(input_a("to", dw_qtx, dw_qty, 0.0, 0.0) * dw_mt, 0.0, 1.0);
+
+    let dw_all = param_enum_is("opacity", "All Opaque");
+    let dw_pre = param_enum_is("opacity", "As Premult");
+    if (dw_pre) {
+      let dw_aop = clamp(mix(dw_sa, dw_ta, dw_p), 0.0, 1.0);
+      r = clamp(mix(dw_sr, dw_tr, dw_p), 0.0, dw_aop);
+      g = clamp(mix(dw_sg, dw_tg, dw_p), 0.0, dw_aop);
+      b = clamp(mix(dw_sb, dw_tb, dw_p), 0.0, dw_aop);
+      a = dw_aop;
+    } else {
+      let dw_su = dw_all ? 1.0 : ((dw_sa > 0.00001) ? (1.0 / dw_sa) : 0.0);
+      let dw_tu = dw_all ? 1.0 : ((dw_ta > 0.00001) ? (1.0 / dw_ta) : 0.0);
+      let dw_bsr = clamp(dw_sr * dw_su, 0.0, 1.0);
+      let dw_bsg = clamp(dw_sg * dw_su, 0.0, 1.0);
+      let dw_bsb = clamp(dw_sb * dw_su, 0.0, 1.0);
+      let dw_btr = clamp(dw_tr * dw_tu, 0.0, 1.0);
+      let dw_btg = clamp(dw_tg * dw_tu, 0.0, 1.0);
+      let dw_btb = clamp(dw_tb * dw_tu, 0.0, 1.0);
+      let dw_mr = mix(dw_bsr, dw_btr, dw_p);
+      let dw_mg = mix(dw_bsg, dw_btg, dw_p);
+      let dw_mb = mix(dw_bsb, dw_btb, dw_p);
+      if (dw_all) {
+        r = clamp(dw_mr, 0.0, 1.0);
+        g = clamp(dw_mg, 0.0, 1.0);
+        b = clamp(dw_mb, 0.0, 1.0);
+        a = 1.0;
+      } else {
+        let dw_aon = clamp(mix(dw_sa, dw_ta, dw_p), 0.0, 1.0);
+        r = clamp(dw_mr * dw_aon, 0.0, dw_aon);
+        g = clamp(dw_mg * dw_aon, 0.0, dw_aon);
+        b = clamp(dw_mb * dw_aon, 0.0, dw_aon);
+        a = dw_aon;
+      }
+    }
+  }
+}

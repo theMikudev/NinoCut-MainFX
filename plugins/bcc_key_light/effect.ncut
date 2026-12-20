@@ -1,0 +1,102 @@
+// BCC+ Key Light - NinoCut MainFX clean-room remake (v3)
+// Directional/point relighting from public Boris FX Continuum 2027 control documentation.
+// Single pass: luminance pseudo-normal relief, light vector, radial falloff/gradient, matte mask.
+output rgba8;
+
+fn kl_lum(rr, gg, bb) = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
+
+shader {
+  let kl_strength = clamp(param("strength"), 0.0, 4.0);
+  let kl_mx = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  let kl_sa = clamp(a, 0.0, 1.0);
+
+  if (kl_strength <= 0.000001 || kl_mx >= 0.999999 || kl_sa <= 0.000001) {
+    // Neutral early-out: source unchanged.
+    r = clamp(sample_r(0.0, 0.0), 0.0, 1.0);
+    g = clamp(sample_g(0.0, 0.0), 0.0, 1.0);
+    b = clamp(sample_b(0.0, 0.0), 0.0, 1.0);
+    a = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+  } else {
+    let kl_inva = 1.0 / kl_sa;
+    let kl_sr = clamp(r * kl_inva, 0.0, 1.0);
+    let kl_sg = clamp(g * kl_inva, 0.0, 1.0);
+    let kl_sb = clamp(b * kl_inva, 0.0, 1.0);
+
+    // Neighbor luminances (nearest clamped samples, unpremultiplied by neighbor alpha).
+    let kl_ar = clamp(sample_a(1.0, 0.0), 0.0, 1.0);
+    let kl_lr = (kl_ar > 0.0001) ? kl_lum(clamp(sample_r(1.0, 0.0) / kl_ar, 0.0, 1.0), clamp(sample_g(1.0, 0.0) / kl_ar, 0.0, 1.0), clamp(sample_b(1.0, 0.0) / kl_ar, 0.0, 1.0)) : 0.0;
+    let kl_al = clamp(sample_a(-1.0, 0.0), 0.0, 1.0);
+    let kl_ll = (kl_al > 0.0001) ? kl_lum(clamp(sample_r(-1.0, 0.0) / kl_al, 0.0, 1.0), clamp(sample_g(-1.0, 0.0) / kl_al, 0.0, 1.0), clamp(sample_b(-1.0, 0.0) / kl_al, 0.0, 1.0)) : 0.0;
+    let kl_ad = clamp(sample_a(0.0, 1.0), 0.0, 1.0);
+    let kl_ld = (kl_ad > 0.0001) ? kl_lum(clamp(sample_r(0.0, 1.0) / kl_ad, 0.0, 1.0), clamp(sample_g(0.0, 1.0) / kl_ad, 0.0, 1.0), clamp(sample_b(0.0, 1.0) / kl_ad, 0.0, 1.0)) : 0.0;
+    let kl_au = clamp(sample_a(0.0, -1.0), 0.0, 1.0);
+    let kl_lu = (kl_au > 0.0001) ? kl_lum(clamp(sample_r(0.0, -1.0) / kl_au, 0.0, 1.0), clamp(sample_g(0.0, -1.0) / kl_au, 0.0, 1.0), clamp(sample_b(0.0, -1.0) / kl_au, 0.0, 1.0)) : 0.0;
+
+    // Pseudo-normal from luminance gradient: N = normalize(-gx, -gy, 1).
+    let kl_relief = clamp(param("relief"), 0.0, 100.0) / 100.0;
+    let kl_bump = 0.5 + 6.0 * kl_relief;
+    let kl_gx = (kl_lr - kl_ll) * kl_bump;
+    let kl_gy = (kl_ld - kl_lu) * kl_bump;
+    let kl_nn = 1.0 / sqrt(kl_gx * kl_gx + kl_gy * kl_gy + 1.0);
+    let kl_nx = -kl_gx * kl_nn;
+    let kl_ny = -kl_gy * kl_nn;
+    let kl_nz = kl_nn;
+
+    // Light direction: Parallel uses Angle (screen coordinates, y down); Point uses radial XY + falloff.
+    let kl_ispt = param_enum_is("light_type", "Point");
+    let kl_ang = radians(clamp(param("angle"), -180.0, 180.0));
+    let kl_ca = cos(kl_ang);
+    let kl_sa_ang = sin(kl_ang);
+    let kl_smin = max(min(width, height), 1.0);
+    let kl_px = clamp(param_x("point"), -1.0, 2.0);
+    let kl_py = clamp(param_y("point"), -1.0, 2.0);
+    let kl_dx = ((x + 0.5) / width - kl_px) * (width / kl_smin);
+    let kl_dy = ((y + 0.5) / height - kl_py) * (height / kl_smin);
+    let kl_r2 = kl_dx * kl_dx + kl_dy * kl_dy;
+    let kl_rl = sqrt(kl_r2);
+    let kl_sgn = param_bool("invert") ? 1.0 : -1.0;
+    let kl_ux = (kl_rl > 0.000001) ? (kl_sgn * kl_dx / kl_rl) : 0.0;
+    let kl_uy = (kl_rl > 0.000001) ? (kl_sgn * kl_dy / kl_rl) : 0.0;
+    let kl_lx = kl_ispt ? (kl_ux * 0.9) : kl_ca;
+    let kl_ly = kl_ispt ? (kl_uy * 0.9) : (-kl_sa_ang);
+    let kl_lz0 = 0.85;
+    let kl_ln = 1.0 / sqrt(kl_lx * kl_lx + kl_ly * kl_ly + kl_lz0 * kl_lz0);
+    let kl_lxn = kl_lx * kl_ln;
+    let kl_lyn = kl_ly * kl_ln;
+    let kl_lzn = kl_lz0 * kl_ln;
+
+    // Diffuse shading relative to a flat normal: flat areas give zero delta.
+    let kl_ndl = max(0.0, kl_nx * kl_lxn + kl_ny * kl_lyn + kl_nz * kl_lzn);
+    let kl_shade = (kl_ndl - kl_lzn) * 2.2;
+
+    // Light envelope: Point = radial falloff (reversed by Invert); Parallel = gentle directional gradient.
+    let kl_fall = clamp(param("falloff"), 0.0, 100.0) / 100.0;
+    let kl_rad = exp(-(0.6 + 6.0 * kl_fall) * kl_r2);
+    let kl_env_p = param_bool("invert") ? (1.0 - kl_rad) : kl_rad;
+    let kl_un = ((x + 0.5) / width) * 2.0 - 1.0;
+    let kl_vn = ((y + 0.5) / height) * 2.0 - 1.0;
+    let kl_pgrad = kl_un * kl_ca - kl_vn * kl_sa_ang;
+    let kl_env = kl_ispt ? (0.5 * kl_env_p) : (0.22 * kl_pgrad);
+
+    let kl_mask = input_available("matte") ? clamp(input_a("matte", x, y, 1.0, 0.0), 0.0, 1.0) : 1.0;
+    let kl_delta = kl_strength * (kl_shade + kl_env) * kl_mask;
+
+    // Tint positive lighting by light_color; negative (unlit) delta darkens all channels.
+    let kl_lcr = clamp(param_r("light_color"), 0.0, 1.0);
+    let kl_lcg = clamp(param_g("light_color"), 0.0, 1.0);
+    let kl_lcb = clamp(param_b("light_color"), 0.0, 1.0);
+    let kl_pos = max(kl_delta, 0.0);
+    let kl_neg = min(kl_delta, 0.0);
+    let kl_lr0 = kl_sr * (1.0 + kl_neg + kl_pos * kl_lcr);
+    let kl_lg0 = kl_sg * (1.0 + kl_neg + kl_pos * kl_lcg);
+    let kl_lb0 = kl_sb * (1.0 + kl_neg + kl_pos * kl_lcb);
+
+    let kl_orr = clamp(mix(clamp(kl_lr0, 0.0, 1.0), kl_sr, kl_mx), 0.0, 1.0);
+    let kl_org = clamp(mix(clamp(kl_lg0, 0.0, 1.0), kl_sg, kl_mx), 0.0, 1.0);
+    let kl_orb = clamp(mix(clamp(kl_lb0, 0.0, 1.0), kl_sb, kl_mx), 0.0, 1.0);
+    r = kl_orr * kl_sa;
+    g = kl_org * kl_sa;
+    b = kl_orb * kl_sa;
+    a = kl_sa;
+  }
+}

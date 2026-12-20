@@ -1,0 +1,430 @@
+// TVDamage - NinoCut MainFX (v3, clean-room)
+// Vendor reference: Boris FX Sapphire 2027, Other Stylize (S_TVDamage).
+// Clean-room single-pass approximation of TV transmission/reception faults, VCR damage and CRT turn-off.
+output rgba8;
+
+fn td_luma(r, g, b) = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+
+// Circular smooth pulse centered on integer t, bright fraction w, softness k (smaller k = sharper edge).
+fn td_pulse(t, w, k) =
+  1.0 - smoothstep(max(w * 0.5 - k, 0.0), max(w * 0.5 + k, 0.0001), abs(fract(t + 0.5) - 0.5));
+
+shader {
+  let td_w = max(width, 1.0);
+  let td_h = max(height, 1.0);
+  let td_cx = (width - 1.0) * 0.5;
+  let td_cy = (height - 1.0) * 0.5;
+  let td_seed = param("seed");
+  let td_fr = floor(time * 24.0 + 0.5);
+  let td_rec = clamp(param("reception_master"), 0.0, 5.0);
+  let td_toff = clamp(param("turn_off"), 0.0, 1.0);
+
+  if (td_toff > 0.0001) {
+    // -------- CRT Turn Off branch: collapse to bright line/dot, whiten, fade, flash --------
+    let td_ys = max(1.0 - smoothstep(0.0, 0.62, td_toff), 0.001);
+    let td_xs = max(1.0 - smoothstep(0.38, 1.0, td_toff), 0.001);
+    let td_nx = (x - td_cx) / (td_w * 0.5);
+    let td_ny = (y - td_cy) / (td_h * 0.5);
+    let td_in = (abs(td_nx) <= td_xs && abs(td_ny) <= td_ys);
+    let td_qx = td_cx + (x - td_cx) / td_xs;
+    let td_qy = td_cy + (y - td_cy) / td_ys;
+    let td_fade = clamp((1.0 - td_toff) / max(param("fade_out_time"), 0.0001), 0.0, 1.0);
+    let td_wh = smoothstep(0.15, 0.95, td_toff);
+    let td_boost = 1.0 + 2.2 * td_toff;
+    let td_cr = 0.0;
+    let td_cg = 0.0;
+    let td_cb = 0.0;
+    if (td_in) {
+      let td_ir = clamp(input_r("source", td_qx, td_qy, 1.0, 0.0), 0.0, 1.0);
+      let td_ig = clamp(input_g("source", td_qx, td_qy, 1.0, 0.0), 0.0, 1.0);
+      let td_ib = clamp(input_b("source", td_qx, td_qy, 1.0, 0.0), 0.0, 1.0);
+      td_cr = mix(td_ir, 1.0, td_wh) * td_fade * td_boost;
+      td_cg = mix(td_ig, 1.0, td_wh) * td_fade * td_boost;
+      td_cb = mix(td_ib, 1.0, td_wh) * td_fade * td_boost;
+    }
+    let td_fw = max(param("flare_width"), 0.0001);
+    let td_fb = max(param("flare_brightness"), 0.0);
+    let td_env = exp(-pow((td_toff - 0.90) / (0.07 * td_fw), 2.0));
+    let td_dx = (x - td_cx) / td_w;
+    let td_dy = (y - td_cy) / td_h;
+    let td_gwx = max(0.02 * td_fw, 0.0005);
+    let td_gwy = max(0.004 * td_fw, 0.0002);
+    let td_glow = exp(-0.5 * (td_dx * td_dx / (td_gwx * td_gwx) + td_dy * td_dy / (td_gwy * td_gwy)));
+    let td_cw = max(0.002 * td_fw, 0.0005);
+    let td_core = exp(-0.5 * (td_dx * td_dx + td_dy * td_dy) / (td_cw * td_cw));
+    let td_flash = td_fb * td_env * (0.8 * td_glow + td_core);
+    r = clamp(td_cr + td_flash, 0.0, 1.0);
+    g = clamp(td_cg + td_flash, 0.0, 1.0);
+    b = clamp(td_cb + td_flash, 0.0, 1.0);
+    a = 1.0;
+  } else {
+    // -------- Normal TV damage path --------
+    let td_tv = clamp(param("tv_pixels"), 1.0, 4096.0);
+    let td_cw = td_w / td_tv;
+    let td_tx = floor(x / td_w * td_tv);
+    let td_ty = floor(y / td_w * td_tv);
+    let td_bx = x;
+    let td_by = y;
+    if (param_bool("downsample")) {
+      td_bx = (td_tx + 0.5) * td_cw - 0.5;
+      td_by = (td_ty + 0.5) * td_cw - 0.5;
+    }
+
+    // Fish Eye radial source warp.
+    let td_fish = clamp(param("fisheye"), -2.0, 2.0);
+    if (abs(td_fish) > 0.0001) {
+      let td_fdx = (td_bx - td_cx) / (td_w * 0.5);
+      let td_fdy = (td_by - td_cy) / (td_h * 0.5);
+      let td_frn = min(td_fdx * td_fdx + td_fdy * td_fdy, 2.5);
+      let td_fs = 1.0 - clamp(td_fish * 0.45, -0.9, 0.9) * td_frn;
+      td_bx = td_cx + (td_bx - td_cx) * td_fs;
+      td_by = td_cy + (td_by - td_cy) * td_fs;
+    }
+
+    // Horizontal hold: capped octave sine wave + slow drift, with time-varying amplitude.
+    let td_hop = clamp(param("h_octaves"), 1.0, 4.0);
+    let td_hfreq = max(param("h_frequency"), 0.0);
+    let td_hwave = 0.0;
+    let td_hwsum = 0.0;
+    for (let td_k = 0.0; td_k < td_hop; td_k += 1.0) {
+      let td_kk = td_k + 1.0;
+      td_hwave += sin(6.28318530718 * (td_by / td_h * td_hfreq * td_kk * 0.63 + time * (0.17 + 0.14 * td_kk) + td_seed * td_kk * 0.37)) / td_kk;
+      td_hwsum += 1.0 / td_kk;
+    }
+    td_hwave = td_hwave / max(td_hwsum, 0.0001);
+    let td_henv = 1.0 + clamp(param("h_time_vary"), 0.0, 10.0) * 0.35 * sin(6.28318530718 * (time * 0.27 + 0.11 * sin(time * 0.13 + td_seed)));
+    let td_hshift = td_rec * max(param("horizontal_hold"), 0.0) * td_w * 0.075 * (td_hwave + 0.35 * sin(6.28318530718 * (time * 0.19 + td_by / td_h * 0.5 + td_seed * 0.7))) * td_henv;
+
+    // Vertical hold: rolling phase with frequency gate and random wobble.
+    let td_vspd = max(param("v_speed"), 0.0);
+    let td_vfreq = max(param("v_frequency"), 0.0);
+    let td_vrnd = clamp(param("v_random"), 0.0, 10.0);
+    let td_vph = fract(time * td_vspd * 0.11 + td_vrnd * 0.07 * noise1(time * 0.73, td_seed + 11.0) + td_rec * 0.04);
+    let td_vgate = 0.6 + 0.4 * sin(6.28318530718 * (time * td_vfreq * 0.11 + td_seed * 0.29));
+    let td_vshift = td_rec * max(param("vertical_hold"), 0.0) * td_h * 0.42 * (td_vph * 2.0 - 1.0) * td_vgate;
+
+    // Fast-forward tear bands: active rows shifted horizontally per frame.
+    let td_ff = clamp(param("fast_forward_amount"), 0.0, 10.0);
+    let td_ffgate = 0.0;
+    let td_ffshift = 0.0;
+    if (td_ff > 0.001) {
+      let td_bf = max(param("band_frequency"), 1.0);
+      let td_bh = clamp(param("band_height"), 0.0, 1.0);
+      let td_bsh = param("band_shift");
+      let td_bi = floor(y / td_h * td_bf + td_bsh + time * 1.3 + td_fr * 0.37);
+      let td_bhash = hash2(td_bi * 3.1 + 7.3, td_fr + td_seed * 31.0);
+      td_ffgate = 1.0 - smoothstep(td_bh - 0.02, td_bh + 0.02, td_bhash);
+      td_ffshift = td_ffgate * (hash2(td_bi * 7.7 + 1.3, td_fr * 1.3 + td_seed * 13.0) - 0.5) * 2.0 * td_w * 0.16 * min(td_ff, 3.0);
+    }
+
+    // Sample source through hold/fast-forward shifts; outside frame = blanking border pattern.
+    let td_sx = td_bx - td_hshift - td_ffshift;
+    let td_sy = td_by - td_vshift;
+    let td_inb = (td_sx >= 0.0 && td_sx <= td_w - 1.0 && td_sy >= 0.0 && td_sy <= td_h - 1.0);
+    let td_ca = 1.0;
+    let td_cr = 0.0;
+    let td_cg = 0.0;
+    let td_cb = 0.0;
+    if (td_inb) {
+      let td_sr0 = input_r("source", td_sx, td_sy, 1.0, 0.0);
+      let td_sg0 = input_g("source", td_sx, td_sy, 1.0, 0.0);
+      let td_sb0 = input_b("source", td_sx, td_sy, 1.0, 0.0);
+      let td_sa0 = clamp(input_a("source", td_sx, td_sy, 1.0, 0.0), 0.0, 1.0);
+      let td_sinv = (td_sa0 > 0.00001) ? 1.0 / td_sa0 : 0.0;
+      td_cr = clamp(td_sr0 * td_sinv, 0.0, 1.0);
+      td_cg = clamp(td_sg0 * td_sinv, 0.0, 1.0);
+      td_cb = clamp(td_sb0 * td_sinv, 0.0, 1.0);
+      td_ca = td_sa0;
+    } else {
+      let td_bwpx = max(param("border_width"), 0.0) * td_w;
+      let td_bhpx = max(param("border_height"), 0.0) * td_h;
+      let td_bdat = max(param("border_data"), 0.0);
+      let td_vert = (td_sy < 0.0 || td_sy > td_h - 1.0);
+      let td_horz = (td_sx < 0.0 || td_sx > td_w - 1.0);
+      let td_hdist = td_horz ? (td_sx < 0.0 ? -td_sx : td_sx - (td_w - 1.0)) : 0.0;
+      let td_vdist = td_vert ? (td_sy < 0.0 ? -td_sy : td_sy - (td_h - 1.0)) : 0.0;
+      let td_okh = (!td_horz) || (td_bwpx > 0.0 && td_hdist <= td_bwpx);
+      let td_okv = (!td_vert) || (td_bhpx > 0.0 && td_vdist <= td_bhpx);
+      if (td_okh && td_okv) {
+        let td_dots = hash3(td_tx, td_ty, td_fr + td_seed * 7.0);
+        let td_lines = step(0.90, hash2(floor(td_ty * 0.25 + td_fr * 0.19), td_seed * 9.0 + 3.0));
+        let td_vbi = td_vert ? (0.55 + 0.45 * step(0.5, fract(td_ty * 0.13 + td_fr * 0.21))) : 1.0;
+        let td_bval = (0.015 + td_bdat * (0.14 * step(0.84, td_dots) + 0.05 * td_lines)) * td_vbi;
+        td_cr = td_bval;
+        td_cg = td_bval;
+        td_cb = td_bval * 1.05;
+      }
+      td_ca = 1.0;
+    }
+
+    // Static: black/white noise cells on the TV pixel grid, animated per frame.
+    let td_samp = clamp(param("static_amplitude"), 0.0, 10.0) * td_rec;
+    let td_sdens = clamp(param("static_density"), 0.01, 1.0);
+    if (td_samp > 0.0001) {
+      let td_r1 = hash3(td_tx + td_fr * 0.37, td_ty + td_fr * 1.13, td_seed * 13.0 + td_fr * 0.71);
+      let td_r2 = hash3(td_tx * 1.31 + 5.0, td_ty * 1.17 + 9.0, td_seed * 11.0 - td_fr * 0.33);
+      if (td_r1 < td_sdens) {
+        let td_sv = (td_r2 - 0.5) * 2.0 * td_samp * 0.55;
+        td_cr += td_sv;
+        td_cg += td_sv;
+        td_cb += td_sv;
+      }
+    }
+
+    // Interference: semi-regular colored dots moving with Dots Speed and Jitter Amount.
+    let td_iamp = clamp(param("interference_amp"), 0.0, 10.0) * td_rec;
+    if (td_iamp > 0.0001) {
+      let td_frq = max(param("frequency"), 0.01);
+      let td_dsx = param_x("dots_speed");
+      let td_dsy = param_y("dots_speed");
+      let td_jit = clamp(param("jitter_amount"), 0.0, 1000.0);
+      let td_jx = (hash3(td_tx + 2.0, td_ty + 5.0, td_fr + 4.0) - 0.5) * td_jit * 0.03;
+      let td_jy = (hash3(td_tx + 7.0, td_ty + 1.0, td_fr + 8.0) - 0.5) * td_jit * 0.03;
+      let td_iux = td_tx + td_dsx * time * 0.06 + td_jx;
+      let td_iuy = td_ty + td_dsy * time * 0.06 + td_jy;
+      let td_inz = noise2(td_iux * td_frq * 0.41, td_iuy * td_frq * 0.41, td_seed * 7.0 + td_fr * 0.61);
+      let td_ig = smoothstep(0.60, 0.78, td_inz) * td_iamp * 0.45;
+      let td_ir = (hash3(td_iux * 1.7 + 3.0, td_iuy * 1.3 + 7.0, td_fr * 0.9 + 1.0) - 0.5) * 2.0;
+      let td_igg = (hash3(td_iux * 2.1 + 5.0, td_iuy * 1.9 + 2.0, td_fr * 0.9 + 4.0) - 0.5) * 2.0;
+      let td_ib = (hash3(td_iux * 2.7 + 9.0, td_iuy * 2.3 + 6.0, td_fr * 0.9 + 7.0) - 0.5) * 2.0;
+      td_cr += td_ir * td_ig;
+      td_cg += td_igg * td_ig;
+      td_cb += td_ib * td_ig;
+    }
+
+    // Ghosting: up to 8 capped copies, positive or negative, optionally ghost-only blurred.
+    let td_ng = clamp(param("num_ghosts"), 0.0, 8.0);
+    let td_gamp = clamp(param("ghost_amp"), 0.0, 10.0) * td_rec;
+    if (td_ng >= 1.0 && td_gamp > 0.0001) {
+      let td_gsp = max(param("spacing"), 0.0);
+      let td_gvary = clamp(param("vary_position"), 0.0, 1.0);
+      let td_gneg = clamp(param("negative_ghosts"), 0.0, 1.0);
+      let td_gsh = param("shift");
+      let td_gblur = clamp(param("blur"), 0.0, 100.0);
+      let td_gw = td_gamp * 0.35 / td_ng;
+      for (let td_gi = 1.0; td_gi <= td_ng; td_gi += 1.0) {
+        let td_g1 = hash2(td_gi * 3.17 + td_seed * 5.0, 1.7);
+        let td_g2 = hash2(td_gi * 5.31 + td_seed * 2.0, 9.2);
+        let td_g3 = hash2(td_gi * 7.91 + td_seed * 3.0, 4.3);
+        let td_side = mix(1.0, (td_g2 < 0.35) ? -1.0 : 1.0, td_gvary);
+        let td_gdx = (td_gsh * 0.5 + td_side * td_gsp * (td_gi / td_ng) * (0.55 + 0.9 * td_g1 * td_gvary)) * td_w;
+        let td_gdy = (td_g3 - 0.5) * td_gsp * td_h * 0.25 * td_gvary;
+        let td_gqx = td_sx - td_gdx;
+        let td_gqy = td_sy - td_gdy;
+        if (td_gqx >= 0.0 && td_gqx <= td_w - 1.0 && td_gqy >= 0.0 && td_gqy <= td_h - 1.0) {
+          let td_gsr = input_r("source", td_gqx, td_gqy, 1.0, 0.0);
+          let td_gsg = input_g("source", td_gqx, td_gqy, 1.0, 0.0);
+          let td_gsb = input_b("source", td_gqx, td_gqy, 1.0, 0.0);
+          let td_gsa = clamp(input_a("source", td_gqx, td_gqy, 1.0, 0.0), 0.0, 1.0);
+          let td_gsinv = (td_gsa > 0.00001) ? 1.0 / td_gsa : 0.0;
+          let td_gr = clamp(td_gsr * td_gsinv, 0.0, 1.0);
+          let td_gg = clamp(td_gsg * td_gsinv, 0.0, 1.0);
+          let td_gb = clamp(td_gsb * td_gsinv, 0.0, 1.0);
+          if (td_gblur > 0.05) {
+            let td_gqx2 = td_gqx + td_gblur;
+            let td_gqy2 = td_gqy + td_gblur;
+            if (td_gqx2 <= td_w - 1.0 && td_gqy2 <= td_h - 1.0) {
+              let td_b2r = input_r("source", td_gqx2, td_gqy2, 1.0, 0.0);
+              let td_b2g = input_g("source", td_gqx2, td_gqy2, 1.0, 0.0);
+              let td_b2b = input_b("source", td_gqx2, td_gqy2, 1.0, 0.0);
+              let td_b2a = clamp(input_a("source", td_gqx2, td_gqy2, 1.0, 0.0), 0.0, 1.0);
+              let td_b2i = (td_b2a > 0.00001) ? 1.0 / td_b2a : 0.0;
+              td_gr = 0.5 * (td_gr + clamp(td_b2r * td_b2i, 0.0, 1.0));
+              td_gg = 0.5 * (td_gg + clamp(td_b2g * td_b2i, 0.0, 1.0));
+              td_gb = 0.5 * (td_gb + clamp(td_b2b * td_b2i, 0.0, 1.0));
+            }
+          }
+          let td_ginv = (td_g3 < td_gneg) ? -1.0 : 1.0;
+          td_cr += td_gr * td_ginv * td_gw;
+          td_cg += td_gg * td_ginv * td_gw;
+          td_cb += td_gb * td_ginv * td_gw;
+        }
+      }
+    }
+
+    // Hum bars: main + smaller interfering pulse waves rolling vertically.
+    let td_bars = clamp(param("bars_brightness"), 0.0, 10.0) * min(td_rec, 2.0);
+    if (td_bars > 0.0001) {
+      let td_bfr = max(param("bar_frequency"), 0.1);
+      let td_b1w = clamp(param("bar1_width"), 0.0, 1.0);
+      let td_b2f = max(param("bar2_rel_frequency"), 1.0);
+      let td_broll = param("bar_roll_speed");
+      let td_ph = y / td_h * td_bfr - time * td_broll * 0.23;
+      let td_bs1 = clamp(param("bar_sharpness"), 0.0, 10.0);
+      let td_bs2 = clamp(param("bar2_sharpness"), 0.0, 10.0);
+      let td_w1 = 0.5;
+      if (td_bs1 > 0.0001 && td_b1w > 0.0001) {
+        td_w1 = td_pulse(td_ph, td_b1w, 0.08 / max(td_bs1, 0.02));
+      }
+      let td_w2 = 0.5;
+      if (td_bs2 > 0.0001) {
+        td_w2 = td_pulse(td_ph * td_b2f, 0.5, 0.08 / max(td_bs2, 0.01));
+      }
+      let td_bmod = max(1.0 + td_bars * ((td_w1 * 2.0 - 1.0) * 0.5 + (td_w2 * 2.0 - 1.0) * 0.2), 0.0);
+      td_cr *= td_bmod;
+      td_cg *= td_bmod;
+      td_cb *= td_bmod;
+    }
+
+    // Color stripes: rolling diagonal RGB sine bands.
+    let td_cstr = clamp(param("color_stripes_amplitude"), 0.0, 10.0) * td_rec * 0.3;
+    if (td_cstr > 0.0001) {
+      let td_cang = radians(param("color_angle"));
+      let td_cf = clamp(param("color_frequency"), 1.0, 40.0);
+      let td_cp = td_cf * ((x / td_w) * cos(td_cang) + (y / td_h) * sin(td_cang)) + time * param("roll_speed") * 0.13;
+      td_cr += sin(6.28318530718 * td_cp) * td_cstr;
+      td_cg += sin(6.28318530718 * (td_cp + 0.3333333)) * td_cstr;
+      td_cb += sin(6.28318530718 * (td_cp + 0.6666667)) * td_cstr;
+    }
+
+    // Fast-forward noise inside torn bands.
+    if (td_ff > 0.001 && td_ffgate > 0.001) {
+      let td_fn = (hash2(floor(x / max(td_w * 0.05, 1.0)) + td_ffgate * 17.0, td_fr * 1.7 + td_seed * 9.0) - 0.5) * 0.28 * min(td_ff, 3.0) * td_ffgate;
+      td_cr += td_fn;
+      td_cg += td_fn;
+      td_cb += td_fn;
+    }
+
+    // Tape dropouts: bright horizontal segments on dropout rows/frames.
+    let td_drop = clamp(param("tape_dropout_brightness"), 0.0, 10.0);
+    if (td_drop > 0.0001) {
+      let td_dfreq = clamp(param("dropout_y_frequency"), 0.0, 50.0);
+      let td_dthr = clamp(param("dropout_y_threshold"), 0.0, 1.0);
+      let td_dalw = clamp(param("dropouts_always"), 0.0, 1.0);
+      let td_dlen = clamp(param("dropout_length"), 0.0, 1.0) * td_w;
+      let td_dgap = clamp(param("dropout_gap_length"), 0.0, 2.0) * td_w;
+      let td_dper = max(td_dlen + td_dgap, 1.0);
+      let td_drn = noise1(y / td_h * max(td_dfreq, 0.0) * 0.6 + 2.0, td_fr + td_seed * 5.0);
+      let td_drow = smoothstep(1.0 - td_dthr - 0.04, 1.0 - td_dthr + 0.04, td_drn);
+      let td_dframe = 1.0 - smoothstep(td_dalw - 0.02, td_dalw + 0.02, hash2(td_fr + 3.0, td_seed * 23.0 + 1.0));
+      let td_drowid = floor(y / td_h * max(td_dfreq, 0.0) * 14.0 + 1.0);
+      let td_doff = hash2(td_drowid + 4.0, td_fr * 0.31 + td_seed * 7.0) * td_dper;
+      let td_dseg = 1.0 - step(td_dlen, mod(x + td_doff, td_dper));
+      let td_dm = td_drow * td_dframe * td_dseg * td_drop * 0.75;
+      td_cr += td_dm;
+      td_cg += td_dm;
+      td_cb += td_dm;
+    }
+
+    // Scanlines: cosine modulation in output row space.
+    let td_scan = clamp(param("scanlines"), 0.0, 10.0);
+    if (td_scan > 0.0001) {
+      let td_sfr = max(param("scanlines_rel_frequency"), 0.0) * td_tv * (td_h / td_w) * 0.5;
+      let td_scm = max(1.0 - clamp(td_scan, 0.0, 1.5) * (0.5 + 0.5 * cos(6.28318530718 * y / td_h * td_sfr)), 0.0);
+      td_cr *= td_scm;
+      td_cg *= td_scm;
+      td_cb *= td_scm;
+    }
+
+    // Mono mode: black-and-white TV before orthicon/grade.
+    if (param_enum_is("mode", "TVDamage Mono")) {
+      let td_ml = td_luma(td_cr, td_cg, td_cb);
+      td_cr = td_ml;
+      td_cg = td_ml;
+      td_cb = td_ml;
+    }
+
+    // Orthicon dark halo from 4 capped cardinal neighbor samples around the shifted position.
+    let td_orth = clamp(param("orthicon"), 0.0, 10.0);
+    if (td_orth > 0.0001) {
+      let td_od = clamp(param("darks_width"), 0.0, 5.0) * 0.05 * min(td_w, td_h);
+      let td_oth = max(param("threshold"), 0.0);
+      let td_amax = 0.0;
+      if (td_od > 0.01) {
+        let td_n1 = td_luma(input_r("source", td_sx + td_od, td_sy, 1.0, 0.0), input_g("source", td_sx + td_od, td_sy, 1.0, 0.0), input_b("source", td_sx + td_od, td_sy, 1.0, 0.0));
+        let td_n2 = td_luma(input_r("source", td_sx - td_od, td_sy, 1.0, 0.0), input_g("source", td_sx - td_od, td_sy, 1.0, 0.0), input_b("source", td_sx - td_od, td_sy, 1.0, 0.0));
+        let td_n3 = td_luma(input_r("source", td_sx, td_sy + td_od, 1.0, 0.0), input_g("source", td_sx, td_sy + td_od, 1.0, 0.0), input_b("source", td_sx, td_sy + td_od, 1.0, 0.0));
+        let td_n4 = td_luma(input_r("source", td_sx, td_sy - td_od, 1.0, 0.0), input_g("source", td_sx, td_sy - td_od, 1.0, 0.0), input_b("source", td_sx, td_sy - td_od, 1.0, 0.0));
+        td_amax = max(max(td_n1, td_n2), max(td_n3, td_n4));
+      }
+      let td_dark = clamp(1.0 - td_orth * 0.35 * clamp(td_amax - td_oth, 0.0, 1.0), 0.1, 1.0);
+      td_cr *= td_dark;
+      td_cg *= td_dark;
+      td_cb *= td_dark;
+    }
+
+    // Vignette.
+    let td_vd = clamp(param("vignette_darkness"), 0.0, 1.0);
+    if (td_vd > 0.0001) {
+      let td_vr = max(param("vignette_radius"), 0.001);
+      let td_vs = max(param("vignette_edge_softness"), 0.001);
+      let td_vh = max(param("vignette_rel_height"), 0.1);
+      let td_vx = (x - td_cx) / (td_w * 0.5);
+      let td_vy = ((y - td_cy) / (td_h * 0.5)) / td_vh;
+      let td_vdist = hypot(td_vx, td_vy) / td_vr;
+      let td_vig = 1.0 - td_vd * smoothstep(1.0 - td_vs, 1.0 + td_vs, td_vdist);
+      td_cr *= td_vig;
+      td_cg *= td_vig;
+      td_cb *= td_vig;
+    }
+
+    // Color Correct: hue rotation, saturation, lights/darks scale and tints.
+    let td_hang = radians(param("hue_shift"));
+    let td_hc = cos(td_hang);
+    let td_hs = sin(td_hang);
+    let td_hk = (1.0 - td_hc) / 3.0;
+    let td_hq = 0.577350269 * td_hs;
+    let td_hr = td_cr;
+    let td_hg = td_cg;
+    let td_hb = td_cb;
+    td_cr = (td_hc + td_hk) * td_hr + (td_hk - td_hq) * td_hg + (td_hk + td_hq) * td_hb;
+    td_cg = (td_hk + td_hq) * td_hr + (td_hc + td_hk) * td_hg + (td_hk - td_hq) * td_hb;
+    td_cb = (td_hk - td_hq) * td_hr + (td_hk + td_hq) * td_hg + (td_hc + td_hk) * td_hb;
+    let td_sat = max(param("saturation"), 0.0);
+    let td_sl0 = td_luma(td_cr, td_cg, td_cb);
+    td_cr = td_sl0 + (td_cr - td_sl0) * td_sat;
+    td_cg = td_sl0 + (td_cg - td_sl0) * td_sat;
+    td_cb = td_sl0 + (td_cb - td_sl0) * td_sat;
+    let td_scl = max(param("scale_lights"), 0.0);
+    let td_offd = param("offset_darks");
+    let td_tl_r = param_r("tint_lights");
+    let td_tl_g = param_g("tint_lights");
+    let td_tl_b = param_b("tint_lights");
+    let td_td_r = param_r("tint_darks");
+    let td_td_g = param_g("tint_darks");
+    let td_td_b = param_b("tint_darks");
+    let td_dk = 1.0 - clamp(td_luma(td_cr, td_cg, td_cb), 0.0, 1.0);
+    td_cr = td_cr * td_scl * td_tl_r + td_offd + td_td_r * td_dk;
+    td_cg = td_cg * td_scl * td_tl_g + td_offd + td_td_g * td_dk;
+    td_cb = td_cb * td_scl * td_tl_b + td_offd + td_td_b * td_dk;
+
+    // Optional Mask: white = damaged result, black = untouched original source.
+    if (input_available("mask")) {
+      let td_osr = r;
+      let td_osg = g;
+      let td_osb = b;
+      let td_osa = clamp(a, 0.0, 1.0);
+      let td_oinv = (td_osa > 0.00001) ? 1.0 / td_osa : 0.0;
+      let td_orr = clamp(td_osr * td_oinv, 0.0, 1.0);
+      let td_org = clamp(td_osg * td_oinv, 0.0, 1.0);
+      let td_orb = clamp(td_osb * td_oinv, 0.0, 1.0);
+      let td_mb = clamp(param("blur_mask"), 0.0, 200.0);
+      let td_mr = input_r("mask", x, y, 1.0, 0.0);
+      let td_mg = input_g("mask", x, y, 1.0, 0.0);
+      let td_mb0 = input_b("mask", x, y, 1.0, 0.0);
+      let td_ma = input_a("mask", x, y, 1.0, 0.0);
+      if (td_mb > 0.0001) {
+        td_mr = 0.25 * (input_r("mask", x - td_mb, y - td_mb, 1.0, 0.0) + input_r("mask", x + td_mb, y - td_mb, 1.0, 0.0) + input_r("mask", x - td_mb, y + td_mb, 1.0, 0.0) + input_r("mask", x + td_mb, y + td_mb, 1.0, 0.0));
+        td_mg = 0.25 * (input_g("mask", x - td_mb, y - td_mb, 1.0, 0.0) + input_g("mask", x + td_mb, y - td_mb, 1.0, 0.0) + input_g("mask", x - td_mb, y + td_mb, 1.0, 0.0) + input_g("mask", x + td_mb, y + td_mb, 1.0, 0.0));
+        td_mb0 = 0.25 * (input_b("mask", x - td_mb, y - td_mb, 1.0, 0.0) + input_b("mask", x + td_mb, y - td_mb, 1.0, 0.0) + input_b("mask", x - td_mb, y + td_mb, 1.0, 0.0) + input_b("mask", x + td_mb, y + td_mb, 1.0, 0.0));
+        td_ma = 0.25 * (input_a("mask", x - td_mb, y - td_mb, 1.0, 0.0) + input_a("mask", x + td_mb, y - td_mb, 1.0, 0.0) + input_a("mask", x - td_mb, y + td_mb, 1.0, 0.0) + input_a("mask", x + td_mb, y + td_mb, 1.0, 0.0));
+      }
+      let td_ma1 = clamp(td_ma, 0.0, 1.0);
+      let td_minv = (td_ma1 > 0.00001) ? 1.0 / td_ma1 : 0.0;
+      let td_mlum = 0.2126 * clamp(td_mr * td_minv, 0.0, 1.0) + 0.7152 * clamp(td_mg * td_minv, 0.0, 1.0) + 0.0722 * clamp(td_mb0 * td_minv, 0.0, 1.0);
+      let td_mval = param_enum_is("mask_use", "Alpha") ? td_ma1 : td_mlum;
+      if (param_bool("invert_mask")) {
+        td_mval = 1.0 - td_mval;
+      }
+      td_cr = mix(td_orr, td_cr, td_mval);
+      td_cg = mix(td_org, td_cg, td_mval);
+      td_cb = mix(td_orb, td_cb, td_mval);
+    }
+
+    let td_oa = clamp(td_ca, 0.0, 1.0);
+    r = clamp(td_cr, 0.0, 1.0) * td_oa;
+    g = clamp(td_cg, 0.0, 1.0) * td_oa;
+    b = clamp(td_cb, 0.0, 1.0) * td_oa;
+    a = td_oa;
+  }
+}

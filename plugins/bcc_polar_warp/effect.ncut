@@ -1,0 +1,81 @@
+// BCC+ Polar Warp - NinoCut MainFX (v3, clean-room)
+// Vendor reference: Boris FX Continuum 2027, BCC Warp category.
+// Single-pass polar coordinate warp: one nearest-neighbour lookup per pixel
+// (filter 0, clamp wrap) after Wrap X/Y resolution; out-of-bounds pixels in
+// Wrap "No" mode early-out to transparent without sampling.
+output rgba8;
+
+shader {
+  let pw_cx = param_x("center") * width;
+  let pw_cy = param_y("center") * height;
+  let pw_sx = max(param("stretch_x"), 1.0) / 100.0;
+  let pw_sy = max(param("stretch_y"), 1.0) / 100.0;
+  let pw_dx = (x - pw_cx) / pw_sx;
+  let pw_dy = (y - pw_cy) / pw_sy;
+  let pw_half = max(0.5 * min(width, height), 1.0);
+  let pw_r = hypot(pw_dx, pw_dy);
+  let pw_rn = pw_r / pw_half;
+  let pw_th = atan2(pw_dy, pw_dx);
+
+  // Angle Rotation + Angle Speed; swirling grows with radius up to Swirling Radius.
+  let pw_rot = radians(param("angle_rotation") + param("angle_speed") * time);
+  let pw_sr = max(param("swirling_radius"), 0.01) / 100.0;
+  let pw_sw = smoothstep(0.0, pw_sr, pw_rn);
+  let pw_theta = pw_th - pw_rot + radians(param("swirling_angle")) * pw_sw;
+  let pw_rep = param("angle_repeats");
+  let pw_u = pw_theta / 6.283185307179586 * pw_rep + 0.5;
+
+  // Radial coordinate: ri and ro are normalized to half of the short side.
+  let pw_ri = clamp(param("inner_radius"), -100.0, 300.0) / 100.0;
+  let pw_ro = 1.0 + clamp(param("outer_radius"), -95.0, 300.0) / 100.0;
+  let pw_span = pw_ro - pw_ri;
+  if (abs(pw_span) < 0.001) { pw_span = (pw_span >= 0.0) ? 0.001 : -0.001; }
+  let pw_off = param("radius_offset") / 100.0 + param("radius_offset_speed") * time;
+  let pw_v = (pw_rn - pw_off - pw_ri) / pw_span;
+
+  // Wrap X (angular / source X axis): No = transparent outside, Tile = fract, Reflect = mirror.
+  let pw_okx = 1.0;
+  if (param_enum_is("wrap_x", "No")) {
+    if ((pw_u < 0.0) || (pw_u > 1.0)) { pw_okx = 0.0; }
+    pw_u = clamp(pw_u, 0.0, 1.0);
+  } else if (param_enum_is("wrap_x", "Reflect")) {
+    let pw_mx = mod(pw_u, 2.0);
+    pw_u = 1.0 - abs(pw_mx - 1.0);
+  } else {
+    pw_u = fract(pw_u);
+  }
+
+  // Wrap Y (radial / source Y axis).
+  let pw_oky = 1.0;
+  if (param_enum_is("wrap_y", "No")) {
+    if ((pw_v < 0.0) || (pw_v > 1.0)) { pw_oky = 0.0; }
+    pw_v = clamp(pw_v, 0.0, 1.0);
+  } else if (param_enum_is("wrap_y", "Reflect")) {
+    let pw_my = mod(pw_v, 2.0);
+    pw_v = 1.0 - abs(pw_my - 1.0);
+  } else {
+    pw_v = fract(pw_v);
+  }
+
+  let pw_inside = (pw_okx > 0.5) && (pw_oky > 0.5);
+  if (param_enum_is("view", "Matte")) {
+    let pw_mv = pw_inside ? 1.0 : 0.0;
+    r = pw_mv;
+    g = pw_mv;
+    b = pw_mv;
+    a = 1.0;
+  } else if (!pw_inside) {
+    // Transparent early-out: no source lookup needed.
+    r = 0.0;
+    g = 0.0;
+    b = 0.0;
+    a = 0.0;
+  } else {
+    let pw_qx = pw_u * (width - 1.0);
+    let pw_qy = pw_v * (height - 1.0);
+    r = input_r("source", pw_qx, pw_qy, 0.0, 0.0);
+    g = input_g("source", pw_qx, pw_qy, 0.0, 0.0);
+    b = input_b("source", pw_qx, pw_qy, 0.0, 0.0);
+    a = input_a("source", pw_qx, pw_qy, 0.0, 0.0);
+  }
+}

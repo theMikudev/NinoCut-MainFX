@@ -1,0 +1,177 @@
+// StripSlide - NinoCut MainFX (v3, clean-room)
+// Vendor reference: Boris FX Sapphire 2027, Other Stylize (S_StripSlide).
+// Clean-room: divides the frame into rotated strips that slide off one at a time, revealing an optional Background input.
+output rgba8;
+
+shader {
+  let ss_alpha = clamp(a, 0.0, 1.0);
+  let ss_all = param_enum_is("opacity", "All Opaque");
+  let ss_apm = param_enum_is("opacity", "As Premult");
+  let ss_wrap = param_enum("wrap");
+
+  // Global frame coordinates.
+  let ss_cx = (width - 1.0) * 0.5;
+  let ss_cy = (height - 1.0) * 0.5;
+  let ss_ang = clamp(param("strip_angle"), -360.0, 360.0) * 0.017453292519943295;
+  let ss_ca = cos(ss_ang);
+  let ss_sa = sin(ss_ang);
+  let ss_px = x - ss_cx;
+  let ss_py = y - ss_cy;
+  let ss_u = ss_px * ss_ca + ss_py * ss_sa;
+  let ss_v = -ss_px * ss_sa + ss_py * ss_ca;
+  let ss_w = max(width, 1.0);
+  let ss_h = max(height, 1.0);
+
+  // Strip layout: variable-width strips via jittered boundaries around nominal cells.
+  let ss_size = clamp(param("strip_size"), 0.01, 1.0);
+  let ss_rnd = clamp(param("randomize_size"), 0.0, 1.0);
+  let ss_shift = param("strip_shift");
+  let ss_seed = max(param("seed"), 0.0) * 17.0;
+  let ss_zn = ss_v / ss_h + 0.5 + ss_shift * ss_size;
+  let ss_n0 = floor(ss_zn / ss_size);
+  let ss_b0 = ss_n0 * ss_size + (hash1(ss_n0 * 12.9898 + ss_seed) - 0.5) * 2.0 * ss_rnd * 0.42 * ss_size;
+  let ss_b1 = (ss_n0 + 1.0) * ss_size + (hash1((ss_n0 + 1.0) * 12.9898 + ss_seed) - 0.5) * 2.0 * ss_rnd * 0.42 * ss_size;
+  let ss_sn = ss_n0;
+  if (ss_zn < ss_b0) {
+    ss_sn = ss_n0 - 1.0;
+  } else if (ss_zn >= ss_b1) {
+    ss_sn = ss_n0 + 1.0;
+  }
+  let ss_svis = (ss_sn + 0.5) * ss_size - ss_shift * ss_size;
+
+  // Order rank in 0..1: lower rank starts earlier.
+  let ss_rank = clamp(ss_svis, 0.0, 1.0);
+  if (param_enum_is("order", "Bottom Up")) {
+    ss_rank = 1.0 - ss_rank;
+  } else if (param_enum_is("order", "Center Out")) {
+    ss_rank = clamp(abs(ss_svis - 0.5) * 2.0, 0.0, 1.0);
+  } else if (param_enum_is("order", "Edges In")) {
+    ss_rank = 1.0 - clamp(abs(ss_svis - 0.5) * 2.0, 0.0, 1.0);
+  } else if (param_enum_is("order", "Random")) {
+    ss_rank = hash1(ss_sn * 7.31 + ss_seed * 3.1 + 0.37);
+  }
+
+  // Timing: per-strip slide duration and slow-start easing.
+  let ss_amt = clamp(param("amount"), 0.0, 1.0);
+  let ss_speed = max(param("speed"), 1.0);
+  let ss_dur = clamp(1.0 / (1.0 + 0.12 * ss_speed), 0.05, 1.0);
+  let ss_p = clamp((ss_amt - ss_rank * (1.0 - ss_dur)) / ss_dur, 0.0, 1.0);
+  let ss_pe = ss_p * mix(1.0, ss_p, clamp(param("slow_start"), 0.0, 1.0));
+  let ss_span = abs(width * ss_ca) + abs(height * ss_sa) + ss_size * ss_h + 4.0;
+  let ss_travel = ss_pe * ss_span;
+  let ss_mb = clamp(param("motion_blur"), 0.0, 20.0);
+  let ss_blur = ss_mb * 0.04 * ss_span * smoothstep(0.0, 0.05, ss_pe) * (1.0 - smoothstep(0.95, 1.0, ss_pe));
+  let ss_taps = 1.0;
+  if (ss_blur > 0.25 && ss_pe > 0.0001 && ss_pe < 0.9999) {
+    ss_taps = 4.0;
+  }
+
+  // Crop input bounds in source pixel coordinates (each side <= 49% so the rect stays valid).
+  let ss_x0 = clamp(param("crop_left"), 0.0, ss_w * 0.49);
+  let ss_x1 = ss_w - 1.0 - clamp(param("crop_right"), 0.0, ss_w * 0.49);
+  let ss_y0 = clamp(param("crop_top"), 0.0, ss_h * 0.49);
+  let ss_y1 = ss_h - 1.0 - clamp(param("crop_bottom"), 0.0, ss_h * 0.49);
+  let ss_cw = max(ss_x1 - ss_x0, 0.0001);
+  let ss_ch = max(ss_y1 - ss_y0, 0.0001);
+
+  // Accumulate strip source over capped motion-blur taps.
+  let ss_ar = 0.0;
+  let ss_ag = 0.0;
+  let ss_ab = 0.0;
+  let ss_aa = 0.0;
+  let ss_ac = 0.0;
+  for (let ss_k = 0.0; ss_k < ss_taps; ss_k += 1.0) {
+    let ss_f = (ss_taps > 1.5) ? (ss_k / (ss_taps - 1.0)) : 0.0;
+    let ss_us = ss_u - ss_travel + ss_blur * ss_f;
+    let ss_sx = ss_cx + ss_us * ss_ca - ss_v * ss_sa;
+    let ss_sy = ss_cy + ss_us * ss_sa + ss_v * ss_ca;
+    let ss_cov = 1.0;
+    let ss_ok = (ss_sx >= 0.0 && ss_sx <= ss_w - 1.0 && ss_sy >= 0.0 && ss_sy <= ss_h - 1.0);
+    if (!ss_ok) {
+      // Once a strip leaves the original frame it is gone: Background is revealed.
+      ss_cov = 0.0;
+    } else if (ss_sx < ss_x0 || ss_sx > ss_x1 || ss_sy < ss_y0 || ss_sy > ss_y1) {
+      if (param_enum_is("wrap", "Tile")) {
+        ss_sx = ss_x0 + mod(ss_sx - ss_x0, ss_cw);
+        ss_sy = ss_y0 + mod(ss_sy - ss_y0, ss_ch);
+      } else if (param_enum_is("wrap", "Reflect")) {
+        let ss_qx = mod(ss_sx - ss_x0, 2.0 * ss_cw);
+        let ss_qy = mod(ss_sy - ss_y0, 2.0 * ss_ch);
+        ss_sx = ss_x0 + ((ss_qx <= ss_cw) ? ss_qx : (2.0 * ss_cw - ss_qx));
+        ss_sy = ss_y0 + ((ss_qy <= ss_ch) ? ss_qy : (2.0 * ss_ch - ss_qy));
+      } else {
+        ss_cov = 0.0;
+      }
+    }
+    if (ss_cov > 0.5) {
+      let ss_sr = input_r("source", ss_sx, ss_sy, 1.0, 0.0);
+      let ss_sg = input_g("source", ss_sx, ss_sy, 1.0, 0.0);
+      let ss_sb = input_b("source", ss_sx, ss_sy, 1.0, 0.0);
+      let ss_sa = input_a("source", ss_sx, ss_sy, 1.0, 0.0);
+      if (ss_all) {
+        ss_ar += clamp(ss_sr, 0.0, 1.0);
+        ss_ag += clamp(ss_sg, 0.0, 1.0);
+        ss_ab += clamp(ss_sb, 0.0, 1.0);
+        ss_aa += 1.0;
+      } else if (ss_apm) {
+        ss_ar += clamp(ss_sr, 0.0, 1.0);
+        ss_ag += clamp(ss_sg, 0.0, 1.0);
+        ss_ab += clamp(ss_sb, 0.0, 1.0);
+        ss_aa += clamp(ss_sa, 0.0, 1.0);
+      } else {
+        let ss_sa1 = clamp(ss_sa, 0.0, 1.0);
+        let ss_sinv = (ss_sa1 > 0.00001) ? 1.0 / ss_sa1 : 0.0;
+        ss_ar += clamp(ss_sr * ss_sinv, 0.0, 1.0) * ss_sa1;
+        ss_ag += clamp(ss_sg * ss_sinv, 0.0, 1.0) * ss_sa1;
+        ss_ab += clamp(ss_sb * ss_sinv, 0.0, 1.0) * ss_sa1;
+        ss_aa += ss_sa1;
+      }
+      ss_ac += 1.0;
+    }
+  }
+  let ss_inv = 1.0 / ss_taps;
+  ss_ar *= ss_inv;
+  ss_ag *= ss_inv;
+  ss_ab *= ss_inv;
+  ss_aa *= ss_inv;
+  ss_ac *= ss_inv;
+
+  // Optional Background input (missing/unavailable = transparent black).
+  let ss_bgr = 0.0;
+  let ss_bgg = 0.0;
+  let ss_bgb = 0.0;
+  let ss_bga = 0.0;
+  if (input_available("background")) {
+    ss_bgr = input_r("background", x, y, 1.0, 0.0);
+    ss_bgg = input_g("background", x, y, 1.0, 0.0);
+    ss_bgb = input_b("background", x, y, 1.0, 0.0);
+    ss_bga = input_a("background", x, y, 1.0, 0.0);
+  }
+  let ss_ba = clamp(ss_bga, 0.0, 1.0);
+  let ss_binv = (ss_ba > 0.00001) ? 1.0 / ss_ba : 0.0;
+  let ss_bwr = clamp(ss_bgr * ss_binv, 0.0, 1.0);
+  let ss_bwg = clamp(ss_bgg * ss_binv, 0.0, 1.0);
+  let ss_bwb = clamp(ss_bgb * ss_binv, 0.0, 1.0);
+
+  if (ss_all) {
+    // Opaque straight composite: slid-in source pixels over Background, alpha 1.
+    r = clamp(ss_ar + clamp(ss_bgr, 0.0, 1.0) * (1.0 - ss_ac), 0.0, 1.0);
+    g = clamp(ss_ag + clamp(ss_bgg, 0.0, 1.0) * (1.0 - ss_ac), 0.0, 1.0);
+    b = clamp(ss_ab + clamp(ss_bgb, 0.0, 1.0) * (1.0 - ss_ac), 0.0, 1.0);
+    a = 1.0;
+  } else if (ss_apm) {
+    // Premultiplied direct composite: stored strip RGB/alpha over stored Background.
+    r = clamp(ss_ar + clamp(ss_bgr, 0.0, 1.0) * (1.0 - ss_ac), 0.0, 1.0);
+    g = clamp(ss_ag + clamp(ss_bgg, 0.0, 1.0) * (1.0 - ss_ac), 0.0, 1.0);
+    b = clamp(ss_ab + clamp(ss_bgb, 0.0, 1.0) * (1.0 - ss_ac), 0.0, 1.0);
+    a = clamp(ss_aa + ss_ba * (1.0 - ss_ac), 0.0, 1.0);
+  } else {
+    // Normal: straight strip over straight Background, premultiplied output.
+    let ss_sa_f = clamp(ss_aa, 0.0, 1.0);
+    let ss_oa = clamp(ss_sa_f + ss_ba * (1.0 - ss_sa_f), 0.0, 1.0);
+    r = clamp(ss_ar + ss_bwr * ss_ba * (1.0 - ss_sa_f), 0.0, 1.0);
+    g = clamp(ss_ag + ss_bwg * ss_ba * (1.0 - ss_sa_f), 0.0, 1.0);
+    b = clamp(ss_ab + ss_bwb * ss_ba * (1.0 - ss_sa_f), 0.0, 1.0);
+    a = ss_oa;
+  }
+}

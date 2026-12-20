@@ -1,0 +1,143 @@
+// BCC Turbulence - NinoCut MainFX (v3, clean-room)
+// Vendor reference: Boris FX Continuum 2027, BCC Warp category.
+// Displacement-map driven by a layered 3D noise field; one nearest-neighbour
+// source lookup per moved pixel (filter 0, edge-mode wrap); View Texture,
+// neutral and Transparent out-of-bounds pixels skip the lookup.
+output rgba8;
+
+fn tb_noise(u, v, z, sd, nt) =
+  (nt < 0.5) ? noise3(u, v, z, sd) :
+  ((nt < 1.5) ? fbm3(u, v, z, sd, 2.0) :
+  ((nt < 2.5) ? abs(2.0 * fbm3(u, v, z, sd, 2.0) - 1.0) :
+  ((nt < 3.5) ? (1.0 - abs(2.0 * noise3(u, v, z, sd) - 1.0)) :
+  clamp(worley2(u + 0.37 * z, v - 0.23 * z, sd), 0.0, 1.0))));
+
+shader {
+  let tb_nt = param_enum("noise_type");
+  let tb_scale = max(param("scale"), 1.0) / 100.0 * 160.0;
+  let tb_int = clamp(param("intensity"), 0.0, 400.0) / 100.0;
+  let tb_ref = (clamp(param("reference_level"), 0.0, 100.0) - 50.0) / 100.0;
+  let tb_layers = clamp(round(param("turbulence")), 1.0, 6.0);
+  let tb_fb = clamp(param("feedback"), 0.0, 100.0) / 100.0;
+  let tb_sub = clamp(param("sub_scaling"), 10.0, 200.0) / 100.0;
+  let tb_tasp = clamp(param("turbulence_aspect"), 10.0, 400.0) / 100.0;
+  let tb_trot = radians(clamp(param("turbulence_rotation"), -180.0, 180.0));
+  let tb_tox = clamp(param_x("turbulence_offset"), -10.0, 10.0);
+  let tb_toy = clamp(param_y("turbulence_offset"), -10.0, 10.0);
+  let tb_mixv = clamp(param("turbulence_mix"), 0.0, 100.0) / 100.0;
+  let tb_ax = param_x("anchor") * width;
+  let tb_ay = param_y("anchor") * height;
+  let tb_aspect = max(clamp(param("aspect"), 10.0, 400.0) / 100.0, 0.1);
+  let tb_rot = radians(clamp(param("rotation"), -360.0, 360.0));
+  let tb_ox = clamp(param_x("offset"), -10.0, 10.0) * 2.0;
+  let tb_oy = clamp(param_y("offset"), -10.0, 10.0) * 2.0;
+  let tb_seed = clamp(round(param("seed")), 0.0, 9999.0) * 7.13 + 11.0;
+  let tb_z = clamp(param("morph_start"), -100.0, 100.0) + clamp(param("morph_rate"), -10.0, 10.0) * time;
+  let tb_fang = radians(clamp(param("flow_direction"), -360.0, 360.0));
+  let tb_flow = clamp(param("flow_rate"), -10.0, 10.0) * time;
+
+  // Base noise-space coordinates: Anchor, Aspect (before rotation), Rotation, Offset, Flow.
+  let tb_rx = x - tb_ax;
+  let tb_ry = (y - tb_ay) / tb_aspect;
+  let tb_ca = cos(tb_rot);
+  let tb_sa = sin(tb_rot);
+  let tb_u0 = (tb_rx * tb_ca + tb_ry * tb_sa) / tb_scale + tb_ox + cos(tb_fang) * tb_flow;
+  let tb_v0 = (-tb_rx * tb_sa + tb_ry * tb_ca) / tb_scale + tb_oy + sin(tb_fang) * tb_flow;
+
+  // Layered turbulence: up to 6 layers, two decorrelated fields (X and Y displacement).
+  let tb_nx = 0.5;
+  let tb_ny = 0.5;
+  let tb_accx = 0.0;
+  let tb_accy = 0.0;
+  let tb_wsum = 0.0;
+  let tb_weight = 1.0;
+  let tb_scl = 1.0;
+  let tb_ang = 0.0;
+  let tb_offx = 0.0;
+  let tb_offy = 0.0;
+  let tb_fbx = 0.0;
+  let tb_fby = 0.0;
+  for (let tb_k = 0.0; tb_k < tb_layers; tb_k += 1.0) {
+    let tb_lca = cos(tb_ang);
+    let tb_lsa = sin(tb_ang);
+    let tb_dx0 = tb_u0 - tb_offx;
+    let tb_dy0 = (tb_v0 - tb_offy) / tb_tasp;
+    let tb_lu = (tb_dx0 * tb_lca + tb_dy0 * tb_lsa) / tb_scl;
+    let tb_lv = (-tb_dx0 * tb_lsa + tb_dy0 * tb_lca) / tb_scl;
+    let tb_lz = tb_z + tb_fbx * tb_fb * 1.5 + tb_k * 0.37;
+    let tb_vx = tb_noise(tb_lu + 3.1, tb_lv + 7.7, tb_lz, tb_seed + tb_k * 13.7, tb_nt);
+    let tb_vy = tb_noise(tb_lu + 19.3, tb_lv + 2.9, tb_lz, tb_seed + 53.7 + tb_k * 13.7, tb_nt);
+    tb_accx += tb_weight * tb_vx;
+    tb_accy += tb_weight * tb_vy;
+    tb_wsum += tb_weight;
+    tb_nx = tb_accx / max(tb_wsum, 0.0001);
+    tb_ny = tb_accy / max(tb_wsum, 0.0001);
+    tb_fbx = mix(tb_fbx, tb_vx, 0.5);
+    tb_fby = mix(tb_fby, tb_vy, 0.5);
+    tb_weight = tb_mixv;
+    tb_scl *= tb_sub;
+    tb_ang += tb_trot;
+    tb_offx += tb_tox;
+    tb_offy += tb_toy;
+  }
+
+  // Noise output: Intensity scaling + Reference Level phase offset.
+  tb_nx = clamp(0.5 + (tb_nx - 0.5) * tb_int + tb_ref, 0.0, 1.0);
+  tb_ny = clamp(0.5 + (tb_ny - 0.5) * tb_int + tb_ref, 0.0, 1.0);
+
+  if (param_bool("view_texture")) {
+    // View Texture: show the noise map directly (no source lookup).
+    r = tb_nx;
+    g = tb_nx;
+    b = tb_nx;
+    a = 1.0;
+  } else {
+    let tb_master = clamp(param("master"), 0.0, 400.0) / 100.0;
+    let tb_xd = clamp(param("x_displacement"), 0.0, 500.0) * tb_master;
+    let tb_yd = clamp(param("y_displacement"), 0.0, 500.0) * tb_master;
+    let tb_xr = clamp(param("x_reference"), 0.0, 100.0) / 100.0;
+    let tb_yr = clamp(param("y_reference"), 0.0, 100.0) / 100.0;
+    let tb_dx = (tb_xr - tb_nx) * 2.0 * tb_xd;
+    let tb_dy = (tb_yr - tb_ny) * 2.0 * tb_yd;
+
+    let tb_wrap = 0.0;
+    if (param_enum_is("edge_mode", "Reflect")) { tb_wrap = 2.0; }
+    else if (param_enum_is("edge_mode", "Wrap")) { tb_wrap = 1.0; }
+    let tb_trans = param_enum_is("edge_mode", "Transparent");
+    let tb_sx = x + tb_dx;
+    let tb_sy = y + tb_dy;
+    let tb_inb = (tb_sx >= -0.0005) && (tb_sx <= width - 1.0 + 0.0005) && (tb_sy >= -0.0005) && (tb_sy <= height - 1.0 + 0.0005);
+
+    if (tb_trans && !tb_inb) {
+      r = 0.0;
+      g = 0.0;
+      b = 0.0;
+      a = 0.0;
+    } else if ((abs(tb_dx) + abs(tb_dy)) > 0.0001) {
+      if (param_bool("process_alpha_only")) {
+        // Warp alpha only; keep straight RGB and re-premultiply by the new alpha.
+        let tb_oa = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+        let tb_na = clamp(input_a("source", tb_sx, tb_sy, 0.0, tb_wrap), 0.0, 1.0);
+        let tb_inv = (tb_oa > 0.0001) ? 1.0 / tb_oa : 0.0;
+        r = clamp(sample_r(0.0, 0.0) * tb_inv * tb_na, 0.0, 1.0);
+        g = clamp(sample_g(0.0, 0.0) * tb_inv * tb_na, 0.0, 1.0);
+        b = clamp(sample_b(0.0, 0.0) * tb_inv * tb_na, 0.0, 1.0);
+        a = tb_na;
+      } else {
+        r = input_r("source", tb_sx, tb_sy, 0.0, tb_wrap);
+        g = input_g("source", tb_sx, tb_sy, 0.0, tb_wrap);
+        b = input_b("source", tb_sx, tb_sy, 0.0, tb_wrap);
+        a = input_a("source", tb_sx, tb_sy, 0.0, tb_wrap);
+      }
+    }
+
+    // Clean-room Mix with Original (0 = displaced, 100 = source).
+    let tb_mix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+    if (tb_mix > 0.0001) {
+      r = mix(r, sample_r(0.0, 0.0), tb_mix);
+      g = mix(g, sample_g(0.0, 0.0), tb_mix);
+      b = mix(b, sample_b(0.0, 0.0), tb_mix);
+      a = mix(a, sample_a(0.0, 0.0), tb_mix);
+    }
+  }
+}

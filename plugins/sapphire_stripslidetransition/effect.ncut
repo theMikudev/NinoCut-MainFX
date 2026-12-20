@@ -1,0 +1,191 @@
+// StripSlideTransition - NinoCut MainFX (v3, clean-room)
+// Vendor reference: Boris FX Sapphire 2027, Other Transitions (S_StripSlideTransition).
+// Clean-room two-input transition: rotated/jittered strips slide off, on, or side by side with normal/all-opaque/premult opacity.
+output rgba8;
+
+fn sst_rank(svis, sidx, sd, ord) =
+  (ord < 0.5) ? clamp(svis, 0.0, 1.0) :
+  ((ord < 1.5) ? (1.0 - clamp(svis, 0.0, 1.0)) :
+  ((ord < 2.5) ? hash1(sidx * 7.31 + sd * 3.1 + 0.37) :
+  ((ord < 3.5) ? clamp(abs(svis - 0.5) * 2.0, 0.0, 1.0) :
+  (1.0 - clamp(abs(svis - 0.5) * 2.0, 0.0, 1.0)))));
+
+fn sst_wrapc(c, lo, hi, wrap) =
+  (c >= lo && c <= hi) ? c :
+  ((wrap < 1.5) ? (lo + mod(c - lo, max(hi - lo, 0.0001))) :
+  (lo + ((mod(c - lo, 2.0 * max(hi - lo, 0.0001)) <= max(hi - lo, 0.0001)) ? mod(c - lo, 2.0 * max(hi - lo, 0.0001)) : 2.0 * max(hi - lo, 0.0001) - mod(c - lo, 2.0 * max(hi - lo, 0.0001)))));
+
+fn sst_ok(c, size, lo, hi, wrap) =
+  ((c >= 0.0 && c <= size - 1.0) ? 1.0 : 0.0) * (((c >= lo && c <= hi) || wrap > 0.5) ? 1.0 : 0.0);
+
+shader {
+  let sst_raw = clamp(param("amount"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let sst_tf = duration * fps;
+    sst_raw = (sst_tf > 1.000001) ? clamp(frame / (sst_tf - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let sst_p = sst_raw;
+  if (param_enum_is("transition_dir", "Wipe On from Bg")) {
+    sst_p = 1.0 - sst_p;
+  }
+
+  if (sst_p <= 0.000001) {
+    r = r; g = g; b = b; a = a;
+  } else if (sst_p >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    let sst_w = max(width, 1.0);
+    let sst_h = max(height, 1.0);
+    let sst_tw = max(input_width("to"), 1.0);
+    let sst_th = max(input_height("to"), 1.0);
+    let sst_cx = (width - 1.0) * 0.5;
+    let sst_cy = (height - 1.0) * 0.5;
+    let sst_tcx = (input_width("to") - 1.0) * 0.5;
+    let sst_tcy = (input_height("to") - 1.0) * 0.5;
+    let sst_ang = radians(clamp(param("strip_angle"), -360.0, 360.0));
+    let sst_ca = cos(sst_ang);
+    let sst_sa = sin(sst_ang);
+    let sst_px = x - sst_cx;
+    let sst_py = y - sst_cy;
+    let sst_u = sst_px * sst_ca + sst_py * sst_sa;
+    let sst_v = -sst_px * sst_sa + sst_py * sst_ca;
+
+    // Strip layout with hashed jittered boundaries around nominal cells.
+    let sst_size = clamp(param("strip_size"), 0.01, 1.0);
+    let sst_rnd = clamp(param("randomize_size"), 0.0, 1.0);
+    let sst_shift = clamp(param("strip_shift"), -100.0, 100.0);
+    let sst_seed = max(param("seed"), 0.0) * 17.0;
+    let sst_zn = sst_v / sst_h + 0.5 + sst_shift * sst_size;
+    let sst_n0 = floor(sst_zn / sst_size);
+    let sst_b0 = sst_n0 * sst_size + (hash1(sst_n0 * 12.9898 + sst_seed) - 0.5) * 2.0 * sst_rnd * 0.42 * sst_size;
+    let sst_b1 = (sst_n0 + 1.0) * sst_size + (hash1((sst_n0 + 1.0) * 12.9898 + sst_seed) - 0.5) * 2.0 * sst_rnd * 0.42 * sst_size;
+    let sst_sn = sst_n0;
+    if (sst_zn < sst_b0) {
+      sst_sn = sst_n0 - 1.0;
+    } else if (sst_zn >= sst_b1) {
+      sst_sn = sst_n0 + 1.0;
+    }
+    let sst_svis = (sst_sn + 0.5) * sst_size - sst_shift * sst_size;
+    let sst_rank = sst_rank(sst_svis, sst_sn, sst_seed, param_enum("order"));
+
+    // Per-strip timing and slow-start easing.
+    let sst_speed = clamp(param("speed"), 1.0, 1000.0);
+    let sst_dur = clamp(1.0 / (1.0 + 0.12 * sst_speed), 0.05, 1.0);
+    let sst_lp = clamp((sst_p - sst_rank * (1.0 - sst_dur)) / sst_dur, 0.0, 1.0);
+    let sst_slow = clamp(param("slow_start"), 0.0, 1.0);
+    let sst_pe = sst_lp * mix(1.0, sst_lp, sst_slow);
+    let sst_span = abs(sst_w * sst_ca) + abs(sst_h * sst_sa) + sst_size * sst_h + 4.0;
+
+    // Capped 4-tap trailing motion blur along the slide axis.
+    let sst_mb = clamp(param("motion_blur"), 0.0, 20.0);
+    let sst_blur = sst_mb * 0.04 * sst_span * smoothstep(0.0, 0.05, sst_pe) * (1.0 - smoothstep(0.95, 1.0, sst_pe));
+    let sst_taps = (sst_blur > 0.25 && sst_pe > 0.0001 && sst_pe < 0.9999) ? 4.0 : 1.0;
+
+    // Crop regions for source and to (each side clamped to 49% so regions stay valid).
+    let sst_sx0 = clamp(param("crop_left"), 0.0, sst_w * 0.49);
+    let sst_sx1 = sst_w - 1.0 - clamp(param("crop_right"), 0.0, sst_w * 0.49);
+    let sst_sy0 = clamp(param("crop_top"), 0.0, sst_h * 0.49);
+    let sst_sy1 = sst_h - 1.0 - clamp(param("crop_bottom"), 0.0, sst_h * 0.49);
+    let sst_tx0 = clamp(param("crop_left"), 0.0, sst_tw * 0.49);
+    let sst_tx1 = sst_tw - 1.0 - clamp(param("crop_right"), 0.0, sst_tw * 0.49);
+    let sst_ty0 = clamp(param("crop_top"), 0.0, sst_th * 0.49);
+    let sst_ty1 = sst_th - 1.0 - clamp(param("crop_bottom"), 0.0, sst_th * 0.49);
+    let sst_wm = param_enum("wrap");
+    let sst_all = param_enum_is("opacity", "All Opaque");
+    let sst_apm = param_enum_is("opacity", "As Premult");
+    let sst_top_t = !param_enum_is("style", "Slide Off");
+
+    let sst_or = 0.0;
+    let sst_og = 0.0;
+    let sst_ob = 0.0;
+    let sst_oa = 0.0;
+    for (let sst_k = 0.0; sst_k < sst_taps; sst_k += 1.0) {
+      let sst_f = (sst_taps > 1.5) ? (sst_k / (sst_taps - 1.0)) : 0.0;
+      let sst_us = sst_u;
+      if (!param_enum_is("style", "Slide On")) {
+        sst_us = sst_u - sst_pe * sst_span + sst_blur * sst_f;
+      }
+      let sst_ui = sst_u;
+      if (!param_enum_is("style", "Slide Off")) {
+        sst_ui = sst_u + (1.0 - sst_pe) * sst_span + sst_blur * sst_f;
+      }
+      let sst_qsx = sst_cx + sst_us * sst_ca - sst_v * sst_sa;
+      let sst_qsy = sst_cy + sst_us * sst_sa + sst_v * sst_ca;
+      let sst_qtx = sst_tcx + sst_ui * sst_ca - sst_v * sst_sa;
+      let sst_qty = sst_tcy + sst_ui * sst_sa + sst_v * sst_ca;
+      let sst_scov = sst_ok(sst_qsx, sst_w, sst_sx0, sst_sx1, sst_wm) * sst_ok(sst_qsy, sst_h, sst_sy0, sst_sy1, sst_wm);
+      let sst_tcov = sst_ok(sst_qtx, sst_tw, sst_tx0, sst_tx1, sst_wm) * sst_ok(sst_qty, sst_th, sst_ty0, sst_ty1, sst_wm);
+
+      let sst_sr = 0.0; let sst_sg = 0.0; let sst_sb = 0.0; let sst_sa = 0.0;
+      if (sst_scov > 0.5) {
+        let sst_wsx = sst_wrapc(sst_qsx, sst_sx0, sst_sx1, sst_wm);
+        let sst_wsy = sst_wrapc(sst_qsy, sst_sy0, sst_sy1, sst_wm);
+        sst_sr = input_r("source", sst_wsx, sst_wsy, 0.0, 0.0);
+        sst_sg = input_g("source", sst_wsx, sst_wsy, 0.0, 0.0);
+        sst_sb = input_b("source", sst_wsx, sst_wsy, 0.0, 0.0);
+        sst_sa = input_a("source", sst_wsx, sst_wsy, 0.0, 0.0);
+      }
+      let sst_tr = 0.0; let sst_tg = 0.0; let sst_tb = 0.0; let sst_ta = 0.0;
+      if (sst_tcov > 0.5) {
+        let sst_wtx = sst_wrapc(sst_qtx, sst_tx0, sst_tx1, sst_wm);
+        let sst_wty = sst_wrapc(sst_qty, sst_ty0, sst_ty1, sst_wm);
+        sst_tr = input_r("to", sst_wtx, sst_wty, 0.0, 0.0);
+        sst_tg = input_g("to", sst_wtx, sst_wty, 0.0, 0.0);
+        sst_tb = input_b("to", sst_wtx, sst_wty, 0.0, 0.0);
+        sst_ta = input_a("to", sst_wtx, sst_wty, 0.0, 0.0);
+      }
+
+      // Top clip overlays base clip: Slide Off = source over to; Slide On / Side by Side = to over source.
+      let sst_top_cov = sst_top_t ? sst_tcov : sst_scov;
+      let sst_base_cov = sst_top_t ? sst_scov : sst_tcov;
+      let sst_top_r = sst_top_t ? sst_tr : sst_sr;
+      let sst_top_g = sst_top_t ? sst_tg : sst_sg;
+      let sst_top_b = sst_top_t ? sst_tb : sst_sb;
+      let sst_top_a = sst_top_t ? sst_ta : sst_sa;
+      let sst_base_r = sst_top_t ? sst_sr : sst_tr;
+      let sst_base_g = sst_top_t ? sst_sg : sst_tg;
+      let sst_base_b = sst_top_t ? sst_sb : sst_tb;
+      let sst_base_a = sst_top_t ? sst_sa : sst_ta;
+
+      if (sst_all) {
+        let sst_lr = (sst_top_cov > 0.5) ? clamp(sst_top_r, 0.0, 1.0) : ((sst_base_cov > 0.5) ? clamp(sst_base_r, 0.0, 1.0) : 0.0);
+        let sst_lg = (sst_top_cov > 0.5) ? clamp(sst_top_g, 0.0, 1.0) : ((sst_base_cov > 0.5) ? clamp(sst_base_g, 0.0, 1.0) : 0.0);
+        let sst_lb = (sst_top_cov > 0.5) ? clamp(sst_top_b, 0.0, 1.0) : ((sst_base_cov > 0.5) ? clamp(sst_base_b, 0.0, 1.0) : 0.0);
+        sst_or += sst_lr;
+        sst_og += sst_lg;
+        sst_ob += sst_lb;
+        sst_oa += 1.0;
+      } else if (sst_apm) {
+        let sst_ta1 = clamp(sst_top_a, 0.0, 1.0);
+        let sst_ba1 = clamp(sst_base_a, 0.0, 1.0);
+        sst_or += clamp(sst_top_r, 0.0, 1.0) + clamp(sst_base_r, 0.0, 1.0) * (1.0 - sst_ta1);
+        sst_og += clamp(sst_top_g, 0.0, 1.0) + clamp(sst_base_g, 0.0, 1.0) * (1.0 - sst_ta1);
+        sst_ob += clamp(sst_top_b, 0.0, 1.0) + clamp(sst_base_b, 0.0, 1.0) * (1.0 - sst_ta1);
+        sst_oa += sst_ta1 + sst_ba1 * (1.0 - sst_ta1);
+      } else {
+        let sst_ta1 = clamp(sst_top_a, 0.0, 1.0);
+        let sst_ba1 = clamp(sst_base_a, 0.0, 1.0);
+        let sst_ti = (sst_ta1 > 0.00001) ? (1.0 / sst_ta1) : 0.0;
+        let sst_bi = (sst_ba1 > 0.00001) ? (1.0 / sst_ba1) : 0.0;
+        let sst_tsr = clamp(sst_top_r * sst_ti, 0.0, 1.0);
+        let sst_tsg = clamp(sst_top_g * sst_ti, 0.0, 1.0);
+        let sst_tsb = clamp(sst_top_b * sst_ti, 0.0, 1.0);
+        let sst_bsr = clamp(sst_base_r * sst_bi, 0.0, 1.0);
+        let sst_bsg = clamp(sst_base_g * sst_bi, 0.0, 1.0);
+        let sst_bsb = clamp(sst_base_b * sst_bi, 0.0, 1.0);
+        sst_or += sst_tsr * sst_ta1 + sst_bsr * sst_ba1 * (1.0 - sst_ta1);
+        sst_og += sst_tsg * sst_ta1 + sst_bsg * sst_ba1 * (1.0 - sst_ta1);
+        sst_ob += sst_tsb * sst_ta1 + sst_bsb * sst_ba1 * (1.0 - sst_ta1);
+        sst_oa += sst_ta1 + sst_ba1 * (1.0 - sst_ta1);
+      }
+    }
+    let sst_inv = 1.0 / sst_taps;
+    r = clamp(sst_or * sst_inv, 0.0, 1.0);
+    g = clamp(sst_og * sst_inv, 0.0, 1.0);
+    b = clamp(sst_ob * sst_inv, 0.0, 1.0);
+    a = clamp(sst_oa * sst_inv, 0.0, 1.0);
+  }
+}

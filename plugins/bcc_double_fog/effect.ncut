@@ -1,0 +1,111 @@
+// BCC+ Double Fog - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 documentation of the controls.
+// Single-pass, two stages: (1) radial distance fog from a vanishing point along the direction of
+// increasing distance, (2) bloom of highlights screened over the fogged image (5-tap nearest cross).
+output rgba8;
+
+shader {
+  let dfg_view_matte = param_enum_is("view", "Matte");
+  let dfg_fog = clamp(param("fog"), 0.0, 100.0) / 100.0;
+  let dfg_bloom = clamp(param("bloom"), 0.0, 100.0) / 100.0;
+  let dfg_mix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  let dfg_active = (dfg_fog > 0.0001) || (dfg_bloom > 0.0001);
+
+  if (dfg_view_matte || (dfg_active && dfg_mix < 0.9999)) {
+    let dfg_sa = clamp(a, 0.0, 1.0);
+    let dfg_inva = (dfg_sa > 0.000001) ? 1.0 / dfg_sa : 0.0;
+    let dfg_sr = clamp(r * dfg_inva, 0.0, 1.0);
+    let dfg_sg = clamp(g * dfg_inva, 0.0, 1.0);
+    let dfg_sb = clamp(b * dfg_inva, 0.0, 1.0);
+    let dfg_min = max(min(width, height), 1.0);
+
+    // Fog matte: radial distance from the vanishing point (0 at the point, 1 at frame corners).
+    let dfg_vx = clamp(param_x("vanishing_point"), 0.0, 1.0);
+    let dfg_vy = clamp(param_y("vanishing_point"), 0.0, 1.0);
+    let dfg_du = (((x + 0.5) / max(width, 1.0)) - dfg_vx) / 0.5;
+    let dfg_dv = (((y + 0.5) / max(height, 1.0)) - dfg_vy) / 0.5;
+    let dfg_dist = sqrt(dfg_du * dfg_du + dfg_dv * dfg_dv) * 0.70710678;
+    let dfg_rng = max(clamp(param("fog_range"), 0.0, 100.0) / 100.0, 0.01);
+    let dfg_fm = clamp(dfg_fog * smoothstep(0.0, 1.0, clamp(dfg_dist / dfg_rng, 0.0, 1.0)), 0.0, 1.0);
+
+    if (dfg_view_matte) {
+      r = dfg_fm * dfg_sa;
+      g = dfg_fm * dfg_sa;
+      b = dfg_fm * dfg_sa;
+      a = dfg_sa;
+    } else {
+      // Stage 1: fog mixed over the source with the radial distance matte.
+      let dfg_fcr = clamp(param_r("fog_color"), 0.0, 1.0);
+      let dfg_fcg = clamp(param_g("fog_color"), 0.0, 1.0);
+      let dfg_fcb = clamp(param_b("fog_color"), 0.0, 1.0);
+      let dfg_fgr = mix(dfg_sr, dfg_fcr, dfg_fm);
+      let dfg_fgg = mix(dfg_sg, dfg_fcg, dfg_fm);
+      let dfg_fgb = mix(dfg_sb, dfg_fcb, dfg_fm);
+
+      // Stage 2: bloom of source highlights (skipped completely when Bloom is 0).
+      let dfg_gr = 0.0;
+      let dfg_gg = 0.0;
+      let dfg_gb = 0.0;
+      if (dfg_bloom > 0.0001) {
+        let dfg_thr = clamp(param("bloom_threshold"), 0.0, 100.0) / 100.0;
+        let dfg_off = min((clamp(param("bloom_radius"), 0.0, 100.0) / 100.0) * 0.06 * dfg_min, 128.0);
+        let dfg_ar = 0.0;
+        let dfg_ag = 0.0;
+        let dfg_ab = 0.0;
+        let dfg_aa = 0.0;
+        for (let dfg_k = 0.0; dfg_k < 5.0; dfg_k += 1.0) {
+          let dfg_ox = 0.0;
+          let dfg_oy = 0.0;
+          let dfg_wk = 0.36;
+          if (dfg_k > 0.5) {
+            dfg_wk = 0.16;
+            if (dfg_k < 1.5) { dfg_ox = -dfg_off; }
+            else {
+              if (dfg_k < 2.5) { dfg_ox = dfg_off; }
+              else {
+                if (dfg_k < 3.5) { dfg_oy = -dfg_off; }
+                else { dfg_oy = dfg_off; }
+              }
+            }
+          }
+          let dfg_pr = sample_r(dfg_ox, dfg_oy);
+          let dfg_pg = sample_g(dfg_ox, dfg_oy);
+          let dfg_pb = sample_b(dfg_ox, dfg_oy);
+          let dfg_pa = clamp(sample_a(dfg_ox, dfg_oy), 0.0, 1.0);
+          let dfg_pia = (dfg_pa > 0.000001) ? 1.0 / dfg_pa : 0.0;
+          let dfg_xr = clamp(dfg_pr * dfg_pia, 0.0, 1.0);
+          let dfg_xg = clamp(dfg_pg * dfg_pia, 0.0, 1.0);
+          let dfg_xb = clamp(dfg_pb * dfg_pia, 0.0, 1.0);
+          let dfg_xl = 0.2126 * dfg_xr + 0.7152 * dfg_xg + 0.0722 * dfg_xb;
+          let dfg_hm = clamp((dfg_xl - dfg_thr) / max(1.0 - dfg_thr, 0.001), 0.0, 1.0);
+          let dfg_hs = dfg_hm * dfg_hm * (3.0 - 2.0 * dfg_hm);
+          let dfg_ew = dfg_wk * dfg_hs * dfg_pa;
+          dfg_ar = dfg_ar + dfg_ew * dfg_xr;
+          dfg_ag = dfg_ag + dfg_ew * dfg_xg;
+          dfg_ab = dfg_ab + dfg_ew * dfg_xb;
+          dfg_aa = dfg_aa + dfg_wk * dfg_pa;
+        }
+        let dfg_invb = (dfg_aa > 0.000001) ? 1.0 / dfg_aa : 0.0;
+        let dfg_tintr = clamp(param_r("bloom_color"), 0.0, 1.0);
+        let dfg_tintg = clamp(param_g("bloom_color"), 0.0, 1.0);
+        let dfg_tintb = clamp(param_b("bloom_color"), 0.0, 1.0);
+        let dfg_gain = dfg_bloom * 1.15;
+        dfg_gr = clamp(dfg_ar * dfg_invb, 0.0, 1.0) * dfg_tintr * dfg_gain;
+        dfg_gg = clamp(dfg_ag * dfg_invb, 0.0, 1.0) * dfg_tintg * dfg_gain;
+        dfg_gb = clamp(dfg_ab * dfg_invb, 0.0, 1.0) * dfg_tintb * dfg_gain;
+      }
+
+      // Screen the bloom over the fogged image, then Mix with Original.
+      let dfg_or = clamp(dfg_fgr + dfg_gr - dfg_fgr * dfg_gr, 0.0, 1.0);
+      let dfg_og = clamp(dfg_fgg + dfg_gg - dfg_fgg * dfg_gg, 0.0, 1.0);
+      let dfg_ob = clamp(dfg_fgb + dfg_gb - dfg_fgb * dfg_gb, 0.0, 1.0);
+      let dfg_fr = clamp(mix(dfg_or, dfg_sr, dfg_mix), 0.0, 1.0);
+      let dfg_fg = clamp(mix(dfg_og, dfg_sg, dfg_mix), 0.0, 1.0);
+      let dfg_fb = clamp(mix(dfg_ob, dfg_sb, dfg_mix), 0.0, 1.0);
+      r = dfg_fr * dfg_sa;
+      g = dfg_fg * dfg_sa;
+      b = dfg_fb * dfg_sa;
+      a = dfg_sa;
+    }
+  }
+}

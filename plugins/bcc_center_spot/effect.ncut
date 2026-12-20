@@ -1,0 +1,67 @@
+// BCC+ Center Spot - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 documentation of the controls.
+// Single-pass: 5-tap cross blur of the background (nearest clamped taps) plus an elliptical
+// spot matte that keeps the movable, resizable center spot in sharp focus.
+output rgba8;
+
+shader {
+  let cs_view_spot = param_enum_is("view", "Spot");
+  let cs_mix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  let cs_gang = param_bool("blur_gang");
+  let cs_bx = clamp(param("blur_x"), 0.0, 100.0) / 100.0;
+  let cs_by = cs_gang ? cs_bx : clamp(param("blur_y"), 0.0, 100.0) / 100.0;
+  let cs_min = max(min(width, height), 1.0);
+  let cs_reach = min(0.08 * cs_min, 128.0);
+  let cs_offx = cs_bx * cs_reach;
+  let cs_offy = cs_by * cs_reach;
+  let cs_has_blur = (cs_offx > 0.0001) || (cs_offy > 0.0001);
+
+  if (cs_view_spot || (cs_has_blur && cs_mix < 0.9999)) {
+    let cs_sa = clamp(a, 0.0, 1.0);
+    let cs_inva = (cs_sa > 0.000001) ? 1.0 / cs_sa : 0.0;
+    let cs_sr = clamp(r * cs_inva, 0.0, 1.0);
+    let cs_sg = clamp(g * cs_inva, 0.0, 1.0);
+    let cs_sb = clamp(b * cs_inva, 0.0, 1.0);
+
+    // Spot matte: elliptical distance from Position, stretched by Aspect Ratio.
+    let cs_cx = clamp(param_x("position"), -1.0, 2.0) * width;
+    let cs_cy = clamp(param_y("position"), -1.0, 2.0) * height;
+    let cs_asp = clamp(param("aspect_ratio"), -100.0, 100.0) / 100.0;
+    let cs_sx = exp2(-0.8 * cs_asp);
+    let cs_sy = exp2(0.8 * cs_asp);
+    let cs_du = ((x + 0.5 - cs_cx) / (0.5 * cs_min)) / cs_sx;
+    let cs_dv = ((y + 0.5 - cs_cy) / (0.5 * cs_min)) / cs_sy;
+    let cs_dist = sqrt(cs_du * cs_du + cs_dv * cs_dv);
+    let cs_rad = clamp(param("size"), 0.0, 100.0) / 100.0;
+    let cs_fth = clamp(param("feather"), 0.0, 100.0) / 100.0;
+    let cs_hw = cs_rad * cs_fth + 0.004;
+    let cs_t = clamp((cs_dist - (cs_rad - cs_hw)) / max(2.0 * cs_hw, 0.0001), 0.0, 1.0);
+    let cs_mask = 1.0 - smoothstep(0.0, 1.0, cs_t);
+
+    if (cs_view_spot) {
+      r = cs_mask * cs_sa;
+      g = cs_mask * cs_sa;
+      b = cs_mask * cs_sa;
+      a = cs_sa;
+    } else {
+      // 5-tap cross blur of the premultiplied source: centre 0.36 + four axis taps 0.16 each.
+      let cs_tr = 0.36 * r + 0.16 * (sample_r(-cs_offx, 0.0) + sample_r(cs_offx, 0.0) + sample_r(0.0, -cs_offy) + sample_r(0.0, cs_offy));
+      let cs_tg = 0.36 * g + 0.16 * (sample_g(-cs_offx, 0.0) + sample_g(cs_offx, 0.0) + sample_g(0.0, -cs_offy) + sample_g(0.0, cs_offy));
+      let cs_tb = 0.36 * b + 0.16 * (sample_b(-cs_offx, 0.0) + sample_b(cs_offx, 0.0) + sample_b(0.0, -cs_offy) + sample_b(0.0, cs_offy));
+      let cs_ta = clamp(0.36 * cs_sa + 0.16 * (sample_a(-cs_offx, 0.0) + sample_a(cs_offx, 0.0) + sample_a(0.0, -cs_offy) + sample_a(0.0, cs_offy)), 0.0, 1.0);
+      let cs_invb = (cs_ta > 0.000001) ? 1.0 / cs_ta : 0.0;
+      let cs_blr = clamp(cs_tr * cs_invb, 0.0, 1.0);
+      let cs_blg = clamp(cs_tg * cs_invb, 0.0, 1.0);
+      let cs_blb = clamp(cs_tb * cs_invb, 0.0, 1.0);
+
+      // Sharp spot over the blurred background, then Mix with Original.
+      let cs_or = clamp(mix(mix(cs_blr, cs_sr, cs_mask), cs_sr, cs_mix), 0.0, 1.0);
+      let cs_og = clamp(mix(mix(cs_blg, cs_sg, cs_mask), cs_sg, cs_mix), 0.0, 1.0);
+      let cs_ob = clamp(mix(mix(cs_blb, cs_sb, cs_mask), cs_sb, cs_mix), 0.0, 1.0);
+      r = cs_or * cs_sa;
+      g = cs_og * cs_sa;
+      b = cs_ob * cs_sa;
+      a = cs_sa;
+    }
+  }
+}
