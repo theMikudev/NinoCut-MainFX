@@ -1,0 +1,226 @@
+// BCC Lens Blur Dissolve - NinoCut MainFX (v3, clean-room)
+// Shaped iris bokeh on extracted highlights (1 highlight pass + 1 19-tap bokeh pass + final shader).
+output rgba8;
+
+fn lbf_luma(rr, gg, bb) = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
+fn lbf_sides(shape_sel, sides) = (shape_sel < 0.5) ? 32.0 : clamp(round(sides), 3.0, 16.0);
+fn lbf_rmax(theta, ns, curv, rot) =
+  mix(cos(3.141592653589793 / ns) / max(cos(mod(theta - rot + 3.141592653589793 / ns, 6.283185307179586 / ns) - 3.141592653589793 / ns), 0.05), 1.0, curv);
+fn lbf_ringw(q, shade) = mix(1.0, 1.0 - 0.55 * q * q, shade);
+
+// Pass 1: mixed dissolve with extracted, highlight-boosted and direct-noise-modulated speculars.
+pass lb_hi : rgba32f {
+  r = 0.0; g = 0.0; b = 0.0; a = 0.0;
+  let lbp_t = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  if ((lbp_t > 0.000001) && (lbp_t < 0.999999)) {
+    let lbp_dd = max(clamp(param("dissolve_duration"), 0.0, 100.0) / 100.0, 0.0001);
+    let lbp_d = clamp(0.5 + (lbp_t - 0.5) / lbp_dd, 0.0, 1.0);
+    let lbp_r = mix(input_r("source", x, y, 0.0, 0.0), input_r("to", x, y, 0.0, 0.0), lbp_d);
+    let lbp_g = mix(input_g("source", x, y, 0.0, 0.0), input_g("to", x, y, 0.0, 0.0), lbp_d);
+    let lbp_b = mix(input_b("source", x, y, 0.0, 0.0), input_b("to", x, y, 0.0, 0.0), lbp_d);
+    let lbp_l = lbf_luma(lbp_r, lbp_g, lbp_b);
+    let lbp_th = clamp(param("highlight_threshold"), 0.0, 100.0) / 100.0;
+    let lbp_soft = max(clamp(param("boost_soften"), 0.0, 100.0) / 100.0, 0.02);
+    let lbp_hi = smoothstep(lbp_th, max(min(lbp_th + 0.40 * lbp_soft + 0.02, 1.1), lbp_th + 0.03), lbp_l);
+
+    // Direct deterministic highlight noise: fbm2 structure scaled/stretched; Noise Blur softens contrast.
+    let lbp_ni = clamp(param("noise_intensity"), 0.0, 100.0) / 100.0;
+    let lbp_on = 1.0;
+    if (lbp_ni > 0.0001) {
+      let lbp_ns = clamp(param("noise_scale"), 0.25, 8.0);
+      let lbp_nst = clamp(param("noise_stretch"), 0.25, 8.0);
+      let lbp_nb = clamp(param("noise_blur"), 0.0, 100.0) / 100.0;
+      let lbp_sd = clamp(param("noise_seed"), 0.0, 9999.0);
+      let lbp_nx = (x / max(min(width, height), 1.0)) * lbp_ns * lbp_nst + lbp_sd * 0.173 + lbp_t * 0.7;
+      let lbp_ny = (y / max(min(width, height), 1.0)) * lbp_ns / lbp_nst + lbp_sd * 0.291 - lbp_t * 0.4;
+      let lbp_n = fbm2(lbp_nx + 11.3, lbp_ny + 7.1, lbp_sd + 4.7, 3.0);
+      let lbp_nc = clamp((lbp_n - 0.5) * (1.0 - 0.75 * lbp_nb) + 0.5, 0.0, 1.0);
+      lbp_on = mix(1.0, 0.25 + 1.5 * lbp_nc, lbp_ni);
+    }
+    let lbp_gain = lbp_hi * clamp(param("highlight_boost"), 0.0, 400.0) / 100.0 * lbp_on;
+    r = lbp_r * lbp_gain;
+    g = lbp_g * lbp_gain;
+    b = lbp_b * lbp_gain;
+    a = lbp_gain;
+  }
+}
+
+// Pass 2: bounded 19-tap lens-diaphragm blur of the highlight layer: 1 center + 6 inner + 12 shaped outer taps.
+pass lb_bokeh : rgba32f {
+  r = 0.0; g = 0.0; b = 0.0; a = 0.0;
+  let lbb_t = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  if ((lbb_t > 0.000001) && (lbb_t < 0.999999)) {
+    let lbb_ei = clamp(param("damage_ease_in"), 0.0, 100.0) / 100.0;
+    let lbb_em = clamp(param("damage_ease_mid"), 0.0, 100.0) / 100.0;
+    let lbb_eo = clamp(param("damage_ease_out"), 0.0, 100.0) / 100.0;
+    let lbb_u = mix(lbb_t, lbb_t * lbb_t, lbb_ei);
+    lbb_u = mix(lbb_u, 1.0 - (1.0 - lbb_u) * (1.0 - lbb_u), lbb_eo);
+    let lbb_env = pow(max(4.0 * lbb_u * (1.0 - lbb_u), 0.0), 1.0 + lbb_em);
+
+    let lbb_shape = param_enum("iris_shape");
+    let lbb_ns = lbf_sides(lbb_shape, param("iris_sides"));
+    let lbb_curv = (lbb_shape < 0.5) ? 1.0 : clamp(param("curvature"), 0.0, 100.0) / 100.0;
+    let lbb_rot = radians(clamp(param("iris_rotation"), -180.0, 180.0));
+    let lbb_shade = clamp(param("bokeh_shading"), 0.0, 100.0) / 100.0;
+    let lbb_r0 = max(2.0, min(width, height) * 0.075 * (0.35 + 0.65 * lbb_env));
+
+    // Center tap.
+    let lbb_wc = 0.10;
+    let lbb_wsum = lbb_wc;
+    r += lbb_wc * pass_r("lb_hi", 0.0, 0.0, 0.0, 0.0);
+    g += lbb_wc * pass_g("lb_hi", 0.0, 0.0, 0.0, 0.0);
+    b += lbb_wc * pass_b("lb_hi", 0.0, 0.0, 0.0, 0.0);
+
+    // Inner ring: 6 nearest taps at half radius following the iris outline.
+    let lbb_wi0 = 0.075 * lbf_ringw(0.5, lbb_shade);
+    for (let lbb_j = 0.0; lbb_j < 6.0; lbb_j += 1.0) {
+      let lbb_ta = lbb_j * 1.0471975511965976;
+      let lbb_rm = lbf_rmax(lbb_ta, lbb_ns, lbb_curv, lbb_rot);
+      let lbb_ox = cos(lbb_ta) * lbb_rm * 0.5 * lbb_r0;
+      let lbb_oy = sin(lbb_ta) * lbb_rm * 0.5 * lbb_r0;
+      let lbb_wi = lbb_wi0;
+      lbb_wsum += lbb_wi;
+      r += lbb_wi * pass_r("lb_hi", lbb_ox, lbb_oy, 0.0, 0.0);
+      g += lbb_wi * pass_g("lb_hi", lbb_ox, lbb_oy, 0.0, 0.0);
+      b += lbb_wi * pass_b("lb_hi", lbb_ox, lbb_oy, 0.0, 0.0);
+    }
+
+    // Outer ring: 12 nearest taps tracing the iris boundary.
+    let lbb_wo0 = 0.03 * lbf_ringw(1.0, lbb_shade);
+    for (let lbb_k = 0.0; lbb_k < 12.0; lbb_k += 1.0) {
+      let lbb_tb = lbb_k * 0.5235987755982988;
+      let lbb_rn = lbf_rmax(lbb_tb, lbb_ns, lbb_curv, lbb_rot);
+      let lbb_px = cos(lbb_tb) * lbb_rn * lbb_r0;
+      let lbb_py = sin(lbb_tb) * lbb_rn * lbb_r0;
+      let lbb_wo = lbb_wo0;
+      lbb_wsum += lbb_wo;
+      r += lbb_wo * pass_r("lb_hi", lbb_px, lbb_py, 0.0, 0.0);
+      g += lbb_wo * pass_g("lb_hi", lbb_px, lbb_py, 0.0, 0.0);
+      b += lbb_wo * pass_b("lb_hi", lbb_px, lbb_py, 0.0, 0.0);
+    }
+    let lbb_inv = 1.0 / max(lbb_wsum, 0.0001);
+    r *= lbb_inv;
+    g *= lbb_inv;
+    b *= lbb_inv;
+    a = 1.0;
+  }
+}
+
+shader {
+  let lbf_raw = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  if (lbf_raw <= 0.000001) {
+    r = r; g = g; b = b; a = a;
+  } else if (lbf_raw >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    let lbf_shape = param_enum("iris_shape");
+    let lbf_ns = lbf_sides(lbf_shape, param("iris_sides"));
+    let lbf_curv = (lbf_shape < 0.5) ? 1.0 : clamp(param("curvature"), 0.0, 100.0) / 100.0;
+    let lbf_rot = radians(clamp(param("iris_rotation"), -180.0, 180.0));
+
+    if (param_bool("view_iris")) {
+      // Diagnostic preview: grayscale iris shape on opaque black (only inside the active transition).
+      let lbf_icx = 0.5 * (width - 1.0);
+      let lbf_icy = 0.5 * (height - 1.0);
+      let lbf_vx = x - lbf_icx;
+      let lbf_vy = y - lbf_icy;
+      let lbf_vt = atan2(lbf_vy, lbf_vx);
+      let lbf_vr = lbf_rmax(lbf_vt, lbf_ns, lbf_curv, lbf_rot);
+      let lbf_irad = max(2.0, min(width, height) * 0.28);
+      let lbf_vq = hypot(lbf_vx, lbf_vy) / max(lbf_irad * lbf_vr, 0.001);
+      let lbf_vg = (1.0 - smoothstep(0.94, 1.0, lbf_vq)) * (0.72 + 0.28 * (1.0 - smoothstep(0.0, 0.95, lbf_vq)));
+      r = lbf_vg; g = lbf_vg; b = lbf_vg; a = 1.0;
+    } else {
+      let lbf_ei = clamp(param("damage_ease_in"), 0.0, 100.0) / 100.0;
+      let lbf_em = clamp(param("damage_ease_mid"), 0.0, 100.0) / 100.0;
+      let lbf_eo = clamp(param("damage_ease_out"), 0.0, 100.0) / 100.0;
+      let lbf_u = mix(lbf_raw, lbf_raw * lbf_raw, lbf_ei);
+      lbf_u = mix(lbf_u, 1.0 - (1.0 - lbf_u) * (1.0 - lbf_u), lbf_eo);
+      let lbf_env = pow(max(4.0 * lbf_u * (1.0 - lbf_u), 0.0), 1.0 + lbf_em);
+
+      let lbf_dd = max(clamp(param("dissolve_duration"), 0.0, 100.0) / 100.0, 0.0001);
+      let lbf_d = clamp(0.5 + (lbf_raw - 0.5) / lbf_dd, 0.0, 1.0);
+      let lbf_otr = input_r("to", x, y, 0.0, 0.0);
+      let lbf_otg = input_g("to", x, y, 0.0, 0.0);
+      let lbf_otb = input_b("to", x, y, 0.0, 0.0);
+      let lbf_ota = input_a("to", x, y, 0.0, 0.0);
+      let lbf_br = mix(r, lbf_otr, lbf_d);
+      let lbf_bg = mix(g, lbf_otg, lbf_d);
+      let lbf_bb = mix(b, lbf_otb, lbf_d);
+      let lbf_ba = mix(a, lbf_ota, lbf_d);
+
+      // Rack-focus component: bounded 5-tap nearest cross blur of the dissolving image.
+      let lbf_fr = max(1.0, min(width, height) * 0.012 * (0.35 + 0.65 * lbf_env));
+      let lbf_ar = mix(input_r("source", x + lbf_fr, y, 0.0, 0.0), input_r("to", x + lbf_fr, y, 0.0, 0.0), lbf_d);
+      let lbf_ag = mix(input_g("source", x + lbf_fr, y, 0.0, 0.0), input_g("to", x + lbf_fr, y, 0.0, 0.0), lbf_d);
+      let lbf_ab = mix(input_b("source", x + lbf_fr, y, 0.0, 0.0), input_b("to", x + lbf_fr, y, 0.0, 0.0), lbf_d);
+      let lbf_aa = mix(input_a("source", x + lbf_fr, y, 0.0, 0.0), input_a("to", x + lbf_fr, y, 0.0, 0.0), lbf_d);
+      let lbf_lr = mix(input_r("source", x - lbf_fr, y, 0.0, 0.0), input_r("to", x - lbf_fr, y, 0.0, 0.0), lbf_d);
+      let lbf_lg = mix(input_g("source", x - lbf_fr, y, 0.0, 0.0), input_g("to", x - lbf_fr, y, 0.0, 0.0), lbf_d);
+      let lbf_lb = mix(input_b("source", x - lbf_fr, y, 0.0, 0.0), input_b("to", x - lbf_fr, y, 0.0, 0.0), lbf_d);
+      let lbf_la = mix(input_a("source", x - lbf_fr, y, 0.0, 0.0), input_a("to", x - lbf_fr, y, 0.0, 0.0), lbf_d);
+      let lbf_dr = mix(input_r("source", x, y + lbf_fr, 0.0, 0.0), input_r("to", x, y + lbf_fr, 0.0, 0.0), lbf_d);
+      let lbf_dg = mix(input_g("source", x, y + lbf_fr, 0.0, 0.0), input_g("to", x, y + lbf_fr, 0.0, 0.0), lbf_d);
+      let lbf_db = mix(input_b("source", x, y + lbf_fr, 0.0, 0.0), input_b("to", x, y + lbf_fr, 0.0, 0.0), lbf_d);
+      let lbf_da = mix(input_a("source", x, y + lbf_fr, 0.0, 0.0), input_a("to", x, y + lbf_fr, 0.0, 0.0), lbf_d);
+      let lbf_ur = mix(input_r("source", x, y - lbf_fr, 0.0, 0.0), input_r("to", x, y - lbf_fr, 0.0, 0.0), lbf_d);
+      let lbf_ug = mix(input_g("source", x, y - lbf_fr, 0.0, 0.0), input_g("to", x, y - lbf_fr, 0.0, 0.0), lbf_d);
+      let lbf_ub = mix(input_b("source", x, y - lbf_fr, 0.0, 0.0), input_b("to", x, y - lbf_fr, 0.0, 0.0), lbf_d);
+      let lbf_ua = mix(input_a("source", x, y - lbf_fr, 0.0, 0.0), input_a("to", x, y - lbf_fr, 0.0, 0.0), lbf_d);
+      let lbf_xr = 0.4 * lbf_br + 0.15 * (lbf_ar + lbf_lr + lbf_dr + lbf_ur);
+      let lbf_xg = 0.4 * lbf_bg + 0.15 * (lbf_ag + lbf_lg + lbf_dg + lbf_ug);
+      let lbf_xb = 0.4 * lbf_bb + 0.15 * (lbf_ab + lbf_lb + lbf_db + lbf_ub);
+      let lbf_xa = 0.4 * lbf_ba + 0.15 * (lbf_aa + lbf_la + lbf_da + lbf_ua);
+      let lbf_ka = 0.65 * lbf_env;
+      let lbf_ir = mix(lbf_br, lbf_xr, lbf_ka);
+      let lbf_ig = mix(lbf_bg, lbf_xg, lbf_ka);
+      let lbf_ib = mix(lbf_bb, lbf_xb, lbf_ka);
+      let lbf_ia = mix(lbf_ba, lbf_xa, lbf_ka);
+
+      // Blurred, highlight-extracted iris bokeh from the second pass.
+      let lbf_hr = pass_r("lb_bokeh", 0.0, 0.0, 0.0, 0.0);
+      let lbf_hg = pass_g("lb_bokeh", 0.0, 0.0, 0.0, 0.0);
+      let lbf_hb = pass_b("lb_bokeh", 0.0, 0.0, 0.0, 0.0);
+      let lbf_hl = lbf_luma(lbf_hr, lbf_hg, lbf_hb);
+      let lbf_adr = 0.0;
+      let lbf_adg = 0.0;
+      let lbf_adb = 0.0;
+      if (param_enum_is("boost_sup_mode", "RGB Max")) {
+        lbf_adr = lbf_hr;
+        lbf_adg = lbf_hg;
+        lbf_adb = lbf_hb;
+      } else if (param_enum_is("boost_sup_mode", "RGB Glow")) {
+        lbf_adr = 1.35 * lbf_hr;
+        lbf_adg = 1.35 * lbf_hg;
+        lbf_adb = 1.35 * lbf_hb;
+      } else if (param_enum_is("boost_sup_mode", "Luma Boost to White")) {
+        lbf_adr = 1.25 * lbf_hl;
+        lbf_adg = 1.25 * lbf_hl;
+        lbf_adb = 1.25 * lbf_hl;
+      } else {
+        lbf_adr = 0.9 * (0.5 * lbf_hl + 0.5 * lbf_hr);
+        lbf_adg = 0.9 * (0.5 * lbf_hl + 0.5 * lbf_hg);
+        lbf_adb = 0.9 * (0.5 * lbf_hl + 0.5 * lbf_hb);
+      }
+      lbf_adr *= lbf_env;
+      lbf_adg *= lbf_env;
+      lbf_adb *= lbf_env;
+
+      // Shadow suppression weighted by dark areas and the transition hump.
+      let lbf_sup = clamp(param("suppress_threshold"), 0.0, 100.0) / 100.0;
+      let lbf_il = lbf_luma(lbf_ir, lbf_ig, lbf_ib);
+      let lbf_dark = 1.0 - smoothstep(0.0, 0.55, lbf_il);
+      let lbf_sf = 1.0 - 0.45 * lbf_sup * lbf_env * lbf_dark;
+
+      let lbf_add_a = clamp(0.6 * lbf_luma(lbf_adr, lbf_adg, lbf_adb), 0.0, 1.0);
+      let lbf_oa = clamp(lbf_ia + lbf_add_a, 0.0, 1.0);
+      r = clamp(lbf_ir * lbf_sf + lbf_adr, 0.0, lbf_oa);
+      g = clamp(lbf_ig * lbf_sf + lbf_adg, 0.0, lbf_oa);
+      b = clamp(lbf_ib * lbf_sf + lbf_adb, 0.0, lbf_oa);
+      a = lbf_oa;
+    }
+  }
+}

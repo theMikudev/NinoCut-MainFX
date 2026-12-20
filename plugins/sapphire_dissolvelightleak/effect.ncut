@@ -1,0 +1,328 @@
+// DissolveLightLeak - NinoCut MainFX (v3)
+// Clean-room remake of the documented Boris FX Sapphire 2027 DissolveLightLeak (S_DissolveLightLeak) transition.
+// Pass base builds the eased dissolve and three procedural leak elements (gradient + bounded fBm noise + flicker),
+// combines them (Screen / Add / Leaks Only) and stores premultiplied RGBA. Final adds a bounded 5-tap threshold glow.
+// Exact effective progress 0/1 early-outs return source or to unchanged. No state, all loops fixed-bound.
+output rgba8;
+
+fn ll_speed_p(p, speed) = clamp((p - 0.5) * speed + 0.5, 0.0, 1.0);
+fn ll_scale(mode, p, mn, mx) =
+  (mode < 0.5) ? mx :
+  ((mode < 1.5) ? mix(mn, mx, clamp(sin(3.14159265359 * p), 0.0, 1.0)) :
+  ((mode < 2.5) ? mix(mn, mx, p) : mix(mx, mn, p)));
+fn ll_ramp(t, mid, soft, c0, c1, c2) =
+  mix(mix(c0, c1, clamp(t / max(mid, 0.001), 0.0, 1.0)),
+      mix(c1, c2, clamp((t - mid) / max(1.0 - mid, 0.001), 0.0, 1.0)),
+      smoothstep(mid - 0.3 * soft, mid + 0.3 * soft, t));
+fn ll_edge(t, soft) = 1.0 - smoothstep(1.0 - 0.35 * soft, 1.0 + 0.35 * soft, t);
+fn ll_inframe(px, py, ww, hh) =
+  ((px >= 0.0) && (px <= ww - 1.0) && (py >= 0.0) && (py <= hh - 1.0)) ? 1.0 : 0.0;
+
+// ----- Pass base: dissolved background + leak field, combined and offset-graded -----
+pass base : rgba32f {
+  r = 0.0; g = 0.0; b = 0.0; a = 0.0;
+  let ll_b_raw = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let ll_b_tot = duration * fps;
+    ll_b_raw = (ll_b_tot > 1.000001) ? clamp(frame / (ll_b_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let ll_b_m0 = 1.0 - clamp(param("slow_in"), 0.0, 1.0);
+  let ll_b_m1 = 1.0 - clamp(param("slow_out"), 0.0, 1.0);
+  let ll_b_p2 = ll_b_raw * ll_b_raw;
+  let ll_b_p3 = ll_b_p2 * ll_b_raw;
+  let ll_b_p = clamp((ll_b_p3 - 2.0 * ll_b_p2 + ll_b_raw) * ll_b_m0 + (-2.0 * ll_b_p3 + 3.0 * ll_b_p2) + (ll_b_p3 - ll_b_p2) * ll_b_m1, 0.0, 1.0);
+  if (param_enum_is("transition_dir", "Dissolve On from Bg")) { ll_b_p = 1.0 - ll_b_p; }
+
+  if (ll_b_p > 0.0 && ll_b_p < 1.0) {
+    let ll_b_pd = ll_speed_p(ll_b_p, clamp(param("dissolve_speed"), 1.0, 30.0));
+    let ll_b_all = param_enum_is("opacity", "All Opaque");
+    let ll_b_pre = param_enum_is("opacity", "As Premult");
+
+    // ----- Base dissolve in the selected opacity workspace -----
+    let ll_b_sa = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+    let ll_b_ta = clamp(input_a("to", x, y, 0.0, 0.0), 0.0, 1.0);
+    let ll_b_br = 0.0; let ll_b_bg = 0.0; let ll_b_bb = 0.0; let ll_b_ba = 0.0;
+    if (ll_b_pre) {
+      ll_b_br = mix(sample_r(0.0, 0.0), input_r("to", x, y, 0.0, 0.0), ll_b_pd);
+      ll_b_bg = mix(sample_g(0.0, 0.0), input_g("to", x, y, 0.0, 0.0), ll_b_pd);
+      ll_b_bb = mix(sample_b(0.0, 0.0), input_b("to", x, y, 0.0, 0.0), ll_b_pd);
+      ll_b_ba = clamp(mix(ll_b_sa, ll_b_ta, ll_b_pd), 0.0, 1.0);
+    } else {
+      let ll_b_su = ll_b_all ? 1.0 : ((ll_b_sa > 0.00001) ? (1.0 / ll_b_sa) : 0.0);
+      let ll_b_tu = ll_b_all ? 1.0 : ((ll_b_ta > 0.00001) ? (1.0 / ll_b_ta) : 0.0);
+      let ll_b_bsr = clamp(sample_r(0.0, 0.0) * ll_b_su, 0.0, 1.0);
+      let ll_b_bsg = clamp(sample_g(0.0, 0.0) * ll_b_su, 0.0, 1.0);
+      let ll_b_bsb = clamp(sample_b(0.0, 0.0) * ll_b_su, 0.0, 1.0);
+      let ll_b_btr = clamp(input_r("to", x, y, 0.0, 0.0) * ll_b_tu, 0.0, 1.0);
+      let ll_b_btg = clamp(input_g("to", x, y, 0.0, 0.0) * ll_b_tu, 0.0, 1.0);
+      let ll_b_btb = clamp(input_b("to", x, y, 0.0, 0.0) * ll_b_tu, 0.0, 1.0);
+      ll_b_br = mix(ll_b_bsr, ll_b_btr, ll_b_pd);
+      ll_b_bg = mix(ll_b_bsg, ll_b_btg, ll_b_pd);
+      ll_b_bb = mix(ll_b_bsb, ll_b_btb, ll_b_pd);
+      ll_b_ba = ll_b_all ? 1.0 : clamp(mix(ll_b_sa, ll_b_ta, ll_b_pd), 0.0, 1.0);
+    }
+    let ll_b_bgs = clamp(param("bg_brightness"), 0.0, 8.0);
+    ll_b_br *= ll_b_bgs; ll_b_bg *= ll_b_bgs; ll_b_bb *= ll_b_bgs;
+
+    // ----- Shared leak state -----
+    let ll_b_minwh = max(min(width, height), 1.0);
+    let ll_b_sd = clamp(param("seed"), 0.0, 1000.0);
+    let ll_b_sx = param_x("shift");
+    let ll_b_sy = param_y("shift");
+    let ll_b_sscale = ll_scale(param_enum("transition_scale_mode"), ll_b_p, clamp(param("elements_min_size"), 0.0, 16.0), clamp(param("elements_max_size"), 0.0, 16.0));
+    let ll_b_spdglob = 1.0 + clamp(param("speed"), 0.0, 20.0) * 0.25;
+    let ll_b_rmot = clamp(param("random_motion"), 0.0, 4.0);
+    let ll_b_rfrq = clamp(param("random_frequency"), 0.0, 20.0);
+    let ll_b_lr = 0.0; let ll_b_lg = 0.0; let ll_b_lb = 0.0;
+
+    // ----- Element 1 -----
+    if (param_bool("element1_enable")) {
+      let ll_e1_ang = radians(clamp(param("angle1"), -360.0, 360.0));
+      let ll_e1_spd = clamp(param("speed1"), 0.0, 10.0) * ll_b_spdglob;
+      let ll_e1_path = (ll_b_p - 0.5) * 1.2 * ll_e1_spd;
+      let ll_e1_rmx = ll_b_rmot * (noise1(time * ll_b_rfrq * 0.5 + 3.1, ll_b_sd + 0.11) * 2.0 - 1.0) * 0.22;
+      let ll_e1_rmy = ll_b_rmot * (noise1(time * ll_b_rfrq * 0.5 + 7.7, ll_b_sd + 0.37) * 2.0 - 1.0) * 0.22;
+      let ll_e1_px = cos(ll_e1_ang) * ll_e1_path + ll_b_sx + ll_e1_rmx;
+      let ll_e1_py = sin(ll_e1_ang) * ll_e1_path + ll_b_sy + ll_e1_rmy;
+      let ll_e1_dx = x - width * 0.5 - (param_x("center1") + ll_e1_px) * width;
+      let ll_e1_dy = (y - height * 0.5 - (param_y("center1") + ll_e1_py) * height) / max(clamp(param("rel_height1"), 0.01, 10.0), 0.01);
+      let ll_e1_rad = max(clamp(param("size1"), 0.0, 8.0) * 0.14 * ll_b_sscale, 0.5 / ll_b_minwh);
+      let ll_e1_tv = hypot(ll_e1_dx, ll_e1_dy) / (ll_b_minwh * ll_e1_rad);
+      let ll_e1_soft = clamp(param("softness1"), 0.001, 8.0);
+      let ll_e1_edge = ll_edge(ll_e1_tv, ll_e1_soft);
+      if (ll_e1_edge > 0.0001) {
+        let ll_e1_mid = clamp(param("midpoint1"), 0.0, 1.0);
+        let ll_e1_nf = clamp(param("noise_freq1"), 0.01, 64.0);
+        let ll_e1_nry = clamp(param("noise_freq_rel_y1"), 0.01, 16.0);
+        let ll_e1_oct = 1.0 + round(clamp(param("noise_detail1"), 0.0, 1.0) * 3.0);
+        let ll_e1_boil = clamp(param("noise_boil1"), 0.0, 20.0);
+        let ll_e1_nx = (x / max(width, 1.0) - 0.5) * ll_e1_nf + ll_b_sd * 3.17 + time * ll_e1_boil * 0.35;
+        let ll_e1_ny = (y / max(height, 1.0) - 0.5) * ll_e1_nf * ll_e1_nry + ll_b_sd * 1.73 + time * ll_e1_boil * 0.19;
+        let ll_e1_n = fbm2(ll_e1_nx + 0.13, ll_e1_ny + 0.71, ll_b_sd + 0.37, ll_e1_oct);
+        let ll_e1_m = max(0.0, 1.0 + clamp(param("noise_amp1"), 0.0, 8.0) * (ll_e1_n - 0.5) * 1.3);
+        let ll_e1_w = ll_e1_edge * ll_e1_m * clamp(param("brightness1"), 0.0, 16.0);
+        ll_b_lr += ll_ramp(ll_e1_tv, ll_e1_mid, ll_e1_soft, param_r("center_color1"), param_r("mid_color1"), param_r("outer_color1")) * ll_e1_w;
+        ll_b_lg += ll_ramp(ll_e1_tv, ll_e1_mid, ll_e1_soft, param_g("center_color1"), param_g("mid_color1"), param_g("outer_color1")) * ll_e1_w;
+        ll_b_lb += ll_ramp(ll_e1_tv, ll_e1_mid, ll_e1_soft, param_b("center_color1"), param_b("mid_color1"), param_b("outer_color1")) * ll_e1_w;
+      }
+    }
+
+    // ----- Element 2 -----
+    if (param_bool("element2_enable")) {
+      let ll_e2_ang = radians(clamp(param("angle2"), -360.0, 360.0));
+      let ll_e2_spd = clamp(param("speed2"), 0.0, 10.0) * ll_b_spdglob;
+      let ll_e2_path = (ll_b_p - 0.5) * 1.2 * ll_e2_spd;
+      let ll_e2_rmx = ll_b_rmot * (noise1(time * ll_b_rfrq * 0.5 + 13.1, ll_b_sd + 1.11) * 2.0 - 1.0) * 0.22;
+      let ll_e2_rmy = ll_b_rmot * (noise1(time * ll_b_rfrq * 0.5 + 17.7, ll_b_sd + 1.37) * 2.0 - 1.0) * 0.22;
+      let ll_e2_px = cos(ll_e2_ang) * ll_e2_path + ll_b_sx + ll_e2_rmx;
+      let ll_e2_py = sin(ll_e2_ang) * ll_e2_path + ll_b_sy + ll_e2_rmy;
+      let ll_e2_dx = x - width * 0.5 - (param_x("center2") + ll_e2_px) * width;
+      let ll_e2_dy = (y - height * 0.5 - (param_y("center2") + ll_e2_py) * height) / max(clamp(param("rel_height2"), 0.01, 10.0), 0.01);
+      let ll_e2_rad = max(clamp(param("size2"), 0.0, 8.0) * 0.14 * ll_b_sscale, 0.5 / ll_b_minwh);
+      let ll_e2_tv = hypot(ll_e2_dx, ll_e2_dy) / (ll_b_minwh * ll_e2_rad);
+      let ll_e2_soft = clamp(param("softness2"), 0.001, 8.0);
+      let ll_e2_edge = ll_edge(ll_e2_tv, ll_e2_soft);
+      if (ll_e2_edge > 0.0001) {
+        let ll_e2_mid = clamp(param("midpoint2"), 0.0, 1.0);
+        let ll_e2_nf = clamp(param("noise_freq2"), 0.01, 64.0);
+        let ll_e2_nry = clamp(param("noise_freq_rel_y2"), 0.01, 16.0);
+        let ll_e2_oct = 1.0 + round(clamp(param("noise_detail2"), 0.0, 1.0) * 3.0);
+        let ll_e2_boil = clamp(param("noise_boil2"), 0.0, 20.0);
+        let ll_e2_nx = (x / max(width, 1.0) - 0.5) * ll_e2_nf + ll_b_sd * 3.17 + 5.3 + time * ll_e2_boil * 0.35;
+        let ll_e2_ny = (y / max(height, 1.0) - 0.5) * ll_e2_nf * ll_e2_nry + ll_b_sd * 1.73 + 2.9 + time * ll_e2_boil * 0.19;
+        let ll_e2_n = fbm2(ll_e2_nx + 0.43, ll_e2_ny + 0.17, ll_b_sd + 1.37, ll_e2_oct);
+        let ll_e2_m = max(0.0, 1.0 + clamp(param("noise_amp2"), 0.0, 8.0) * (ll_e2_n - 0.5) * 1.3);
+        let ll_e2_w = ll_e2_edge * ll_e2_m * clamp(param("brightness2"), 0.0, 16.0);
+        ll_b_lr += ll_ramp(ll_e2_tv, ll_e2_mid, ll_e2_soft, param_r("center_color2"), param_r("mid_color2"), param_r("outer_color2")) * ll_e2_w;
+        ll_b_lg += ll_ramp(ll_e2_tv, ll_e2_mid, ll_e2_soft, param_g("center_color2"), param_g("mid_color2"), param_g("outer_color2")) * ll_e2_w;
+        ll_b_lb += ll_ramp(ll_e2_tv, ll_e2_mid, ll_e2_soft, param_b("center_color2"), param_b("mid_color2"), param_b("outer_color2")) * ll_e2_w;
+      }
+    }
+
+    // ----- Element 3 -----
+    if (param_bool("element3_enable")) {
+      let ll_e3_ang = radians(clamp(param("angle3"), -360.0, 360.0));
+      let ll_e3_spd = clamp(param("speed3"), 0.0, 10.0) * ll_b_spdglob;
+      let ll_e3_path = (ll_b_p - 0.5) * 1.2 * ll_e3_spd;
+      let ll_e3_rmx = ll_b_rmot * (noise1(time * ll_b_rfrq * 0.5 + 23.1, ll_b_sd + 2.11) * 2.0 - 1.0) * 0.22;
+      let ll_e3_rmy = ll_b_rmot * (noise1(time * ll_b_rfrq * 0.5 + 27.7, ll_b_sd + 2.37) * 2.0 - 1.0) * 0.22;
+      let ll_e3_px = cos(ll_e3_ang) * ll_e3_path + ll_b_sx + ll_e3_rmx;
+      let ll_e3_py = sin(ll_e3_ang) * ll_e3_path + ll_b_sy + ll_e3_rmy;
+      let ll_e3_dx = x - width * 0.5 - (param_x("center3") + ll_e3_px) * width;
+      let ll_e3_dy = (y - height * 0.5 - (param_y("center3") + ll_e3_py) * height) / max(clamp(param("rel_height3"), 0.01, 10.0), 0.01);
+      let ll_e3_rad = max(clamp(param("size3"), 0.0, 8.0) * 0.14 * ll_b_sscale, 0.5 / ll_b_minwh);
+      let ll_e3_tv = hypot(ll_e3_dx, ll_e3_dy) / (ll_b_minwh * ll_e3_rad);
+      let ll_e3_soft = clamp(param("softness3"), 0.001, 8.0);
+      let ll_e3_edge = ll_edge(ll_e3_tv, ll_e3_soft);
+      if (ll_e3_edge > 0.0001) {
+        let ll_e3_mid = clamp(param("midpoint3"), 0.0, 1.0);
+        let ll_e3_nf = clamp(param("noise_freq3"), 0.01, 64.0);
+        let ll_e3_nry = clamp(param("noise_freq_rel_y3"), 0.01, 16.0);
+        let ll_e3_oct = 1.0 + round(clamp(param("noise_detail3"), 0.0, 1.0) * 3.0);
+        let ll_e3_boil = clamp(param("noise_boil3"), 0.0, 20.0);
+        let ll_e3_nx = (x / max(width, 1.0) - 0.5) * ll_e3_nf + ll_b_sd * 3.17 + 9.1 + time * ll_e3_boil * 0.35;
+        let ll_e3_ny = (y / max(height, 1.0) - 0.5) * ll_e3_nf * ll_e3_nry + ll_b_sd * 1.73 + 6.3 + time * ll_e3_boil * 0.19;
+        let ll_e3_n = fbm2(ll_e3_nx + 0.77, ll_e3_ny + 0.33, ll_b_sd + 2.37, ll_e3_oct);
+        let ll_e3_m = max(0.0, 1.0 + clamp(param("noise_amp3"), 0.0, 8.0) * (ll_e3_n - 0.5) * 1.3);
+        let ll_e3_w = ll_e3_edge * ll_e3_m * clamp(param("brightness3"), 0.0, 16.0);
+        ll_b_lr += ll_ramp(ll_e3_tv, ll_e3_mid, ll_e3_soft, param_r("center_color3"), param_r("mid_color3"), param_r("outer_color3")) * ll_e3_w;
+        ll_b_lg += ll_ramp(ll_e3_tv, ll_e3_mid, ll_e3_soft, param_g("center_color3"), param_g("mid_color3"), param_g("outer_color3")) * ll_e3_w;
+        ll_b_lb += ll_ramp(ll_e3_tv, ll_e3_mid, ll_e3_soft, param_b("center_color3"), param_b("mid_color3"), param_b("outer_color3")) * ll_e3_w;
+      }
+    }
+
+    // ----- Leak grade: Color, hue shift (Rodrigues rotation), saturation, gamma, brightness, flicker -----
+    let ll_b_tr = ll_b_lr * param_r("color");
+    let ll_b_tg = ll_b_lg * param_g("color");
+    let ll_b_tb = ll_b_lb * param_b("color");
+    let ll_b_hs = clamp(param("hue_shift"), -4.0, 4.0) * 6.28318530718;
+    let ll_b_hc = cos(ll_b_hs);
+    let ll_b_hsi = sin(ll_b_hs) * 0.57735026919;
+    let ll_b_hm = (ll_b_tr + ll_b_tg + ll_b_tb) / 3.0;
+    let ll_b_hr = ll_b_hm + (ll_b_tr - ll_b_hm) * ll_b_hc + (ll_b_tb - ll_b_tg) * ll_b_hsi;
+    let ll_b_hg = ll_b_hm + (ll_b_tg - ll_b_hm) * ll_b_hc + (ll_b_tr - ll_b_tb) * ll_b_hsi;
+    let ll_b_hb = ll_b_hm + (ll_b_tb - ll_b_hm) * ll_b_hc + (ll_b_tg - ll_b_tr) * ll_b_hsi;
+    let ll_b_lu = 0.2126 * ll_b_hr + 0.7152 * ll_b_hg + 0.0722 * ll_b_hb;
+    let ll_b_sat = clamp(param("saturation"), -2.0, 8.0);
+    let ll_b_sr = ll_b_lu + (ll_b_hr - ll_b_lu) * ll_b_sat;
+    let ll_b_sg = ll_b_lu + (ll_b_hg - ll_b_lu) * ll_b_sat;
+    let ll_b_sb = ll_b_lu + (ll_b_hb - ll_b_lu) * ll_b_sat;
+    let ll_b_igam = 1.0 / clamp(param("gamma"), 0.1, 8.0);
+    let ll_b_gr = pow(max(ll_b_sr, 0.0), ll_b_igam);
+    let ll_b_gg = pow(max(ll_b_sg, 0.0), ll_b_igam);
+    let ll_b_gb = pow(max(ll_b_sb, 0.0), ll_b_igam);
+    let ll_b_flick = noise1(frame * clamp(param("flicker_freq"), 0.0, 64.0) * 0.173 + 1.7, ll_b_sd + 0.5) * 2.0 - 1.0;
+    let ll_b_ffac = max(0.0, 1.0 + clamp(param("flicker_amp"), 0.0, 4.0) * ll_b_flick * 0.75);
+    let ll_b_env = clamp(sin(3.14159265359 * ll_b_p), 0.0, 1.0);
+    let ll_b_gain = clamp(param("transition_brightness"), 0.0, 16.0) * clamp(param("scale_lights"), 0.0, 8.0) * ll_b_ffac * ll_b_env;
+    ll_b_lr = max(ll_b_gr * ll_b_gain, 0.0);
+    ll_b_lg = max(ll_b_gg * ll_b_gain, 0.0);
+    ll_b_lb = max(ll_b_gb * ll_b_gain, 0.0);
+
+    // ----- Combine leak with background -----
+    let ll_b_comb = param_enum("combine");
+    let ll_b_lmax = max(ll_b_lr, max(ll_b_lg, ll_b_lb));
+    let ll_b_r = 0.0; let ll_b_g = 0.0; let ll_b_b = 0.0; let ll_b_a = 1.0;
+    if (ll_b_comb > 1.5) {
+      // Leaks Only.
+      if (ll_b_all) {
+        ll_b_r = ll_b_lr; ll_b_g = ll_b_lg; ll_b_b = ll_b_lb; ll_b_a = 1.0;
+      } else {
+        ll_b_a = clamp(ll_b_lmax * clamp(param("affect_alpha"), 0.0, 4.0), 0.0, 1.0);
+        ll_b_r = ll_b_lr * ll_b_a; ll_b_g = ll_b_lg * ll_b_a; ll_b_b = ll_b_lb * ll_b_a;
+      }
+    } else {
+      let ll_b_xr = 0.0; let ll_b_xg = 0.0; let ll_b_xb = 0.0;
+      if (ll_b_comb < 0.5) {
+        // Screen.
+        ll_b_xr = ll_b_br + ll_b_lr * (1.0 - clamp(ll_b_br, 0.0, 1.0));
+        ll_b_xg = ll_b_bg + ll_b_lg * (1.0 - clamp(ll_b_bg, 0.0, 1.0));
+        ll_b_xb = ll_b_bb + ll_b_lb * (1.0 - clamp(ll_b_bb, 0.0, 1.0));
+      } else {
+        // Add.
+        ll_b_xr = ll_b_br + ll_b_lr;
+        ll_b_xg = ll_b_bg + ll_b_lg;
+        ll_b_xb = ll_b_bb + ll_b_lb;
+      }
+      if (ll_b_all) {
+        ll_b_r = ll_b_xr; ll_b_g = ll_b_xg; ll_b_b = ll_b_xb; ll_b_a = 1.0;
+      } else if (ll_b_pre) {
+        let ll_b_la = clamp(ll_b_lmax * clamp(param("affect_alpha"), 0.0, 4.0), 0.0, 1.0);
+        ll_b_a = clamp(ll_b_ba + ll_b_la, 0.0, 1.0);
+        ll_b_r = clamp(ll_b_xr, 0.0, ll_b_a);
+        ll_b_g = clamp(ll_b_xg, 0.0, ll_b_a);
+        ll_b_b = clamp(ll_b_xb, 0.0, ll_b_a);
+      } else {
+        let ll_b_la = clamp(ll_b_lmax * clamp(param("affect_alpha"), 0.0, 4.0), 0.0, 1.0);
+        ll_b_a = clamp(ll_b_ba + ll_b_la, 0.0, 1.0);
+        ll_b_r = clamp(ll_b_xr * ll_b_a, 0.0, ll_b_a);
+        ll_b_g = clamp(ll_b_xg * ll_b_a, 0.0, ll_b_a);
+        ll_b_b = clamp(ll_b_xb * ll_b_a, 0.0, ll_b_a);
+      }
+    }
+
+    // ----- Offset Darks: add gray to dark regions of the combined result -----
+    let ll_b_od = clamp(param("offset_darks"), -8.0, 2.0);
+    let ll_b_olu = clamp(0.2126 * ll_b_r + 0.7152 * ll_b_g + 0.0722 * ll_b_b, 0.0, 1.0);
+    let ll_b_oadd = ll_b_od * (1.0 - ll_b_olu);
+    let ll_b_cmax = ll_b_all ? 1.0 : ll_b_a;
+    r = clamp(ll_b_r + ll_b_oadd, 0.0, ll_b_cmax);
+    g = clamp(ll_b_g + ll_b_oadd, 0.0, ll_b_cmax);
+    b = clamp(ll_b_b + ll_b_oadd, 0.0, ll_b_cmax);
+    a = clamp(ll_b_a, 0.0, 1.0);
+  }
+}
+
+// ----- Final: exact 0/1 early-outs, then bounded 5-tap threshold glow on the combined base pass -----
+shader {
+  let ll_f_raw = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let ll_f_tot = duration * fps;
+    ll_f_raw = (ll_f_tot > 1.000001) ? clamp(frame / (ll_f_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let ll_f_m0 = 1.0 - clamp(param("slow_in"), 0.0, 1.0);
+  let ll_f_m1 = 1.0 - clamp(param("slow_out"), 0.0, 1.0);
+  let ll_f_p2 = ll_f_raw * ll_f_raw;
+  let ll_f_p3 = ll_f_p2 * ll_f_raw;
+  let ll_f_p = clamp((ll_f_p3 - 2.0 * ll_f_p2 + ll_f_raw) * ll_f_m0 + (-2.0 * ll_f_p3 + 3.0 * ll_f_p2) + (ll_f_p3 - ll_f_p2) * ll_f_m1, 0.0, 1.0);
+  if (param_enum_is("transition_dir", "Dissolve On from Bg")) { ll_f_p = 1.0 - ll_f_p; }
+
+  if (ll_f_p <= 0.0) {
+    r = r; g = g; b = b; a = a;
+  } else if (ll_f_p >= 1.0) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    let ll_f_all = param_enum_is("opacity", "All Opaque");
+    let ll_f_br = pass_r("base", 0.0, 0.0, 0.0, 0.0);
+    let ll_f_bg = pass_g("base", 0.0, 0.0, 0.0, 0.0);
+    let ll_f_bb = pass_b("base", 0.0, 0.0, 0.0, 0.0);
+    let ll_f_ba = pass_a("base", 0.0, 0.0, 0.0, 0.0);
+
+    let ll_f_gb = clamp(param("glow_brightness"), 0.0, 16.0);
+    let ll_f_glr = 0.0; let ll_f_glg = 0.0; let ll_f_glb = 0.0;
+    if (ll_f_gb > 0.00001) {
+      let ll_f_thr = max(param("glow_threshold"), 0.0);
+      let ll_f_rad = max(clamp(param("glow_width"), 0.0, 4.0) * 0.05 * max(min(width, height), 1.0), 0.5);
+      let ll_f_mr = ll_inframe(x + ll_f_rad, y, width, height);
+      let ll_f_ml = ll_inframe(x - ll_f_rad, y, width, height);
+      let ll_f_md = ll_inframe(x, y + ll_f_rad, width, height);
+      let ll_f_mu = ll_inframe(x, y - ll_f_rad, width, height);
+      let ll_f_sr = pass_r("base", ll_f_rad, 0.0, 0.0, 0.0) * ll_f_mr
+                  + pass_r("base", -ll_f_rad, 0.0, 0.0, 0.0) * ll_f_ml
+                  + pass_r("base", 0.0, ll_f_rad, 0.0, 0.0) * ll_f_md
+                  + pass_r("base", 0.0, -ll_f_rad, 0.0, 0.0) * ll_f_mu;
+      let ll_f_sg = pass_g("base", ll_f_rad, 0.0, 0.0, 0.0) * ll_f_mr
+                  + pass_g("base", -ll_f_rad, 0.0, 0.0, 0.0) * ll_f_ml
+                  + pass_g("base", 0.0, ll_f_rad, 0.0, 0.0) * ll_f_md
+                  + pass_g("base", 0.0, -ll_f_rad, 0.0, 0.0) * ll_f_mu;
+      let ll_f_sb = pass_b("base", ll_f_rad, 0.0, 0.0, 0.0) * ll_f_mr
+                  + pass_b("base", -ll_f_rad, 0.0, 0.0, 0.0) * ll_f_ml
+                  + pass_b("base", 0.0, ll_f_rad, 0.0, 0.0) * ll_f_md
+                  + pass_b("base", 0.0, -ll_f_rad, 0.0, 0.0) * ll_f_mu;
+      let ll_f_hr = max(ll_f_br - ll_f_thr, 0.0) * 0.4 + max(ll_f_sr - 4.0 * ll_f_thr, 0.0) * 0.0375;
+      let ll_f_hg = max(ll_f_bg - ll_f_thr, 0.0) * 0.4 + max(ll_f_sg - 4.0 * ll_f_thr, 0.0) * 0.0375;
+      let ll_f_hb = max(ll_f_bb - ll_f_thr, 0.0) * 0.4 + max(ll_f_sb - 4.0 * ll_f_thr, 0.0) * 0.0375;
+      let ll_f_gn = ll_f_gb * 1.6;
+      ll_f_glr = max(ll_f_hr * ll_f_gn, 0.0);
+      ll_f_glg = max(ll_f_hg * ll_f_gn, 0.0);
+      ll_f_glb = max(ll_f_hb * ll_f_gn, 0.0);
+    }
+
+    if (ll_f_all) {
+      r = clamp(ll_f_br + ll_f_glr, 0.0, 1.0);
+      g = clamp(ll_f_bg + ll_f_glg, 0.0, 1.0);
+      b = clamp(ll_f_bb + ll_f_glb, 0.0, 1.0);
+      a = 1.0;
+    } else {
+      let ll_f_ga = clamp(max(ll_f_glr, max(ll_f_glg, ll_f_glb)) * clamp(param("affect_alpha"), 0.0, 4.0), 0.0, 1.0);
+      let ll_f_ao = clamp(ll_f_ba + ll_f_ga, 0.0, 1.0);
+      r = clamp(ll_f_br + ll_f_glr, 0.0, ll_f_ao);
+      g = clamp(ll_f_bg + ll_f_glg, 0.0, ll_f_ao);
+      b = clamp(ll_f_bb + ll_f_glb, 0.0, ll_f_ao);
+      a = ll_f_ao;
+    }
+  }
+}

@@ -1,0 +1,140 @@
+// BCC Color Correction - NinoCut MainFX clean-room remake (v3)
+// Classic Continuum BCC Color Correction controls, reimplemented from public documentation.
+output rgba8;
+
+// Pure-hue helpers: one channel 1, one channel 0, third channel hp_x(hp), hp in 0..6.
+fn cc_x(uh) = 1.0 - abs(mod(uh, 2.0) - 1.0);
+fn cc_pr(uh) = (uh < 1.0) ? 1.0 : ((uh < 2.0) ? cc_x(uh) : ((uh < 3.0) ? 0.0 : ((uh < 4.0) ? 0.0 : ((uh < 5.0) ? cc_x(uh) : 1.0))));
+fn cc_pg(uh) = (uh < 1.0) ? cc_x(uh) : ((uh < 2.0) ? 1.0 : ((uh < 3.0) ? 1.0 : ((uh < 4.0) ? cc_x(uh) : ((uh < 5.0) ? 0.0 : 0.0))));
+fn cc_pb(uh) = (uh < 1.0) ? 0.0 : ((uh < 2.0) ? 0.0 : ((uh < 3.0) ? cc_x(uh) : ((uh < 4.0) ? 1.0 : ((uh < 5.0) ? 1.0 : cc_x(uh)))));
+
+shader {
+  let cc_bri = clamp(param("brightness"), -100.0, 100.0) / 100.0;
+  let cc_con = clamp(param("contrast"), -100.0, 100.0) / 100.0;
+  let cc_hue = clamp(param("hue"), -180.0, 180.0) + clamp(param("hue_fine"), -180.0, 180.0);
+  let cc_sat = clamp(param("saturation"), -100.0, 100.0) / 100.0;
+  let cc_ob = clamp(param("output_black"), 0.0, 1.0);
+  let cc_ow = clamp(param("output_white"), 0.0, 1.0);
+  let cc_mix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  let cc_active = (abs(cc_bri) + abs(cc_con) + abs(cc_hue) + abs(cc_sat) + abs(cc_ob) + abs(cc_ow - 1.0)) > 0.000001;
+
+  // Neutral early-out: no active control or Mix 100 leaves the input untouched.
+  if (cc_active && cc_mix < 0.999999) {
+    let cc_sa = clamp(a, 0.0, 1.0);
+    let cc_inva = (cc_sa > 0.000001) ? 1.0 / cc_sa : 0.0;
+    let cc_sr = clamp(r * cc_inva, 0.0, 1.0);
+    let cc_sg = clamp(g * cc_inva, 0.0, 1.0);
+    let cc_sb = clamp(b * cc_inva, 0.0, 1.0);
+
+    let cc_cmax = max(cc_sr, max(cc_sg, cc_sb));
+    let cc_cmin = min(cc_sr, min(cc_sg, cc_sb));
+    let cc_cdel = cc_cmax - cc_cmin;
+
+    // Shared hue in degrees 0..360, used for HSL hue rotation in every color space.
+    let cc_hue0 = 0.0;
+    if (cc_cdel > 0.000001) {
+      if (cc_cmax == cc_sr) { cc_hue0 = mod(60.0 * ((cc_sg - cc_sb) / cc_cdel), 360.0); }
+      else if (cc_cmax == cc_sg) { cc_hue0 = 60.0 * ((cc_sb - cc_sr) / cc_cdel) + 120.0; }
+      else { cc_hue0 = 60.0 * ((cc_sr - cc_sg) / cc_cdel) + 240.0; }
+      cc_hue0 = mod(cc_hue0, 360.0);
+    }
+
+    let cc_is_hsl = param_enum_is("color_space", "HSL") || param_enum_is("color_space", "Legacy");
+    let cc_is_hsi = param_enum_is("color_space", "HSI");
+    let cc_is_hsv = param_enum_is("color_space", "HSV");
+    let cc_is_hsp = param_enum_is("color_space", "HSP");
+
+    // Forward conversion: ws = saturation 0..1, wl = lightness-like brightness coordinate.
+    let cc_ws = 0.0;
+    let cc_wl = 0.0;
+    if (cc_is_hsl) {
+      cc_wl = 0.5 * (cc_cmax + cc_cmin);
+      let cc_hden = 1.0 - abs(2.0 * cc_wl - 1.0);
+      cc_ws = (cc_cdel > 0.000001) ? clamp(cc_cdel / max(cc_hden, 0.000001), 0.0, 1.0) : 0.0;
+    } else if (cc_is_hsv) {
+      cc_wl = cc_cmax;
+      cc_ws = (cc_cmax > 0.000001) ? clamp(cc_cdel / cc_cmax, 0.0, 1.0) : 0.0;
+    } else if (cc_is_hsi) {
+      let cc_hsum = cc_sr + cc_sg + cc_sb;
+      cc_wl = cc_hsum / 3.0;
+      cc_ws = (cc_wl > 0.000001) ? clamp(1.0 - cc_cmin / cc_wl, 0.0, 1.0) : 0.0;
+    } else if (cc_is_hsp) {
+      cc_wl = sqrt(0.299 * cc_sr * cc_sr + 0.587 * cc_sg * cc_sg + 0.114 * cc_sb * cc_sb);
+      cc_ws = (cc_cmax > 0.000001) ? clamp(cc_cdel / cc_cmax, 0.0, 1.0) : 0.0;
+    } else {
+      cc_wl = 0.2126 * cc_sr + 0.7152 * cc_sg + 0.0722 * cc_sb;
+      cc_ws = (cc_cmax > 0.000001) ? clamp(cc_cdel / cc_cmax, 0.0, 1.0) : 0.0;
+    }
+
+    // Hue cycle in HSL, saturation scale (1 + sat) in the selected model, brightness coordinate kept.
+    let cc_hnew = mod(cc_hue0 + cc_hue, 360.0);
+    let cc_snew = clamp(cc_ws * (1.0 + cc_sat), 0.0, 1.0);
+    let cc_hp = mod(cc_hnew, 360.0) / 60.0;
+    let cc_hr = cc_pr(cc_hp);
+    let cc_hg = cc_pg(cc_hp);
+    let cc_hb = cc_pb(cc_hp);
+
+    let cc_fr0 = cc_sr;
+    let cc_fg0 = cc_sg;
+    let cc_fb0 = cc_sb;
+    if (cc_is_hsl) {
+      let cc_hc = (1.0 - abs(2.0 * cc_wl - 1.0)) * cc_snew;
+      let cc_hm = cc_wl - 0.5 * cc_hc;
+      cc_fr0 = cc_hm + cc_hc * cc_hr;
+      cc_fg0 = cc_hm + cc_hc * cc_hg;
+      cc_fb0 = cc_hm + cc_hc * cc_hb;
+    } else if (cc_is_hsv) {
+      let cc_vc = cc_wl * cc_snew;
+      let cc_vm = cc_wl - cc_vc;
+      cc_fr0 = cc_vm + cc_vc * cc_hr;
+      cc_fg0 = cc_vm + cc_vc * cc_hg;
+      cc_fb0 = cc_vm + cc_vc * cc_hb;
+    } else if (cc_is_hsi) {
+      let cc_hx = cc_hr + cc_hg + cc_hb - 1.0;
+      let cc_hbase = cc_wl * (1.0 - cc_snew);
+      let cc_hgain = 3.0 * cc_wl * cc_snew / (1.0 + cc_hx);
+      cc_fr0 = cc_hbase + cc_hgain * cc_hr;
+      cc_fg0 = cc_hbase + cc_hgain * cc_hg;
+      cc_fb0 = cc_hbase + cc_hgain * cc_hb;
+    } else if (cc_is_hsp) {
+      let cc_ur = (1.0 - cc_snew) + cc_snew * cc_hr;
+      let cc_ug = (1.0 - cc_snew) + cc_snew * cc_hg;
+      let cc_ub = (1.0 - cc_snew) + cc_snew * cc_hb;
+      let cc_hpu = sqrt(max(0.299 * cc_ur * cc_ur + 0.587 * cc_ug * cc_ug + 0.114 * cc_ub * cc_ub, 0.000001));
+      let cc_hps = cc_wl / cc_hpu;
+      cc_fr0 = cc_ur * cc_hps;
+      cc_fg0 = cc_ug * cc_hps;
+      cc_fb0 = cc_ub * cc_hps;
+    } else {
+      let cc_lr = (1.0 - cc_snew) + cc_snew * cc_hr;
+      let cc_lg = (1.0 - cc_snew) + cc_snew * cc_hg;
+      let cc_lb = (1.0 - cc_snew) + cc_snew * cc_hb;
+      let cc_lyu = max(0.2126 * cc_lr + 0.7152 * cc_lg + 0.0722 * cc_lb, 0.000001);
+      let cc_lys = cc_wl / cc_lyu;
+      cc_fr0 = cc_lr * cc_lys;
+      cc_fg0 = cc_lg * cc_lys;
+      cc_fb0 = cc_lb * cc_lys;
+    }
+
+    // Brightness offset, contrast gain around 0.5, then Output Black/White remap.
+    let cc_br = cc_fr0 + cc_bri;
+    let cc_bg = cc_fg0 + cc_bri;
+    let cc_bb = cc_fb0 + cc_bri;
+    let cc_cgain = 1.0 + cc_con;
+    cc_br = 0.5 + (cc_br - 0.5) * cc_cgain;
+    cc_bg = 0.5 + (cc_bg - 0.5) * cc_cgain;
+    cc_bb = 0.5 + (cc_bb - 0.5) * cc_cgain;
+
+    let cc_tr = cc_ob + clamp(cc_br, 0.0, 1.0) * (cc_ow - cc_ob);
+    let cc_tg = cc_ob + clamp(cc_bg, 0.0, 1.0) * (cc_ow - cc_ob);
+    let cc_tb = cc_ob + clamp(cc_bb, 0.0, 1.0) * (cc_ow - cc_ob);
+
+    // Mix with Original in straight RGB, clamp, re-premultiply by untouched alpha.
+    let cc_mr = clamp(mix(clamp(cc_tr, 0.0, 1.0), cc_sr, cc_mix), 0.0, 1.0);
+    let cc_mg = clamp(mix(clamp(cc_tg, 0.0, 1.0), cc_sg, cc_mix), 0.0, 1.0);
+    let cc_mb = clamp(mix(clamp(cc_tb, 0.0, 1.0), cc_sb, cc_mix), 0.0, 1.0);
+    r = cc_mr * cc_sa;
+    g = cc_mg * cc_sa;
+    b = cc_mb * cc_sa;
+  }
+}

@@ -1,0 +1,83 @@
+// BCC+ Cross Processing - NinoCut MainFX (v3), clean-room
+// Single-pass chemical cross-processing approximation: channel S-curves, direction-specific
+// dye transfers, RGB balance, Amount and Mix with Original. No external LUTs or Boris assets.
+output rgba8;
+
+fn xp_scurve(v, k) =
+  clamp(
+    (mix(v, v * v * (3.0 - 2.0 * v), clamp(k, 0.0, 1.0)) - 0.5) * (1.0 + 0.45 * max(k - 0.45, 0.0)) + 0.5,
+    0.0, 1.0);
+
+fn xp_gain(v, offset) = clamp(max(v * exp2(offset * 0.8), 0.0), 0.0, 1.0);
+
+shader {
+  let xp_sa = clamp(a, 0.0, 1.0);
+  let xp_inva = (xp_sa > 0.0) ? (1.0 / xp_sa) : 0.0;
+  let xp_sr = clamp(r * xp_inva, 0.0, 1.0);
+  let xp_sg = clamp(g * xp_inva, 0.0, 1.0);
+  let xp_sb = clamp(b * xp_inva, 0.0, 1.0);
+
+  let xp_amt = clamp(param("amount"), 0.0, 100.0) / 100.0;
+  let xp_mix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+
+  if (xp_amt <= 0.0001 || xp_mix >= 0.9999) {
+    r = clamp(sample_r(0.0, 0.0), 0.0, 1.0);
+    g = clamp(sample_g(0.0, 0.0), 0.0, 1.0);
+    b = clamp(sample_b(0.0, 0.0), 0.0, 1.0);
+    a = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+  } else {
+    let xp_k = clamp(param("curve_graph"), 0.0, 100.0) / 100.0;
+    let xp_rs = xp_scurve(xp_sr, xp_k * 0.95);
+    let xp_gs = xp_scurve(xp_sg, xp_k * 1.05);
+    let xp_bs = xp_scurve(xp_sb, xp_k * 0.80);
+
+    let xp_r = xp_rs;
+    let xp_g = xp_gs;
+    let xp_b = xp_bs;
+
+    if (param_enum_is("process", "Slide in Print (E6 to C41)")) {
+      // E6 slide film in C41 print chemistry: acidic yellow-green highlights, cyan-blue
+      // shadows lifted by a blue-channel crossover, warm midtone shift.
+      let xp_er = clamp(pow(xp_rs, 0.98) + 0.03 * xp_rs * xp_rs, 0.0, 1.0);
+      let xp_eg = clamp(pow(xp_gs, 0.90) + 0.04 * xp_gs * xp_gs, 0.0, 1.0);
+      let xp_bshadow = pow(xp_bs, 1.28) * 0.95;
+      let xp_bhigh = pow(xp_bs, 0.78);
+      let xp_eb = clamp(mix(xp_bshadow, xp_bhigh, clamp(1.0 - xp_bs * 1.15, 0.0, 1.0)), 0.0, 1.0);
+      xp_r = xp_er;
+      xp_g = xp_eg;
+      xp_b = xp_eb;
+    } else {
+      // C41 print film in E6 slide chemistry: magenta-pink highs, violet-blue shadows and
+      // a green pull that separates reds from the yellow-green axis.
+      let xp_fr = clamp(pow(xp_rs, 0.86) + 0.06 * xp_rs * (1.0 - xp_rs), 0.0, 1.0);
+      let xp_fg = clamp(pow(xp_gs, 1.06) * 0.97 + 0.02 * (1.0 - xp_gs) * xp_gs, 0.0, 1.0);
+      let xp_fb0 = mix(pow(xp_bs, 1.25) * 0.93, pow(xp_bs, 0.82), clamp(1.0 - xp_bs, 0.0, 1.0));
+      let xp_fb = clamp(xp_fb0 * (0.94 + 0.06 * (1.0 - xp_rs)), 0.0, 1.0);
+      xp_r = xp_fr;
+      xp_g = xp_fg;
+      xp_b = xp_fb;
+    }
+
+    // RGB master and per-channel trims as exposure-style gains (0 = neutral).
+    let xp_master = clamp(param("rgb"), -100.0, 100.0) / 100.0;
+    let xp_tr = xp_master + clamp(param("red"), -100.0, 100.0) / 100.0;
+    let xp_tg = xp_master + clamp(param("green"), -100.0, 100.0) / 100.0;
+    let xp_tb = xp_master + clamp(param("blue"), -100.0, 100.0) / 100.0;
+    let xp_gr = xp_gain(xp_r, xp_tr);
+    let xp_gg = xp_gain(xp_g, xp_tg);
+    let xp_gb = xp_gain(xp_b, xp_tb);
+
+    // Amount blends source -> processed look, then Mix with Original blends back to source.
+    let xp_ar = mix(xp_sr, xp_gr, xp_amt);
+    let xp_ag = mix(xp_sg, xp_gg, xp_amt);
+    let xp_ab = mix(xp_sb, xp_gb, xp_amt);
+    let xp_finalr = clamp(mix(xp_ar, xp_sr, xp_mix), 0.0, 1.0);
+    let xp_finalg = clamp(mix(xp_ag, xp_sg, xp_mix), 0.0, 1.0);
+    let xp_finalb = clamp(mix(xp_ab, xp_sb, xp_mix), 0.0, 1.0);
+
+    r = xp_finalr * xp_sa;
+    g = xp_finalg * xp_sa;
+    b = xp_finalb * xp_sa;
+    a = xp_sa;
+  }
+}

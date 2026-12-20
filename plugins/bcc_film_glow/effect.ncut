@@ -1,0 +1,203 @@
+// BCC+ Film Glow - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 control descriptions.
+// Pass 1 thresholds the source into a (desaturated) emission map; passes 2 and 3 are 5-tap
+// separable Gaussian blurs (horizontal / vertical); the final shader composites the glow
+// with apply-mode blending, RGB scales, alpha boost/under handling, diagnostics and Mix.
+output rgba8;
+
+fn fg_lum(rr, gg, bb) = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
+fn fg_blend(bb, gl, m) =
+  (m < 0.5) ? (bb + gl - bb * gl) :
+  (m < 1.5) ? clamp(bb + gl, 0.0, 1.0) :
+  (m < 2.5) ? max(bb, gl) :
+  (m < 3.5) ? ((bb < 0.5) ? (2.0 * bb * gl) : (1.0 - 2.0 * (1.0 - bb) * (1.0 - gl))) :
+  (m < 4.5) ? ((gl < 0.5) ? (bb - (1.0 - 2.0 * gl) * bb * (1.0 - bb)) : (bb + (2.0 * gl - 1.0) * (max(0.0, bb * 12.0 - 3.0) - bb))) :
+  (m < 5.5) ? (bb * gl) : mix(bb, gl, clamp(gl, 0.0, 1.0));
+
+// Pass 1: thresholded, optionally desaturated glow emission (r,g,b emission; a = 0).
+pass fg_prep : rgba32f {
+  let fgp_inva = (a > 0.0) ? (1.0 / a) : 0.0;
+  let fgp_sr = clamp(r * fgp_inva, 0.0, 1.0);
+  let fgp_sg = clamp(g * fgp_inva, 0.0, 1.0);
+  let fgp_sb = clamp(b * fgp_inva, 0.0, 1.0);
+  let fgp_sa = clamp(a, 0.0, 1.0);
+  let fgp_l = fg_lum(fgp_sr, fgp_sg, fgp_sb);
+  let fgp_thr = clamp(param("glow_threshold"), 0.0, 100.0) / 100.0;
+  let fgp_tr = clamp(fgp_thr + clamp(param_r("threshold_color"), 0.0, 1.0), 0.0, 0.995);
+  let fgp_tg = clamp(fgp_thr + clamp(param_g("threshold_color"), 0.0, 1.0), 0.0, 0.995);
+  let fgp_tb = clamp(fgp_thr + clamp(param_b("threshold_color"), 0.0, 1.0), 0.0, 0.995);
+  let fgp_fr = clamp((fgp_l - fgp_tr) / (1.0 - fgp_tr), 0.0, 1.0);
+  let fgp_fg = clamp((fgp_l - fgp_tg) / (1.0 - fgp_tg), 0.0, 1.0);
+  let fgp_fb = clamp((fgp_l - fgp_tb) / (1.0 - fgp_tb), 0.0, 1.0);
+  let fgp_ga = param_enum("glow_from_alpha");
+  if (fgp_ga == 1.0) {
+    fgp_fr = clamp(fgp_fr + fgp_sa * (1.0 - fgp_fr), 0.0, 1.0);
+    fgp_fg = clamp(fgp_fg + fgp_sa * (1.0 - fgp_fg), 0.0, 1.0);
+    fgp_fb = clamp(fgp_fb + fgp_sa * (1.0 - fgp_fb), 0.0, 1.0);
+  }
+  if (fgp_ga == 2.0) {
+    fgp_fr = fgp_sa;
+    fgp_fg = fgp_sa;
+    fgp_fb = fgp_sa;
+  }
+  let fgp_des = clamp(param("glow_desaturation"), 0.0, 100.0) / 100.0;
+  let fgp_er = mix(fgp_sr * fgp_fr, fgp_l * fgp_fr, fgp_des);
+  let fgp_eg = mix(fgp_sg * fgp_fg, fgp_l * fgp_fg, fgp_des);
+  let fgp_eb = mix(fgp_sb * fgp_fb, fgp_l * fgp_fb, fgp_des);
+  r = fgp_er * fgp_sa;
+  g = fgp_eg * fgp_sa;
+  b = fgp_eb * fgp_sa;
+  a = 0.0;
+}
+
+// Pass 2: 5-tap horizontal Gaussian blur of the emission map.
+pass fg_h : rgba32f {
+  let fgh_em = param_enum("edge_mode");
+  let fgh_wrap = (fgh_em == 2.0) ? 2.0 : ((fgh_em == 3.0) ? 1.0 : 0.0);
+  let fgh_rx = clamp(param("glow_radius_x"), 0.0, 250.0);
+  let fgh_rm = clamp(param("glow_radius"), 0.0, 250.0);
+  let fgh_sig = ((fgh_rx > 0.001) ? fgh_rx : fgh_rm) * 0.5;
+  let fgh_ar = 0.0;
+  let fgh_ag = 0.0;
+  let fgh_ab = 0.0;
+  if (fgh_sig < 0.001) {
+    fgh_ar = pass_r("fg_prep", 0.0, 0.0, 0.0, 0.0);
+    fgh_ag = pass_g("fg_prep", 0.0, 0.0, 0.0, 0.0);
+    fgh_ab = pass_b("fg_prep", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    let fgh_ws = 0.0;
+    for (let fgh_k = -2.0; fgh_k <= 2.0; fgh_k = fgh_k + 1.0) {
+      let fgh_w = exp(-0.5 * fgh_k * fgh_k);
+      let fgh_off = fgh_k * fgh_sig;
+      let fgh_qx = x + fgh_off;
+      fgh_ws = fgh_ws + fgh_w;
+      if ((fgh_em != 1.0) || ((fgh_qx >= 0.0) && (fgh_qx <= width - 1.0))) {
+        fgh_ar = fgh_ar + fgh_w * pass_r("fg_prep", fgh_off, 0.0, 1.0, fgh_wrap);
+        fgh_ag = fgh_ag + fgh_w * pass_g("fg_prep", fgh_off, 0.0, 1.0, fgh_wrap);
+        fgh_ab = fgh_ab + fgh_w * pass_b("fg_prep", fgh_off, 0.0, 1.0, fgh_wrap);
+      }
+    }
+    fgh_ar = fgh_ar / fgh_ws;
+    fgh_ag = fgh_ag / fgh_ws;
+    fgh_ab = fgh_ab / fgh_ws;
+  }
+  r = max(fgh_ar, 0.0);
+  g = max(fgh_ag, 0.0);
+  b = max(fgh_ab, 0.0);
+  a = 0.0;
+}
+
+// Pass 3: 5-tap vertical Gaussian blur of the horizontal pass.
+pass fg_v : rgba32f {
+  let fgv_em = param_enum("edge_mode");
+  let fgv_wrap = (fgv_em == 2.0) ? 2.0 : ((fgv_em == 3.0) ? 1.0 : 0.0);
+  let fgv_ry = clamp(param("glow_radius_y"), 0.0, 250.0);
+  let fgv_rm = clamp(param("glow_radius"), 0.0, 250.0);
+  let fgv_sig = ((fgv_ry > 0.001) ? fgv_ry : fgv_rm) * 0.5;
+  let fgv_ar = 0.0;
+  let fgv_ag = 0.0;
+  let fgv_ab = 0.0;
+  if (fgv_sig < 0.001) {
+    fgv_ar = pass_r("fg_h", 0.0, 0.0, 0.0, 0.0);
+    fgv_ag = pass_g("fg_h", 0.0, 0.0, 0.0, 0.0);
+    fgv_ab = pass_b("fg_h", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    let fgv_ws = 0.0;
+    for (let fgv_k = -2.0; fgv_k <= 2.0; fgv_k = fgv_k + 1.0) {
+      let fgv_w = exp(-0.5 * fgv_k * fgv_k);
+      let fgv_off = fgv_k * fgv_sig;
+      let fgv_qy = y + fgv_off;
+      fgv_ws = fgv_ws + fgv_w;
+      if ((fgv_em != 1.0) || ((fgv_qy >= 0.0) && (fgv_qy <= height - 1.0))) {
+        fgv_ar = fgv_ar + fgv_w * pass_r("fg_h", 0.0, fgv_off, 1.0, fgv_wrap);
+        fgv_ag = fgv_ag + fgv_w * pass_g("fg_h", 0.0, fgv_off, 1.0, fgv_wrap);
+        fgv_ab = fgv_ab + fgv_w * pass_b("fg_h", 0.0, fgv_off, 1.0, fgv_wrap);
+      }
+    }
+    fgv_ar = fgv_ar / fgv_ws;
+    fgv_ag = fgv_ag / fgv_ws;
+    fgv_ab = fgv_ab / fgv_ws;
+  }
+  r = max(fgv_ar, 0.0);
+  g = max(fgv_ag, 0.0);
+  b = max(fgv_ab, 0.0);
+  a = 0.0;
+}
+
+shader {
+  let fgs_sa = clamp(a, 0.0, 1.0);
+  let fgs_mix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  let fgs_int = clamp(param("glow_intensity"), 0.0, 400.0) / 100.0;
+  let fgs_view = param_enum("view");
+  let fgs_boost = clamp(param("glow_boost_alpha"), 0.0, 100.0) / 100.0;
+  let fgs_under = clamp(param("glow_under_alpha"), 0.0, 100.0) / 100.0;
+  let fgs_glr = pass_r("fg_v", 0.0, 0.0, 0.0, 0.0) * fgs_int * clamp(param_r("glow_color"), 0.0, 1.0);
+  let fgs_glg = pass_g("fg_v", 0.0, 0.0, 0.0, 0.0) * fgs_int * clamp(param_g("glow_color"), 0.0, 1.0);
+  let fgs_glb = pass_b("fg_v", 0.0, 0.0, 0.0, 0.0) * fgs_int * clamp(param_b("glow_color"), 0.0, 1.0);
+  if (param_bool("rgb_independent_glows")) {
+    fgs_glr = fgs_glr * (clamp(param("red_scale"), 0.0, 200.0) / 100.0) * (clamp(param("red_scale_x"), 0.0, 200.0) / 100.0) * (clamp(param("red_scale_y"), 0.0, 200.0) / 100.0);
+    fgs_glg = fgs_glg * (clamp(param("green_scale"), 0.0, 200.0) / 100.0) * (clamp(param("green_scale_x"), 0.0, 200.0) / 100.0) * (clamp(param("green_scale_y"), 0.0, 200.0) / 100.0);
+    fgs_glb = fgs_glb * (clamp(param("blue_scale"), 0.0, 200.0) / 100.0) * (clamp(param("blue_scale_x"), 0.0, 200.0) / 100.0) * (clamp(param("blue_scale_y"), 0.0, 200.0) / 100.0);
+  }
+  fgs_glr = max(fgs_glr, 0.0);
+  fgs_glg = max(fgs_glg, 0.0);
+  fgs_glb = max(fgs_glb, 0.0);
+
+  if (fgs_view == 1.0) {
+    // Glow view: raw blurred glow layer over black.
+    r = clamp(fgs_glr, 0.0, 1.0);
+    g = clamp(fgs_glg, 0.0, 1.0);
+    b = clamp(fgs_glb, 0.0, 1.0);
+    a = 1.0;
+  } else {
+    if (fgs_view == 2.0) {
+      // Threshold view: thresholded emission before blur.
+      r = clamp(pass_r("fg_prep", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+      g = clamp(pass_g("fg_prep", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+      b = clamp(pass_b("fg_prep", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+      a = fgs_sa;
+    } else {
+      if ((fgs_mix >= 0.9999) || ((fgs_int <= 0.0001) && (fgs_boost <= 0.0001) && (fgs_under <= 0.0001))) {
+        // Neutral early-out: identity.
+        r = clamp(sample_r(0.0, 0.0), 0.0, 1.0);
+        g = clamp(sample_g(0.0, 0.0), 0.0, 1.0);
+        b = clamp(sample_b(0.0, 0.0), 0.0, 1.0);
+        a = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+      } else {
+        let fgs_inva = (fgs_sa > 0.0) ? (1.0 / fgs_sa) : 0.0;
+        let fgs_br = clamp(r * fgs_inva, 0.0, 1.0);
+        let fgs_bg = clamp(g * fgs_inva, 0.0, 1.0);
+        let fgs_bb = clamp(b * fgs_inva, 0.0, 1.0);
+        let fgs_mode = param_enum("glow_apply_mode");
+        let fgs_cr = clamp(fg_blend(fgs_br, clamp(fgs_glr, 0.0, 1.0), fgs_mode), 0.0, 1.0);
+        let fgs_cg = clamp(fg_blend(fgs_bg, clamp(fgs_glg, 0.0, 1.0), fgs_mode), 0.0, 1.0);
+        let fgs_cb = clamp(fg_blend(fgs_bb, clamp(fgs_glb, 0.0, 1.0), fgs_mode), 0.0, 1.0);
+        let fgs_gcov = clamp(max(fgs_glr, max(fgs_glg, fgs_glb)), 0.0, 1.0);
+
+        // Top path: glow over source, optionally extending alpha into transparent regions (Boost Alpha).
+        let fgs_tgain = (1.0 - fgs_sa) * fgs_gcov * fgs_boost;
+        let fgs_tr = fgs_cr * fgs_sa + clamp(fgs_glr, 0.0, 1.0) * fgs_tgain;
+        let fgs_tg = fgs_cg * fgs_sa + clamp(fgs_glg, 0.0, 1.0) * fgs_tgain;
+        let fgs_tb = fgs_cb * fgs_sa + clamp(fgs_glb, 0.0, 1.0) * fgs_tgain;
+        let fgs_ta = clamp(fgs_sa + fgs_tgain, 0.0, 1.0);
+
+        // Under path: glow composited behind source (only visible through transparency).
+        let fgs_ugain = (1.0 - fgs_sa) * fgs_gcov * fgs_under;
+        let fgs_ur = r + clamp(fgs_glr, 0.0, 1.0) * fgs_ugain;
+        let fgs_ug = g + clamp(fgs_glg, 0.0, 1.0) * fgs_ugain;
+        let fgs_ub = b + clamp(fgs_glb, 0.0, 1.0) * fgs_ugain;
+        let fgs_ua = clamp(fgs_sa + fgs_ugain, 0.0, 1.0);
+
+        let fgs_or = mix(fgs_tr, fgs_ur, fgs_under);
+        let fgs_og = mix(fgs_tg, fgs_ug, fgs_under);
+        let fgs_ob = mix(fgs_tb, fgs_ub, fgs_under);
+        let fgs_oa = mix(fgs_ta, fgs_ua, fgs_under);
+
+        r = clamp(mix(fgs_or, r, fgs_mix), 0.0, 1.0);
+        g = clamp(mix(fgs_og, g, fgs_mix), 0.0, 1.0);
+        b = clamp(mix(fgs_ob, b, fgs_mix), 0.0, 1.0);
+        a = clamp(mix(fgs_oa, fgs_sa, fgs_mix), 0.0, 1.0);
+      }
+    }
+  }
+}

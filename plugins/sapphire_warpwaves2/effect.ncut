@@ -1,0 +1,138 @@
+// WarpWaves2 - NinoCut MainFX (v3) - clean-room Sapphire 2027 S_WarpWaves2
+// Single shader: two overlapping travelling plane-wave sets A and B summed into one displacement, one nearest source tap per pixel.
+output rgba8;
+
+fn w2_wrap(v, x0, span, mode) =
+  (mode < 0.5) ? clamp(v, x0, x0 + span - 1.0) :
+  ((mode < 1.5) ? clamp(x0 + mod(v - x0 + 0.5, span) - 0.5, x0, x0 + span - 1.0) :
+  clamp(x0 + ((mod(v - x0 + 0.5, 2.0 * span) < span) ? mod(v - x0 + 0.5, 2.0 * span) : 2.0 * span - mod(v - x0 + 0.5, 2.0 * span)) - 0.5, x0, x0 + span - 1.0));
+
+fn w2_luma(cr, cg, cb) = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
+
+shader {
+  // Crop box: sampling and wrapping use the cropped rectangle; outside it is transparent when Wrap is No.
+  let w2_cl = clamp(param("crop_left"), 0.0, 4096.0);
+  let w2_cr = clamp(param("crop_right"), 0.0, 4096.0);
+  let w2_ct = clamp(param("crop_top"), 0.0, 4096.0);
+  let w2_cb = clamp(param("crop_bottom"), 0.0, 4096.0);
+  let w2_bx0 = min(w2_cl, max(width - 1.0, 0.0));
+  let w2_bx1 = max(width - 1.0 - w2_cr, w2_bx0);
+  let w2_bwx = max(w2_bx1 - w2_bx0 + 1.0, 1.0);
+  let w2_by0 = min(w2_ct, max(height - 1.0, 0.0));
+  let w2_by1 = max(height - 1.0 - w2_cb, w2_by0);
+  let w2_bwy = max(w2_by1 - w2_by0 + 1.0, 1.0);
+  let w2_wx = param("wrap_x");
+  let w2_wy = param("wrap_y");
+
+  // Optional gated matte: gray value scales warp amplitude (coordinate interpolation).
+  let w2_use_m = param_bool("use_mask");
+  let w2_mask = 1.0;
+  if (w2_use_m) {
+    let w2_am = param_enum_is("mask_use", "Alpha");
+    let w2_sig = clamp(param("blur_mask"), 0.0, 8.0) * 0.5 * min(width, height);
+    if (w2_sig < 0.001) {
+      if (w2_am) {
+        w2_mask = clamp(input_a("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+      } else {
+        let w2_mlr = clamp(input_r("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        let w2_mlg = clamp(input_g("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        let w2_mlb = clamp(input_b("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        w2_mask = w2_luma(w2_mlr, w2_mlg, w2_mlb);
+      }
+    } else {
+      let w2_mw1 = exp(-0.5);
+      let w2_msum = 0.0;
+      let w2_mwsum = 0.0;
+      for (let w2_mi = 0.0; w2_mi < 5.0; w2_mi += 1.0) {
+        let w2_mox = 0.0;
+        let w2_moy = 0.0;
+        if (w2_mi == 1.0) { w2_mox = w2_sig; }
+        else if (w2_mi == 2.0) { w2_mox = -w2_sig; }
+        else if (w2_mi == 3.0) { w2_moy = w2_sig; }
+        else if (w2_mi == 4.0) { w2_moy = -w2_sig; }
+        let w2_mw = (w2_mi == 0.0) ? 1.0 : w2_mw1;
+        let w2_mv = 0.0;
+        if (w2_am) {
+          w2_mv = clamp(input_a("matte", x + w2_mox, y + w2_moy, 0.0, 0.0), 0.0, 1.0);
+        } else {
+          let w2_mr = clamp(input_r("matte", x + w2_mox, y + w2_moy, 0.0, 0.0), 0.0, 1.0);
+          let w2_mg = clamp(input_g("matte", x + w2_mox, y + w2_moy, 0.0, 0.0), 0.0, 1.0);
+          let w2_mb = clamp(input_b("matte", x + w2_mox, y + w2_moy, 0.0, 0.0), 0.0, 1.0);
+          w2_mv = w2_luma(w2_mr, w2_mg, w2_mb);
+        }
+        w2_msum += w2_mv * w2_mw;
+        w2_mwsum += w2_mw;
+      }
+      w2_mask = w2_msum / w2_mwsum;
+    }
+    if (param_bool("invert_mask")) { w2_mask = 1.0 - w2_mask; }
+    w2_mask = clamp(w2_mask, 0.0, 1.0);
+  }
+
+  let w2_fcx = (width - 1.0) * 0.5;
+  let w2_fcy = (height - 1.0) * 0.5;
+  let w2_rad = max(0.5 * min(width, height), 0.001);
+  let w2_zd = clamp(param("z_dist"), 0.001, 64.0);
+  let w2_fx = w2_fcx + (x - w2_fcx) * w2_zd;
+  let w2_fy = w2_fcy + (y - w2_fcy) * w2_zd;
+  let w2_nx = (w2_fx - w2_fcx) / w2_rad;
+  let w2_ny = (w2_fy - w2_fcy) / w2_rad;
+  let w2_aa = clamp(param("a_amplitude"), -8.0, 8.0);
+  let w2_ba = clamp(param("b_amplitude"), -8.0, 8.0);
+  let w2_qx = w2_fx;
+  let w2_qy = w2_fy;
+
+  // Early-out: both amplitudes zero or zero matte skips all trigonometric wave math.
+  if (((abs(w2_aa) > 0.000001) || (abs(w2_ba) > 0.000001)) && (w2_mask > 0.00001)) {
+    let w2_dx = 0.0;
+    let w2_dy = 0.0;
+    if (abs(w2_aa) > 0.000001) {
+      let w2_af = clamp(param("a_frequency"), 0.01, 128.0);
+      let w2_ang = radians(clamp(param("a_angle"), -3600.0, 3600.0));
+      let w2_da = radians(clamp(param("a_displace_angle"), -3600.0, 3600.0));
+      let w2_s = w2_nx * cos(w2_ang) + w2_ny * sin(w2_ang);
+      let w2_ph = 6.283185307179586 * (w2_af * w2_s - clamp(param("a_phase_start"), -1000.0, 1000.0) - clamp(param("a_phase_speed"), -1000.0, 1000.0) * time);
+      let w2_dsp = w2_aa * 0.25 * w2_rad * sin(w2_ph);
+      w2_dx += cos(w2_ang + w2_da) * w2_dsp;
+      w2_dy += sin(w2_ang + w2_da) * w2_dsp;
+    }
+    if (abs(w2_ba) > 0.000001) {
+      let w2_bf = clamp(param("b_frequency"), 0.01, 128.0);
+      let w2_bang = radians(clamp(param("b_angle"), -3600.0, 3600.0));
+      let w2_bd = radians(clamp(param("b_displace_angle"), -3600.0, 3600.0));
+      let w2_bs = w2_nx * cos(w2_bang) + w2_ny * sin(w2_bang);
+      let w2_bph = 6.283185307179586 * (w2_bf * w2_bs - clamp(param("b_phase_start"), -1000.0, 1000.0) - clamp(param("b_phase_speed"), -1000.0, 1000.0) * time);
+      let w2_bdsp = w2_ba * 0.25 * w2_rad * sin(w2_bph);
+      w2_dx += cos(w2_bang + w2_bd) * w2_bdsp;
+      w2_dy += sin(w2_bang + w2_bd) * w2_bdsp;
+    }
+    w2_qx = w2_fx + w2_dx;
+    w2_qy = w2_fy + w2_dy;
+  }
+
+  // Matte scales warp amplitude: interpolate between untouched pixel and fully warped coordinate.
+  let w2_mx = x + (w2_qx - x) * w2_mask;
+  let w2_my = y + (w2_qy - y) * w2_mask;
+
+  let w2_oob = (0.0 > 1.0);
+  if (w2_wx < 0.5) {
+    if ((w2_mx < w2_bx0 - 0.5) || (w2_mx > w2_bx0 + w2_bwx - 0.5)) { w2_oob = (1.0 > 0.0); }
+  }
+  if (w2_wy < 0.5) {
+    if ((w2_my < w2_by0 - 0.5) || (w2_my > w2_by0 + w2_bwy - 0.5)) { w2_oob = (1.0 > 0.0); }
+  }
+  if (w2_oob) {
+    r = 0.0;
+    g = 0.0;
+    b = 0.0;
+    a = 0.0;
+  } else {
+    let w2_sx = w2_wrap(w2_mx, w2_bx0, w2_bwx, w2_wx);
+    let w2_sy = w2_wrap(w2_my, w2_by0, w2_bwy, w2_wy);
+    r = clamp(input_r("source", w2_sx, w2_sy, 0.0, 0.0), 0.0, 1.0);
+    g = clamp(input_g("source", w2_sx, w2_sy, 0.0, 0.0), 0.0, 1.0);
+    b = clamp(input_b("source", w2_sx, w2_sy, 0.0, 0.0), 0.0, 1.0);
+    a = clamp(input_a("source", w2_sx, w2_sy, 0.0, 0.0), 0.0, 1.0);
+  }
+  if (param_enum_is("opacity", "All Opaque")) { a = 1.0; }
+}

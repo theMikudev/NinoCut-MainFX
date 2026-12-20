@@ -1,0 +1,180 @@
+// UltraGrain - NinoCut MainFX (v3)
+// Clean-room implementation of the Boris FX Sapphire 2027 UltraGrain (S_UltraGrain) documented controls.
+// Simulated digital-camera grain: per-channel value-noise fields, tone-dependent amplitude curve
+// (darks -> midtone position -> brights), grain size, blur (fine/coarse field mix), mono grain and matte blend.
+output rgba8;
+
+fn ug_fd(t) = t * t * (3.0 - 2.0 * t);
+fn ug_vn(ux, uy, ox, oy) =
+  mix(
+    mix(hash2(floor(ux) + ox, floor(uy) + oy), hash2(floor(ux) + 1.0 + ox, floor(uy) + oy), ug_fd(fract(ux))),
+    mix(hash2(floor(ux) + ox, floor(uy) + 1.0 + oy), hash2(floor(ux) + 1.0 + ox, floor(uy) + 1.0 + oy), ug_fd(fract(ux))),
+    ug_fd(fract(uy)));
+fn ug_tone(v, dk, md, br, mp) =
+  (v < mp) ? mix(dk, md, clamp(v / max(mp, 0.0001), 0.0, 1.0))
+           : mix(md, br, clamp((v - mp) / max(1.0 - mp, 0.0001), 0.0, 1.0));
+
+// Pass 1: optional mask input -> monochrome matte (Luma of straight RGB, or Alpha). Outputs 1 when inactive.
+pass ug_mask_prep : rgba32f {
+  let ugmp_m = 1.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    let ugmp_ma = clamp(input_a("mask", x, y, 0.0, 0.0), 0.0, 1.0);
+    if (param_enum_is("mask_use", "Alpha")) {
+      ugmp_m = ugmp_ma;
+    } else {
+      let ugmp_inv = (ugmp_ma > 0.00001) ? 1.0 / ugmp_ma : 0.0;
+      let ugmp_r = clamp(input_r("mask", x, y, 0.0, 0.0) * ugmp_inv, 0.0, 1.0);
+      let ugmp_g = clamp(input_g("mask", x, y, 0.0, 0.0) * ugmp_inv, 0.0, 1.0);
+      let ugmp_b = clamp(input_b("mask", x, y, 0.0, 0.0) * ugmp_inv, 0.0, 1.0);
+      ugmp_m = clamp(0.2126 * ugmp_r + 0.7152 * ugmp_g + 0.0722 * ugmp_b, 0.0, 1.0);
+    }
+    if (param_bool("invert_mask")) {
+      ugmp_m = 1.0 - ugmp_m;
+    }
+  }
+  r = ugmp_m;
+  g = ugmp_m;
+  b = ugmp_m;
+  a = 1.0;
+}
+
+// Pass 2: horizontal 5-tap Gaussian mask blur (sigma = Blur Mask pixels, capped at 100).
+pass ug_mask_blur_h : rgba32f {
+  let ugmh_acc = 1.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    let ugmh_sig = clamp(param("blur_mask"), 0.0, 100.0);
+    if (ugmh_sig < 0.0001) {
+      ugmh_acc = pass_r("ug_mask_prep", 0.0, 0.0, 1.0, 0.0);
+    } else {
+      let ugmh_sum = 0.0;
+      let ugmh_ws = 0.0;
+      for (let ugmh_i = -2.0; ugmh_i <= 2.0; ugmh_i = ugmh_i + 1.0) {
+        let ugmh_w = exp(-0.5 * ugmh_i * ugmh_i);
+        ugmh_ws = ugmh_ws + ugmh_w;
+        ugmh_sum = ugmh_sum + ugmh_w * pass_r("ug_mask_prep", ugmh_i * ugmh_sig, 0.0, 1.0, 0.0);
+      }
+      ugmh_acc = ugmh_sum / ugmh_ws;
+    }
+  }
+  r = ugmh_acc;
+  g = ugmh_acc;
+  b = ugmh_acc;
+  a = 1.0;
+}
+
+// Pass 3: vertical 5-tap Gaussian mask blur.
+pass ug_mask_blur_v : rgba32f {
+  let ugmv_acc = 1.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    let ugmv_sig = clamp(param("blur_mask"), 0.0, 100.0);
+    if (ugmv_sig < 0.0001) {
+      ugmv_acc = pass_r("ug_mask_blur_h", 0.0, 0.0, 1.0, 0.0);
+    } else {
+      let ugmv_sum = 0.0;
+      let ugmv_ws = 0.0;
+      for (let ugmv_i = -2.0; ugmv_i <= 2.0; ugmv_i = ugmv_i + 1.0) {
+        let ugmv_w = exp(-0.5 * ugmv_i * ugmv_i);
+        ugmv_ws = ugmv_ws + ugmv_w;
+        ugmv_sum = ugmv_sum + ugmv_w * pass_r("ug_mask_blur_h", 0.0, ugmv_i * ugmv_sig, 1.0, 0.0);
+      }
+      ugmv_acc = ugmv_sum / ugmv_ws;
+    }
+  }
+  r = ugmv_acc;
+  g = ugmv_acc;
+  b = ugmv_acc;
+  a = 1.0;
+}
+
+shader {
+  let ug_ga = clamp(param("grain_amp"), 0.0, 2.0);
+  if (ug_ga > 0.00001) {
+    let ug_sa = clamp(a, 0.0, 1.0);
+    let ug_sinv = (ug_sa > 0.00001) ? 1.0 / ug_sa : 0.0;
+    let ug_sr = clamp(r * ug_sinv, 0.0, 1.0);
+    let ug_sg = clamp(g * ug_sinv, 0.0, 1.0);
+    let ug_sb = clamp(b * ug_sinv, 0.0, 1.0);
+    let ug_sz = clamp(param("grain_size"), 0.001, 8.0);
+    let ug_gb = clamp(param("grain_blur"), 0.0, 1.0);
+    let ug_mono = param_bool("grain_mono");
+    let ug_seed = clamp(param("grain_seed"), 0.0, 10000.0) * 61.0 + 7.0;
+    let ug_fk = frame * 23.17 + ug_seed * 0.11;
+    let ug_cell = max(0.2, 1.15 / ug_sz);
+    let ug_dk = clamp(param("grain_amp_darks"), 0.0, 2.0);
+    let ug_md = clamp(param("grain_amp_mids"), 0.0, 2.0);
+    let ug_br = clamp(param("grain_amp_brights"), 0.0, 2.0);
+
+    // Shared monochrome pattern coordinates (Grain Mono uses the same noise pattern for R, G and B).
+    let ug_mx = x / ug_cell + 17.3;
+    let ug_my = y / ug_cell + 29.1;
+    let ug_mcx = x / (ug_cell * 1.75) + 17.3;
+    let ug_mcy = y / (ug_cell * 1.75) + 29.1;
+    let ug_mnf = 0.0;
+    let ug_mnc = 0.0;
+    if (ug_mono) {
+      ug_mnf = ug_vn(ug_mx, ug_my, ug_seed + ug_fk, ug_seed * 0.31 + ug_fk * 0.37);
+      ug_mnc = ug_vn(ug_mcx, ug_mcy, ug_seed + 3.7 + ug_fk, ug_seed * 0.43 + ug_fk * 0.29);
+    }
+
+    // Red grain
+    let ug_ar = clamp(param("grain_amp_red"), 0.0, 20.0);
+    let ug_rb = clamp(param("grain_blur_red"), 0.0, 4.0);
+    let ug_smr = clamp(ug_gb * 12.0 * (0.5 + ug_rb) + ug_rb * 0.08, 0.0, 1.0);
+    let ug_nr = 0.0;
+    if (ug_mono) {
+      ug_nr = mix(ug_mnf, ug_mnc, ug_smr * 0.85);
+    } else {
+      let ug_cr = ug_cell * (1.0 + 4.0 * ug_smr);
+      let ug_f = ug_vn(x / ug_cell + 13.7, y / ug_cell + 7.9, ug_seed + ug_fk, ug_seed * 0.37 + ug_fk * 0.61);
+      let ug_c = ug_vn(x / ug_cr + 13.7, y / ug_cr + 7.9, ug_seed + 5.1 + ug_fk, ug_seed * 0.41 + ug_fk * 0.53);
+      ug_nr = mix(ug_f, ug_c, ug_smr * 0.85);
+    }
+    let ug_tr = ug_tone(ug_sr, ug_dk, ug_md, ug_br, clamp(param("midtone_pos_red"), 0.0, 1.0));
+    let ug_dr = (ug_nr * 2.0 - 1.0) * ug_ga * ug_ar * ug_tr * 0.0432;
+
+    // Green grain
+    let ug_ag = clamp(param("grain_amp_green"), 0.0, 20.0);
+    let ug_gb2 = clamp(param("grain_blur_green"), 0.0, 4.0);
+    let ug_smg = clamp(ug_gb * 12.0 * (0.5 + ug_gb2) + ug_gb2 * 0.08, 0.0, 1.0);
+    let ug_ng = 0.0;
+    if (ug_mono) {
+      ug_ng = mix(ug_mnf, ug_mnc, ug_smg * 0.85);
+    } else {
+      let ug_cg = ug_cell * (1.0 + 4.0 * ug_smg);
+      let ug_f = ug_vn(x / ug_cell + 37.1, y / ug_cell + 19.3, ug_seed + 17.3 + ug_fk, ug_seed * 0.43 + ug_fk * 0.57);
+      let ug_c = ug_vn(x / ug_cg + 37.1, y / ug_cg + 19.3, ug_seed + 11.9 + ug_fk, ug_seed * 0.47 + ug_fk * 0.49);
+      ug_ng = mix(ug_f, ug_c, ug_smg * 0.85);
+    }
+    let ug_tg = ug_tone(ug_sg, ug_dk, ug_md, ug_br, clamp(param("midtone_pos_green"), 0.0, 1.0));
+    let ug_dg = (ug_ng * 2.0 - 1.0) * ug_ga * ug_ag * ug_tg * 0.0432;
+
+    // Blue grain
+    let ug_ab = clamp(param("grain_amp_blue"), 0.0, 20.0);
+    let ug_bb = clamp(param("grain_blur_blue"), 0.0, 4.0);
+    let ug_smb = clamp(ug_gb * 12.0 * (0.5 + ug_bb) + ug_bb * 0.08, 0.0, 1.0);
+    let ug_nb = 0.0;
+    if (ug_mono) {
+      ug_nb = mix(ug_mnf, ug_mnc, ug_smb * 0.85);
+    } else {
+      let ug_cb = ug_cell * (1.0 + 4.0 * ug_smb);
+      let ug_f = ug_vn(x / ug_cell + 71.3, y / ug_cell + 43.7, ug_seed + 29.9 + ug_fk, ug_seed * 0.53 + ug_fk * 0.67);
+      let ug_c = ug_vn(x / ug_cb + 71.3, y / ug_cb + 43.7, ug_seed + 23.3 + ug_fk, ug_seed * 0.59 + ug_fk * 0.41);
+      ug_nb = mix(ug_f, ug_c, ug_smb * 0.85);
+    }
+    let ug_tb = ug_tone(ug_sb, ug_dk, ug_md, ug_br, clamp(param("midtone_pos_blue"), 0.0, 1.0));
+    let ug_db = (ug_nb * 2.0 - 1.0) * ug_ga * ug_ab * ug_tb * 0.0432;
+
+    let ug_or = clamp(ug_sr + ug_dr, 0.0, 1.0);
+    let ug_og = clamp(ug_sg + ug_dg, 0.0, 1.0);
+    let ug_ob = clamp(ug_sb + ug_db, 0.0, 1.0);
+
+    let ug_m = 1.0;
+    if (param_bool("use_mask") && input_available("mask")) {
+      ug_m = clamp(pass_r("ug_mask_blur_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    }
+    r = clamp(mix(ug_sr, ug_or, ug_m) * ug_sa, 0.0, 1.0);
+    g = clamp(mix(ug_sg, ug_og, ug_m) * ug_sa, 0.0, 1.0);
+    b = clamp(mix(ug_sb, ug_ob, ug_m) * ug_sa, 0.0, 1.0);
+    a = ug_sa;
+  }
+}

@@ -1,0 +1,460 @@
+{
+  "schema": "ninocut.plugin/v3",
+  "id": "com.themikudev.mainfx.bcc_laser_beam",
+  "name": "BCC Laser Beam",
+  "type": "effect",
+  "description": "Clean-room BCC Laser Beam: procedural strobing laser beams with a built-in fog generator, 3D source/target rig, tapered start/end widths, outside glow, beam array, deterministic strobe, apply mode/mix and an optional fog density map.",
+  "author": "theMikudev",
+  "license": "MIT",
+  "skills": [
+    "SKILL.md"
+  ],
+  "effect": {
+    "name": "BCC Laser Beam",
+    "description": "Closed-form procedural laser beam shader: projects source and target points with Z-depth perspective, draws 1..5 parallel beams with smoothstep-capped ends, super-Gaussian hot cores, variable width taper, outside glow and animated fog haze, applies deterministic sine/noise strobing, optional fog_map density, additive light composite with Apply Mode/Mix, or premultiplied beam-only output.",
+    "params": [
+      {
+        "name": "composite_on_source",
+        "type": "bool",
+        "default": true,
+        "label": "Composite on Source",
+        "group": "Effect controls",
+        "animatable": false,
+        "description": "When enabled the laser beams are composited over the source image; when disabled only the premultiplied beam layer is output."
+      },
+      {
+        "name": "use_source_alpha",
+        "type": "bool",
+        "default": false,
+        "label": "Use Source Alpha",
+        "group": "Effect controls",
+        "animatable": true,
+        "description": "When enabled the source alpha masks the beam energy (transparent pixels emit no light)."
+      },
+      {
+        "name": "apply_mode",
+        "type": "enum",
+        "default": "Normal",
+        "options": [
+          "Normal",
+          "Multiply",
+          "Screen",
+          "Overlay",
+          "Add",
+          "Soft Light"
+        ],
+        "label": "Apply Mode",
+        "group": "Effect controls",
+        "animatable": true,
+        "description": "How the beam-lit filtered result is combined with the unlit source when Composite on Source is enabled."
+      },
+      {
+        "name": "apply_mix",
+        "type": "float",
+        "default": 100,
+        "min": 0,
+        "max": 100,
+        "label": "Apply Mix",
+        "group": "Effect controls",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Blends between the direct additive beam result (0) and Apply Mode (100)."
+      },
+      {
+        "name": "camera",
+        "type": "enum",
+        "default": "Built-In",
+        "options": [
+          "Built-In",
+          "Comp"
+        ],
+        "label": "Camera",
+        "group": "Effect controls",
+        "animatable": false,
+        "description": "Parity-only camera selector (Built-In or host Comp); the clean-room plugin always uses the Built-In Light Group rig."
+      },
+      {
+        "name": "lights_source_on",
+        "type": "bool",
+        "default": true,
+        "label": "Lights Source On",
+        "group": "Built-In Light",
+        "animatable": true,
+        "description": "Turns the built-in procedural laser rig on or off."
+      },
+      {
+        "name": "light_color",
+        "type": "color",
+        "default": "#ff2947",
+        "label": "Color",
+        "group": "Built-In Light",
+        "animatable": true,
+        "description": "Core color of the laser beams; the beam centre is lifted toward white for a hot core."
+      },
+      {
+        "name": "intensity",
+        "type": "float",
+        "default": 100,
+        "min": 0,
+        "max": 500,
+        "label": "Intensity",
+        "group": "Built-In Light",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Peak brightness multiplier of the laser beams and their glow."
+      },
+      {
+        "name": "position_xy",
+        "type": "vec2",
+        "default": [
+          0.12,
+          0.76
+        ],
+        "label": "Position XY",
+        "group": "Built-In Light",
+        "animatable": true,
+        "description": "Normalized (x, y) position of the light source end of the beam; Z depth scales it about the image centre."
+      },
+      {
+        "name": "position_z",
+        "type": "float",
+        "default": 0,
+        "min": -800,
+        "max": 4000,
+        "label": "Position Z",
+        "group": "Built-In Light",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Depth of the source end in pixels. Positive values move it toward the image centre (farther away); negative values bring it closer."
+      },
+      {
+        "name": "target_xy",
+        "type": "vec2",
+        "default": [
+          0.88,
+          0.26
+        ],
+        "label": "Target XY",
+        "group": "Built-In Light",
+        "animatable": true,
+        "description": "Normalized (x, y) position of the beam target end."
+      },
+      {
+        "name": "target_z",
+        "type": "float",
+        "default": 0,
+        "min": -800,
+        "max": 4000,
+        "label": "Target Z",
+        "group": "Built-In Light",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Depth of the target end in pixels. Positive values move it toward the image centre; negative values bring it closer."
+      },
+      {
+        "name": "start_width",
+        "type": "float",
+        "default": 12,
+        "min": 0.5,
+        "max": 200,
+        "label": "Start Width",
+        "group": "Built-In Light",
+        "unit": "px",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Full width of the beam at its source end in pixels (scaled by source Z depth)."
+      },
+      {
+        "name": "end_width",
+        "type": "float",
+        "default": 5,
+        "min": 0.5,
+        "max": 200,
+        "label": "End Width",
+        "group": "Built-In Light",
+        "unit": "px",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Full width of the beam at its target end in pixels (scaled by target Z depth)."
+      },
+      {
+        "name": "outside_glow_amount",
+        "type": "float",
+        "default": 80,
+        "min": 0,
+        "max": 300,
+        "label": "Outside Glow Amount",
+        "group": "Built-In Light",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Intensity of the soft glow surrounding the beam core; 0 keeps only the hard beam."
+      },
+      {
+        "name": "length",
+        "type": "float",
+        "default": 100,
+        "min": 10,
+        "max": 200,
+        "label": "Length",
+        "group": "Built-In Light",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Relative beam length along the source-to-target path: 100 ends at Target, lower values stop short and higher values extend past it."
+      },
+      {
+        "name": "fog",
+        "type": "float",
+        "default": 35,
+        "min": 0,
+        "max": 100,
+        "label": "Fog",
+        "group": "Built-In Light",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Density of the built-in procedural fog generator around the beams; 0 disables the haze and its noise lookup."
+      },
+      {
+        "name": "beam_count",
+        "type": "int",
+        "default": 1,
+        "min": 1,
+        "max": 5,
+        "label": "Beam Count",
+        "group": "Built-In Light",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Clean-room array helper: number of parallel beams (1..5) generated across Beam Spread for light-sword arrays."
+      },
+      {
+        "name": "beam_spread",
+        "type": "float",
+        "default": 28,
+        "min": 0,
+        "max": 400,
+        "label": "Beam Spread",
+        "group": "Built-In Light",
+        "unit": "px",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Perpendicular spacing in pixels between the parallel beams when Beam Count is greater than 1."
+      },
+      {
+        "name": "use_fog_map",
+        "type": "bool",
+        "default": false,
+        "label": "Use Fog Map",
+        "group": "Built-In Light",
+        "animatable": true,
+        "description": "When enabled and the optional fog_map input is supplied, the map density scales the procedural fog haze."
+      },
+      {
+        "name": "fog_map_amount",
+        "type": "float",
+        "default": 100,
+        "min": 0,
+        "max": 100,
+        "label": "Fog Map Amount",
+        "group": "Built-In Light",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "How strongly the optional fog_map density replaces the uniform fog (0 = no map effect, 100 = full map control)."
+      },
+      {
+        "name": "strobe_on",
+        "type": "bool",
+        "default": false,
+        "label": "Light Strobe On",
+        "group": "Light Strobe",
+        "animatable": true,
+        "description": "Toggles the automatic deterministic strobing of the beams over frame time."
+      },
+      {
+        "name": "strobe_amount",
+        "type": "float",
+        "default": 100,
+        "min": 0,
+        "max": 100,
+        "label": "Amount",
+        "group": "Light Strobe",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Depth of the strobe modulation; 100 lets the light flicker completely off and 0 disables the modulation."
+      },
+      {
+        "name": "strobe_speed",
+        "type": "float",
+        "default": 3,
+        "min": 0.05,
+        "max": 20,
+        "label": "Speed",
+        "group": "Light Strobe",
+        "unit": "Hz",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Strobe pattern speed in cycles per second; higher values flicker faster."
+      },
+      {
+        "name": "strobe_random",
+        "type": "float",
+        "default": 30,
+        "min": 0,
+        "max": 100,
+        "label": "Random",
+        "group": "Light Strobe",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Mixes steady sinusoidal flicker (0) with seeded random noise flicker (100)."
+      },
+      {
+        "name": "strobe_seed",
+        "type": "float",
+        "default": 1,
+        "min": 0,
+        "max": 1000,
+        "label": "Random Seed",
+        "group": "Light Strobe",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Deterministic seed offset for the strobe phase and noise pattern."
+      }
+    ],
+    "inputs": [
+      {
+        "name": "fog_map",
+        "role": "matte",
+        "required": false,
+        "description": "Optional fog density map: straight luma multiplied by alpha scales the procedural fog haze when Use Fog Map is enabled."
+      }
+    ],
+    "output": {
+      "formats": [
+        "rgba8"
+      ],
+      "dimensions": "same"
+    },
+    "presets": [
+      {
+        "name": "red_sword",
+        "description": "Classic single red laser sword from lower left to upper right with a soft fog halo.",
+        "params": {
+          "light_color": "#ff2947",
+          "intensity": 120,
+          "start_width": 14,
+          "end_width": 6,
+          "outside_glow_amount": 90,
+          "fog": 28,
+          "beam_count": 1,
+          "strobe_on": false
+        }
+      },
+      {
+        "name": "beam_array",
+        "description": "Five parallel cyan beams fanned by Beam Spread with broad fog.",
+        "params": {
+          "light_color": "#39c8ff",
+          "intensity": 110,
+          "start_width": 9,
+          "end_width": 5,
+          "outside_glow_amount": 85,
+          "fog": 50,
+          "beam_count": 5,
+          "beam_spread": 34,
+          "length": 105,
+          "position_xy": [
+            0.1,
+            0.62
+          ],
+          "target_xy": [
+            0.9,
+            0.4
+          ]
+        }
+      },
+      {
+        "name": "green_lightsaber",
+        "description": "Thick emerald blade with heavy fog scattering.",
+        "params": {
+          "light_color": "#40ff6a",
+          "intensity": 135,
+          "start_width": 24,
+          "end_width": 18,
+          "outside_glow_amount": 140,
+          "fog": 75,
+          "length": 85,
+          "beam_count": 1
+        }
+      },
+      {
+        "name": "strobe_club",
+        "description": "Three violet strobing beams with randomized flicker for club and concert looks.",
+        "params": {
+          "light_color": "#b25cff",
+          "intensity": 150,
+          "start_width": 10,
+          "end_width": 4,
+          "outside_glow_amount": 120,
+          "fog": 40,
+          "beam_count": 3,
+          "beam_spread": 46,
+          "strobe_on": true,
+          "strobe_amount": 92,
+          "strobe_speed": 6.5,
+          "strobe_random": 65,
+          "strobe_seed": 7
+        }
+      },
+      {
+        "name": "white_core_blade",
+        "description": "Razor-thin white beam with minimum glow and no fog for a clean sci-fi instrument look.",
+        "params": {
+          "light_color": "#ffffff",
+          "intensity": 160,
+          "start_width": 4,
+          "end_width": 2,
+          "outside_glow_amount": 35,
+          "fog": 0,
+          "length": 100,
+          "beam_count": 1,
+          "apply_mode": "Normal"
+        }
+      },
+      {
+        "name": "fog_map_cut",
+        "description": "Two orange beams masked by the optional fog_map input for shaped haze cut-outs.",
+        "params": {
+          "light_color": "#ff8a2a",
+          "intensity": 125,
+          "start_width": 11,
+          "end_width": 6,
+          "outside_glow_amount": 100,
+          "fog": 65,
+          "use_fog_map": true,
+          "fog_map_amount": 100,
+          "beam_count": 2,
+          "beam_spread": 38
+        }
+      },
+      {
+        "name": "layer_only",
+        "description": "Beam-only output with premultiplied alpha for compositing over other footage.",
+        "params": {
+          "composite_on_source": false,
+          "light_color": "#3dffd8",
+          "intensity": 140,
+          "start_width": 9,
+          "end_width": 4,
+          "outside_glow_amount": 110,
+          "fog": 35
+        }
+      }
+    ]
+  }
+}

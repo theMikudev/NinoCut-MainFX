@@ -1,0 +1,409 @@
+// BCC+ Atmospheric Glow - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 control descriptions.
+// Mega-filter structure: 3 passes build the film glow (threshold prep -> 5-tap H -> 5-tap V); the
+// final shader applies glow blend, procedural fog (2-octave fBm), procedural grain (4-tap value
+// noise), procedural Screen orbs (bounded loop), deterministic flicker envelope, vignette,
+// post color correction and Mix with Original. Volumetric Rays and Prism are omitted (see README).
+output rgba8;
+
+fn ag_lum(rr, gg, bb) = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
+fn ag_blend(bb, gl, m) =
+  (m < 0.5) ? (bb + gl - bb * gl) :
+  (m < 1.5) ? clamp(bb + gl, 0.0, 1.0) :
+  (m < 2.5) ? max(bb, gl) :
+  (m < 3.5) ? ((bb < 0.5) ? (2.0 * bb * gl) : (1.0 - 2.0 * (1.0 - bb) * (1.0 - gl))) :
+  (m < 4.5) ? ((gl < 0.5) ? (bb - (1.0 - 2.0 * gl) * bb * (1.0 - bb)) : (bb + (2.0 * gl - 1.0) * (max(0.0, bb * 12.0 - 3.0) - bb))) :
+  mix(bb, gl, clamp(gl, 0.0, 1.0));
+
+
+fn ag_gr_s(t) = t * t * (3.0 - 2.0 * t);
+fn ag_gr_h(ix, iy, sl, sd, off) = hash3(ix * 0.731 + off + 1.37, iy * 0.911 + off * 0.31 + 4.71, sl * 7.31 + sd + off * 0.13) * 2.0 - 1.0;
+fn ag_gr_hard(px, py, sz, sl, sd, off) = ag_gr_h(floor(px / sz), floor(py / sz), sl, sd, off);
+fn ag_gr_soft(px, py, sz, sl, sd, off) =
+  mix(
+    mix(ag_gr_h(floor(px / sz), floor(py / sz), sl, sd, off), ag_gr_h(floor(px / sz) + 1.0, floor(py / sz), sl, sd, off), ag_gr_s(fract(px / sz))),
+    mix(ag_gr_h(floor(px / sz), floor(py / sz) + 1.0, sl, sd, off), ag_gr_h(floor(px / sz) + 1.0, floor(py / sz) + 1.0, sl, sd, off), ag_gr_s(fract(px / sz))),
+    ag_gr_s(fract(py / sz)));
+fn ag_gr_noise(px, py, sz, sl, sd, sf, off) =
+  mix(ag_gr_hard(px, py, sz, sl, sd, off), ag_gr_soft(px, py, sz, sl, sd, off) * 1.35, sf);
+
+
+// Pass 1: thresholded glow emission tinted by Glow Color (r,g,b emission; a = 0).
+pass ag_prep : rgba32f {
+  let agp_inva = (a > 0.0) ? (1.0 / a) : 0.0;
+  let agp_sr = clamp(r * agp_inva, 0.0, 1.0);
+  let agp_sg = clamp(g * agp_inva, 0.0, 1.0);
+  let agp_sb = clamp(b * agp_inva, 0.0, 1.0);
+  let agp_sa = clamp(a, 0.0, 1.0);
+  let agp_l = ag_lum(agp_sr, agp_sg, agp_sb);
+  let agp_thr = clamp(param("glow_threshold"), 0.0, 100.0) / 100.0;
+  let agp_f = clamp((agp_l - agp_thr) / max(1.0 - agp_thr, 0.001), 0.0, 1.0);
+  let agp_ga = param_enum("glow_from_alpha");
+  if (agp_ga == 1.0) {
+    agp_f = clamp(agp_f + agp_sa * (1.0 - agp_f), 0.0, 1.0);
+  }
+  if (agp_ga == 2.0) {
+    agp_f = agp_sa;
+  }
+  let agp_w = agp_f * agp_sa;
+  r = agp_sr * agp_w * clamp(param_r("glow_color"), 0.0, 1.0);
+  g = agp_sg * agp_w * clamp(param_g("glow_color"), 0.0, 1.0);
+  b = agp_sb * agp_w * clamp(param_b("glow_color"), 0.0, 1.0);
+  a = 0.0;
+}
+
+// Pass 2: 5-tap horizontal Gaussian blur of the glow emission.
+pass ag_h : rgba32f {
+  let agh_em = param_enum("glow_edge_mode");
+  let agh_wrap = (agh_em == 2.0) ? 2.0 : ((agh_em == 3.0) ? 1.0 : 0.0);
+  let agh_sig = clamp(param("glow_radius"), 0.0, 200.0) * 0.5;
+  let agh_ar = 0.0;
+  let agh_ag = 0.0;
+  let agh_ab = 0.0;
+  if (agh_sig < 0.001) {
+    agh_ar = pass_r("ag_prep", 0.0, 0.0, 0.0, 0.0);
+    agh_ag = pass_g("ag_prep", 0.0, 0.0, 0.0, 0.0);
+    agh_ab = pass_b("ag_prep", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    let agh_ws = 0.0;
+    for (let agh_k = -2.0; agh_k <= 2.0; agh_k = agh_k + 1.0) {
+      let agh_w = exp(-0.5 * agh_k * agh_k);
+      let agh_off = agh_k * agh_sig;
+      let agh_qx = x + agh_off;
+      agh_ws = agh_ws + agh_w;
+      if ((agh_em != 1.0) || ((agh_qx >= 0.0) && (agh_qx <= width - 1.0))) {
+        agh_ar = agh_ar + agh_w * pass_r("ag_prep", agh_off, 0.0, 1.0, agh_wrap);
+        agh_ag = agh_ag + agh_w * pass_g("ag_prep", agh_off, 0.0, 1.0, agh_wrap);
+        agh_ab = agh_ab + agh_w * pass_b("ag_prep", agh_off, 0.0, 1.0, agh_wrap);
+      }
+    }
+    agh_ar = agh_ar / agh_ws;
+    agh_ag = agh_ag / agh_ws;
+    agh_ab = agh_ab / agh_ws;
+  }
+  r = max(agh_ar, 0.0);
+  g = max(agh_ag, 0.0);
+  b = max(agh_ab, 0.0);
+  a = 0.0;
+}
+
+// Pass 3: 5-tap vertical Gaussian blur of the horizontal pass.
+pass ag_v : rgba32f {
+  let agv_em = param_enum("glow_edge_mode");
+  let agv_wrap = (agv_em == 2.0) ? 2.0 : ((agv_em == 3.0) ? 1.0 : 0.0);
+  let agv_sig = clamp(param("glow_radius"), 0.0, 200.0) * 0.5;
+  let agv_ar = 0.0;
+  let agv_ag = 0.0;
+  let agv_ab = 0.0;
+  if (agv_sig < 0.001) {
+    agv_ar = pass_r("ag_h", 0.0, 0.0, 0.0, 0.0);
+    agv_ag = pass_g("ag_h", 0.0, 0.0, 0.0, 0.0);
+    agv_ab = pass_b("ag_h", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    let agv_ws = 0.0;
+    for (let agv_k = -2.0; agv_k <= 2.0; agv_k = agv_k + 1.0) {
+      let agv_w = exp(-0.5 * agv_k * agv_k);
+      let agv_off = agv_k * agv_sig;
+      let agv_qy = y + agv_off;
+      agv_ws = agv_ws + agv_w;
+      if ((agv_em != 1.0) || ((agv_qy >= 0.0) && (agv_qy <= height - 1.0))) {
+        agv_ar = agv_ar + agv_w * pass_r("ag_h", 0.0, agv_off, 1.0, agv_wrap);
+        agv_ag = agv_ag + agv_w * pass_g("ag_h", 0.0, agv_off, 1.0, agv_wrap);
+        agv_ab = agv_ab + agv_w * pass_b("ag_h", 0.0, agv_off, 1.0, agv_wrap);
+      }
+    }
+    agv_ar = agv_ar / agv_ws;
+    agv_ag = agv_ag / agv_ws;
+    agv_ab = agv_ab / agv_ws;
+  }
+  r = max(agv_ar, 0.0);
+  g = max(agv_ag, 0.0);
+  b = max(agv_ab, 0.0);
+  a = 0.0;
+}
+
+shader {
+  let ag_sa = clamp(a, 0.0, 1.0);
+  let ag_mix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  let ag_int = clamp(param("glow_intensity"), 0.0, 300.0) / 100.0;
+  let ag_view = param_enum("view");
+  let ag_under = clamp(param("glow_under_source"), 0.0, 100.0) / 100.0;
+  let ag_glr = max(pass_r("ag_v", 0.0, 0.0, 0.0, 0.0), 0.0) * ag_int;
+  let ag_glg = max(pass_g("ag_v", 0.0, 0.0, 0.0, 0.0), 0.0) * ag_int;
+  let ag_glb = max(pass_b("ag_v", 0.0, 0.0, 0.0, 0.0), 0.0) * ag_int;
+  if (param_bool("glow_rgb_independent")) {
+    ag_glr = ag_glr * clamp(param("glow_red_scale"), 0.0, 200.0) / 100.0;
+    ag_glg = ag_glg * clamp(param("glow_green_scale"), 0.0, 200.0) / 100.0;
+    ag_glb = ag_glb * clamp(param("glow_blue_scale"), 0.0, 200.0) / 100.0;
+  }
+  ag_glr = clamp(ag_glr, 0.0, 1.0);
+  ag_glg = clamp(ag_glg, 0.0, 1.0);
+  ag_glb = clamp(ag_glb, 0.0, 1.0);
+
+  if (ag_view == 1.0) {
+    // Glow view: raw blurred glow layer over black.
+    r = ag_glr;
+    g = ag_glg;
+    b = ag_glb;
+    a = 1.0;
+  } else {
+    if (ag_view == 2.0) {
+      // Threshold view: thresholded emission before blur.
+      r = clamp(pass_r("ag_prep", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+      g = clamp(pass_g("ag_prep", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+      b = clamp(pass_b("ag_prep", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+      a = ag_sa;
+    } else {
+      let ag_any = (ag_int > 0.0001) || (param_bool("flicker_enable") && (param("flicker_amount") > 0.0001)) || (param_bool("fog_enable") && (param("fog_opacity") > 0.0001)) || param_bool("grain_enable") || (param_bool("orbs_enable") && (param("orbs_intensity") > 0.0001)) || (param_bool("vignette_enable") && (param("vignette_opacity") > 0.0001)) || param_bool("cc_enable");
+      if ((!ag_any) || (ag_mix >= 0.9999)) {
+        // Neutral early-out: every group disabled or fully mixed back to the source.
+        r = clamp(sample_r(0.0, 0.0), 0.0, 1.0);
+        g = clamp(sample_g(0.0, 0.0), 0.0, 1.0);
+        b = clamp(sample_b(0.0, 0.0), 0.0, 1.0);
+        a = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+      } else {
+        let ag_inva = (ag_sa > 0.0) ? (1.0 / ag_sa) : 0.0;
+        let ag_sr = clamp(r * ag_inva, 0.0, 1.0);
+        let ag_sg = clamp(g * ag_inva, 0.0, 1.0);
+        let ag_sb = clamp(b * ag_inva, 0.0, 1.0);
+        let ag_w = max(width, 1.0);
+        let ag_h = max(height, 1.0);
+        let ag_mind = max(min(ag_w, ag_h), 1.0);
+        let ag_diag = hypot(ag_w, ag_h);
+        let ag_px = x + 0.5;
+        let ag_py = y + 0.5;
+
+        // ---- 1) Glow over source (clean-room top / under blend) ----
+        let ag_gm = param_enum("glow_blend_mode");
+        let ag_cr = clamp(ag_blend(ag_sr, ag_glr, ag_gm), 0.0, 1.0);
+        let ag_cg = clamp(ag_blend(ag_sg, ag_glg, ag_gm), 0.0, 1.0);
+        let ag_cb = clamp(ag_blend(ag_sb, ag_glb, ag_gm), 0.0, 1.0);
+        let ag_gcov = clamp(max(ag_glr, max(ag_glg, ag_glb)), 0.0, 1.0);
+        let ag_ugain = (1.0 - ag_sa) * ag_gcov * ag_under;
+        let ag_ur = r + ag_glr * ag_ugain;
+        let ag_ug = g + ag_glg * ag_ugain;
+        let ag_ub = b + ag_glb * ag_ugain;
+        let ag_ua = clamp(ag_sa + ag_ugain, 0.0, 1.0);
+        let ag_r = mix(ag_cr, ag_ur, ag_under);
+        let ag_g = mix(ag_cg, ag_ug, ag_under);
+        let ag_b = mix(ag_cb, ag_ub, ag_under);
+        let ag_oa = mix(ag_sa, ag_ua, ag_under);
+
+        // ---- 2) Smoke/Fog: 2-octave fBm noise screened over the scene ----
+        if (param_bool("fog_enable") && (param("fog_opacity") > 0.0001)) {
+          let ag_fo = clamp(param("fog_opacity"), 0.0, 100.0) / 100.0;
+          let ag_fs = clamp(param("fog_scale"), 0.1, 10.0);
+          let ag_fsp = clamp(param("fog_speed"), 0.0, 10.0);
+          let ag_fct = clamp(param("fog_contrast"), 0.0, 100.0) / 100.0;
+          let ag_fsd = clamp(param("fog_seed"), 0.0, 10000.0);
+          let ag_fx = ((x + 0.5) / ag_mind) * ag_fs * 2.2 + time * ag_fsp * 0.13 + ag_fsd * 0.37;
+          let ag_fy = ((y + 0.5) / ag_mind) * ag_fs * 2.2 - time * ag_fsp * 0.09 + ag_fsd * 0.11;
+          let ag_fn = fbm2(ag_fx, ag_fy, ag_fsd + 3.0, 2.0);
+          let ag_fv = clamp((ag_fn - 0.5) * (1.0 + ag_fct * 2.5) + 0.5, 0.0, 1.0) * ag_fo;
+          let ag_fr = clamp(param_r("fog_color"), 0.0, 1.0);
+          let ag_fg = clamp(param_g("fog_color"), 0.0, 1.0);
+          let ag_fb = clamp(param_b("fog_color"), 0.0, 1.0);
+          ag_r = ag_r + ag_fr * ag_fv - ag_r * ag_fr * ag_fv;
+          ag_g = ag_g + ag_fg * ag_fv - ag_g * ag_fg * ag_fv;
+          ag_b = ag_b + ag_fb * ag_fv - ag_b * ag_fb * ag_fv;
+        }
+
+        // ---- 3) Grain: procedural animated 4-tap value-noise grain ----
+        if (param_bool("grain_enable")) {
+          let ag_gmono = param_bool("grain_monochrome");
+          let ag_gsz = max(clamp(param("grain_size"), 0.25, 8.0), 0.25);
+          let ag_gsf = clamp(param("grain_softness"), 0.0, 1.0);
+          let ag_gsd = clamp(param("grain_seed"), 0.0, 10000.0) * 1.37 + 5.0;
+          let ag_gra = clamp(param("grain_red_amount"), 0.0, 100.0) / 100.0;
+          let ag_gga = ag_gmono ? ag_gra : clamp(param("grain_green_amount"), 0.0, 100.0) / 100.0;
+          let ag_gba = ag_gmono ? ag_gra : clamp(param("grain_blue_amount"), 0.0, 100.0) / 100.0;
+          let ag_gnr = 0.0;
+          let ag_gng = 0.0;
+          let ag_gnb = 0.0;
+          if (ag_gmono) {
+            let ag_gmn = ag_gr_noise(x + 0.5 + 13.0, y + 0.5 + 7.0, ag_gsz, frame, ag_gsd, ag_gsf, 1.0);
+            ag_gnr = ag_gmn;
+            ag_gng = ag_gmn;
+            ag_gnb = ag_gmn;
+          } else {
+            ag_gnr = ag_gr_noise(x + 0.5 + 13.0, y + 0.5 + 7.0, ag_gsz, frame, ag_gsd, ag_gsf, 1.0);
+            ag_gng = ag_gr_noise(x + 0.5 + 29.0, y + 0.5 + 17.0, ag_gsz, frame, ag_gsd, ag_gsf, 2.0);
+            ag_gnb = ag_gr_noise(x + 0.5 + 43.0, y + 0.5 + 31.0, ag_gsz, frame, ag_gsd, ag_gsf, 3.0);
+          }
+          ag_r = clamp(ag_r + ag_gnr * ag_gra * 0.3, 0.0, 1.0);
+          ag_g = clamp(ag_g + ag_gng * ag_gga * 0.3, 0.0, 1.0);
+          ag_b = clamp(ag_b + ag_gnb * ag_gba * 0.3, 0.0, 1.0);
+        }
+
+        // ---- 4) Orbs: Screen-blended procedural lens orbs inside a centered illumination mask ----
+        if (param_bool("orbs_enable") && (param("orbs_intensity") > 0.0001)) {
+          let ag_ocnt = clamp(round(param("orbs_count")), 1.0, 24.0);
+          let ag_oscl = clamp(param("orbs_scale"), 0.0, 100.0) / 100.0;
+          let ag_oint = clamp(param("orbs_intensity"), 0.0, 200.0) / 100.0;
+          let ag_ocrnd = clamp(param("orbs_color_randomness"), 0.0, 100.0) / 100.0;
+          let ag_ofall = clamp(param("orbs_falloff"), 0.0, 100.0) / 100.0;
+          let ag_oir = clamp(param("orbs_illumination_radius"), 0.0, 200.0) / 100.0;
+          let ag_ospd = clamp(param("orbs_speed"), 0.0, 20.0);
+          let ag_oseed = clamp(param("orbs_seed"), 0.0, 10000.0);
+          let ag_obr = clamp(param_r("orbs_color"), 0.0, 1.0);
+          let ag_obg = clamp(param_g("orbs_color"), 0.0, 1.0);
+          let ag_obb = clamp(param_b("orbs_color"), 0.0, 1.0);
+          let ag_olit = 0.0;
+          if (ag_oir > 0.0001) {
+            let ag_odls = hypot((ag_px - ag_w * 0.5) / ag_mind, (ag_py - ag_h * 0.5) / ag_mind);
+            let ag_oin = ag_oir * (1.0 - clamp(0.1 + 0.88 * ag_ofall, 0.05, 0.97));
+            ag_olit = 1.0 - smoothstep(ag_oin, ag_oir, ag_odls);
+          }
+          if (ag_olit > 0.0001) {
+            let ag_ot = time * ag_ospd;
+            let ag_ocdx = cos(ag_ot * 0.61) * 0.10 * ag_diag;
+            let ag_ocdy = sin(ag_ot * 0.61 * 0.83 + 1.7) * 0.08 * ag_diag;
+            let ag_emr = 0.0;
+            let ag_emg = 0.0;
+            let ag_emb = 0.0;
+            for (let ag_oi = 0.0; ag_oi < ag_ocnt; ag_oi += 1.0) {
+              let ag_oh1 = hash3(ag_oi * 1.13 + 0.7, ag_oseed + 11.0, 3.7);
+              let ag_oh2 = hash3(ag_oi * 1.71 + 1.3, ag_oseed + 13.0, 5.1);
+              let ag_oh3 = hash3(ag_oi * 2.09 + 2.1, ag_oseed + 17.0, 7.3);
+              let ag_oh4 = hash3(ag_oi * 2.53 + 3.3, ag_oseed + 19.0, 9.7);
+              let ag_oh5 = hash3(ag_oi * 2.97 + 4.1, ag_oseed + 23.0, 11.3);
+              let ag_obx = (0.08 + 0.84 * ag_oh1) * ag_w;
+              let ag_oby = (0.08 + 0.84 * ag_oh2) * ag_h;
+              let ag_obrad = (0.03 + 0.10 * ag_oh5) * ag_diag;
+              let ag_obang = ag_ot * (0.4 + 0.6 * ag_oh3) + ag_oh4 * 6.2831853;
+              let ag_ocx = ag_obx + mix(cos(ag_obang) * ag_obrad, ag_ocdx + cos(ag_obang) * ag_obrad * 0.3, 0.6);
+              let ag_ocy = ag_oby + mix(sin(ag_obang * 0.77 + ag_oh4 * 6.2831853) * ag_obrad, ag_ocdy + sin(ag_obang * 0.77 + ag_oh4 * 6.2831853) * ag_obrad * 0.3, 0.6);
+              let ag_orad = ag_oscl * ag_mind * (0.35 + 1.25 * ag_oh3);
+              let ag_oddx = ag_px - ag_ocx;
+              let ag_oddy = ag_py - ag_ocy;
+              if ((ag_orad >= 0.5) && (abs(ag_oddx) <= ag_orad) && (abs(ag_oddy) <= ag_orad)) {
+                let ag_od = hypot(ag_oddx, ag_oddy) / ag_orad;
+                if (ag_od < 1.0) {
+                  let ag_owid = clamp(0.18 + ag_ofall * 0.72, 0.04, 0.98);
+                  let ag_ow = 1.0 - smoothstep(1.0 - ag_owid, 1.0, ag_od);
+                  let ag_ofk = 0.78 + 0.22 * sin(ag_ot * 2.3 + ag_oh5 * 6.2831853);
+                  let ag_oa_ = clamp(ag_ow * ag_olit * ag_oint * ag_ofk, 0.0, 1.0);
+                  let ag_orr_ = clamp(mix(ag_obr, hash3(ag_oi * 4.13 + 0.3, ag_oseed + 61.0, 1.1), ag_ocrnd), 0.0, 1.0) * ag_oa_;
+                  let ag_org_ = clamp(mix(ag_obg, hash3(ag_oi * 4.13 + 0.3, ag_oseed + 61.0, 2.2), ag_ocrnd), 0.0, 1.0) * ag_oa_;
+                  let ag_orb_ = clamp(mix(ag_obb, hash3(ag_oi * 4.13 + 0.3, ag_oseed + 61.0, 3.3), ag_ocrnd), 0.0, 1.0) * ag_oa_;
+                  ag_emr = ag_emr + ag_orr_ - ag_emr * ag_orr_;
+                  ag_emg = ag_emg + ag_org_ - ag_emg * ag_org_;
+                  ag_emb = ag_emb + ag_orb_ - ag_emb * ag_orb_;
+                }
+              }
+            }
+            ag_r = clamp(ag_r + ag_emr - ag_r * ag_emr, 0.0, 1.0);
+            ag_g = clamp(ag_g + ag_emg - ag_g * ag_emg, 0.0, 1.0);
+            ag_b = clamp(ag_b + ag_emb - ag_b * ag_emb, 0.0, 1.0);
+          }
+        }
+
+        // ---- 5) Flicker: deterministic auto-animated light flicker ----
+        if (param_bool("flicker_enable") && (param("flicker_amount") > 0.0001) && (param("flicker_speed") > 0.0001)) {
+          let ag_fa = clamp(param("flicker_amount"), 0.0, 100.0) / 100.0;
+          let ag_fspd = clamp(param("flicker_speed"), 0.0, 20.0);
+          let ag_fseed = clamp(param("flicker_seed"), 0.0, 10000.0);
+          let ag_frnd = clamp(param("flicker_randomness"), 0.0, 100.0) / 100.0;
+          let ag_firnd = clamp(param("flicker_intensity_randomness"), 0.0, 100.0) / 100.0;
+          let ag_fnoise = clamp(param("flicker_noise"), 0.0, 100.0) / 100.0;
+          let ag_ft = time * ag_fspd;
+          let ag_fbi = param_enum_is("flicker_style", "Bidirectional");
+          let ag_fcyc = ag_fbi ? (ag_ft * 2.0) : ag_ft;
+          let ag_fn0 = floor(ag_fcyc);
+          let ag_fp = ag_fcyc - ag_fn0;
+          let ag_fjit = (hash2(ag_fn0 * 1.731 + 3.1, ag_fseed + 7.7) - 0.5) * ag_frnd * 0.6;
+          let ag_fpj = fract(ag_fp + ag_fjit + 1.0);
+          let ag_fd = abs(ag_fpj - 0.5) * 2.0;
+          let ag_fbell = 0.5 + 0.5 * cos(3.14159265 * ag_fd);
+          let ag_fenv = 0.0;
+          if (param_enum_is("flicker_type", "Spiky")) {
+            let ag_fsraw = clamp((ag_fbell - 0.15) / 0.85, 0.0, 1.0);
+            ag_fenv = ag_fsraw * ag_fsraw * ag_fsraw;
+          } else {
+            if (param_enum_is("flicker_type", "Linear")) {
+              ag_fenv = clamp((1.0 - ag_fd - 0.15) / 0.85, 0.0, 1.0);
+            } else {
+              ag_fenv = clamp((ag_fbell - 0.15) / 0.85, 0.0, 1.0);
+              ag_fenv = ag_fenv * ag_fenv * (3.0 - 2.0 * ag_fenv);
+            }
+          }
+          let ag_fir = mix(1.0, 0.15 + 0.85 * hash2(ag_fn0 * 2.417 + 11.3, ag_fseed + 19.1), ag_firnd);
+          let ag_fsg = ag_fenv * ag_fir;
+          if (param_enum_is("flicker_style", "Darken Only")) {
+            ag_fsg = -ag_fsg;
+          }
+          if (param_enum_is("flicker_style", "Alternate Bright and Dark") || ag_fbi) {
+            ag_fsg = (mod(ag_fn0, 2.0) < 0.5) ? ag_fsg : -ag_fsg;
+          }
+          let ag_fwn = hash2(frame * 1.618 + 5.3, ag_fseed + 3.9) * 2.0 - 1.0;
+          ag_fsg = clamp(ag_fsg + ag_fnoise * ag_fwn * 0.5, -1.0, 1.0);
+          ag_fsg = ag_fsg * ag_fa;
+          ag_r = clamp((ag_fsg >= 0.0) ? (ag_r + (1.0 - ag_r) * ag_fsg) : (ag_r * (1.0 + ag_fsg)), 0.0, 1.0);
+          ag_g = clamp((ag_fsg >= 0.0) ? (ag_g + (1.0 - ag_g) * ag_fsg) : (ag_g * (1.0 + ag_fsg)), 0.0, 1.0);
+          ag_b = clamp((ag_fsg >= 0.0) ? (ag_b + (1.0 - ag_b) * ag_fsg) : (ag_b * (1.0 + ag_fsg)), 0.0, 1.0);
+        }
+
+        // ---- 6) Vignette: colored radial falloff toward the corners ----
+        if (param_bool("vignette_enable") && (param("vignette_opacity") > 0.0001)) {
+          let ag_vo = clamp(param("vignette_opacity"), 0.0, 100.0) / 100.0;
+          let ag_vs = clamp(param("vignette_size"), 0.0, 100.0) / 100.0;
+          let ag_vsf = clamp(param("vignette_softness"), 0.0, 100.0) / 100.0;
+          let ag_vv = hypot(((x + 0.5) / ag_w) * 2.0 - 1.0, ((y + 0.5) / ag_h) * 2.0 - 1.0) * 0.70710678;
+          let ag_vst = ag_vs * 0.5;
+          let ag_ven = clamp(ag_vst + max(ag_vsf, 0.02) * (1.05 - ag_vst), ag_vst + 0.01, 1.05);
+          let ag_vm = smoothstep(ag_vst, ag_ven, ag_vv) * ag_vo;
+          let ag_vr = clamp(param_r("vignette_color"), 0.0, 1.0);
+          let ag_vg = clamp(param_g("vignette_color"), 0.0, 1.0);
+          let ag_vb = clamp(param_b("vignette_color"), 0.0, 1.0);
+          ag_r = mix(ag_r, ag_vr, ag_vm);
+          ag_g = mix(ag_g, ag_vg, ag_vm);
+          ag_b = mix(ag_b, ag_vb, ag_vm);
+        }
+
+        // ---- 7) Post Color Correct ----
+        let agc_fr = ag_r;
+        let agc_fg = ag_g;
+        let agc_fb = ag_b;
+        if (param_bool("cc_enable")) {
+    let agc_hue = radians(clamp(param("cc_hue"), -180.0, 180.0));
+    let agc_cs = cos(agc_hue);
+    let agc_sn = sin(agc_hue);
+    let agc_hr = (0.213 + agc_cs * 0.787 - agc_sn * 0.213) * ag_r + (0.715 - agc_cs * 0.715 - agc_sn * 0.715) * ag_g + (0.072 - agc_cs * 0.072 + agc_sn * 0.928) * ag_b;
+    let agc_hg = (0.213 - agc_cs * 0.213 + agc_sn * 0.143) * ag_r + (0.715 + agc_cs * 0.285 + agc_sn * 0.140) * ag_g + (0.072 - agc_cs * 0.072 - agc_sn * 0.283) * ag_b;
+    let agc_hb = (0.213 - agc_cs * 0.213 - agc_sn * 0.787) * ag_r + (0.715 - agc_cs * 0.715 + agc_sn * 0.715) * ag_g + (0.072 + agc_cs * 0.928 + agc_sn * 0.072) * ag_b;
+    let agc_sat = 1.0 + clamp(param("cc_saturation"), -100.0, 100.0) / 100.0;
+    let agc_lum = 0.2126 * agc_hr + 0.7152 * agc_hg + 0.0722 * agc_hb;
+    let agc_bri = clamp(param("cc_brightness"), -100.0, 100.0) / 200.0;
+    let agc_sr = mix(agc_lum, agc_hr, agc_sat) + agc_bri;
+    let agc_sg = mix(agc_lum, agc_hg, agc_sat) + agc_bri;
+    let agc_sb = mix(agc_lum, agc_hb, agc_sat) + agc_bri;
+    let agc_con = clamp(param("cc_contrast"), -100.0, 100.0) / 100.0;
+    let agc_cg = (agc_con >= 0.0) ? (1.0 + agc_con) : (1.0 / (1.0 - 0.8 * agc_con));
+    let agc_cr = clamp((agc_sr - 0.5) * agc_cg + 0.5, 0.0, 1.0);
+    let agc_cgc = clamp((agc_sg - 0.5) * agc_cg + 0.5, 0.0, 1.0);
+    let agc_cbc = clamp((agc_sb - 0.5) * agc_cg + 0.5, 0.0, 1.0);
+    let agc_gam = pow(2.0, -clamp(param("cc_gamma"), -100.0, 100.0) / 100.0);
+    let agc_gr = pow(agc_cr, agc_gam);
+    let agc_gg = pow(agc_cgc, agc_gam);
+    let agc_gb = pow(agc_cbc, agc_gam);
+    let agc_tmp = clamp(param("cc_temperature"), -100.0, 100.0) / 100.0;
+    let agc_cm = clamp(param("cc_cyan_magenta"), -100.0, 100.0) / 100.0;
+    let agc_ro = clamp(param("cc_red"), -100.0, 100.0) / 200.0;
+    let agc_go = clamp(param("cc_green"), -100.0, 100.0) / 200.0;
+    let agc_bo = clamp(param("cc_blue"), -100.0, 100.0) / 200.0;
+    agc_fr = clamp(agc_gr * (1.0 - 0.18 * agc_tmp) * (1.0 + 0.12 * agc_cm) + agc_ro, 0.0, 1.0);
+    agc_fg = clamp(agc_gg * (1.0 - 0.04 * agc_tmp) * (1.0 - 0.10 * agc_cm) + agc_go, 0.0, 1.0);
+    agc_fb = clamp(agc_gb * (1.0 + 0.18 * agc_tmp) * (1.0 + 0.12 * agc_cm) + agc_bo, 0.0, 1.0);
+        }
+        // ---- 8) Premultiply, mix with original, output ----
+        ag_r = clamp(agc_fr, 0.0, 1.0);
+        ag_g = clamp(agc_fg, 0.0, 1.0);
+        ag_b = clamp(agc_fb, 0.0, 1.0);
+        r = clamp(mix(ag_r * ag_oa, r, ag_mix), 0.0, 1.0);
+        g = clamp(mix(ag_g * ag_oa, g, ag_mix), 0.0, 1.0);
+        b = clamp(mix(ag_b * ag_oa, b, ag_mix), 0.0, 1.0);
+        a = clamp(mix(ag_oa, ag_sa, ag_mix), 0.0, 1.0);
+      }
+    }
+  }
+}

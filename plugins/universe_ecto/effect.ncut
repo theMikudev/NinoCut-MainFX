@@ -1,0 +1,341 @@
+// Universe Ecto - NinoCut MainFX clean-room v3 remake (catalog fx-rg-universe-ecto)
+// Ghostly / electric / fiery glow built from the source outward with an animated fractal-field distortion,
+// inner/outer colors and thicknesses, contrast, fill, spill, pulse, fractal noise, parametric mask and
+// blend modes. Nearest sampling only; output is source-sized premultiplied RGBA8.
+output rgba8;
+
+// Fractal field patterns (0 Clouds, 1 Plasma, 2 Electric, 3 Brimstone). fbm2 octaves clamp to 1..8.
+fn ecb_base(u, v, pat, octv, sd) = (pat < 0.5) ? fbm2(u, v, sd, octv) : ((pat < 1.5) ? (1.0 - abs(2.0 * fbm2(u, v, sd, octv) - 1.0)) : ((pat < 2.5) ? clamp(abs(sin(fbm2(u, v, sd, octv) * 9.0)) * 0.75 + fbm2(u * 2.0, v * 2.0, sd + 7.0, octv) * 0.25, 0.0, 1.0) : clamp((1.0 - clamp(worley2(u * 2.2, v * 2.2, sd) * 1.3, 0.0, 1.0)) * 0.65 + fbm2(u, v, sd, octv) * 0.35, 0.0, 1.0)));
+fn ecf_field(u, v, pat, octv, det, sd) = clamp(ecb_base(u, v, pat, octv, sd) + (noise2(u * 5.0, v * 5.0, sd + 13.0) - 0.5) * clamp(det / 500.0, 0.0, 1.0) * 0.6, 0.0, 1.0);
+
+shader {
+  // ---- Parameters ----
+  let ec_unmult = param_bool("unmult");
+  let ec_tr = clamp(param_r("tint"), 0.0, 1.0);
+  let ec_tg = clamp(param_g("tint"), 0.0, 1.0);
+  let ec_tb = clamp(param_b("tint"), 0.0, 1.0);
+  let ec_tstr = clamp(param("tint_strength"), 0.0, 100.0) / 100.0;
+  let ec_pluma = param_bool("preserve_luma");
+  let ec_dsrc = clamp(param("distort_source"), 0.0, 100.0) / 100.0;
+  let ec_ddet = clamp(param("distort_detail"), 0.0, 100.0);
+  let ec_gi = clamp(param("glow_intensity"), 0.0, 10.0);
+  let ec_dist = clamp(param("distortion"), 0.0, 100.0) / 100.0;
+  let ec_size = clamp(param("size"), 1.0, 100.0);
+  let ec_icr = clamp(param_r("inner_color"), 0.0, 1.0);
+  let ec_icg = clamp(param_g("inner_color"), 0.0, 1.0);
+  let ec_icb = clamp(param_b("inner_color"), 0.0, 1.0);
+  let ec_ocr = clamp(param_r("outer_color"), 0.0, 1.0);
+  let ec_ocg = clamp(param_g("outer_color"), 0.0, 1.0);
+  let ec_ocb = clamp(param_b("outer_color"), 0.0, 1.0);
+  let ec_gcf = clamp(param("glow_color_from_source"), 0.0, 100.0) / 100.0;
+  let ec_contrast = clamp(param("contrast"), 0.0, 100.0);
+  let ec_fillv = clamp(param("fill"), 0.0, 100.0) / 100.0;
+  let ec_spw = clamp(param("spill_width"), 0.0, 5.0);
+  let ec_spi = clamp(param("spill_intensity"), 0.0, 10.0);
+  let ec_sps = clamp(param("spill_soften"), 0.0, 100.0) / 100.0;
+  let ec_spsrc = param_enum("spill_source");
+  let ec_iblend = param_enum("internal_blend");
+  let ec_noise = clamp(param("noise"), 0.0, 100.0);
+  let ec_offx = param_x("offset_position");
+  let ec_offy = param_y("offset_position");
+  let ec_pat = param_enum("pattern");
+  let ec_oct = clamp(param("complexity"), 1.0, 8.0);
+  let ec_scalep = clamp(param("scale"), 1.0, 100.0);
+  let ec_det = clamp(param("detail"), 1.0, 500.0);
+  let ec_aspectp = max(clamp(param("aspect"), 0.05, 10.0), 0.05);
+  let ec_dir = clamp(param("direction"), -360.0, 360.0);
+  let ec_flow = clamp(param("flow"), -100.0, 100.0);
+  let ec_evo = clamp(param("evolution"), 0.0, 100.0);
+  let ec_pspd = clamp(param("pulse_speed"), 0.0, 100.0);
+  let ec_pint = clamp(param("pulse_intensity"), 0.0, 100.0) / 100.0;
+  let ec_use_mask = param_bool("use_mask");
+  let ec_invert = param_bool("mask_invert");
+  let ec_mspill = param_bool("mask_spill");
+  let ec_go = clamp(param("glow_opacity"), 0.0, 100.0) / 100.0;
+  let ec_so = clamp(param("source_opacity"), 0.0, 100.0) / 100.0;
+  let ec_mb = param_enum("blend_mode");
+  let ec_behind = param_bool("glow_behind");
+
+  // ---- Animated distortion fractal field: two unit offsets in -1..1 + scalar field value ----
+  let ec_u1 = 0.0;
+  let ec_u2 = 0.0;
+  let ec_fv = 0.5;
+  if (ec_dist > 0.0001 || ec_dsrc > 0.0001 || ec_noise > 0.0001) {
+    let ec_freq = mix(6.0, 0.7, ec_scalep / 100.0);
+    let ec_dang = radians(ec_dir);
+    let ec_dca = cos(ec_dang);
+    let ec_dsa = sin(ec_dang);
+    let ec_nxp = (x + 0.5) / max(height, 1.0);
+    let ec_nyp = ((y + 0.5) / max(height, 1.0)) / ec_aspectp;
+    let ec_qx = (ec_nxp * ec_dca + ec_nyp * ec_dsa) * ec_freq + time * ec_flow * 0.025;
+    let ec_qy = (-ec_nxp * ec_dsa + ec_nyp * ec_dca) * ec_freq;
+    let ec_sd = 11.0 + 62.9 + ec_evo * 0.41 + time * ec_flow * 0.06;
+    let ec_f1 = ecf_field(ec_qx, ec_qy, ec_pat, ec_oct, ec_det, ec_sd);
+    let ec_f2 = ecf_field(ec_qx + 17.3, ec_qy + 9.1, ec_pat, ec_oct, ec_det, ec_sd + 31.0);
+    ec_u1 = (ec_f1 - 0.5) * 2.0;
+    ec_u2 = (ec_f2 - 0.5) * 2.0;
+    ec_fv = ec_f1;
+  }
+
+  // ---- Glow radius, thickness radii, warp offsets ----
+  let ec_grow = exp2(ec_gi * 0.42) - 1.0;
+  let ec_rad = max(1.0, ec_grow * (1.5 + ec_size * 0.12));
+  let ec_wx = ec_u1 * ec_dist * 0.6 * ec_rad + (ec_offx - 0.5) * ec_noise * ec_rad * 1.2 / 100.0;
+  let ec_wy = ec_u2 * ec_dist * 0.6 * ec_rad + (ec_offy - 0.5) * ec_noise * ec_rad * 1.2 / 100.0;
+  let ec_ri = ec_rad * (0.15 + 0.35 * clamp(param("inner_thickness"), 0.0, 2.0));
+  let ec_ro = ec_rad * (0.55 + 0.25 * clamp(param("outer_thickness"), 0.0, 2.0));
+  let ec_ii = clamp(param("inner_intensity"), 0.0, 200.0) / 100.0;
+  let ec_oi = clamp(param("outer_intensity"), 0.0, 200.0) / 100.0;
+
+  // ---- Glow gather: 9 nearest taps (4 inner axial, 4 outer diagonal, center) ----
+  let ec_gs = 0.0;
+  let ec_gd = 0.0;
+  let ec_gr = 0.0;
+  let ec_gg = 0.0;
+  let ec_gb = 0.0;
+  let ec_ga = 0.0;
+  let ec_pacc = 0.0;
+  if (ec_grow > 0.0001) {
+    for (let ec_i = 0.0; ec_i < 9.0; ec_i += 1.0) {
+      let ec_tang = ec_i * 0.78539816;
+      let ec_odd = mod(ec_i, 2.0);
+      let ec_radk = (ec_i > 7.5) ? 0.0 : ((ec_odd > 0.5) ? ec_ro : ec_ri);
+      let ec_wk = (ec_i > 7.5) ? (0.35 * ec_ii) : ((ec_odd > 0.5) ? (0.25 * ec_oi) : (0.25 * ec_ii));
+      let ec_tx = x + cos(ec_tang) * ec_radk + ec_wx;
+      let ec_ty = y + sin(ec_tang) * ec_radk + ec_wy;
+      let ec_tpr = clamp(input_r("source", ec_tx, ec_ty, 0.0, 0.0), 0.0, 1.0);
+      let ec_tpg = clamp(input_g("source", ec_tx, ec_ty, 0.0, 0.0), 0.0, 1.0);
+      let ec_tpb = clamp(input_b("source", ec_tx, ec_ty, 0.0, 0.0), 0.0, 1.0);
+      let ec_tpa = clamp(input_a("source", ec_tx, ec_ty, 0.0, 0.0), 0.0, 1.0);
+      let ec_tlum = 0.2126 * ec_tpr + 0.7152 * ec_tpg + 0.0722 * ec_tpb;
+      let ec_drv = 0.0;
+      if (ec_tpa > 0.0001) {
+        if (ec_tpa < 0.999) {
+          ec_drv = ec_tpa * clamp((ec_tlum / ec_tpa) * 1.4 + 0.2, 0.0, 1.0);
+        } else {
+          ec_drv = clamp(ec_tlum * 1.35, 0.0, 1.0);
+        }
+      }
+      ec_gs = ec_gs + ec_wk;
+      ec_gd = ec_gd + ec_drv * ec_wk;
+      ec_gr = ec_gr + ec_tpr * ec_wk;
+      ec_gg = ec_gg + ec_tpg * ec_wk;
+      ec_gb = ec_gb + ec_tpb * ec_wk;
+      ec_pacc = ec_pacc + ec_tpa * ec_wk;
+      ec_ga = ec_ga + ec_drv * ec_wk;
+    }
+  }
+
+  // ---- Glow density, contrast curve, fill, noise grain ----
+  let ec_gbase = clamp((ec_gd / max(ec_gs, 0.001)) * 2.6, 0.0, 1.0);
+  let ec_cexp = exp2((50.0 - ec_contrast) / 50.0);
+  let ec_gv = pow(ec_gbase, ec_cexp) * ec_fillv;
+  if (ec_grow <= 0.0001) { ec_gv = 0.0; }
+  if (ec_noise > 0.0001) {
+    ec_gv = clamp(ec_gv * (1.0 + (ec_fv - 0.5) * (ec_noise / 100.0) * 0.9), 0.0, 1.0);
+  }
+  ec_gv = clamp(ec_gv, 0.0, 1.0);
+
+  // ---- Glow palette: Outer -> Inner by glow density, optional color inheritance from taps ----
+  let ec_io = smoothstep(0.0, 1.0, ec_gbase);
+  let ec_pcr = mix(ec_ocr, ec_icr, ec_io);
+  let ec_pcg = mix(ec_ocg, ec_icg, ec_io);
+  let ec_pcb = mix(ec_ocb, ec_icb, ec_io);
+  if (ec_gcf > 0.0001 && ec_pacc > 0.0001) {
+    let ec_gsc_r = clamp(ec_gr / ec_pacc, 0.0, 1.0);
+    let ec_gsc_g = clamp(ec_gg / ec_pacc, 0.0, 1.0);
+    let ec_gsc_b = clamp(ec_gb / ec_pacc, 0.0, 1.0);
+    ec_pcr = mix(ec_pcr, ec_gsc_r, ec_gcf);
+    ec_pcg = mix(ec_pcg, ec_gsc_g, ec_gcf);
+    ec_pcb = mix(ec_pcb, ec_gsc_b, ec_gcf);
+  }
+  if (ec_pint > 0.0001) {
+    let ec_phs = 0.5 + 0.5 * sin(time * ec_pspd * 0.8 + ec_evo * 0.05);
+    let ec_padd = ec_phs * ec_pint * ec_gv * (1.0 - 0.5 * ec_io);
+    ec_pcr = clamp(ec_pcr + ec_icr * ec_padd, 0.0, 1.0);
+    ec_pcg = clamp(ec_pcg + ec_icg * ec_padd, 0.0, 1.0);
+    ec_pcb = clamp(ec_pcb + ec_icb * ec_padd, 0.0, 1.0);
+  }
+
+  // ---- Source sample (Distort Source along the fractal field, nearest) ----
+  let ec_samp = ec_dsrc * (ec_ddet / 100.0) * (5.0 + ec_size * 0.15);
+  let ec_sxs = x + ec_u1 * ec_samp;
+  let ec_sys = y + ec_u2 * ec_samp;
+  let ec_spa = clamp(input_a("source", ec_sxs, ec_sys, 0.0, 0.0), 0.0, 1.0);
+  let ec_sca = ec_spa;
+  let ec_sr = 0.0;
+  let ec_sg = 0.0;
+  let ec_sb = 0.0;
+  if (ec_spa > 0.0001) {
+    let ec_sinv = 1.0 / ec_spa;
+    ec_sr = clamp(input_r("source", ec_sxs, ec_sys, 0.0, 0.0) * ec_sinv, 0.0, 1.0);
+    ec_sg = clamp(input_g("source", ec_sxs, ec_sys, 0.0, 0.0) * ec_sinv, 0.0, 1.0);
+    ec_sb = clamp(input_b("source", ec_sxs, ec_sys, 0.0, 0.0) * ec_sinv, 0.0, 1.0);
+  }
+  if (ec_unmult) {
+    let ec_umx = max(ec_sr, max(ec_sg, ec_sb));
+    if (ec_umx > 0.0001) {
+      ec_sr = clamp(ec_sr / ec_umx, 0.0, 1.0);
+      ec_sg = clamp(ec_sg / ec_umx, 0.0, 1.0);
+      ec_sb = clamp(ec_sb / ec_umx, 0.0, 1.0);
+      ec_sca = clamp(ec_sca * ec_umx, 0.0, 1.0);
+    } else {
+      ec_sca = 0.0;
+      ec_sr = 0.0;
+      ec_sg = 0.0;
+      ec_sb = 0.0;
+    }
+  }
+
+  // ---- Source Tint + Preserve Luma ----
+  if (ec_tstr > 0.0001 && ec_sca > 0.0001) {
+    let ec_tlum0 = 0.2126 * ec_sr + 0.7152 * ec_sg + 0.0722 * ec_sb;
+    let ec_tnr = mix(ec_sr, ec_tr, ec_tstr);
+    let ec_tng = mix(ec_sg, ec_tg, ec_tstr);
+    let ec_tnb = mix(ec_sb, ec_tb, ec_tstr);
+    if (ec_pluma) {
+      let ec_tlum1 = 0.2126 * ec_tnr + 0.7152 * ec_tng + 0.0722 * ec_tnb;
+      let ec_tk = (ec_tlum1 > 0.0001) ? (ec_tlum0 / ec_tlum1) : 1.0;
+      ec_tnr = clamp(ec_tnr * ec_tk, 0.0, 1.0);
+      ec_tng = clamp(ec_tng * ec_tk, 0.0, 1.0);
+      ec_tnb = clamp(ec_tnb * ec_tk, 0.0, 1.0);
+    }
+    ec_sr = ec_tnr;
+    ec_sg = ec_tng;
+    ec_sb = ec_tnb;
+  }
+
+  // ---- Spill over the source (Spill Source + Internal Blend), zero width = no spill ----
+  if (ec_spw > 0.0001 && ec_spi > 0.0001 && ec_sca > 0.0001) {
+    let ec_spamt = clamp(ec_sca * ec_spw * 0.2 * ec_spi * (1.0 - 0.7 * ec_sps), 0.0, 1.0);
+    let ec_sprr = ec_icr;
+    let ec_sprg = ec_icg;
+    let ec_sprb = ec_icb;
+    if (ec_spsrc > 1.5) {
+      ec_sprr = ec_sr;
+      ec_sprg = ec_sg;
+      ec_sprb = ec_sb;
+    } else if (ec_spsrc > 0.5) {
+      ec_sprr = ec_ocr;
+      ec_sprg = ec_ocg;
+      ec_sprb = ec_ocb;
+    }
+    if (ec_iblend < 0.5) {
+      ec_sr = mix(ec_sr, ec_sprr, ec_spamt);
+      ec_sg = mix(ec_sg, ec_sprg, ec_spamt);
+      ec_sb = mix(ec_sb, ec_sprb, ec_spamt);
+    } else if (ec_iblend < 1.5) {
+      ec_sr = mix(ec_sr, 1.0 - (1.0 - ec_sr) * (1.0 - ec_sprr), ec_spamt);
+      ec_sg = mix(ec_sg, 1.0 - (1.0 - ec_sg) * (1.0 - ec_sprg), ec_spamt);
+      ec_sb = mix(ec_sb, 1.0 - (1.0 - ec_sb) * (1.0 - ec_sprb), ec_spamt);
+    } else if (ec_iblend < 2.5) {
+      ec_sr = mix(ec_sr, ec_sr * ec_sprr, ec_spamt);
+      ec_sg = mix(ec_sg, ec_sg * ec_sprg, ec_spamt);
+      ec_sb = mix(ec_sb, ec_sb * ec_sprb, ec_spamt);
+    } else if (ec_iblend < 3.5) {
+      ec_sr = clamp(mix(ec_sr, ec_sr + ec_sprr, ec_spamt), 0.0, 1.0);
+      ec_sg = clamp(mix(ec_sg, ec_sg + ec_sprg, ec_spamt), 0.0, 1.0);
+      ec_sb = clamp(mix(ec_sb, ec_sb + ec_sprb, ec_spamt), 0.0, 1.0);
+    } else if (ec_iblend < 4.5) {
+      ec_sr = mix(ec_sr, min(ec_sr, ec_sprr), ec_spamt);
+      ec_sg = mix(ec_sg, min(ec_sg, ec_sprg), ec_spamt);
+      ec_sb = mix(ec_sb, min(ec_sb, ec_sprb), ec_spamt);
+    } else {
+      ec_sr = mix(ec_sr, max(ec_sr, ec_sprr), ec_spamt);
+      ec_sg = mix(ec_sg, max(ec_sg, ec_sprg), ec_spamt);
+      ec_sb = mix(ec_sb, max(ec_sb, ec_sprb), ec_spamt);
+    }
+  }
+
+  // ---- Optional feathered, rotated ellipse/rectangle mask ----
+  let ec_mk = 1.0;
+  if (ec_use_mask) {
+    let ec_mx = param_x("mask_position") * width;
+    let ec_my = param_y("mask_position") * height;
+    let ec_mhw = max(param("mask_width"), 1.0) * 0.5;
+    let ec_mhh = max(param("mask_height"), 1.0) * 0.5;
+    let ec_mang = radians(clamp(param("mask_angle"), -180.0, 180.0));
+    let ec_mca = cos(ec_mang);
+    let ec_msa = sin(ec_mang);
+    let ec_mdx = x + 0.5 - ec_mx;
+    let ec_mdy = y + 0.5 - ec_my;
+    let ec_mlx = ec_mdx * ec_mca + ec_mdy * ec_msa;
+    let ec_mly = -ec_mdx * ec_msa + ec_mdy * ec_mca;
+    let ec_md01 = 0.0;
+    if (param_enum_is("mask_shape", "Rectangle")) {
+      ec_md01 = min(ec_mhw - abs(ec_mlx), ec_mhh - abs(ec_mly)) / max(min(ec_mhw, ec_mhh), 1.0);
+    } else {
+      let ec_mrho = sqrt((ec_mlx / ec_mhw) * (ec_mlx / ec_mhw) + (ec_mly / ec_mhh) * (ec_mly / ec_mhh));
+      ec_md01 = 1.0 - ec_mrho;
+    }
+    let ec_mw = clamp(param("feather_size"), 0.0, 100.0) / 100.0 * 0.5;
+    if (ec_mw > 0.0001) {
+      ec_mk = smoothstep(-ec_mw, ec_mw, ec_md01);
+    } else {
+      ec_mk = step(0.0, ec_md01);
+    }
+    if (ec_invert) { ec_mk = 1.0 - ec_mk; }
+  }
+
+  // ---- Layers: glow (behind/front option) and source with Blend Mode ----
+  let ec_ga2 = clamp(ec_gv * ec_mk * ec_go, 0.0, 1.0);
+  let ec_fr = ec_pcr * ec_ga2;
+  let ec_fg = ec_pcg * ec_ga2;
+  let ec_fb = ec_pcb * ec_ga2;
+  let ec_smul = ec_mspill ? ec_mk : 1.0;
+  let ec_sla = clamp(ec_sca * ec_so * ec_smul, 0.0, 1.0);
+  let ec_sr2 = ec_sr * ec_sla;
+  let ec_sg2 = ec_sg * ec_sla;
+  let ec_sb2 = ec_sb * ec_sla;
+  let ec_outr = 0.0;
+  let ec_outg = 0.0;
+  let ec_outb = 0.0;
+  let ec_outa = 0.0;
+  if (ec_mb < 0.5) {
+    if (ec_behind) {
+      ec_outr = ec_sr2 + ec_fr * (1.0 - ec_sla);
+      ec_outg = ec_sg2 + ec_fg * (1.0 - ec_sla);
+      ec_outb = ec_sb2 + ec_fb * (1.0 - ec_sla);
+      ec_outa = ec_sla + ec_ga2 * (1.0 - ec_sla);
+    } else {
+      ec_outr = ec_fr + ec_sr2 * (1.0 - ec_ga2);
+      ec_outg = ec_fg + ec_sg2 * (1.0 - ec_ga2);
+      ec_outb = ec_fb + ec_sb2 * (1.0 - ec_ga2);
+      ec_outa = ec_ga2 + ec_sla * (1.0 - ec_ga2);
+    }
+  } else if (ec_mb < 1.5) {
+    ec_outr = ec_sr2 + ec_fr - ec_sr2 * ec_fr;
+    ec_outg = ec_sg2 + ec_fg - ec_sg2 * ec_fg;
+    ec_outb = ec_sb2 + ec_fb - ec_sb2 * ec_fb;
+    ec_outa = ec_sla + ec_ga2 - ec_sla * ec_ga2;
+  } else if (ec_mb < 2.5) {
+    ec_outr = ec_sr2 * mix(1.0, ec_pcr, ec_ga2) + ec_fr * (1.0 - ec_sla);
+    ec_outg = ec_sg2 * mix(1.0, ec_pcg, ec_ga2) + ec_fg * (1.0 - ec_sla);
+    ec_outb = ec_sb2 * mix(1.0, ec_pcb, ec_ga2) + ec_fb * (1.0 - ec_sla);
+    ec_outa = ec_sla + ec_ga2 * (1.0 - ec_sla);
+  } else if (ec_mb < 3.5) {
+    ec_outr = ec_sr2 + ec_fr;
+    ec_outg = ec_sg2 + ec_fg;
+    ec_outb = ec_sb2 + ec_fb;
+    ec_outa = clamp(ec_sla + ec_ga2, 0.0, 1.0);
+  } else if (ec_mb < 4.5) {
+    ec_outr = min(ec_sr2 + ec_fr * (1.0 - ec_sla), ec_sr2 * (1.0 - ec_ga2) + ec_fr);
+    ec_outg = min(ec_sg2 + ec_fg * (1.0 - ec_sla), ec_sg2 * (1.0 - ec_ga2) + ec_fg);
+    ec_outb = min(ec_sb2 + ec_fb * (1.0 - ec_sla), ec_sb2 * (1.0 - ec_ga2) + ec_fb);
+    ec_outa = ec_sla + ec_ga2 * (1.0 - ec_sla);
+  } else {
+    ec_outr = max(ec_sr2 + ec_fr * (1.0 - ec_sla), ec_sr2 * (1.0 - ec_ga2) + ec_fr);
+    ec_outg = max(ec_sg2 + ec_fg * (1.0 - ec_sla), ec_sg2 * (1.0 - ec_ga2) + ec_fg);
+    ec_outb = max(ec_sb2 + ec_fb * (1.0 - ec_sla), ec_sb2 * (1.0 - ec_ga2) + ec_fb);
+    ec_outa = ec_sla + ec_ga2 * (1.0 - ec_sla);
+  }
+  ec_outr = clamp(ec_outr, 0.0, 1.0);
+  ec_outg = clamp(ec_outg, 0.0, 1.0);
+  ec_outb = clamp(ec_outb, 0.0, 1.0);
+  let ec_oamax = max(ec_outa, max(ec_outr, max(ec_outg, ec_outb)));
+  let ec_oa = clamp(max(ec_outa, ec_oamax), 0.0, 1.0);
+  r = clamp(ec_outr, 0.0, ec_oa);
+  g = clamp(ec_outg, 0.0, ec_oa);
+  b = clamp(ec_outb, 0.0, ec_oa);
+  a = ec_oa;
+}

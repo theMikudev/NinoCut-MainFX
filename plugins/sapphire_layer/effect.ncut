@@ -1,0 +1,508 @@
+// Layer - NinoCut MainFX (v3)
+// Clean-room remake from public Boris FX Sapphire 2027 documentation (Layer, Composite).
+// Pipeline: bounded 5-tap separable Gaussian blur passes of stored Foreground/Background (optional per soft_borders)
+// -> straight decoding, Fg/Bg Lights/Darks/Saturation/Hue Shift -> 24 blend modes (W3C source-over with blend function)
+// -> Result Lights/Darks/Saturation/Hue Shift -> premultiplied RGBA8 output, same dimensions.
+output rgba8;
+
+fn la_luma(cr, cg, cb) = cr * 0.2126 + cg * 0.7152 + cb * 0.0722;
+fn la_lum(cr, cg, cb) = cr * 0.3 + cg * 0.59 + cb * 0.11;
+fn la_satc(c, l, sat) = l + (c - l) * sat;
+fn la_tc(c, lights, darks) = (c * lights) + darks * max(1.0 - c * lights, 0.0);
+
+// YIQ hue rotation by angle (cos/sin precomputed).
+fn la_y(cr, cg, cb) = 0.299 * cr + 0.587 * cg + 0.114 * cb;
+fn la_i(cr, cg, cb) = 0.5959 * cr - 0.2746 * cg - 0.3213 * cb;
+fn la_q(cr, cg, cb) = 0.2115 * cr - 0.5227 * cg + 0.3112 * cb;
+fn la_rot_r(cr, cg, cb, ca, sa) = la_y(cr, cg, cb) + 0.956 * (la_i(cr, cg, cb) * ca + la_q(cr, cg, cb) * sa) + 0.621 * (la_q(cr, cg, cb) * ca - la_i(cr, cg, cb) * sa);
+fn la_rot_g(cr, cg, cb, ca, sa) = la_y(cr, cg, cb) - 0.272 * (la_i(cr, cg, cb) * ca + la_q(cr, cg, cb) * sa) - 0.647 * (la_q(cr, cg, cb) * ca - la_i(cr, cg, cb) * sa);
+fn la_rot_b(cr, cg, cb, ca, sa) = la_y(cr, cg, cb) - 1.106 * (la_i(cr, cg, cb) * ca + la_q(cr, cg, cb) * sa) + 1.701 * (la_q(cr, cg, cb) * ca - la_i(cr, cg, cb) * sa);
+
+// Separable blend functions: b = backdrop (Background), s = source (Foreground), inputs in 0..1.
+fn la_soft(b, s) = (s <= 0.5) ? (b - (1.0 - 2.0 * s) * b * (1.0 - b)) : (b + (2.0 * s - 1.0) * (((b <= 0.25) ? (((16.0 * b - 12.0) * b + 4.0) * b) : sqrt(max(b, 0.0))) - b));
+fn la_dodge(b, s) = (b <= 0.0) ? 0.0 : ((s >= 1.0) ? 1.0 : min(1.0, b / (1.0 - s)));
+fn la_burn(b, s) = (b >= 1.0) ? 1.0 : ((s <= 0.0) ? 0.0 : 1.0 - min(1.0, (1.0 - b) / s));
+fn la_blend(b, s, m) =
+  (m == 2.0) ? (b * s) :
+  (m == 3.0) ? (b + s - b * s) :
+  (m == 4.0) ? ((b < 0.5) ? (2.0 * b * s) : (1.0 - 2.0 * (1.0 - b) * (1.0 - s))) :
+  (m == 5.0) ? la_soft(b, s) :
+  (m == 6.0) ? ((s < 0.5) ? (2.0 * b * s) : (1.0 - 2.0 * (1.0 - b) * (1.0 - s))) :
+  (m == 7.0) ? la_dodge(b, s) :
+  (m == 8.0) ? la_burn(b, s) :
+  (m == 9.0) ? min(b, s) :
+  (m == 10.0) ? max(b, s) :
+  (m == 11.0) ? (b + s) :
+  (m == 12.0) ? (b - s) :
+  (m == 13.0) ? abs(b - s) :
+  (m == 14.0) ? (b + s - 2.0 * b * s) :
+  (m == 19.0) ? (b + s) :
+  (m == 20.0) ? (b + s - 1.0) :
+  (m == 21.0) ? (b + 2.0 * s - 1.0) :
+  (m == 22.0) ? ((s < 0.5) ? la_burn(b, 2.0 * s) : la_dodge(b, 2.0 * s - 1.0)) :
+  (m == 23.0) ? ((s < 0.5) ? min(b, 2.0 * s) : max(b, 2.0 * s - 1.0)) :
+  s;
+
+// Non-separable blend helpers (W3C compositing definitions, luma 0.3/0.59/0.11).
+fn la_clipc(cc, ll, nn, xx) =
+  (nn < 0.0) ? (ll + ((cc - ll) * ll) / (ll - nn)) :
+  ((xx > 1.0) ? (ll + ((cc - ll) * (1.0 - ll)) / (xx - ll)) : cc);
+fn la_sat(cr, cg, cb) = max(cr, max(cg, cb)) - min(cr, min(cg, cb));
+fn la_setsat_r(cr, cg, cb, s) =
+  (max(cr, max(cg, cb)) <= min(cr, min(cg, cb))) ? 0.0 :
+  ((cr <= min(cr, min(cg, cb))) ? 0.0 : ((cr >= max(cr, max(cg, cb))) ? s : ((cr - min(cr, min(cg, cb))) * s / (max(cr, max(cg, cb)) - min(cr, min(cg, cb))))));
+fn la_setsat_g(cr, cg, cb, s) =
+  (max(cr, max(cg, cb)) <= min(cr, min(cg, cb))) ? 0.0 :
+  ((cg <= min(cr, min(cg, cb))) ? 0.0 : ((cg >= max(cr, max(cg, cb))) ? s : ((cg - min(cr, min(cg, cb))) * s / (max(cr, max(cg, cb)) - min(cr, min(cg, cb))))));
+fn la_setsat_b(cr, cg, cb, s) =
+  (max(cr, max(cg, cb)) <= min(cr, min(cg, cb))) ? 0.0 :
+  ((cb <= min(cr, min(cg, cb))) ? 0.0 : ((cb >= max(cr, max(cg, cb))) ? s : ((cb - min(cr, min(cg, cb))) * s / (max(cr, max(cg, cb)) - min(cr, min(cg, cb))))));
+fn la_setlum_r(cr, cg, cb, l) =
+  la_clipc(cr + (l - la_lum(cr, cg, cb)), l,
+    min(cr + (l - la_lum(cr, cg, cb)), min(cg + (l - la_lum(cr, cg, cb)), cb + (l - la_lum(cr, cg, cb)))),
+    max(cr + (l - la_lum(cr, cg, cb)), max(cg + (l - la_lum(cr, cg, cb)), cb + (l - la_lum(cr, cg, cb)))));
+fn la_setlum_g(cr, cg, cb, l) =
+  la_clipc(cg + (l - la_lum(cr, cg, cb)), l,
+    min(cr + (l - la_lum(cr, cg, cb)), min(cg + (l - la_lum(cr, cg, cb)), cb + (l - la_lum(cr, cg, cb)))),
+    max(cr + (l - la_lum(cr, cg, cb)), max(cg + (l - la_lum(cr, cg, cb)), cb + (l - la_lum(cr, cg, cb)))));
+fn la_setlum_b(cr, cg, cb, l) =
+  la_clipc(cb + (l - la_lum(cr, cg, cb)), l,
+    min(cr + (l - la_lum(cr, cg, cb)), min(cg + (l - la_lum(cr, cg, cb)), cb + (l - la_lum(cr, cg, cb)))),
+    max(cr + (l - la_lum(cr, cg, cb)), max(cg + (l - la_lum(cr, cg, cb)), cb + (l - la_lum(cr, cg, cb)))));
+
+// Pass 1: horizontal 5-tap Gaussian of stored source (effective Foreground, or Background when Swap Inputs is on).
+pass la_srch : rgba32f {
+  let lah_sub = param_bool("blur_subpixel");
+  let lah_soft = param_bool("soft_borders");
+  let lah_swap = param_bool("swap_inputs");
+  let lah_blur = lah_swap ? clamp(param("bg_blur"), 0.0, 4.0) : clamp(param("fg_blur"), 0.0, 4.0);
+  let lah_sig = lah_blur * min(width, height);
+  if (!lah_sub) {
+    lah_sig = round(lah_sig);
+  }
+  let lah_r = 0.0;
+  let lah_g = 0.0;
+  let lah_b = 0.0;
+  let lah_a = 0.0;
+  let lah_ks = 0.0;
+  if (lah_sig > 0.0001) {
+    for (let lah_k = -2.0; lah_k <= 2.0; lah_k = lah_k + 1.0) {
+      let lah_w = exp(-0.5 * lah_k * lah_k);
+      let lah_sx = x + lah_k * lah_sig;
+      let lah_ok = (!lah_soft) || ((lah_sx >= 0.0) && (lah_sx <= width - 1.0));
+      if (lah_ok) {
+        lah_r += input_r("source", lah_sx, y, 1.0, 0.0) * lah_w;
+        lah_g += input_g("source", lah_sx, y, 1.0, 0.0) * lah_w;
+        lah_b += input_b("source", lah_sx, y, 1.0, 0.0) * lah_w;
+        lah_a += input_a("source", lah_sx, y, 1.0, 0.0) * lah_w;
+        lah_ks += lah_w;
+      }
+    }
+    r = lah_r / lah_ks;
+    g = lah_g / lah_ks;
+    b = lah_b / lah_ks;
+    a = lah_a / lah_ks;
+  } else {
+    r = input_r("source", x, y, 1.0, 0.0);
+    g = input_g("source", x, y, 1.0, 0.0);
+    b = input_b("source", x, y, 1.0, 0.0);
+    a = input_a("source", x, y, 1.0, 0.0);
+  }
+}
+
+// Pass 2: vertical 5-tap Gaussian of pass la_srch.
+pass la_srcv : rgba32f {
+  let lav_sub = param_bool("blur_subpixel");
+  let lav_swap = param_bool("swap_inputs");
+  let lav_blur = lav_swap ? clamp(param("bg_blur"), 0.0, 4.0) : clamp(param("fg_blur"), 0.0, 4.0);
+  let lav_sig = lav_blur * min(width, height);
+  if (!lav_sub) {
+    lav_sig = round(lav_sig);
+  }
+  let lav_r = 0.0;
+  let lav_g = 0.0;
+  let lav_b = 0.0;
+  let lav_a = 0.0;
+  let lav_ks = 0.0;
+  if (lav_sig > 0.0001) {
+    for (let lav_k = -2.0; lav_k <= 2.0; lav_k = lav_k + 1.0) {
+      let lav_w = exp(-0.5 * lav_k * lav_k);
+      let lav_oy = lav_k * lav_sig;
+      lav_r += pass_r("la_srch", 0.0, lav_oy, 1.0, 0.0) * lav_w;
+      lav_g += pass_g("la_srch", 0.0, lav_oy, 1.0, 0.0) * lav_w;
+      lav_b += pass_b("la_srch", 0.0, lav_oy, 1.0, 0.0) * lav_w;
+      lav_a += pass_a("la_srch", 0.0, lav_oy, 1.0, 0.0) * lav_w;
+      lav_ks += lav_w;
+    }
+    r = lav_r / lav_ks;
+    g = lav_g / lav_ks;
+    b = lav_b / lav_ks;
+    a = lav_a / lav_ks;
+  } else {
+    r = pass_r("la_srch", 0.0, 0.0, 0.0, 0.0);
+    g = pass_g("la_srch", 0.0, 0.0, 0.0, 0.0);
+    b = pass_b("la_srch", 0.0, 0.0, 0.0, 0.0);
+    a = pass_a("la_srch", 0.0, 0.0, 0.0, 0.0);
+  }
+}
+
+// Pass 3: horizontal 5-tap Gaussian of stored background input (effective Background, or Foreground when swapped).
+pass la_bgh : rgba32f {
+  let lbh_sub = param_bool("blur_subpixel");
+  let lbh_soft = param_bool("soft_borders");
+  let lbh_swap = param_bool("swap_inputs");
+  let lbh_blur = lbh_swap ? clamp(param("fg_blur"), 0.0, 4.0) : clamp(param("bg_blur"), 0.0, 4.0);
+  let lbh_sig = lbh_blur * min(width, height);
+  if (!lbh_sub) {
+    lbh_sig = round(lbh_sig);
+  }
+  let lbh_r = 0.0;
+  let lbh_g = 0.0;
+  let lbh_b = 0.0;
+  let lbh_a = 0.0;
+  let lbh_ks = 0.0;
+  if (lbh_sig > 0.0001) {
+    for (let lbh_k = -2.0; lbh_k <= 2.0; lbh_k = lbh_k + 1.0) {
+      let lbh_w = exp(-0.5 * lbh_k * lbh_k);
+      let lbh_sx = x + lbh_k * lbh_sig;
+      let lbh_ok = (!lbh_soft) || ((lbh_sx >= 0.0) && (lbh_sx <= width - 1.0));
+      if (lbh_ok) {
+        lbh_r += input_r("background", lbh_sx, y, 1.0, 0.0) * lbh_w;
+        lbh_g += input_g("background", lbh_sx, y, 1.0, 0.0) * lbh_w;
+        lbh_b += input_b("background", lbh_sx, y, 1.0, 0.0) * lbh_w;
+        lbh_a += input_a("background", lbh_sx, y, 1.0, 0.0) * lbh_w;
+        lbh_ks += lbh_w;
+      }
+    }
+    r = lbh_r / lbh_ks;
+    g = lbh_g / lbh_ks;
+    b = lbh_b / lbh_ks;
+    a = lbh_a / lbh_ks;
+  } else {
+    r = input_r("background", x, y, 1.0, 0.0);
+    g = input_g("background", x, y, 1.0, 0.0);
+    b = input_b("background", x, y, 1.0, 0.0);
+    a = input_a("background", x, y, 1.0, 0.0);
+  }
+}
+
+// Pass 4: vertical 5-tap Gaussian of pass la_bgh.
+pass la_bgv : rgba32f {
+  let lbv_sub = param_bool("blur_subpixel");
+  let lbv_swap = param_bool("swap_inputs");
+  let lbv_blur = lbv_swap ? clamp(param("fg_blur"), 0.0, 4.0) : clamp(param("bg_blur"), 0.0, 4.0);
+  let lbv_sig = lbv_blur * min(width, height);
+  if (!lbv_sub) {
+    lbv_sig = round(lbv_sig);
+  }
+  let lbv_r = 0.0;
+  let lbv_g = 0.0;
+  let lbv_b = 0.0;
+  let lbv_a = 0.0;
+  let lbv_ks = 0.0;
+  if (lbv_sig > 0.0001) {
+    for (let lbv_k = -2.0; lbv_k <= 2.0; lbv_k = lbv_k + 1.0) {
+      let lbv_w = exp(-0.5 * lbv_k * lbv_k);
+      let lbv_oy = lbv_k * lbv_sig;
+      lbv_r += pass_r("la_bgh", 0.0, lbv_oy, 1.0, 0.0) * lbv_w;
+      lbv_g += pass_g("la_bgh", 0.0, lbv_oy, 1.0, 0.0) * lbv_w;
+      lbv_b += pass_b("la_bgh", 0.0, lbv_oy, 1.0, 0.0) * lbv_w;
+      lbv_a += pass_a("la_bgh", 0.0, lbv_oy, 1.0, 0.0) * lbv_w;
+      lbv_ks += lbv_w;
+    }
+    r = lbv_r / lbv_ks;
+    g = lbv_g / lbv_ks;
+    b = lbv_b / lbv_ks;
+    a = lbv_a / lbv_ks;
+  } else {
+    r = pass_r("la_bgh", 0.0, 0.0, 0.0, 0.0);
+    g = pass_g("la_bgh", 0.0, 0.0, 0.0, 0.0);
+    b = pass_b("la_bgh", 0.0, 0.0, 0.0, 0.0);
+    a = pass_a("la_bgh", 0.0, 0.0, 0.0, 0.0);
+  }
+}
+
+shader {
+  let ly_swap = param_bool("swap_inputs");
+  let ly_allop = param_enum_is("opacity", "All Opaque");
+  let ly_prem = param_enum_is("opacity", "As Premult");
+  let ly_hasm = input_available("matte");
+  let ly_cpm = param_bool("comp_premult");
+  let ly_fsig = clamp(param("fg_blur"), 0.0, 4.0) * min(width, height);
+  let ly_bsig = clamp(param("bg_blur"), 0.0, 4.0) * min(width, height);
+  let ly_blur = (ly_fsig > 0.0001) || (ly_bsig > 0.0001);
+
+  // Raw stored layers: fg = Foreground (source, or background when swapped), bg = Background.
+  let ly_fsr = 0.0;
+  let ly_fsg = 0.0;
+  let ly_fsb = 0.0;
+  let ly_fsa = 0.0;
+  let ly_bsr = 0.0;
+  let ly_bsg = 0.0;
+  let ly_bsb = 0.0;
+  let ly_bsa = 0.0;
+  if (ly_blur) {
+    let ly_ar = pass_r("la_srcv", 0.0, 0.0, 0.0, 0.0);
+    let ly_ag = pass_g("la_srcv", 0.0, 0.0, 0.0, 0.0);
+    let ly_ab = pass_b("la_srcv", 0.0, 0.0, 0.0, 0.0);
+    let ly_aa = pass_a("la_srcv", 0.0, 0.0, 0.0, 0.0);
+    let ly_cr = pass_r("la_bgv", 0.0, 0.0, 0.0, 0.0);
+    let ly_cg = pass_g("la_bgv", 0.0, 0.0, 0.0, 0.0);
+    let ly_cb = pass_b("la_bgv", 0.0, 0.0, 0.0, 0.0);
+    let ly_ca = pass_a("la_bgv", 0.0, 0.0, 0.0, 0.0);
+    if (ly_swap) {
+      ly_fsr = ly_cr;
+      ly_fsg = ly_cg;
+      ly_fsb = ly_cb;
+      ly_fsa = ly_ca;
+      ly_bsr = ly_ar;
+      ly_bsg = ly_ag;
+      ly_bsb = ly_ab;
+      ly_bsa = ly_aa;
+    } else {
+      ly_fsr = ly_ar;
+      ly_fsg = ly_ag;
+      ly_fsb = ly_ab;
+      ly_fsa = ly_aa;
+      ly_bsr = ly_cr;
+      ly_bsg = ly_cg;
+      ly_bsb = ly_cb;
+      ly_bsa = ly_ca;
+    }
+  } else {
+    let ly_dr = clamp(r, 0.0, 1.0);
+    let ly_dg = clamp(g, 0.0, 1.0);
+    let ly_db = clamp(b, 0.0, 1.0);
+    let ly_da = clamp(a, 0.0, 1.0);
+    let ly_er = input_r("background", x, y, 1.0, 0.0);
+    let ly_eg = input_g("background", x, y, 1.0, 0.0);
+    let ly_eb = input_b("background", x, y, 1.0, 0.0);
+    let ly_ea = input_a("background", x, y, 1.0, 0.0);
+    if (ly_swap) {
+      ly_fsr = ly_er;
+      ly_fsg = ly_eg;
+      ly_fsb = ly_eb;
+      ly_fsa = ly_ea;
+      ly_bsr = ly_dr;
+      ly_bsg = ly_dg;
+      ly_bsb = ly_db;
+      ly_bsa = ly_da;
+    } else {
+      ly_fsr = ly_dr;
+      ly_fsg = ly_dg;
+      ly_fsb = ly_db;
+      ly_fsa = ly_da;
+      ly_bsr = ly_er;
+      ly_bsg = ly_eg;
+      ly_bsb = ly_eb;
+      ly_bsa = ly_ea;
+    }
+  }
+
+  // Optional Matte -> monochrome Foreground opacity.
+  let ly_ma = 1.0;
+  if (ly_hasm) {
+    let ly_mr = input_r("matte", x, y, 1.0, 0.0);
+    let ly_mg = input_g("matte", x, y, 1.0, 0.0);
+    let ly_mb = input_b("matte", x, y, 1.0, 0.0);
+    let ly_mal = clamp(input_a("matte", x, y, 1.0, 0.0), 0.0, 1.0);
+    if (param_enum_is("matte_use", "Luma")) {
+      ly_ma = clamp(ly_mr * 0.2126 + ly_mg * 0.7152 + ly_mb * 0.0722, 0.0, 1.0);
+    } else if (param_enum_is("matte_use", "Alpha")) {
+      ly_ma = ly_mal;
+    } else {
+      ly_ma = 1.0;
+    }
+  }
+  let ly_afraw = ly_hasm ? ly_ma : (ly_allop ? 1.0 : clamp(ly_fsa, 0.0, 1.0));
+  let ly_w = clamp(ly_afraw * clamp(param("fg_opacity"), 0.0, 1.0), 0.0, 1.0);
+  let ly_abg = ly_allop ? 1.0 : clamp(ly_bsa, 0.0, 1.0);
+
+  // Foreground straight color.
+  let ly_fcr = ly_fsr;
+  let ly_fcg = ly_fsg;
+  let ly_fcb = ly_fsb;
+  if (!ly_allop && !ly_prem) {
+    let ly_fden = 0.0;
+    if (ly_blur) {
+      ly_fden = clamp(ly_fsa, 0.0, 1.0);
+    } else if (ly_hasm && !ly_cpm) {
+      ly_fden = -1.0;
+    } else if (ly_hasm) {
+      ly_fden = ly_ma;
+    } else {
+      ly_fden = clamp(ly_fsa, 0.0, 1.0);
+    }
+    if (ly_fden < 0.0) {
+      ly_fcr = ly_fsr;
+      ly_fcg = ly_fsg;
+      ly_fcb = ly_fsb;
+    } else if (ly_fden > 0.00001) {
+      ly_fcr = ly_fsr / ly_fden;
+      ly_fcg = ly_fsg / ly_fden;
+      ly_fcb = ly_fsb / ly_fden;
+    } else {
+      ly_fcr = 0.0;
+      ly_fcg = 0.0;
+      ly_fcb = 0.0;
+    }
+  }
+
+  // Background straight color.
+  let ly_bcr = ly_bsr;
+  let ly_bcg = ly_bsg;
+  let ly_bcb = ly_bsb;
+  if (!ly_allop && !ly_prem) {
+    let ly_bden = clamp(ly_bsa, 0.0, 1.0);
+    if (ly_bden > 0.00001) {
+      ly_bcr = ly_bsr / ly_bden;
+      ly_bcg = ly_bsg / ly_bden;
+      ly_bcb = ly_bsb / ly_bden;
+    } else {
+      ly_bcr = 0.0;
+      ly_bcg = 0.0;
+      ly_bcb = 0.0;
+    }
+  }
+
+  // Foreground tone: Saturation -> Hue Shift (YIQ) -> Lights -> Darks.
+  let ly_fl1 = la_luma(ly_fcr, ly_fcg, ly_fcb);
+  let ly_fsat = clamp(param("fg_saturation"), 0.0, 8.0);
+  let ly_fs1r = la_satc(ly_fcr, ly_fl1, ly_fsat);
+  let ly_fs1g = la_satc(ly_fcg, ly_fl1, ly_fsat);
+  let ly_fs1b = la_satc(ly_fcb, ly_fl1, ly_fsat);
+  let ly_fang = 6.28318530718 * clamp(param("fg_hue_shift"), -4.0, 4.0);
+  let ly_fca = cos(ly_fang);
+  let ly_fsa2 = sin(ly_fang);
+  let ly_fhr = la_rot_r(ly_fs1r, ly_fs1g, ly_fs1b, ly_fca, ly_fsa2);
+  let ly_fhg = la_rot_g(ly_fs1r, ly_fs1g, ly_fs1b, ly_fca, ly_fsa2);
+  let ly_fhb = la_rot_b(ly_fs1r, ly_fs1g, ly_fs1b, ly_fca, ly_fsa2);
+  let ly_flgt = clamp(param("fg_lights"), -8.0, 8.0);
+  let ly_fdrk = clamp(param("fg_darks"), -8.0, 8.0);
+  let ly_FCr = clamp(la_tc(ly_fhr, ly_flgt, ly_fdrk), 0.0, 1.0);
+  let ly_FCg = clamp(la_tc(ly_fhg, ly_flgt, ly_fdrk), 0.0, 1.0);
+  let ly_FCb = clamp(la_tc(ly_fhb, ly_flgt, ly_fdrk), 0.0, 1.0);
+
+  // Background tone: Saturation -> Hue Shift (YIQ) -> Lights -> Darks.
+  let ly_bl1 = la_luma(ly_bcr, ly_bcg, ly_bcb);
+  let ly_bsat = clamp(param("bg_saturation"), 0.0, 8.0);
+  let ly_bs1r = la_satc(ly_bcr, ly_bl1, ly_bsat);
+  let ly_bs1g = la_satc(ly_bcg, ly_bl1, ly_bsat);
+  let ly_bs1b = la_satc(ly_bcb, ly_bl1, ly_bsat);
+  let ly_bang = 6.28318530718 * clamp(param("bg_hue_shift"), -4.0, 4.0);
+  let ly_bca = cos(ly_bang);
+  let ly_bsa2 = sin(ly_bang);
+  let ly_bhr = la_rot_r(ly_bs1r, ly_bs1g, ly_bs1b, ly_bca, ly_bsa2);
+  let ly_bhg = la_rot_g(ly_bs1r, ly_bs1g, ly_bs1b, ly_bca, ly_bsa2);
+  let ly_bhb = la_rot_b(ly_bs1r, ly_bs1g, ly_bs1b, ly_bca, ly_bsa2);
+  let ly_blgt = clamp(param("bg_lights"), -8.0, 8.0);
+  let ly_bdrk = clamp(param("bg_darks"), -8.0, 8.0);
+  let ly_BCr = clamp(la_tc(ly_bhr, ly_blgt, ly_bdrk), 0.0, 1.0);
+  let ly_BCg = clamp(la_tc(ly_bhg, ly_blgt, ly_bdrk), 0.0, 1.0);
+  let ly_BCb = clamp(la_tc(ly_bhb, ly_blgt, ly_bdrk), 0.0, 1.0);
+
+  // Blend: W3C source-over with blend function on premultiplied result color.
+  let ly_mode = param_enum("mode");
+  let ly_ar = clamp(ly_abg + ly_w - ly_abg * ly_w, 0.0, 1.0);
+  let ly_cor = 0.0;
+  let ly_cog = 0.0;
+  let ly_cob = 0.0;
+  if (ly_mode == 1.0) {
+    // Dissolve: deterministic per-pixel hash decides Foreground (probability = W) or Background.
+    let ly_h = hash2(x * 0.731 + 4.37, y * 0.917 + 9.13);
+    if (ly_h < ly_w) {
+      let ly_da2 = ly_allop ? 1.0 : ly_afraw;
+      ly_cor = ly_da2 * ly_FCr;
+      ly_cog = ly_da2 * ly_FCg;
+      ly_cob = ly_da2 * ly_FCb;
+      ly_ar = ly_da2;
+    } else {
+      let ly_db2 = ly_allop ? 1.0 : ly_abg;
+      ly_cor = ly_db2 * ly_BCr;
+      ly_cog = ly_db2 * ly_BCg;
+      ly_cob = ly_db2 * ly_BCb;
+      ly_ar = ly_db2;
+    }
+  } else {
+    let ly_blr = la_blend(ly_BCr, ly_FCr, ly_mode);
+    let ly_blg = la_blend(ly_BCg, ly_FCg, ly_mode);
+    let ly_blb = la_blend(ly_BCb, ly_FCb, ly_mode);
+    if ((ly_mode > 14.5) && (ly_mode < 18.5)) {
+      let ly_lf = la_lum(ly_FCr, ly_FCg, ly_FCb);
+      let ly_lb = la_lum(ly_BCr, ly_BCg, ly_BCb);
+      let ly_sf = la_sat(ly_FCr, ly_FCg, ly_FCb);
+      let ly_sb = la_sat(ly_BCr, ly_BCg, ly_BCb);
+      let ly_qr = 0.0;
+      let ly_qg = 0.0;
+      let ly_qb = 0.0;
+      let ly_ql = 0.0;
+      if (ly_mode == 15.0) {
+        // Hue: hue of Foreground, saturation + luminance of Background.
+        ly_qr = la_setsat_r(ly_FCr, ly_FCg, ly_FCb, ly_sb);
+        ly_qg = la_setsat_g(ly_FCr, ly_FCg, ly_FCb, ly_sb);
+        ly_qb = la_setsat_b(ly_FCr, ly_FCg, ly_FCb, ly_sb);
+        ly_ql = ly_lb;
+      } else if (ly_mode == 16.0) {
+        // Saturation: saturation of Foreground, hue + luminance of Background.
+        ly_qr = la_setsat_r(ly_BCr, ly_BCg, ly_BCb, ly_sf);
+        ly_qg = la_setsat_g(ly_BCr, ly_BCg, ly_BCb, ly_sf);
+        ly_qb = la_setsat_b(ly_BCr, ly_BCg, ly_BCb, ly_sf);
+        ly_ql = ly_lb;
+      } else if (ly_mode == 17.0) {
+        // Chroma: hue + saturation of Foreground, luminance of Background.
+        ly_qr = ly_FCr;
+        ly_qg = ly_FCg;
+        ly_qb = ly_FCb;
+        ly_ql = ly_lb;
+      } else {
+        // Luminance: luminance of Foreground, hue + saturation of Background.
+        ly_qr = ly_BCr;
+        ly_qg = ly_BCg;
+        ly_qb = ly_BCb;
+        ly_ql = ly_lf;
+      }
+      ly_blr = la_setlum_r(ly_qr, ly_qg, ly_qb, ly_ql);
+      ly_blg = la_setlum_g(ly_qr, ly_qg, ly_qb, ly_ql);
+      ly_blb = la_setlum_b(ly_qr, ly_qg, ly_qb, ly_ql);
+    }
+    let ly_br = clamp(ly_blr, 0.0, 1.0);
+    let ly_bg2 = clamp(ly_blg, 0.0, 1.0);
+    let ly_bb2 = clamp(ly_blb, 0.0, 1.0);
+    ly_cor = ly_w * (1.0 - ly_abg) * ly_FCr + ly_w * ly_abg * ly_br + (1.0 - ly_w) * ly_abg * ly_BCr;
+    ly_cog = ly_w * (1.0 - ly_abg) * ly_FCg + ly_w * ly_abg * ly_bg2 + (1.0 - ly_w) * ly_abg * ly_BCg;
+    ly_cob = ly_w * (1.0 - ly_abg) * ly_FCb + ly_w * ly_abg * ly_bb2 + (1.0 - ly_w) * ly_abg * ly_BCb;
+  }
+
+  // Straight blended result.
+  let ly_rr = 0.0;
+  let ly_rg = 0.0;
+  let ly_rb = 0.0;
+  if (ly_ar > 0.00001) {
+    ly_rr = clamp(ly_cor / ly_ar, 0.0, 1.0);
+    ly_rg = clamp(ly_cog / ly_ar, 0.0, 1.0);
+    ly_rb = clamp(ly_cob / ly_ar, 0.0, 1.0);
+  }
+
+  // Result tone: Saturation -> Hue Shift (YIQ) -> Lights -> Darks.
+  let ly_rl1 = la_luma(ly_rr, ly_rg, ly_rb);
+  let ly_rsat = clamp(param("result_saturation"), 0.0, 8.0);
+  let ly_rs1r = la_satc(ly_rr, ly_rl1, ly_rsat);
+  let ly_rs1g = la_satc(ly_rg, ly_rl1, ly_rsat);
+  let ly_rs1b = la_satc(ly_rb, ly_rl1, ly_rsat);
+  let ly_rang = 6.28318530718 * clamp(param("result_hue_shift"), -4.0, 4.0);
+  let ly_rca = cos(ly_rang);
+  let ly_rsa = sin(ly_rang);
+  let ly_rhr = la_rot_r(ly_rs1r, ly_rs1g, ly_rs1b, ly_rca, ly_rsa);
+  let ly_rhg = la_rot_g(ly_rs1r, ly_rs1g, ly_rs1b, ly_rca, ly_rsa);
+  let ly_rhb = la_rot_b(ly_rs1r, ly_rs1g, ly_rs1b, ly_rca, ly_rsa);
+  let ly_rlgt = clamp(param("result_lights"), -8.0, 8.0);
+  let ly_rdrk = clamp(param("result_darks"), -8.0, 8.0);
+  let ly_Or = clamp(la_tc(ly_rhr, ly_rlgt, ly_rdrk), 0.0, 1.0);
+  let ly_Og = clamp(la_tc(ly_rhg, ly_rlgt, ly_rdrk), 0.0, 1.0);
+  let ly_Ob = clamp(la_tc(ly_rhb, ly_rlgt, ly_rdrk), 0.0, 1.0);
+
+  r = clamp(ly_Or * ly_ar, 0.0, 1.0);
+  g = clamp(ly_Og * ly_ar, 0.0, 1.0);
+  b = clamp(ly_Ob * ly_ar, 0.0, 1.0);
+  a = clamp(ly_ar, 0.0, 1.0);
+}

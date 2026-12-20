@@ -1,0 +1,302 @@
+// MisFire - Universe (NinoCut MainFX clean-room v3 remake, fx-rg-universe-misfire)
+// 16 toggleable film-damage modules in a single compact shader: gate weave/displacement resample, tone (fading, saturation, funk, post contrast),
+// grain (color grain, luminance noise), splotches, dust, micro/deep/basic scratches, flicker and vignette.
+output rgba8;
+
+fn mf_luma(rr, gg, bb) = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
+fn mf_tap(px, py, k, s) = (s > 0.05) ? (0.5 * (hash3(px + s, py + s, k) + hash3(px - s, py - s, k + 7.7))) : hash3(px, py, k);
+
+shader {
+  let mf_w = max(width, 1.0);
+  let mf_h = max(height, 1.0);
+  let mf_dmg = clamp(param("damage_amount"), 0.0, 100.0) / 100.0;
+  let mf_col = clamp(param("color_amount"), 0.0, 100.0) / 100.0;
+  let mf_seed = param("random_seed");
+  let mf_f = floor(frame);
+
+  // 1) Gate weave + 2) Displacement: resample offsets in pixels
+  let mf_ox = 0.0;
+  let mf_oy = 0.0;
+  if (param_bool("enable_gate_weave") && mf_dmg > 0.0001) {
+    let mf_amp = clamp(param("weave_amplitude"), 0.0, 50.0) * mf_dmg;
+    let mf_wf = clamp(param("weave_frequency"), 0.05, 10.0);
+    let mf_wn = clamp(param("weave_noise_frequency"), 0.0, 100.0) / 100.0;
+    let mf_ph = time * mf_wf * 6.2831853 + hash1(mf_seed + 3.3) * 6.2831853;
+    let mf_jit = (hash2(mf_f * (0.37 + mf_wn * 2.7), 7.7 + mf_seed) - 0.5) * 2.0 * mf_wn;
+    mf_ox += (sin(mf_ph) + mf_jit) * mf_amp;
+  }
+  if (param_bool("enable_displacement") && mf_dmg > 0.0001) {
+    let mf_da = clamp(param("displacement_amount"), 0.0, 100.0) * mf_dmg * 0.6;
+    let mf_ds = max(clamp(param("displacement_scale"), 0.1, 10.0), 0.1);
+    let mf_fq = max(48.0 / mf_ds, 2.0);
+    let mf_nx = noise2(x / mf_fq + 13.0, y / mf_fq + 7.0, mf_seed + 29.0) - 0.5;
+    let mf_ny = noise2(x / mf_fq + 41.0, y / mf_fq + 23.0, mf_seed + 43.0) - 0.5;
+    mf_ox += mf_nx * 2.0 * mf_da;
+    mf_oy += mf_ny * 2.0 * mf_da;
+  }
+  let mf_ppr = sample_r(mf_ox, mf_oy);
+  let mf_ppg = sample_g(mf_ox, mf_oy);
+  let mf_ppb = sample_b(mf_ox, mf_oy);
+  let mf_ppa = sample_a(mf_ox, mf_oy);
+  let mf_sa = clamp(mf_ppa, 0.0, 1.0);
+  let mf_ia = (mf_sa > 0.00001) ? 1.0 / mf_sa : 0.0;
+  let mf_cr = clamp(mf_ppr * mf_ia, 0.0, 1.0);
+  let mf_cg = clamp(mf_ppg * mf_ia, 0.0, 1.0);
+  let mf_cb = clamp(mf_ppb * mf_ia, 0.0, 1.0);
+
+  // 3) Fading (color module): positive lightens/lowers contrast, negative boosts contrast
+  if (param_bool("enable_fading") && mf_col > 0.0001) {
+    let mf_fd = clamp(param("fading"), -200.0, 200.0) / 100.0 * mf_col;
+    if (mf_fd >= 0.0) {
+      let mf_light = mf_fd * 0.25;
+      mf_cr += (1.0 - mf_cr) * mf_light;
+      mf_cg += (1.0 - mf_cg) * mf_light;
+      mf_cb += (1.0 - mf_cb) * mf_light;
+    } else {
+      let mf_k = 1.0 - mf_fd;
+      mf_cr = clamp(0.5 + (mf_cr - 0.5) * mf_k, 0.0, 1.0);
+      mf_cg = clamp(0.5 + (mf_cg - 0.5) * mf_k, 0.0, 1.0);
+      mf_cb = clamp(0.5 + (mf_cb - 0.5) * mf_k, 0.0, 1.0);
+    }
+  }
+  // 4) Saturation (color module): 0..200, 100 neutral
+  if (param_bool("enable_saturation")) {
+    let mf_sk = mix(1.0, clamp(param("saturation"), 0.0, 200.0) / 100.0, mf_col);
+    let mf_sl = mf_luma(mf_cr, mf_cg, mf_cb);
+    mf_cr = clamp(mf_sl + (mf_cr - mf_sl) * mf_sk, 0.0, 1.0);
+    mf_cg = clamp(mf_sl + (mf_cg - mf_sl) * mf_sk, 0.0, 1.0);
+    mf_cb = clamp(mf_sl + (mf_cb - mf_sl) * mf_sk, 0.0, 1.0);
+  }
+  // 5) Funk (color module): persistent low-frequency tone variation
+  if (param_bool("enable_funk") && mf_col > 0.0001) {
+    let mf_fo = clamp(param("funk_opacity"), 0.0, 100.0) / 100.0 * mf_col;
+    let mf_fn = noise2(x / (mf_w * 0.22) + 5.3, y / (mf_h * 0.22) + 9.1, mf_seed + 61.0) - 0.5;
+    let mf_fk = 1.0 + mf_fn * mf_fo * 0.9;
+    mf_cr = clamp(mf_cr * mf_fk, 0.0, 1.0);
+    mf_cg = clamp(mf_cg * (mf_fk - mf_fn * mf_fo * 0.15), 0.0, 1.0);
+    mf_cb = clamp(mf_cb * (1.0 - mf_fn * mf_fo * 1.1), 0.0, 1.0);
+  }
+  // 6) Color Grain (multi-channel clumped grain; Softness blurs the grain taps)
+  if (param_bool("enable_color_grain") && mf_dmg > 0.0001) {
+    let mf_ga = clamp(param("grain_amount"), 0.0, 100.0) / 100.0 * mf_dmg * 0.75;
+    let mf_gs = max(clamp(param("grain_scale"), 0.1, 10.0), 0.1);
+    let mf_gp = max(clamp(param("grain_persistence"), 0.0, 30.0), 1.0);
+    let mf_gt = floor(mf_f / mf_gp);
+    let mf_gx = x / mf_gs + 3.7;
+    let mf_gy = y / mf_gs + 9.3;
+    let mf_soft_en = param_bool("enable_softness") ? clamp(param("softness"), 0.0, 10.0) : 0.0;
+    let mf_lum = mf_luma(mf_cr, mf_cg, mf_cb);
+    let mf_gw = 1.0;
+    let mf_sb = clamp(param("grain_suppress_black"), 0.0, 100.0) / 100.0;
+    let mf_sw = clamp(param("grain_suppress_white"), 0.0, 100.0) / 100.0;
+    if (mf_sb > 0.0001) { mf_gw *= smoothstep(0.0, max(1.0 - mf_sb, 0.0001), mf_lum); }
+    if (mf_sw > 0.0001) { mf_gw *= 1.0 - smoothstep(mf_sw, 1.0, mf_lum); }
+    if (param_bool("grain_color")) {
+      let mf_gv = (mf_tap(mf_gx, mf_gy, mf_gt * 7.31 + mf_seed + 0.5, mf_soft_en) - 0.5) * 2.0 * mf_ga * mf_gw;
+      mf_cr = clamp(mf_cr + mf_gv, 0.0, 1.0);
+      mf_cg = clamp(mf_cg + mf_gv, 0.0, 1.0);
+      mf_cb = clamp(mf_cb + mf_gv, 0.0, 1.0);
+    } else {
+      let mf_kr = mf_tap(mf_gx, mf_gy, mf_gt * 7.31 + mf_seed + 11.3, mf_soft_en + clamp(param("grain_red_softness"), 0.0, 10.0)) - 0.5;
+      let mf_kg = mf_tap(mf_gx, mf_gy, mf_gt * 7.31 + mf_seed + 23.9, mf_soft_en + clamp(param("grain_green_softness"), 0.0, 10.0)) - 0.5;
+      let mf_kb = mf_tap(mf_gx, mf_gy, mf_gt * 7.31 + mf_seed + 37.1, mf_soft_en + clamp(param("grain_blue_softness"), 0.0, 10.0)) - 0.5;
+      mf_cr = clamp(mf_cr + mf_kr * 2.0 * mf_ga * mf_gw * clamp(param("grain_red"), 0.0, 100.0) / 100.0, 0.0, 1.0);
+      mf_cg = clamp(mf_cg + mf_kg * 2.0 * mf_ga * mf_gw * clamp(param("grain_green"), 0.0, 100.0) / 100.0, 0.0, 1.0);
+      mf_cb = clamp(mf_cb + mf_kb * 2.0 * mf_ga * mf_gw * clamp(param("grain_blue"), 0.0, 100.0) / 100.0, 0.0, 1.0);
+    }
+  }
+  // 7) Luminance Noise (self-animating grain on luminance; Supersample doubles frequency)
+  if (param_bool("enable_luminance_noise") && mf_dmg > 0.0001) {
+    let mf_la = clamp(param("lum_amount"), 0.0, 100.0) / 100.0 * mf_dmg;
+    let mf_lsc = max(clamp(param("lum_scale"), 0.1, 10.0), 0.1);
+    let mf_lp = max(clamp(param("lum_persistence"), 0.0, 30.0), 1.0);
+    let mf_lt = floor(mf_f / mf_lp);
+    let mf_lx = x / mf_lsc + 11.7;
+    let mf_ly = y / mf_lsc + 4.1;
+    let mf_ss = param_bool("lum_supersample") ? 2.0 : 1.0;
+    let mf_ls = param_bool("enable_softness") ? clamp(param("softness"), 0.0, 10.0) : 0.0;
+    let mf_ln = mf_tap(mf_lx * mf_ss, mf_ly * mf_ss, mf_lt * 3.71 + mf_seed + 0.5, mf_ls) - 0.5;
+    let mf_lc = clamp(param("lum_contrast"), 0.05, 10.0);
+    let mf_lv = sign(mf_ln) * pow(abs(mf_ln) * 2.0, 1.0 / mf_lc) * 0.5;
+    let mf_ladd = mf_lv * mf_la * 1.4 * clamp(param("lum_opacity"), 0.0, 100.0) / 100.0;
+    mf_cr = clamp(mf_cr + mf_ladd, 0.0, 1.0);
+    mf_cg = clamp(mf_cg + mf_ladd, 0.0, 1.0);
+    mf_cb = clamp(mf_cb + mf_ladd, 0.0, 1.0);
+  }
+  // 8) Splotches (blobby discoloration, frequency-gated per 2 frames)
+  if (param_bool("enable_splotches") && mf_dmg > 0.0001) {
+    let mf_sn = clamp(param("splotch_number"), 0.0, 64.0);
+    let mf_so = clamp(param("splotch_opacity"), 0.0, 100.0) / 100.0;
+    let mf_sf = clamp(param("splotch_frequency"), 0.0, 100.0) / 100.0;
+    let mf_st = floor(mf_f / 2.0);
+    if (mf_sn > 0.5 && mf_so > 0.0001 && mf_sf > 0.0001) {
+      let mf_gate = hash2(mf_st * 1.37 + 3.1, mf_seed + 73.0);
+      if (mf_gate < mf_sf) {
+        let mf_ssc = max(clamp(param("splotch_scale"), 0.1, 4.0), 0.1) * 90.0;
+        let mf_fld = noise2(x / mf_ssc + 2.3, y / mf_ssc + 7.9, mf_st * 2.17 + mf_seed + 101.0);
+        let mf_thr = 0.80 - mf_sn * 0.008;
+        let mf_blob = smoothstep(mf_thr, mf_thr + 0.07, mf_fld);
+        let mf_sp = clamp(mf_blob * mf_so * mf_dmg, 0.0, 1.0);
+        mf_cr = mix(mf_cr, mf_cr * 0.35 + 0.05, mf_sp);
+        mf_cg = mix(mf_cg, mf_cg * 0.35 + 0.04, mf_sp);
+        mf_cb = mix(mf_cb, mf_cb * 0.35 + 0.02, mf_sp);
+      }
+    }
+  }
+  // 9) Micro Scratches (thin dark line density)
+  if (param_bool("enable_micro_scratches") && mf_dmg > 0.0001) {
+    let mf_mn = clamp(param("micro_number"), 0.0, 100.0) / 100.0;
+    let mf_mo = clamp(param("micro_opacity"), 0.0, 100.0) / 100.0;
+    let mf_mt = floor(mf_f / 2.0);
+    if (mf_mn > 0.0001 && mf_mo > 0.0001) {
+      let mf_mp = hash2(floor(x) * 0.731 + mf_seed * 0.17, mf_mt * 0.91 + 3.7);
+      if (mf_mp < mf_mn * 0.03) {
+        let mf_mseg = hash2(floor(x) * 0.413 + 5.1, floor(y / 70.0) + mf_mt * 1.7 + mf_seed);
+        let mf_mk = mf_mo * mf_dmg * (0.45 + 0.55 * mf_mseg);
+        mf_cr *= 1.0 - mf_mk;
+        mf_cg *= 1.0 - mf_mk;
+        mf_cb *= 1.0 - mf_mk;
+      }
+    }
+  }
+  // 10) Dust (single cell particle: one seeded speck per cell, frequency-gated)
+  if (param_bool("enable_dust") && mf_dmg > 0.0001) {
+    let mf_dua = clamp(param("dust_amount"), 0.0, 500.0);
+    let mf_duo = clamp(param("dust_opacity"), 0.0, 100.0) / 100.0;
+    let mf_duf = clamp(param("dust_frequency"), 0.0, 100.0) / 100.0;
+    if (mf_dua > 0.5 && mf_duo > 0.0001 && mf_duf > 0.0001) {
+      let mf_cs = clamp(900.0 / sqrt(mf_dua + 1.0), 16.0, 180.0);
+      let mf_ctx = floor(x / mf_cs);
+      let mf_cty = floor(y / mf_cs);
+      let mf_dt = floor(mf_f);
+      let mf_dh1 = hash3(mf_ctx * 1.31 + mf_seed * 0.31, mf_cty * 1.73 + 7.7, mf_dt * 0.77 + 1.1);
+      let mf_dh2 = hash3(mf_ctx * 2.17 + 3.3, mf_cty * 1.37 + mf_seed * 0.43, mf_dt * 0.91 + 5.3);
+      let mf_dh3 = hash3(mf_ctx * 0.73 + 9.1, mf_cty * 2.57 + 4.9, mf_dt * 0.57 + mf_seed + 8.7);
+      if (mf_dh1 < mf_duf * 0.85) {
+        let mf_px = (mf_ctx + 0.15 + 0.7 * mf_dh2) * mf_cs;
+        let mf_py = (mf_cty + 0.15 + 0.7 * mf_dh3) * mf_cs;
+        let mf_rad = clamp(mf_cs * 0.035 * (0.5 + mf_dh2), 0.9, 5.0);
+        let mf_dist = sqrt((x - mf_px) * (x - mf_px) + (y - mf_py) * (y - mf_py));
+        let mf_dm = 1.0 - smoothstep(mf_rad * 0.55, mf_rad, mf_dist);
+        if (mf_dm > 0.001) {
+          let mf_ds2 = clamp(mf_dm * mf_duo * mf_dmg, 0.0, 1.0);
+          if (mf_dh3 > 0.5) {
+            mf_cr = mix(mf_cr, 1.0, mf_ds2);
+            mf_cg = mix(mf_cg, 1.0, mf_ds2);
+            mf_cb = mix(mf_cb, 1.0, mf_ds2);
+          } else {
+            mf_cr = mix(mf_cr, 0.02, mf_ds2);
+            mf_cg = mix(mf_cg, 0.02, mf_ds2);
+            mf_cb = mix(mf_cb, 0.02, mf_ds2);
+          }
+        }
+      }
+    }
+  }
+  // 11) Deep Scratches (coloured wiggling scratches held for a random duration, shift up to +/-7 px)
+  if (param_bool("enable_deep_scratches") && mf_dmg > 0.0001) {
+    let mf_dn = clamp(floor(param("deep_count") + 0.5), 0.0, 8.0);
+    let mf_ddur = max(clamp(floor(param("deep_duration") + 0.5), 1.0, 120.0), 1.0);
+    if (mf_dn > 0.5) {
+      let mf_tr = clamp(param_r("deep_tint"), 0.0, 1.0);
+      let mf_tg = clamp(param_g("deep_tint"), 0.0, 1.0);
+      let mf_tb = clamp(param_b("deep_tint"), 0.0, 1.0);
+      let mf_ld = 0.0;
+      for (let mf_i = 0.0; mf_i < mf_dn; mf_i += 1.0) {
+        let mf_seq = floor(mf_f / mf_ddur) * 13.7 + mf_i * 7.31 + mf_seed * 0.61;
+        let mf_on = hash2(mf_seq, 3.17 + mf_i);
+        if (mf_on < 0.62) {
+          let mf_base = hash2(mf_seq * 1.7 + 2.3, 17.9 + mf_i * 3.1) * mf_w;
+          let mf_shift = (hash2(mf_seq * 2.3 + 5.1, 29.3 + mf_i + floor(mf_f / 3.0) * 0.37) - 0.5) * 14.0;
+          let mf_wig = sin(y * 0.021 + mf_seq * 2.3 + mf_i * 1.9) * 6.0 * mf_dmg;
+          let mf_sx = mf_base + mf_shift + mf_wig;
+          let mf_sd = abs(x - mf_sx);
+          if (mf_sd < 1.6) {
+            let mf_sm = (1.0 - smoothstep(0.4, 1.6, mf_sd)) * 0.85 * mf_dmg;
+            mf_ld = max(mf_ld, mf_sm);
+          }
+        }
+      }
+      if (mf_ld > 0.001) {
+        mf_cr = mix(mf_cr, mf_tr, mf_ld);
+        mf_cg = mix(mf_cg, mf_tg, mf_ld);
+        mf_cb = mix(mf_cb, mf_tb, mf_ld);
+      }
+    }
+  }
+  // 12) Basic Scratches (thin bright or dark wiggling lines fading toward top/bottom)
+  if (param_bool("enable_basic_scratches") && mf_dmg > 0.0001) {
+    let mf_bn = clamp(floor(param("basic_count") + 0.5), 0.0, 8.0);
+    let mf_bdur = max(clamp(floor(param("basic_duration") + 0.5), 1.0, 120.0), 1.0);
+    if (mf_bn > 0.5) {
+      let mf_ld2 = 0.0;
+      for (let mf_j = 0.0; mf_j < mf_bn; mf_j += 1.0) {
+        let mf_bseq = floor(mf_f / mf_bdur) * 17.3 + mf_j * 5.71 + mf_seed * 0.43;
+        let mf_bon = hash2(mf_bseq, 11.3 + mf_j);
+        if (mf_bon < 0.66) {
+          let mf_bbase = hash2(mf_bseq * 1.31 + 4.7, 23.1 + mf_j * 2.9) * mf_w;
+          let mf_bsw = sin(y * 0.017 + mf_bseq * 1.7 + mf_j * 2.3) * 9.0;
+          let mf_bsh = (hash2(mf_bseq * 2.71 + 1.3, 31.7 + mf_j + floor(mf_f / 2.0) * 0.29) - 0.5) * 10.0;
+          let mf_bsx = mf_bbase + mf_bsw + mf_bsh;
+          let mf_bsd = abs(x - mf_bsx);
+          if (mf_bsd < 1.3) {
+            let mf_fade = sin(clamp(y / mf_h, 0.0, 1.0) * 3.14159265);
+            let mf_bsm = (1.0 - smoothstep(0.3, 1.3, mf_bsd)) * mf_fade * 0.8 * mf_dmg;
+            mf_ld2 = max(mf_ld2, mf_bsm);
+          }
+        }
+      }
+      if (mf_ld2 > 0.001) {
+        if (param_bool("basic_invert")) {
+          mf_cr = mix(mf_cr, 0.02, mf_ld2);
+          mf_cg = mix(mf_cg, 0.02, mf_ld2);
+          mf_cb = mix(mf_cb, 0.02, mf_ld2);
+        } else {
+          mf_cr = mix(mf_cr, 1.0, mf_ld2);
+          mf_cg = mix(mf_cg, 1.0, mf_ld2);
+          mf_cb = mix(mf_cb, 1.0, mf_ld2);
+        }
+      }
+    }
+  }
+  // 13) Flicker (frame brightness variation gated by Flicker Frequency)
+  if (param_bool("enable_flicker") && mf_dmg > 0.0001) {
+    let mf_ff = clamp(param("flicker_frequency"), 0.0, 100.0) / 100.0;
+    let mf_fa = clamp(param("flicker_amount"), 0.0, 100.0) / 100.0 * mf_dmg;
+    if (mf_ff > 0.0001 && mf_fa > 0.0001) {
+      let mf_fh = hash2(mf_f * 1.93 + 2.7, mf_seed + 211.0);
+      if (mf_fh < mf_ff) {
+        let mf_fk2 = 1.0 + (hash2(mf_f * 3.17 + 8.1, mf_seed + 223.0) - 0.5) * 1.2 * mf_fa;
+        mf_cr = clamp(mf_cr * mf_fk2, 0.0, 1.0);
+        mf_cg = clamp(mf_cg * mf_fk2, 0.0, 1.0);
+        mf_cb = clamp(mf_cb * mf_fk2, 0.0, 1.0);
+      }
+    }
+  }
+  // 14) Vignette (static edge darkening: size 0 darkens to centre, 100 does not darken)
+  if (param_bool("enable_vignette") && mf_dmg > 0.0001) {
+    let mf_vs = clamp(param("vignette_size"), 0.0, 100.0) / 100.0;
+    let mf_vi = clamp(param("vignette_intensity"), 0.0, 100.0) / 100.0 * mf_dmg;
+    let mf_vx = (x / mf_w - 0.5) * 2.0;
+    let mf_vy = (y / mf_h - 0.5) * 2.0;
+    let mf_rr = sqrt(mf_vx * mf_vx + mf_vy * mf_vy);
+    let mf_in = mf_vs * 1.5;
+    let mf_vg = smoothstep(mf_in, mf_in + 0.55, mf_rr);
+    let mf_vk = 1.0 - mf_vg * mf_vi * 0.92;
+    mf_cr = clamp(mf_cr * mf_vk, 0.0, 1.0);
+    mf_cg = clamp(mf_cg * mf_vk, 0.0, 1.0);
+    mf_cb = clamp(mf_cb * mf_vk, 0.0, 1.0);
+  }
+  // 15) Post Contrast (color module): darkened high-contrast look, negative washes out
+  if (param_bool("enable_post_contrast") && mf_col > 0.0001) {
+    let mf_pc = clamp(param("post_contrast"), -100.0, 100.0) / 100.0 * mf_col;
+    let mf_pk = 1.0 + mf_pc * 1.2;
+    mf_cr = clamp(0.5 + (mf_cr - 0.5) * mf_pk - mf_pc * 0.12, 0.0, 1.0);
+    mf_cg = clamp(0.5 + (mf_cg - 0.5) * mf_pk - mf_pc * 0.12, 0.0, 1.0);
+    mf_cb = clamp(0.5 + (mf_cb - 0.5) * mf_pk - mf_pc * 0.12, 0.0, 1.0);
+  }
+  r = clamp(mf_cr * mf_sa, 0.0, 1.0);
+  g = clamp(mf_cg * mf_sa, 0.0, 1.0);
+  b = clamp(mf_cb * mf_sa, 0.0, 1.0);
+  a = mf_sa;
+}

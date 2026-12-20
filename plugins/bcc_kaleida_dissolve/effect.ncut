@@ -1,0 +1,198 @@
+// BCC Kaleida Dissolve - NinoCut MainFX (v3, clean-room)
+// Animated kaleidoscopic tile prism over an underlying dissolve with Circle/Line region animation.
+output rgba8;
+
+fn kd_tri(v, t) = 0.5 * t - abs(mod(v, 2.0 * t) - t);
+fn kd_sides(sel, sc) =
+  (sel < 0.5) ? 6.0 :
+  (sel < 1.5) ? 6.0 :
+  (sel < 2.5) ? 4.0 :
+  (sel < 3.5) ? 4.0 :
+  (sel < 4.5) ? 2.0 :
+  (sel < 5.5) ? 8.0 :
+  (sel < 6.5) ? 12.0 :
+  (sel < 7.5) ? 4.0 :
+  (sel < 8.5) ? 2.0 :
+  (sel < 9.5) ? 5.0 :
+  (sel < 10.5) ? 5.0 :
+  (sel < 11.5) ? 6.0 :
+  (sel < 12.5) ? 7.0 :
+  (sel < 13.5) ? 9.0 :
+  (sel < 14.5) ? 10.0 : clamp(round(sc), 3.0, 24.0);
+
+shader {
+  let kd_raw = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  if (kd_raw <= 0.000001) {
+    r = r; g = g; b = b; a = a;
+  } else if (kd_raw >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    // Ease tuning: Ease In shapes the ramp, Ease Out settles it, Ease Mid lifts the hump exponent.
+    let kd_ei = clamp(param("ease_in"), 0.0, 100.0) / 100.0;
+    let kd_em = clamp(param("ease_mid"), 0.0, 100.0) / 100.0;
+    let kd_eo = clamp(param("ease_out"), 0.0, 100.0) / 100.0;
+    let kd_u = mix(kd_raw, kd_raw * kd_raw, kd_ei);
+    kd_u = mix(kd_u, 1.0 - (1.0 - kd_u) * (1.0 - kd_u), kd_eo);
+    let kd_env = pow(max(4.0 * kd_u * (1.0 - kd_u), 0.0), 1.0 + kd_em);
+
+    // Underlying dissolve timed around the midpoint by Dissolve Duration.
+    let kd_dd = max(clamp(param("dissolve_duration"), 0.0, 100.0) / 100.0, 0.0001);
+    let kd_d = clamp(0.5 + (kd_raw - 0.5) / kd_dd, 0.0, 1.0);
+
+    // Kaleidoscope tile center and rotated frame coordinates.
+    let kd_fc = param_bool("floating_center");
+    let kd_cx = (kd_fc ? param_x("center") : 0.5) * (width - 1.0);
+    let kd_cy = (kd_fc ? param_y("center") : 0.5) * (height - 1.0);
+    let kd_ra = radians(param("rotation"));
+    let kd_cs = cos(kd_ra);
+    let kd_sn = sin(kd_ra);
+    let kd_dx = x - kd_cx;
+    let kd_dy = y - kd_cy;
+    let kd_vx = kd_dx * kd_cs + kd_dy * kd_sn;
+    let kd_vy = -kd_dx * kd_sn + kd_dy * kd_cs;
+    let kd_tp = max(clamp(param("tile_size"), 0.05, 1.5) * min(width, height), 2.0);
+    let kd_sel = param_enum("style");
+    let kd_ns = kd_sides(kd_sel, param("star_count"));
+    let kd_sec = 6.283185307179586 / kd_ns;
+
+    // Style families: mirrored grid/diamond tiling or angular sector folding with radial mirror tiles.
+    let kd_ux = kd_vx;
+    let kd_uy = kd_vy;
+    if ((kd_sel > 3.5 && kd_sel < 4.5) || (kd_sel > 7.5 && kd_sel < 8.5)) {
+      let kd_row = floor(kd_vy / kd_tp);
+      let kd_sh = (kd_sel > 7.5) ? mod(kd_row, 2.0) * 2.0 * kd_tp : mod(kd_row, 2.0) * 0.5 * kd_tp;
+      kd_ux = kd_tri(kd_vx + kd_sh, kd_tp) * 2.0;
+      kd_uy = kd_tri(kd_vy, kd_tp) * 2.0;
+    } else if ((kd_sel > 1.5 && kd_sel < 3.5)) {
+      let kd_grow = floor(kd_vy / kd_tp);
+      let kd_gsh = (kd_sel < 2.5) ? mod(kd_grow, 2.0) * 0.5 * kd_tp : mod(kd_grow, 2.0) * 1.0 * kd_tp;
+      kd_ux = kd_tri(kd_vx + kd_gsh, kd_tp) * 2.0;
+      kd_uy = kd_tri(kd_vy, kd_tp) * 2.0;
+    } else if (kd_sel > 6.5 && kd_sel < 7.5) {
+      let kd_dax = (kd_vx + kd_vy) * 0.7071067811865476;
+      let kd_day = (kd_vx - kd_vy) * 0.7071067811865476;
+      kd_ux = kd_tri(kd_dax, kd_tp) * 2.0;
+      kd_uy = kd_tri(kd_day, kd_tp) * 2.0;
+    } else {
+      let kd_a0 = atan2(kd_vy, kd_vx) + 3.141592653589793;
+      let kd_fa = abs(mod(kd_a0 + 0.5 * kd_sec, kd_sec) - 0.5 * kd_sec);
+      let kd_rho = hypot(kd_vx, kd_vy);
+      let kd_rm = mod(kd_rho, 2.0 * kd_tp);
+      let kd_rf = (kd_rm < kd_tp) ? kd_rm : (2.0 * kd_tp - kd_rm);
+      let kd_ua = kd_fa;
+      if (kd_sel > 0.5 && kd_sel < 1.5) {
+        kd_ua = kd_fa + 0.5 * kd_sec;
+      } else if (kd_sel > 5.5 && kd_sel < 6.5) {
+        kd_ua = kd_fa + 0.35 * (kd_rf / kd_tp);
+      }
+      let kd_pet = 1.0 - 0.10 * cos(kd_ua * kd_ns);
+      let kd_rr = kd_rf * kd_pet;
+      kd_ux = cos(kd_ua) * kd_rr;
+      kd_uy = sin(kd_ua) * kd_rr;
+    }
+
+    // Map back to pixel coordinates and rotate into source space.
+    let kd_mx = kd_cx + kd_ux * kd_cs - kd_uy * kd_sn;
+    let kd_my = kd_cy + kd_ux * kd_sn + kd_uy * kd_cs;
+
+    // Undistort blends mapped coordinates back toward the original pixel; 100 = untouched geometry.
+    let kd_ud = 1.0 - clamp(param("undistort"), 0.0, 200.0) / 100.0;
+    let kd_qx0 = mix(x, kd_mx, kd_ud);
+    let kd_qy0 = mix(y, kd_my, kd_ud);
+
+    // Flip the source image before resampling the mapped tile coordinates.
+    let kd_fh = param_enum_is("flip_source", "Horizontal") || param_enum_is("flip_source", "Both");
+    let kd_fv = param_enum_is("flip_source", "Vertical") || param_enum_is("flip_source", "Both");
+    let kd_qx = kd_fh ? ((width - 1.0) - kd_qx0) : kd_qx0;
+    let kd_qy = kd_fv ? ((height - 1.0) - kd_qy0) : kd_qy0;
+
+    // Apply Kaleida To: Reveal Layer leaves source unmapped; Source Layer leaves to unmapped.
+    let kd_ms = param_enum_is("apply_kaleida_to", "Reveal Layer") ? 0.0 : 1.0;
+    let kd_mt = param_enum_is("apply_kaleida_to", "Source Layer") ? 0.0 : 1.0;
+    let kd_sx = mix(x, kd_qx, kd_ms);
+    let kd_sy = mix(y, kd_qy, kd_ms);
+    let kd_tx = mix(x, kd_qx, kd_mt);
+    let kd_ty = mix(y, kd_qy, kd_mt);
+
+    // Nearest samples of outgoing source (mapped), incoming to (mapped), and unmapped to for the base dissolve.
+    let kd_sr = input_r("source", kd_sx, kd_sy, 0.0, 0.0);
+    let kd_sg = input_g("source", kd_sx, kd_sy, 0.0, 0.0);
+    let kd_sb = input_b("source", kd_sx, kd_sy, 0.0, 0.0);
+    let kd_sa = input_a("source", kd_sx, kd_sy, 0.0, 0.0);
+    let kd_tr = input_r("to", kd_tx, kd_ty, 0.0, 0.0);
+    let kd_tg = input_g("to", kd_tx, kd_ty, 0.0, 0.0);
+    let kd_tb = input_b("to", kd_tx, kd_ty, 0.0, 0.0);
+    let kd_ta = input_a("to", kd_tx, kd_ty, 0.0, 0.0);
+    let kd_otr = input_r("to", x, y, 0.0, 0.0);
+    let kd_otg = input_g("to", x, y, 0.0, 0.0);
+    let kd_otb = input_b("to", x, y, 0.0, 0.0);
+    let kd_ota = input_a("to", x, y, 0.0, 0.0);
+
+    let kd_br = mix(r, kd_otr, kd_d);
+    let kd_bg = mix(g, kd_otg, kd_d);
+    let kd_bb = mix(b, kd_otb, kd_d);
+    let kd_ba = mix(a, kd_ota, kd_d);
+    let kd_er = mix(kd_sr, kd_tr, kd_d);
+    let kd_eg = mix(kd_sg, kd_tg, kd_d);
+    let kd_eb = mix(kd_sb, kd_tb, kd_d);
+    let kd_ea = mix(kd_sa, kd_ta, kd_d);
+
+    // Region Animation: normalized position from Center Point (Circle radius or Line front).
+    let kd_px = clamp(param_x("center_point"), 0.0, 1.0) * (width - 1.0);
+    let kd_py = clamp(param_y("center_point"), 0.0, 1.0) * (height - 1.0);
+    let kd_pos = 0.0;
+    if (param_enum_is("region_type", "Line")) {
+      let kd_la = radians(param("direction"));
+      let kd_ldx = cos(kd_la);
+      let kd_ldy = sin(kd_la);
+      let kd_lmax = max(abs(kd_ldx * (0.0 - kd_px) + kd_ldy * (0.0 - kd_py)), abs(kd_ldx * ((width - 1.0) - kd_px) + kd_ldy * (0.0 - kd_py)));
+      kd_lmax = max(kd_lmax, max(abs(kd_ldx * (0.0 - kd_px) + kd_ldy * ((height - 1.0) - kd_py)), abs(kd_ldx * ((width - 1.0) - kd_px) + kd_ldy * ((height - 1.0) - kd_py))));
+      kd_pos = abs((x - kd_px) * kd_ldx + (y - kd_py) * kd_ldy) / max(kd_lmax, 0.0001);
+    } else {
+      let kd_rmax = max(max(hypot(kd_px, kd_py), hypot((width - 1.0) - kd_px, kd_py)), max(hypot(kd_px, (height - 1.0) - kd_py), hypot((width - 1.0) - kd_px, (height - 1.0) - kd_py)));
+      kd_pos = hypot(x - kd_px, y - kd_py) / max(kd_rmax, 0.0001);
+    }
+    kd_pos = clamp(kd_pos, 0.0, 1.0);
+
+    let kd_soft = clamp(param("softness"), 0.0, 100.0) / 100.0 * 0.5;
+    let kd_reg = 1.0;
+    let kd_at = param_enum("animation_type");
+    if (kd_at > 0.5) {
+      let kd_an = (kd_at > 2.5) ? (1.0 - abs(2.0 * kd_raw - 1.0)) : kd_raw;
+      let kd_outward = (kd_at < 1.5) || (kd_at > 2.5 && kd_at < 3.5);
+      if (kd_soft <= 0.0001) {
+        kd_reg = kd_outward ? ((kd_pos <= kd_an) ? 1.0 : 0.0) : ((kd_pos >= 1.0 - kd_an) ? 1.0 : 0.0);
+      } else if (kd_outward) {
+        kd_reg = 1.0 - smoothstep(kd_an - kd_soft, kd_an + kd_soft, kd_pos);
+      } else {
+        let kd_in = 1.0 - kd_an;
+        kd_reg = smoothstep(kd_in - kd_soft, kd_in + kd_soft, kd_pos);
+      }
+    }
+
+    // Effect weight is the eased hump gated by the region; Brightness/Contrast Peak grade the prism result.
+    let kd_w = clamp(kd_env * kd_reg, 0.0, 1.0);
+    let kd_bp = clamp(param("brightness_peak"), 0.0, 200.0) / 100.0;
+    let kd_cp = clamp(param("contrast_peak"), 0.0, 200.0) / 100.0;
+    let kd_gain = 1.0 + (kd_bp - 1.0) * kd_w;
+    let kd_con = 1.0 + (kd_cp - 1.0) * kd_w;
+    let kd_gr = ((kd_er - 0.5) * kd_con + 0.5) * kd_gain;
+    let kd_gg = ((kd_eg - 0.5) * kd_con + 0.5) * kd_gain;
+    let kd_gb = ((kd_eb - 0.5) * kd_con + 0.5) * kd_gain;
+
+    let kd_or = mix(kd_br, kd_gr, kd_w);
+    let kd_og = mix(kd_bg, kd_gg, kd_w);
+    let kd_ob = mix(kd_bb, kd_gb, kd_w);
+    let kd_oa = clamp(mix(kd_ba, kd_ea, kd_w), 0.0, 1.0);
+
+    // Mix With Original blends the prisms back toward the plain underlying dissolve.
+    let kd_mo = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+    r = clamp(mix(kd_or, kd_br, kd_mo), 0.0, kd_oa);
+    g = clamp(mix(kd_og, kd_bg, kd_mo), 0.0, kd_oa);
+    b = clamp(mix(kd_ob, kd_bb, kd_mo), 0.0, kd_oa);
+    a = kd_oa;
+  }
+}

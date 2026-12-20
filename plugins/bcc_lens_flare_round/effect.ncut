@@ -1,0 +1,131 @@
+// BCC Lens Flare Round - NinoCut MainFX (v3, clean-room)
+// Soft orbiting discs and hollow rings with a round flash envelope over an underlying dissolve. Bounded loops <= 12 per element group.
+output rgba8;
+
+fn lr_luma(rr, gg, bb) = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
+
+shader {
+  let lr_raw = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  if (lr_raw <= 0.000001) {
+    r = r; g = g; b = b; a = a;
+  } else if (lr_raw >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    // Flash envelope from Flash Ease In / Mid / Out.
+    let lr_ei = clamp(param("flash_ease_in"), 0.0, 100.0) / 100.0;
+    let lr_em = clamp(param("flash_ease_mid"), 0.0, 100.0) / 100.0;
+    let lr_eo = clamp(param("flash_ease_out"), 0.0, 100.0) / 100.0;
+    let lr_u = mix(lr_raw, lr_raw * lr_raw, lr_ei);
+    lr_u = mix(lr_u, 1.0 - (1.0 - lr_u) * (1.0 - lr_u), lr_eo);
+    let lr_env = pow(max(4.0 * lr_u * (1.0 - lr_u), 0.0), 1.0 + lr_em);
+
+    // Underlying dissolve timed by Dissolve Duration.
+    let lr_dd = max(clamp(param("dissolve_duration"), 0.0, 100.0) / 100.0, 0.0001);
+    let lr_d = clamp(0.5 + (lr_raw - 0.5) / lr_dd, 0.0, 1.0);
+    let lr_otr = input_r("to", x, y, 0.0, 0.0);
+    let lr_otg = input_g("to", x, y, 0.0, 0.0);
+    let lr_otb = input_b("to", x, y, 0.0, 0.0);
+    let lr_ota = input_a("to", x, y, 0.0, 0.0);
+    let lr_br = mix(r, lr_otr, lr_d);
+    let lr_bg = mix(g, lr_otg, lr_d);
+    let lr_bb = mix(b, lr_otb, lr_d);
+    let lr_ba = clamp(mix(a, lr_ota, lr_d), 0.0, 1.0);
+
+    // Color Group peaks: brightness, contrast and saturation scaled by the flash envelope.
+    let lr_bp = 1.0 + (clamp(param("brightness_peak"), 0.0, 200.0) / 100.0 - 1.0) * lr_env;
+    let lr_cp = 1.0 + (clamp(param("contrast_peak"), 0.0, 200.0) / 100.0 - 1.0) * lr_env;
+    let lr_sp = 1.0 + (clamp(param("saturation_peak"), 0.0, 200.0) / 100.0 - 1.0) * lr_env;
+    let lr_gr = ((lr_br - 0.5) * lr_cp + 0.5) * lr_bp;
+    let lr_gg = ((lr_bg - 0.5) * lr_cp + 0.5) * lr_bp;
+    let lr_gb = ((lr_bb - 0.5) * lr_cp + 0.5) * lr_bp;
+    let lr_gl = lr_luma(lr_gr, lr_gg, lr_gb);
+    lr_gr = mix(lr_gl, lr_gr, lr_sp);
+    lr_gg = mix(lr_gl, lr_gg, lr_sp);
+    lr_gb = mix(lr_gl, lr_gb, lr_sp);
+
+    // Frame center and shorter-side scale for all round elements.
+    let lr_cx = 0.5 * (width - 1.0);
+    let lr_cy = 0.5 * (height - 1.0);
+    let lr_sc = max(min(width, height), 1.0);
+
+    // Discs group: soft orbiting discs spread on a golden-angle spiral that evolves across the transition.
+    let lr_dcr = param_r("discs_color");
+    let lr_dcg = param_g("discs_color");
+    let lr_dcb = param_b("discs_color");
+    let lr_dn = clamp(floor(param("discs_count") + 0.5), 0.0, 12.0);
+    let lr_dint = clamp(param("discs_intensity"), 0.0, 300.0) / 100.0;
+    let lr_dscl = clamp(param("discs_scale"), 0.1, 4.0);
+    let lr_drot = time * 0.18 + lr_raw * 1.15;
+    let lr_dsr = 0.0;
+    let lr_dsg = 0.0;
+    let lr_dsb = 0.0;
+    if ((lr_dn > 0.5) && (lr_dint > 0.0001)) {
+      for (let lr_i = 0.0; lr_i < lr_dn; lr_i += 1.0) {
+        let lr_dh1 = hash1(lr_i * 7.31 + 2.17);
+        let lr_dh2 = hash1(lr_i * 3.77 + 9.41);
+        let lr_da = lr_drot + lr_i * 2.399963229728653 + lr_dh1 * 0.55;
+        let lr_do = lr_sc * (0.065 + 0.30 * ((lr_i + 0.5) / lr_dn)) * (0.50 + 0.50 * lr_env);
+        let lr_dx = lr_cx + cos(lr_da) * lr_do;
+        let lr_dy = lr_cy + sin(lr_da) * lr_do * (0.62 + 0.38 * lr_dh2);
+        let lr_drad = max(2.0, lr_sc * 0.055 * lr_dscl * (0.65 + 0.60 * lr_dh2));
+        let lr_dq = hypot(x - lr_dx, y - lr_dy) / lr_drad;
+        let lr_dmask = 1.0 - smoothstep(0.58, 1.0, lr_dq);
+        let lr_dw = lr_dmask * lr_dint * (0.62 + 0.55 * lr_dh1) * lr_env;
+        lr_dsr += lr_dcr * lr_dw;
+        lr_dsg += lr_dcg * lr_dw;
+        lr_dsb += lr_dcb * lr_dw;
+      }
+    }
+
+    // Hollows group: soft ring ghosts on a counter-rotating outer spiral.
+    let lr_hcr = param_r("hollows_color");
+    let lr_hcg = param_g("hollows_color");
+    let lr_hcb = param_b("hollows_color");
+    let lr_hn = clamp(floor(param("hollows_count") + 0.5), 0.0, 12.0);
+    let lr_hint = clamp(param("hollows_intensity"), 0.0, 300.0) / 100.0;
+    let lr_hscl = clamp(param("hollows_scale"), 0.1, 4.0);
+    let lr_hrot = -time * 0.14 + lr_raw * 0.85 + 1.7;
+    let lr_hsr = 0.0;
+    let lr_hsg = 0.0;
+    let lr_hsb = 0.0;
+    if ((lr_hn > 0.5) && (lr_hint > 0.0001)) {
+      for (let lr_j = 0.0; lr_j < lr_hn; lr_j += 1.0) {
+        let lr_hh1 = hash1(lr_j * 5.63 + 4.81);
+        let lr_hh2 = hash1(lr_j * 8.19 + 1.33);
+        let lr_ha = lr_hrot + lr_j * 2.399963229728653 + lr_hh1 * 0.60;
+        let lr_ho = lr_sc * (0.090 + 0.32 * ((lr_j + 0.5) / lr_hn)) * (0.50 + 0.50 * lr_env);
+        let lr_hx = lr_cx + cos(lr_ha) * lr_ho * (0.68 + 0.36 * lr_hh2);
+        let lr_hy = lr_cy + sin(lr_ha) * lr_ho;
+        let lr_hrad = max(2.0, lr_sc * 0.050 * lr_hscl * (0.70 + 0.55 * lr_hh1));
+        let lr_hq = hypot(x - lr_hx, y - lr_hy) / lr_hrad;
+        let lr_hgap = (lr_hq - 0.82) / 0.135;
+        let lr_hmask = exp(-lr_hgap * lr_hgap) * (1.0 - smoothstep(1.15, 1.45, lr_hq));
+        let lr_hw = lr_hmask * lr_hint * (0.62 + 0.55 * lr_hh2) * lr_env;
+        lr_hsr += lr_hcr * lr_hw;
+        lr_hsg += lr_hcg * lr_hw;
+        lr_hsb += lr_hcb * lr_hw;
+      }
+    }
+
+    // Soft central round flash tinted halfway between the two element colors.
+    let lr_ccr = 0.5 * (lr_dcr + lr_hcr);
+    let lr_ccg = 0.5 * (lr_dcg + lr_hcg);
+    let lr_ccb = 0.5 * (lr_dcb + lr_hcb);
+    let lr_cd = hypot(x - lr_cx, y - lr_cy) / max(lr_sc * 0.205, 1.0);
+    let lr_ccore = exp(-lr_cd * lr_cd) * (0.10 + 0.24 * lr_env) * clamp(0.5 * (lr_dint + lr_hint), 0.0, 2.0);
+    let lr_adr = lr_dsr + lr_hsr + lr_ccr * lr_ccore;
+    let lr_adg = lr_dsg + lr_hsg + lr_ccg * lr_ccore;
+    let lr_adb = lr_dsb + lr_hsb + lr_ccb * lr_ccore;
+
+    // Additive soft flare over the graded dissolve; light adds matching alpha on transparent frames.
+    let lr_ada = clamp(0.75 * lr_luma(lr_adr, lr_adg, lr_adb), 0.0, 1.0);
+    let lr_oa = clamp(lr_ba + lr_ada, 0.0, 1.0);
+    r = clamp(lr_gr + lr_adr, 0.0, lr_oa);
+    g = clamp(lr_gg + lr_adg, 0.0, lr_oa);
+    b = clamp(lr_gb + lr_adb, 0.0, lr_oa);
+    a = lr_oa;
+  }
+}

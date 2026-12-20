@@ -1,0 +1,152 @@
+// BCC+ Light Flicker - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 control descriptions.
+// Single pass: deterministic procedural flicker envelope (Smooth/Spiky/Linear x Brighten Only/
+// Darken Only/Alternate/Bidirectional with symmetry, flatness, randomness and noise), optional
+// radial RGB prism with bilinear source sampling, full color-correct group and Mix with Original.
+output rgba8;
+
+shader {
+  let lf_sa = clamp(a, 0.0, 1.0);
+  let lf_amt = clamp(param("amount"), 0.0, 100.0) / 100.0;
+  let lf_mix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  let lf_cc_on = param_bool("enable");
+  let lf_pr_on = param_bool("prism_enable") && (param("prism_amount") > 0.0001);
+  if ((lf_mix >= 0.9999) || ((lf_amt <= 0.0001) && (!lf_pr_on) && (!lf_cc_on))) {
+    // Neutral early-out: no flicker amount, no prism, color correct disabled, or fully mixed back.
+    r = clamp(sample_r(0.0, 0.0), 0.0, 1.0);
+    g = clamp(sample_g(0.0, 0.0), 0.0, 1.0);
+    b = clamp(sample_b(0.0, 0.0), 0.0, 1.0);
+    a = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+  } else {
+    let lf_inva = (lf_sa > 0.0) ? (1.0 / lf_sa) : 0.0;
+    let lf_sr = clamp(r * lf_inva, 0.0, 1.0);
+    let lf_sg = clamp(g * lf_inva, 0.0, 1.0);
+    let lf_sb = clamp(b * lf_inva, 0.0, 1.0);
+
+    if (lf_amt > 0.0001) {
+      let lf_spd = clamp(param("speed"), 0.0, 20.0);
+      let lf_seed = clamp(param("random_seed"), 0.0, 10000.0);
+      let lf_fr = clamp(param("flicker_randomness"), 0.0, 100.0) / 100.0;
+      let lf_ir = clamp(param("intensity_randomness"), 0.0, 100.0) / 100.0;
+      let lf_flat = clamp(param("flatness"), 0.0, 100.0) / 100.0 * 0.92;
+      let lf_sym = clamp(param("time_symmetry"), 0.0, 100.0) / 100.0;
+      let lf_n = clamp(param("noise"), 0.0, 100.0) / 100.0;
+      let lf_ns = clamp(param("noise_smoothing"), 0.0, 100.0) / 100.0;
+      let lf_t = time * lf_spd;
+      let lf_bi = param_enum_is("flicker_style", "Bidirectional");
+      let lf_cyc = lf_bi ? (lf_t * 2.0) : lf_t;
+      let lf_n0 = floor(lf_cyc);
+      let lf_p = lf_cyc - lf_n0;
+      // Random pulse-position jitter.
+      let lf_jit = (hash2(lf_n0 * 1.731 + 3.1, lf_seed + 7.7) - 0.5) * lf_fr * 0.6;
+      let lf_pj = fract(lf_p + lf_jit + 1.0);
+      // Pulse centre shifted by Time Symmetry (50 = centered).
+      let lf_c = 0.5 + (lf_sym - 0.5) * 0.6;
+      let lf_d = (lf_pj < lf_c) ? ((lf_c - lf_pj) / max(lf_c, 0.001)) : ((lf_pj - lf_c) / max(1.0 - lf_c, 0.001));
+      let lf_dc = clamp(lf_d, 0.0, 1.0);
+      let lf_bell = 0.5 + 0.5 * cos(3.14159265 * lf_dc);
+      let lf_env = 0.0;
+      if (param_enum_is("flicker_type", "Smooth")) {
+        lf_env = clamp((lf_bell - lf_flat) / max(1.0 - lf_flat, 0.001), 0.0, 1.0);
+        lf_env = lf_env * lf_env * (3.0 - 2.0 * lf_env);
+      } else {
+        if (param_enum_is("flicker_type", "Spiky")) {
+          let lf_sraw = clamp((lf_bell - lf_flat) / max(1.0 - lf_flat, 0.001), 0.0, 1.0);
+          lf_env = lf_sraw * lf_sraw * lf_sraw;
+        } else {
+          let lf_lin = 1.0 - lf_dc;
+          lf_env = clamp((lf_lin - lf_flat) / max(1.0 - lf_flat, 0.001), 0.0, 1.0);
+        }
+      }
+      // Random per-pulse intensity.
+      let lf_irnd = mix(1.0, 0.15 + 0.85 * hash2(lf_n0 * 2.417 + 11.3, lf_seed + 19.1), lf_ir);
+      let lf_signed = lf_env * lf_irnd;
+      // Polarity by style.
+      let lf_pol = 1.0;
+      if (param_enum_is("flicker_style", "Darken Only")) {
+        lf_pol = -1.0;
+      }
+      if (param_enum_is("flicker_style", "Alternate Bright and Dark")) {
+        lf_pol = (mod(lf_n0, 2.0) < 0.5) ? 1.0 : -1.0;
+      }
+      if (lf_bi) {
+        lf_pol = (mod(lf_n0, 2.0) < 0.5) ? 1.0 : -1.0;
+      }
+      lf_signed = lf_signed * lf_pol;
+      // Erratic envelope noise: white frame noise blended toward slowly varying noise.
+      let lf_wn = hash2(frame * 1.618 + 5.3, lf_seed + 3.9) * 2.0 - 1.0;
+      let lf_slowf = floor(frame * max(0.08, 1.0 - lf_ns * 0.8) + lf_seed * 0.13);
+      let lf_sn = hash2(lf_slowf * 0.917 + 1.7, lf_seed + 23.0) * 2.0 - 1.0;
+      lf_signed = clamp(lf_signed + lf_n * mix(lf_wn, lf_sn, lf_ns) * 0.6, -1.0, 1.0);
+
+      let lf_kr = lf_signed * lf_amt * clamp(param("red_amount"), 0.0, 100.0) / 100.0;
+      let lf_kg = lf_signed * lf_amt * clamp(param("green_amount"), 0.0, 100.0) / 100.0;
+      let lf_kb = lf_signed * lf_amt * clamp(param("blue_amount"), 0.0, 100.0) / 100.0;
+      lf_sr = (lf_kr >= 0.0) ? (lf_sr + (1.0 - lf_sr) * lf_kr) : (lf_sr * (1.0 + lf_kr));
+      lf_sg = (lf_kg >= 0.0) ? (lf_sg + (1.0 - lf_sg) * lf_kg) : (lf_sg * (1.0 + lf_kg));
+      lf_sb = (lf_kb >= 0.0) ? (lf_sb + (1.0 - lf_sb) * lf_kb) : (lf_sb * (1.0 + lf_kb));
+      lf_sr = clamp(lf_sr, 0.0, 1.0);
+      lf_sg = clamp(lf_sg, 0.0, 1.0);
+      lf_sb = clamp(lf_sb, 0.0, 1.0);
+    }
+
+    if (param_bool("prism_enable") && (param("prism_amount") > 0.0001)) {
+      let lfp_u = ((x + 0.5) / max(width, 1.0)) * 2.0 - 1.0;
+      let lfp_v = ((y + 0.5) / max(height, 1.0)) * 2.0 - 1.0;
+      let lfp_r = max(hypot(lfp_u, lfp_v), 0.0001);
+      let lfp_wt = clamp(param("prism_weight"), 0.0, 100.0) / 100.0;
+      let lfp_m = mix(step(0.45, lfp_r), smoothstep(0.0, 1.3, lfp_r), lfp_wt);
+      let lfp_off = clamp(param("prism_amount"), 0.0, 100.0) / 100.0 * lfp_m * lfp_r * min(width, height) * 0.045;
+      let lfp_ux = lfp_u / lfp_r;
+      let lfp_uy = lfp_v / lfp_r;
+      let lfp_nr = input_r("source", x + lfp_ux * lfp_off, y + lfp_uy * lfp_off, 1.0, 0.0) * mix(1.0, clamp(param_r("prism_long_color"), 0.0, 1.0), 0.5);
+      let lfp_ng = input_g("source", x + lfp_ux * lfp_off * 0.55, y + lfp_uy * lfp_off * 0.55, 1.0, 0.0) * mix(1.0, clamp(param_g("prism_mid_color"), 0.0, 1.0), 0.5);
+      let lfp_nb = input_b("source", x + lfp_ux * lfp_off * 0.2, y + lfp_uy * lfp_off * 0.2, 1.0, 0.0) * mix(1.0, clamp(param_b("prism_short_color"), 0.0, 1.0), 0.5);
+      lf_sr = mix(lf_sr, lfp_nr, lfp_m);
+      lf_sg = mix(lf_sg, lfp_ng, lfp_m);
+      lf_sb = mix(lf_sb, lfp_nb, lfp_m);
+    }
+
+    let lfcc_fr = lf_sr;
+    let lfcc_fg = lf_sg;
+    let lfcc_fb = lf_sb;
+    if (lf_cc_on) {
+    let lfcc_hue = radians(clamp(param("hue"), -180.0, 180.0));
+    let lfcc_cs = cos(lfcc_hue);
+    let lfcc_sn = sin(lfcc_hue);
+    let lfcc_hr = (0.213 + lfcc_cs * 0.787 - lfcc_sn * 0.213) * lf_sr + (0.715 - lfcc_cs * 0.715 - lfcc_sn * 0.715) * lf_sg + (0.072 - lfcc_cs * 0.072 + lfcc_sn * 0.928) * lf_sb;
+    let lfcc_hg = (0.213 - lfcc_cs * 0.213 + lfcc_sn * 0.143) * lf_sr + (0.715 + lfcc_cs * 0.285 + lfcc_sn * 0.140) * lf_sg + (0.072 - lfcc_cs * 0.072 - lfcc_sn * 0.283) * lf_sb;
+    let lfcc_hb = (0.213 - lfcc_cs * 0.213 - lfcc_sn * 0.787) * lf_sr + (0.715 - lfcc_cs * 0.715 + lfcc_sn * 0.715) * lf_sg + (0.072 + lfcc_cs * 0.928 + lfcc_sn * 0.072) * lf_sb;
+    let lfcc_sat = 1.0 + clamp(param("saturation"), -100.0, 100.0) / 100.0;
+    let lfcc_lum = 0.2126 * lfcc_hr + 0.7152 * lfcc_hg + 0.0722 * lfcc_hb;
+    let lfcc_bri = clamp(param("brightness"), -100.0, 100.0) / 200.0;
+    let lfcc_sr = mix(lfcc_lum, lfcc_hr, lfcc_sat) + lfcc_bri;
+    let lfcc_sg = mix(lfcc_lum, lfcc_hg, lfcc_sat) + lfcc_bri;
+    let lfcc_sb = mix(lfcc_lum, lfcc_hb, lfcc_sat) + lfcc_bri;
+    let lfcc_con = clamp(param("contrast"), -100.0, 100.0) / 100.0;
+    let lfcc_cg = (lfcc_con >= 0.0) ? (1.0 + lfcc_con) : (1.0 / (1.0 - 0.8 * lfcc_con));
+    let lfcc_cr = clamp((lfcc_sr - 0.5) * lfcc_cg + 0.5, 0.0, 1.0);
+    let lfcc_cgc = clamp((lfcc_sg - 0.5) * lfcc_cg + 0.5, 0.0, 1.0);
+    let lfcc_cbc = clamp((lfcc_sb - 0.5) * lfcc_cg + 0.5, 0.0, 1.0);
+    let lfcc_gam = pow(2.0, -clamp(param("gamma"), -100.0, 100.0) / 100.0);
+    let lfcc_gr = pow(lfcc_cr, lfcc_gam);
+    let lfcc_gg = pow(lfcc_cgc, lfcc_gam);
+    let lfcc_gb = pow(lfcc_cbc, lfcc_gam);
+    let lfcc_tmp = clamp(param("temperature"), -100.0, 100.0) / 100.0;
+    let lfcc_cm = clamp(param("cyan_magenta"), -100.0, 100.0) / 100.0;
+    let lfcc_ro = clamp(param("red"), -100.0, 100.0) / 200.0;
+    let lfcc_go = clamp(param("green"), -100.0, 100.0) / 200.0;
+    let lfcc_bo = clamp(param("blue"), -100.0, 100.0) / 200.0;
+    lfcc_fr = clamp(lfcc_gr * (1.0 - 0.18 * lfcc_tmp) * (1.0 + 0.12 * lfcc_cm) + lfcc_ro, 0.0, 1.0);
+    lfcc_fg = clamp(lfcc_gg * (1.0 - 0.04 * lfcc_tmp) * (1.0 - 0.10 * lfcc_cm) + lfcc_go, 0.0, 1.0);
+    lfcc_fb = clamp(lfcc_gb * (1.0 + 0.18 * lfcc_tmp) * (1.0 + 0.12 * lfcc_cm) + lfcc_bo, 0.0, 1.0);
+    }
+    let lf_or = clamp(lfcc_fr, 0.0, 1.0) * lf_sa;
+    let lf_og = clamp(lfcc_fg, 0.0, 1.0) * lf_sa;
+    let lf_ob = clamp(lfcc_fb, 0.0, 1.0) * lf_sa;
+    r = clamp(mix(lf_or, r, lf_mix), 0.0, 1.0);
+    g = clamp(mix(lf_og, g, lf_mix), 0.0, 1.0);
+    b = clamp(mix(lf_ob, b, lf_mix), 0.0, 1.0);
+    a = lf_sa;
+  }
+}

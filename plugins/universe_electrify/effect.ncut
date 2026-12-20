@@ -1,0 +1,267 @@
+// Universe Electrify - NinoCut MainFX clean-room v3 remake (catalog fx-rg-universe-electrify)
+// Animated electric currents conforming to a Fractal Noise / Image Contours / Noise+Contours / Alpha Outline
+// source, colored with Color 1 -> Color 2, domain-warped by a distortion noise layer, with FN settings,
+// animated evolution, optional matte, mask, cheap glow halo, blend modes, Unmult and opacity controls.
+output rgba8;
+
+shader {
+  // ---- Parameters ----
+  let el_nsm = param_enum("noise_source");
+  let el_msrc = param_enum("matte_source");
+  let el_distv = clamp(param("distortion"), 0.0, 100.0) / 100.0;
+  let el_bri = clamp(param("brightness"), 0.0, 100.0) / 100.0;
+  let el_evspd = clamp(param("evolution_speed"), 0.0, 100.0);
+  let el_evoff = clamp(param("evolution_offset"), -100.0, 100.0);
+  let el_fncon = clamp(param("fn_contrast"), 1.0, 500.0);
+  let el_seed = 17.0 + clamp(param("random_seed"), 0.0, 100.0) * 3.7;
+  let el_c1r = clamp(param_r("color_1"), 0.0, 1.0);
+  let el_c1g = clamp(param_g("color_1"), 0.0, 1.0);
+  let el_c1b = clamp(param_b("color_1"), 0.0, 1.0);
+  let el_c2r = clamp(param_r("color_2"), 0.0, 1.0);
+  let el_c2g = clamp(param_g("color_2"), 0.0, 1.0);
+  let el_c2b = clamp(param_b("color_2"), 0.0, 1.0);
+
+  // ---- Source contour / alpha outline fields (only sampled when a contour source or matte needs them) ----
+  let el_ledge = 0.0;
+  let el_aedge = 0.0;
+  let el_needfn = (el_nsm < 0.5) || (el_nsm > 1.5 && el_nsm < 2.5);
+  if (el_nsm > 0.5 || el_msrc > 1.5) {
+    let el_ll = 0.2126 * sample_r(-1.0, 0.0) + 0.7152 * sample_g(-1.0, 0.0) + 0.0722 * sample_b(-1.0, 0.0);
+    let el_lr = 0.2126 * sample_r(1.0, 0.0) + 0.7152 * sample_g(1.0, 0.0) + 0.0722 * sample_b(1.0, 0.0);
+    let el_lu = 0.2126 * sample_r(0.0, -1.0) + 0.7152 * sample_g(0.0, -1.0) + 0.0722 * sample_b(0.0, -1.0);
+    let el_ld = 0.2126 * sample_r(0.0, 1.0) + 0.7152 * sample_g(0.0, 1.0) + 0.0722 * sample_b(0.0, 1.0);
+    let el_al = sample_a(-1.0, 0.0);
+    let el_ar = sample_a(1.0, 0.0);
+    let el_au = sample_a(0.0, -1.0);
+    let el_ad = sample_a(0.0, 1.0);
+    el_ledge = clamp((abs(el_ll - el_lr) + abs(el_lu - el_ld)) * 2.2, 0.0, 1.0);
+    el_aedge = clamp((abs(el_al - el_ar) + abs(el_au - el_ad)) * 2.0, 0.0, 1.0);
+  }
+
+  // ---- Main fractal field with distortion domain warp ----
+  let el_fx0 = 0.0;
+  let el_fy0 = 0.0;
+  let el_sd0 = 0.0;
+  let el_freq0 = 1.0;
+  let el_fn = 0.0;
+  if (el_needfn) {
+    let el_fscale = clamp(param("fn_scale"), 0.0, 100.0);
+    let el_freq = 1.5 + el_fscale * 0.125;
+    let el_fasp = max(clamp(param("fn_aspect"), 0.05, 10.0), 0.05);
+    let el_frot = radians(clamp(param("fn_rotation"), -180.0, 180.0));
+    let el_fca = cos(el_frot);
+    let el_fsa = sin(el_frot);
+    let el_fpx = (x + 0.5) / max(height, 1.0);
+    let el_fpy = (y + 0.5) / max(height, 1.0);
+    let el_sdx = clamp(param("fn_scroll_x"), -100.0, 100.0) * 0.05;
+    let el_sdy = clamp(param("fn_scroll_y"), -100.0, 100.0) * 0.05;
+    let el_sd = el_seed + time * el_evspd * 0.09 + el_evoff * 0.23;
+    let el_fx = (el_fpx * el_fca + el_fpy * el_fsa) * el_freq + el_sdx + el_evoff * 0.04 + time * el_evspd * 0.05;
+    let el_fy = ((-el_fpx * el_fsa + el_fpy * el_fca) / el_fasp) * el_freq + el_sdy;
+    let el_fx1 = el_fx;
+    let el_fy1 = el_fy;
+    if (el_distv > 0.0001) {
+      let el_dsc = clamp(param("distortion_scale"), 0.0, 100.0);
+      let el_dinf = clamp(param("distortion_influence"), 0.0, 100.0) / 100.0;
+      let el_doct = clamp(param("distortion_octaves"), 1.0, 8.0);
+      let el_dfreq = 2.0 + (100.0 - el_dsc) * 0.14;
+      let el_dx0 = (el_fpx * el_fca + el_fpy * el_fsa) * el_dfreq + el_sdx + 3.1 + time * el_evspd * 0.05;
+      let el_dy0 = ((-el_fpx * el_fsa + el_fpy * el_fca) / el_fasp) * el_dfreq + el_sdy + 7.3;
+      let el_dn1 = fbm2(el_dx0, el_dy0, el_sd + 41.0, el_doct);
+      let el_dn2 = fbm2(el_dx0 + 11.7, el_dy0 + 5.3, el_sd + 67.0, el_doct);
+      let el_wamp = el_distv * (0.25 + 0.75 * el_dinf) * 1.35;
+      el_fx1 = el_fx + (el_dn1 - 0.5) * 2.0 * el_wamp;
+      el_fy1 = el_fy + (el_dn2 - 0.5) * 2.0 * el_wamp;
+    }
+    el_fx0 = el_fx;
+    el_fy0 = el_fy;
+    el_sd0 = el_sd;
+    el_freq0 = el_freq;
+    el_fn = fbm2(el_fx1, el_fy1, el_sd, 4.0);
+  }
+
+  // Noise source selection.
+  let el_n = el_fn;
+  if (el_nsm > 0.5 && el_nsm < 1.5) {
+    el_n = el_ledge;
+  } else if (el_nsm > 1.5 && el_nsm < 2.5) {
+    el_n = clamp(el_fn * 0.6 + el_ledge * 0.6, 0.0, 1.0);
+  } else if (el_nsm > 2.5) {
+    el_n = el_aedge;
+  }
+
+  // Contrast threshold -> electric coverage (FN Contrast 40 = top ~8%, 400 = top ~80%).
+  let el_thr = clamp(1.0 - el_fncon / 500.0, 0.0, 0.995);
+  let el_invthr = 1.0 / max(1.0 - el_thr, 0.001);
+  let el_g = clamp((el_n - el_thr) * el_invthr, 0.0, 1.0);
+
+  // Color ramp Color 1 -> Color 2, Brightness, Electrify opacity.
+  let el_kr = mix(el_c1r, el_c2r, el_g);
+  let el_kg = mix(el_c1g, el_c2g, el_g);
+  let el_kb = mix(el_c1b, el_c2b, el_g);
+  let el_eop = clamp(param("electrify_opacity"), 0.0, 100.0) / 100.0;
+  let el_ew = clamp(el_g * el_bri * 1.8, 0.0, 1.0);
+
+  // Cheap 4-tap single-octave halo in the main field domain (fractal-noise modes only).
+  let el_gl_i = clamp(param("glow_intensity"), 0.0, 100.0) / 100.0;
+  if (el_gl_i > 0.0001 && el_needfn) {
+    let el_gl_r = clamp(param("glow_radius"), 1.0, 100.0) * 0.45 / max(height, 1.0) * el_freq0;
+    let el_h = (noise2(el_fx0 + el_gl_r, el_fy0, el_sd0 + 3.0) + noise2(el_fx0 - el_gl_r, el_fy0, el_sd0 + 5.0) + noise2(el_fx0, el_fy0 + el_gl_r, el_sd0 + 7.0) + noise2(el_fx0, el_fy0 - el_gl_r, el_sd0 + 9.0)) * 0.25;
+    let el_hg = clamp((el_h - el_thr) * el_invthr, 0.0, 1.0);
+    let el_hadd = el_hg * el_gl_i * 0.85;
+    el_kr = clamp(el_kr + mix(el_c1r, el_c2r, el_hg) * el_hadd, 0.0, 1.0);
+    el_kg = clamp(el_kg + mix(el_c1g, el_c2g, el_hg) * el_hadd, 0.0, 1.0);
+    el_kb = clamp(el_kb + mix(el_c1b, el_c2b, el_hg) * el_hadd, 0.0, 1.0);
+    el_ew = clamp(el_ew + el_hadd * el_bri, 0.0, 1.0);
+  }
+
+  // ---- Optional matte (Fractal Noise or Image Contours) ----
+  let el_matte = 1.0;
+  let el_mview = 0.0;
+  if (el_msrc > 0.5) {
+    let el_mscale = clamp(param("matte_scale"), 0.0, 100.0);
+    let el_mfreq = 1.5 + el_mscale * 0.125;
+    let el_masp = max(clamp(param("matte_aspect"), 0.05, 10.0), 0.05);
+    let el_mrot = radians(clamp(param("matte_rotation"), -180.0, 180.0));
+    let el_mca = cos(el_mrot);
+    let el_msa = sin(el_mrot);
+    let el_mpx = (x + 0.5) / max(height, 1.0);
+    let el_mpy = (y + 0.5) / max(height, 1.0);
+    let el_msx = clamp(param("matte_scroll_x"), -100.0, 100.0) * 0.05;
+    let el_msy = clamp(param("matte_scroll_y"), -100.0, 100.0) * 0.05;
+    let el_mph = time * clamp(param("matte_evolution_speed"), 0.0, 100.0) * 0.09;
+    let el_mfx = (el_mpx * el_mca + el_mpy * el_msa) * el_mfreq + el_msx;
+    let el_mfy = ((-el_mpx * el_msa + el_mpy * el_mca) / el_masp) * el_mfreq + el_msy;
+    let el_mval = el_ledge;
+    if (el_msrc < 1.5) {
+      el_mval = fbm2(el_mfx, el_mfy, 43.0 + el_seed * 0.62 + el_mph, 3.0);
+    }
+    let el_mthr = clamp(1.0 - clamp(param("matte_contrast"), 1.0, 500.0) / 500.0, 0.0, 0.995);
+    let el_mg = clamp((el_mval - el_mthr) / max(1.0 - el_mthr, 0.001), 0.0, 1.0);
+    let el_mbr = clamp(param("matte_brightness"), 0.0, 100.0) / 100.0;
+    el_matte = clamp(el_mg * el_mbr, 0.0, 1.0);
+    el_mview = el_mg;
+  }
+
+  // ---- Optional mask (Rectangle / Ellipse, signed feather -100..100, invert) ----
+  let el_mk = 1.0;
+  if (param_bool("enable_mask")) {
+    let el_kmx = param_x("mask_position") * width;
+    let el_kmy = param_y("mask_position") * height;
+    let el_kmhw = max(param("mask_width"), 1.0) * 0.5;
+    let el_kmhh = max(param("mask_height"), 1.0) * 0.5;
+    let el_kang = radians(clamp(param("mask_angle"), -180.0, 180.0));
+    let el_kca = cos(el_kang);
+    let el_ksa = sin(el_kang);
+    let el_kdx = x + 0.5 - el_kmx;
+    let el_kdy = y + 0.5 - el_kmy;
+    let el_klx = el_kdx * el_kca + el_kdy * el_ksa;
+    let el_kly = -el_kdx * el_ksa + el_kdy * el_kca;
+    let el_kd01 = 0.0;
+    if (param_enum_is("mask_shape", "Rectangle")) {
+      el_kd01 = min(el_kmhw - abs(el_klx), el_kmhh - abs(el_kly)) / max(min(el_kmhw, el_kmhh), 1.0);
+    } else {
+      let el_krho = sqrt((el_klx / el_kmhw) * (el_klx / el_kmhw) + (el_kly / el_kmhh) * (el_kly / el_kmhh));
+      el_kd01 = 1.0 - el_krho;
+    }
+    let el_fe = clamp(param("mask_feather"), -100.0, 100.0) / 100.0;
+    let el_fw = 0.02 + abs(el_fe) * 0.48;
+    if (el_fe >= 0.0) {
+      el_mk = smoothstep(0.0, 1.0, (el_kd01 + el_fw) / (2.0 * el_fw));
+    } else {
+      el_mk = smoothstep(0.0, 1.0, el_kd01 / (2.0 * el_fw));
+    }
+    if (param_bool("mask_invert")) { el_mk = 1.0 - el_mk; }
+  }
+  el_ew = clamp(el_ew * el_matte * el_mk * el_eop, 0.0, 1.0);
+
+  // ---- Output: optional mask/matte views, otherwise blend over the source ----
+  if (param_bool("enable_mask") && param_bool("view_mask")) {
+    r = clamp(el_mk, 0.0, 1.0);
+    g = clamp(el_mk, 0.0, 1.0);
+    b = clamp(el_mk, 0.0, 1.0);
+    a = 1.0;
+  } else if (el_msrc > 0.5 && param_bool("view_matte_source")) {
+    r = clamp(el_mview, 0.0, 1.0);
+    g = clamp(el_mview, 0.0, 1.0);
+    b = clamp(el_mview, 0.0, 1.0);
+    a = 1.0;
+  } else {
+    let el_sa = clamp(a, 0.0, 1.0);
+    if (el_msrc > 0.5 && param_bool("matte_source_alpha")) {
+      el_sa = clamp(el_sa * el_matte, 0.0, 1.0);
+    }
+    let el_sr = 0.0;
+    let el_sg = 0.0;
+    let el_sb = 0.0;
+    if (el_sa > 0.0001) {
+      let el_sinv = 1.0 / el_sa;
+      el_sr = clamp(r * el_sinv, 0.0, 1.0);
+      el_sg = clamp(g * el_sinv, 0.0, 1.0);
+      el_sb = clamp(b * el_sinv, 0.0, 1.0);
+    }
+    let el_so = clamp(param("source_opacity"), 0.0, 100.0) / 100.0;
+    el_sr = el_sr * el_so;
+    el_sg = el_sg * el_so;
+    el_sb = el_sb * el_so;
+    let el_saa = clamp(el_sa * el_so, 0.0, 1.0);
+    let el_mode = param_enum("blend_mode");
+    let el_br = el_sr;
+    let el_bg = el_sg;
+    let el_bb = el_sb;
+    let el_ba = el_saa;
+    if (el_mode < 0.5) {
+      // None: effect only, alpha = electrify coverage.
+      el_br = el_kr;
+      el_bg = el_kg;
+      el_bb = el_kb;
+      el_ba = el_ew;
+    } else {
+      if (el_mode < 1.5) {
+        el_br = mix(el_sr, el_kr, el_ew);
+        el_bg = mix(el_sg, el_kg, el_ew);
+        el_bb = mix(el_sb, el_kb, el_ew);
+      } else if (el_mode < 2.5) {
+        el_br = mix(el_sr, 1.0 - (1.0 - el_sr) * (1.0 - el_kr), el_ew);
+        el_bg = mix(el_sg, 1.0 - (1.0 - el_sg) * (1.0 - el_kg), el_ew);
+        el_bb = mix(el_sb, 1.0 - (1.0 - el_sb) * (1.0 - el_kb), el_ew);
+      } else if (el_mode < 3.5) {
+        el_br = clamp(el_sr + el_kr * el_ew, 0.0, 1.0);
+        el_bg = clamp(el_sg + el_kg * el_ew, 0.0, 1.0);
+        el_bb = clamp(el_sb + el_kb * el_ew, 0.0, 1.0);
+      } else if (el_mode < 4.5) {
+        el_br = mix(el_sr, el_sr * el_kr, el_ew);
+        el_bg = mix(el_sg, el_sg * el_kg, el_ew);
+        el_bb = mix(el_sb, el_sb * el_kb, el_ew);
+      } else if (el_mode < 5.5) {
+        let el_ovr = (el_sr < 0.5) ? (2.0 * el_sr * el_kr) : (1.0 - 2.0 * (1.0 - el_sr) * (1.0 - el_kr));
+        let el_ovg = (el_sg < 0.5) ? (2.0 * el_sg * el_kg) : (1.0 - 2.0 * (1.0 - el_sg) * (1.0 - el_kg));
+        let el_ovb = (el_sb < 0.5) ? (2.0 * el_sb * el_kb) : (1.0 - 2.0 * (1.0 - el_sb) * (1.0 - el_kb));
+        el_br = mix(el_sr, el_ovr, el_ew);
+        el_bg = mix(el_sg, el_ovg, el_ew);
+        el_bb = mix(el_sb, el_ovb, el_ew);
+      } else if (el_mode < 6.5) {
+        let el_ls = 0.2126 * el_sr + 0.7152 * el_sg + 0.0722 * el_sb;
+        let el_lkc = 0.2126 * el_kr + 0.7152 * el_kg + 0.0722 * el_kb;
+        let el_satc = clamp((max(el_kr, max(el_kg, el_kb)) - min(el_kr, min(el_kg, el_kb))) / max(el_lkc, 0.001), 0.0, 4.0);
+        el_br = mix(el_sr, clamp(el_ls + (el_sr - el_ls) * el_satc, 0.0, 1.0), el_ew);
+        el_bg = mix(el_sg, clamp(el_ls + (el_sg - el_ls) * el_satc, 0.0, 1.0), el_ew);
+        el_bb = mix(el_sb, clamp(el_ls + (el_sb - el_ls) * el_satc, 0.0, 1.0), el_ew);
+      } else {
+        let el_hard = step(0.5, el_ew);
+        el_br = mix(el_sr, el_kr, el_hard);
+        el_bg = mix(el_sg, el_kg, el_hard);
+        el_bb = mix(el_sb, el_kb, el_hard);
+      }
+      el_ba = clamp(el_saa + el_ew * (1.0 - el_saa), 0.0, 1.0);
+    }
+    if (param_bool("unmult")) {
+      el_ba = clamp(max(el_br, max(el_bg, el_bb)), 0.0, 1.0);
+    }
+    let el_oa = clamp(el_ba, 0.0, 1.0);
+    r = clamp(el_br * el_oa, 0.0, el_oa);
+    g = clamp(el_bg * el_oa, 0.0, el_oa);
+    b = clamp(el_bb * el_oa, 0.0, el_oa);
+    a = el_oa;
+  }
+}

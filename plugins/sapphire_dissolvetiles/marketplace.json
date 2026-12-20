@@ -1,0 +1,537 @@
+{
+  "schema": "ninocut.plugin/v3",
+  "id": "com.themikudev.mainfx.sapphire_dissolvetiles",
+  "name": "DissolveTiles",
+  "type": "effect",
+  "description": "Clean-room remake of Sapphire DissolveTiles: two-input tile-shuffle dissolve where outgoing tiles spread outward and incoming tiles re-form, with Scramble controls, Slow In/Out, Tiles geometry, Dissolve Delay, Combine, Rotate Warp Dir, Seed and opacity.",
+  "author": "theMikudev",
+  "license": "MIT",
+  "skills": [
+    "SKILL.md"
+  ],
+  "effect": {
+    "name": "DissolveTiles",
+    "description": "Transitions between source (first clip) and required image input to (second clip) by dividing the frame into hashed tiles and shuffling them. Progress runs 0..1 with Hermite Slow In/Out and exact 0/1 early-outs. At intermediate progress the outgoing source is sampled from displaced tile cells scaling with progress, while the incoming to clip is scrambled at the start and re-forms to zero displacement at progress 1. Dissolve Delay controls when the layers cross-dissolve, Combine picks layer order, Rotate Warp Dir rotates grid and warp, and Opacity selects All Opaque, Normal or As Premult. Uses one nearest sample per clip per pixel.",
+    "params": [
+      {
+        "name": "progress",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 1,
+        "label": "Progress (Dissolve Percent)",
+        "group": "Transition",
+        "unit": "normalized",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Transition ratio 0..1 (Sapphire's documented Dissolve Percent range is 0..1). Dissolve Off to Bg: 0 = source, 1 = to. Ignored when Auto Trans is on."
+      },
+      {
+        "name": "transition_dir",
+        "type": "enum",
+        "default": "Dissolve Off to Bg",
+        "options": [
+          "Dissolve Off to Bg",
+          "Dissolve On from Bg"
+        ],
+        "label": "Transition Dir",
+        "group": "Transition",
+        "animatable": false,
+        "description": "Dissolve Off to Bg transitions from foreground/source to background/to; Dissolve On from Bg reverses the transition."
+      },
+      {
+        "name": "auto_trans",
+        "type": "bool",
+        "default": false,
+        "label": "Auto Trans",
+        "group": "Transition",
+        "animatable": false,
+        "description": "Off: drive the transition with Progress. On: compute progress automatically from frame/(duration_frames-1) across the rendered sequence."
+      },
+      {
+        "name": "scramble_speed",
+        "type": "float",
+        "default": 2,
+        "min": -8,
+        "max": 8,
+        "label": "Scramble Speed",
+        "group": "Scramble",
+        "unit": "tiles",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Scramble displacement in tile cells at the transition edges. Incoming to is scrambled by this amount at the beginning and outgoing source at the end; 0 disables tiling displacement on both clips. Clean-room range -8..8."
+      },
+      {
+        "name": "scramble_rel",
+        "type": "vec2",
+        "default": [
+          1,
+          1
+        ],
+        "label": "Scramble Rel",
+        "group": "Scramble",
+        "animatable": true,
+        "description": "Relative horizontal (X) and vertical (Y) scramble strength. X scales displacement across tile width, Y across tile height; clean-room range 0..4 per axis."
+      },
+      {
+        "name": "scramble_rel_from",
+        "type": "float",
+        "default": 1,
+        "min": -4,
+        "max": 4,
+        "label": "Scramble Rel From",
+        "group": "Scramble",
+        "unit": "x",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Relative scrambling of the outgoing From/source clip. 0 leaves the outgoing clip unscrambled; negative values reverse its displacement."
+      },
+      {
+        "name": "scramble_rel_to",
+        "type": "float",
+        "default": -1,
+        "min": -4,
+        "max": 4,
+        "label": "Scramble Rel To",
+        "group": "Scramble",
+        "unit": "x",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Relative scrambling of the incoming To clip. 0 leaves the incoming clip unscrambled; the default -1 scrambles it at the beginning in the opposite direction so it re-forms as the transition advances."
+      },
+      {
+        "name": "slow_in",
+        "type": "float",
+        "default": 0.2,
+        "min": 0,
+        "max": 1,
+        "label": "Slow In",
+        "group": "Timing",
+        "unit": "normalized",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Gradually slows the start of the transition ratio via a cubic Hermite curve with endpoint slope 1 - Slow In (0 = linear slope, 1 = zero slope)."
+      },
+      {
+        "name": "slow_out",
+        "type": "float",
+        "default": 0.2,
+        "min": 0,
+        "max": 1,
+        "label": "Slow Out",
+        "group": "Timing",
+        "unit": "normalized",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Gradually slows the end of the transition ratio via a cubic Hermite curve with endpoint slope 1 - Slow Out (0 = linear slope, 1 = zero slope)."
+      },
+      {
+        "name": "tiles",
+        "type": "float",
+        "default": 10,
+        "min": 1,
+        "max": 64,
+        "label": "Tiles",
+        "group": "Tiles",
+        "unit": "tiles",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Number of tile cells across the frame width (rounded to 1..64) and likewise down the height; higher gives more, smaller tiles."
+      },
+      {
+        "name": "tile_rel_width",
+        "type": "float",
+        "default": 1,
+        "min": 0.01,
+        "max": 8,
+        "label": "Tile Rel Width",
+        "group": "Tiles",
+        "unit": "x",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Scales tile width: tile width = width / (Tiles * Tile Rel Width); larger values make wider tiles."
+      },
+      {
+        "name": "tile_rel_height",
+        "type": "float",
+        "default": 1,
+        "min": 0.01,
+        "max": 8,
+        "label": "Tile Rel Height",
+        "group": "Tiles",
+        "unit": "x",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Scales tile height: tile height = height / (Tiles * Tile Rel Height); larger values make taller tiles."
+      },
+      {
+        "name": "dissolve_delay",
+        "type": "float",
+        "default": 0.6,
+        "min": 0,
+        "max": 1,
+        "label": "Dissolve Delay",
+        "group": "Tiles",
+        "unit": "normalized",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Delay before cross-dissolving from the scrambled layers. 0 cross-fades smoothly throughout; 1 holds the outgoing layer at full weight until the end; intermediate values hold until q = delay then cross-fade over the remaining 1 - delay."
+      },
+      {
+        "name": "combine",
+        "type": "enum",
+        "default": "From Over To",
+        "options": [
+          "From Over To",
+          "To Over From"
+        ],
+        "label": "Combine",
+        "group": "Tiles",
+        "animatable": false,
+        "description": "From Over To composites outgoing source over incoming to (to is revealed behind as source scrambles away). To Over From composites incoming to over outgoing source (to scrambles in on top)."
+      },
+      {
+        "name": "rotate_warp_dir",
+        "type": "float",
+        "default": 0,
+        "min": -360,
+        "max": 360,
+        "label": "Rotate Warp Dir",
+        "group": "Tiles",
+        "unit": "degrees",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Rotates the tile grid and warp directions by this many degrees around the frame center."
+      },
+      {
+        "name": "seed",
+        "type": "float",
+        "default": 0.5,
+        "min": 0,
+        "max": 1000,
+        "label": "Seed",
+        "group": "Tiles",
+        "unit": "seed",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Deterministic seed for per-tile hash offsets. Different seeds give different shuffles; the same seed is repeatable."
+      },
+      {
+        "name": "opacity",
+        "type": "enum",
+        "default": "Normal",
+        "options": [
+          "All Opaque",
+          "Normal",
+          "As Premult"
+        ],
+        "label": "Opacity",
+        "group": "Output",
+        "animatable": false,
+        "description": "All Opaque ignores input alpha and outputs alpha 1; Normal processes straight RGBA into premultiplied RGBA (equivalent premultiplied over-compositing); As Premult processes stored premultiplied RGBA and keeps RGB <= alpha."
+      }
+    ],
+    "output": {
+      "formats": [
+        "rgba8"
+      ],
+      "dimensions": "same"
+    },
+    "inputs": [
+      {
+        "name": "to",
+        "role": "image",
+        "required": true,
+        "description": "Second/background clip (--effect-input to=<image>) that starts scrambled and re-forms behind the outgoing tiles."
+      }
+    ],
+    "presets": [
+      {
+        "name": "start",
+        "description": "0%: source only.",
+        "params": {
+          "progress": 0,
+          "transition_dir": "Dissolve Off to Bg",
+          "auto_trans": false,
+          "scramble_speed": 2,
+          "scramble_rel": [
+            1,
+            1
+          ],
+          "scramble_rel_from": 1,
+          "scramble_rel_to": -1,
+          "slow_in": 0.2,
+          "slow_out": 0.2,
+          "tiles": 10,
+          "tile_rel_width": 1,
+          "tile_rel_height": 1,
+          "dissolve_delay": 0.6,
+          "combine": "From Over To",
+          "rotate_warp_dir": 0,
+          "seed": 0.5,
+          "opacity": "Normal"
+        }
+      },
+      {
+        "name": "quarter",
+        "description": "25% with default tile scramble.",
+        "params": {
+          "progress": 0.25,
+          "transition_dir": "Dissolve Off to Bg",
+          "auto_trans": false,
+          "scramble_speed": 2,
+          "scramble_rel": [
+            1,
+            1
+          ],
+          "scramble_rel_from": 1,
+          "scramble_rel_to": -1,
+          "slow_in": 0.2,
+          "slow_out": 0.2,
+          "tiles": 10,
+          "tile_rel_width": 1,
+          "tile_rel_height": 1,
+          "dissolve_delay": 0.6,
+          "combine": "From Over To",
+          "rotate_warp_dir": 0,
+          "seed": 0.5,
+          "opacity": "Normal"
+        }
+      },
+      {
+        "name": "half_defaults",
+        "description": "50% with documented defaults (Tiles 10, Scramble Speed 2, Dissolve Delay 0.6).",
+        "params": {
+          "progress": 0.5,
+          "transition_dir": "Dissolve Off to Bg",
+          "auto_trans": false,
+          "scramble_speed": 2,
+          "scramble_rel": [
+            1,
+            1
+          ],
+          "scramble_rel_from": 1,
+          "scramble_rel_to": -1,
+          "slow_in": 0.2,
+          "slow_out": 0.2,
+          "tiles": 10,
+          "tile_rel_width": 1,
+          "tile_rel_height": 1,
+          "dissolve_delay": 0.6,
+          "combine": "From Over To",
+          "rotate_warp_dir": 0,
+          "seed": 0.5,
+          "opacity": "Normal"
+        }
+      },
+      {
+        "name": "half_no_delay",
+        "description": "50% smooth cross-dissolve (Dissolve Delay 0).",
+        "params": {
+          "progress": 0.5,
+          "transition_dir": "Dissolve Off to Bg",
+          "auto_trans": false,
+          "scramble_speed": 2,
+          "scramble_rel": [
+            1,
+            1
+          ],
+          "scramble_rel_from": 1,
+          "scramble_rel_to": -1,
+          "slow_in": 0.2,
+          "slow_out": 0.2,
+          "tiles": 10,
+          "tile_rel_width": 1,
+          "tile_rel_height": 1,
+          "dissolve_delay": 0,
+          "combine": "From Over To",
+          "rotate_warp_dir": 0,
+          "seed": 0.5,
+          "opacity": "Normal"
+        }
+      },
+      {
+        "name": "half_to_over_from",
+        "description": "50% incoming to tiles scrambling in over source.",
+        "params": {
+          "progress": 0.5,
+          "transition_dir": "Dissolve Off to Bg",
+          "auto_trans": false,
+          "scramble_speed": 2,
+          "scramble_rel": [
+            1,
+            1
+          ],
+          "scramble_rel_from": 1,
+          "scramble_rel_to": -1,
+          "slow_in": 0.2,
+          "slow_out": 0.2,
+          "tiles": 10,
+          "tile_rel_width": 1,
+          "tile_rel_height": 1,
+          "dissolve_delay": 0.6,
+          "combine": "To Over From",
+          "rotate_warp_dir": 0,
+          "seed": 0.5,
+          "opacity": "Normal"
+        }
+      },
+      {
+        "name": "half_big_tiles",
+        "description": "50% four large tiles with strong scramble.",
+        "params": {
+          "progress": 0.5,
+          "transition_dir": "Dissolve Off to Bg",
+          "auto_trans": false,
+          "scramble_speed": 2.5,
+          "scramble_rel": [
+            1,
+            1
+          ],
+          "scramble_rel_from": 1,
+          "scramble_rel_to": -1,
+          "slow_in": 0.2,
+          "slow_out": 0.2,
+          "tiles": 4,
+          "tile_rel_width": 1,
+          "tile_rel_height": 1,
+          "dissolve_delay": 0.6,
+          "combine": "From Over To",
+          "rotate_warp_dir": 0,
+          "seed": 0.5,
+          "opacity": "Normal"
+        }
+      },
+      {
+        "name": "half_vertical",
+        "description": "50% vertical-only scramble (Scramble Rel 0.15 / 1).",
+        "params": {
+          "progress": 0.5,
+          "transition_dir": "Dissolve Off to Bg",
+          "auto_trans": false,
+          "scramble_speed": 2,
+          "scramble_rel": [
+            0.15,
+            1
+          ],
+          "scramble_rel_from": 1,
+          "scramble_rel_to": -1,
+          "slow_in": 0.2,
+          "slow_out": 0.2,
+          "tiles": 8,
+          "tile_rel_width": 1,
+          "tile_rel_height": 1,
+          "dissolve_delay": 0.6,
+          "combine": "From Over To",
+          "rotate_warp_dir": 0,
+          "seed": 0.5,
+          "opacity": "Normal"
+        }
+      },
+      {
+        "name": "half_rotated",
+        "description": "50% rotated tile warp (45 degrees) with 8 tiles.",
+        "params": {
+          "progress": 0.5,
+          "transition_dir": "Dissolve Off to Bg",
+          "auto_trans": false,
+          "scramble_speed": 2,
+          "scramble_rel": [
+            1,
+            1
+          ],
+          "scramble_rel_from": 1,
+          "scramble_rel_to": -1,
+          "slow_in": 0.2,
+          "slow_out": 0.2,
+          "tiles": 8,
+          "tile_rel_width": 1,
+          "tile_rel_height": 1,
+          "dissolve_delay": 0.6,
+          "combine": "From Over To",
+          "rotate_warp_dir": 45,
+          "seed": 0.5,
+          "opacity": "Normal"
+        }
+      },
+      {
+        "name": "three_quarter",
+        "description": "75% tile shuffle.",
+        "params": {
+          "progress": 0.75,
+          "transition_dir": "Dissolve Off to Bg",
+          "auto_trans": false,
+          "scramble_speed": 2,
+          "scramble_rel": [
+            1,
+            1
+          ],
+          "scramble_rel_from": 1,
+          "scramble_rel_to": -1,
+          "slow_in": 0.2,
+          "slow_out": 0.2,
+          "tiles": 10,
+          "tile_rel_width": 1,
+          "tile_rel_height": 1,
+          "dissolve_delay": 0.6,
+          "combine": "From Over To",
+          "rotate_warp_dir": 0,
+          "seed": 0.5,
+          "opacity": "Normal"
+        }
+      },
+      {
+        "name": "reverse_half",
+        "description": "Reverse direction at 50%.",
+        "params": {
+          "progress": 0.5,
+          "transition_dir": "Dissolve On from Bg",
+          "auto_trans": false,
+          "scramble_speed": 2,
+          "scramble_rel": [
+            1,
+            1
+          ],
+          "scramble_rel_from": 1,
+          "scramble_rel_to": -1,
+          "slow_in": 0.2,
+          "slow_out": 0.2,
+          "tiles": 10,
+          "tile_rel_width": 1,
+          "tile_rel_height": 1,
+          "dissolve_delay": 0.6,
+          "combine": "From Over To",
+          "rotate_warp_dir": 0,
+          "seed": 0.5,
+          "opacity": "Normal"
+        }
+      },
+      {
+        "name": "full",
+        "description": "100%: to only.",
+        "params": {
+          "progress": 1,
+          "transition_dir": "Dissolve Off to Bg",
+          "auto_trans": false,
+          "scramble_speed": 2,
+          "scramble_rel": [
+            1,
+            1
+          ],
+          "scramble_rel_from": 1,
+          "scramble_rel_to": -1,
+          "slow_in": 0.2,
+          "slow_out": 0.2,
+          "tiles": 10,
+          "tile_rel_width": 1,
+          "tile_rel_height": 1,
+          "dissolve_delay": 0.6,
+          "combine": "From Over To",
+          "rotate_warp_dir": 0,
+          "seed": 0.5,
+          "opacity": "Normal"
+        }
+      }
+    ]
+  }
+}

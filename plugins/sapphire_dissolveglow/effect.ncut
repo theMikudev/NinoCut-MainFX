@@ -1,0 +1,215 @@
+// DissolveGlow - NinoCut MainFX (v3)
+// Clean-room remake of the documented Boris FX Sapphire 2027 DissolveGlow (S_DissolveGlow) transition.
+// Pass hi_from/hi_to extract thresholded highlights per clip; the final shader accumulates a bounded 12-direction,
+// 2-ring radial glow per channel (per-channel width fringes) over the base dissolve. Nearest pass lookups only.
+output rgba8;
+
+fn gw_speed_p(p, speed) = clamp((p - 0.5) * speed + 0.5, 0.0, 1.0);
+fn gw_valid(px, py, ww, hh) =
+  ((px >= 0.0) && (px <= ww - 1.0) && (py >= 0.0) && (py <= hh - 1.0)) ? 1.0 : 0.0;
+
+// ----- Pass 1: thresholded highlight buffer from the source / From clip -----
+pass hi_from : rgba32f {
+  r = 0.0; g = 0.0; b = 0.0; a = 0.0;
+  let gw_hf_raw = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let gw_hf_tot = duration * fps;
+    gw_hf_raw = (gw_hf_tot > 1.000001) ? clamp(frame / (gw_hf_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let gw_hf_p = gw_hf_raw;
+  if (param_enum_is("transition_dir", "Dissolve On from Bg")) { gw_hf_p = 1.0 - gw_hf_p; }
+  if (gw_hf_p > 0.0 && gw_hf_p < 1.0 && param("glow_brightness") > 0.00001) {
+    let gw_hf_pd = gw_speed_p(gw_hf_p, clamp(param("dissolve_speed"), 1.0, 10.0));
+    let gw_hf_fw = 1.0 - gw_hf_pd;
+    if (gw_hf_fw > 0.00001) {
+      let gw_hf_sa = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+      let gw_hf_su = (gw_hf_sa > 0.00001) ? (1.0 / gw_hf_sa) : 0.0;
+      let gw_hf_sr = clamp(sample_r(0.0, 0.0) * gw_hf_su, 0.0, 1.0);
+      let gw_hf_sg = clamp(sample_g(0.0, 0.0) * gw_hf_su, 0.0, 1.0);
+      let gw_hf_sb = clamp(sample_b(0.0, 0.0) * gw_hf_su, 0.0, 1.0);
+      let gw_hf_lu = 0.2126 * gw_hf_sr + 0.7152 * gw_hf_sg + 0.0722 * gw_hf_sb;
+      let gw_hf_thr = max(param("glow_threshold") + param("from_offset_threshold"), 0.0);
+      let gw_hf_den = max(1.0 - min(gw_hf_thr, 0.999), 0.05) + 0.08;
+      let gw_hf_w = clamp((gw_hf_lu - gw_hf_thr) / gw_hf_den, 0.0, 1.0);
+      gw_hf_w *= clamp(param("rel_from_brightness"), 0.0, 8.0) * gw_hf_fw;
+      r = max(gw_hf_sr * gw_hf_w * param_r("rel_from_color"), 0.0);
+      g = max(gw_hf_sg * gw_hf_w * param_g("rel_from_color"), 0.0);
+      b = max(gw_hf_sb * gw_hf_w * param_b("rel_from_color"), 0.0);
+      a = max(r, max(g, b));
+    }
+  }
+}
+
+// ----- Pass 2: thresholded highlight buffer from the to / incoming clip -----
+pass hi_to : rgba32f {
+  r = 0.0; g = 0.0; b = 0.0; a = 0.0;
+  let gw_ht_raw = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let gw_ht_tot = duration * fps;
+    gw_ht_raw = (gw_ht_tot > 1.000001) ? clamp(frame / (gw_ht_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let gw_ht_p = gw_ht_raw;
+  if (param_enum_is("transition_dir", "Dissolve On from Bg")) { gw_ht_p = 1.0 - gw_ht_p; }
+  if (gw_ht_p > 0.0 && gw_ht_p < 1.0 && param("glow_brightness") > 0.00001) {
+    let gw_ht_pd = gw_speed_p(gw_ht_p, clamp(param("dissolve_speed"), 1.0, 10.0));
+    if (gw_ht_pd > 0.00001) {
+      let gw_ht_ta = clamp(input_a("to", x, y, 0.0, 0.0), 0.0, 1.0);
+      let gw_ht_tu = (gw_ht_ta > 0.00001) ? (1.0 / gw_ht_ta) : 0.0;
+      let gw_ht_tr = clamp(input_r("to", x, y, 0.0, 0.0) * gw_ht_tu, 0.0, 1.0);
+      let gw_ht_tg = clamp(input_g("to", x, y, 0.0, 0.0) * gw_ht_tu, 0.0, 1.0);
+      let gw_ht_tb = clamp(input_b("to", x, y, 0.0, 0.0) * gw_ht_tu, 0.0, 1.0);
+      let gw_ht_lu = 0.2126 * gw_ht_tr + 0.7152 * gw_ht_tg + 0.0722 * gw_ht_tb;
+      let gw_ht_thr = max(param("glow_threshold") + param("to_offset_threshold"), 0.0);
+      let gw_ht_den = max(1.0 - min(gw_ht_thr, 0.999), 0.05) + 0.08;
+      let gw_ht_w = clamp((gw_ht_lu - gw_ht_thr) / gw_ht_den, 0.0, 1.0);
+      gw_ht_w *= clamp(param("rel_to_brightness"), 0.0, 8.0) * gw_ht_pd;
+      r = max(gw_ht_tr * gw_ht_w * param_r("rel_to_color"), 0.0);
+      g = max(gw_ht_tg * gw_ht_w * param_g("rel_to_color"), 0.0);
+      b = max(gw_ht_tb * gw_ht_w * param_b("rel_to_color"), 0.0);
+      a = max(r, max(g, b));
+    }
+  }
+}
+
+// ----- Final: base dissolve + bounded radial glow accumulation -----
+shader {
+  let gw_raw = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let gw_tot = duration * fps;
+    gw_raw = (gw_tot > 1.000001) ? clamp(frame / (gw_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let gw_p = gw_raw;
+  if (param_enum_is("transition_dir", "Dissolve On from Bg")) { gw_p = 1.0 - gw_p; }
+
+  if (gw_p <= 0.0) {
+    r = r;
+    g = g;
+    b = b;
+    a = a;
+  } else if (gw_p >= 1.0) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    let gw_pd = gw_speed_p(gw_p, clamp(param("dissolve_speed"), 1.0, 10.0));
+    let gw_all = param_enum_is("opacity", "All Opaque");
+    let gw_pre = param_enum_is("opacity", "As Premult");
+
+    // Base dissolve in the selected opacity workspace.
+    let gw_sa0 = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+    let gw_ta0 = clamp(input_a("to", x, y, 0.0, 0.0), 0.0, 1.0);
+    let gw_ca = clamp(mix(gw_sa0, gw_ta0, gw_pd), 0.0, 1.0);
+    let gw_cr = mix(sample_r(0.0, 0.0), input_r("to", x, y, 0.0, 0.0), gw_pd);
+    let gw_cg = mix(sample_g(0.0, 0.0), input_g("to", x, y, 0.0, 0.0), gw_pd);
+    let gw_cb = mix(sample_b(0.0, 0.0), input_b("to", x, y, 0.0, 0.0), gw_pd);
+    if (!gw_pre) {
+      let gw_su = (gw_sa0 > 0.00001) ? (1.0 / gw_sa0) : 0.0;
+      let gw_tu = (gw_ta0 > 0.00001) ? (1.0 / gw_ta0) : 0.0;
+      let gw_bsr = clamp(sample_r(0.0, 0.0) * gw_su, 0.0, 1.0);
+      let gw_bsg = clamp(sample_g(0.0, 0.0) * gw_su, 0.0, 1.0);
+      let gw_bsb = clamp(sample_b(0.0, 0.0) * gw_su, 0.0, 1.0);
+      let gw_btr = clamp(input_r("to", x, y, 0.0, 0.0) * gw_tu, 0.0, 1.0);
+      let gw_btg = clamp(input_g("to", x, y, 0.0, 0.0) * gw_tu, 0.0, 1.0);
+      let gw_btb = clamp(input_b("to", x, y, 0.0, 0.0) * gw_tu, 0.0, 1.0);
+      gw_cr = mix(gw_bsr, gw_btr, gw_pd);
+      gw_cg = mix(gw_bsg, gw_btg, gw_pd);
+      gw_cb = mix(gw_bsb, gw_btb, gw_pd);
+      if (gw_all) { gw_ca = 1.0; }
+    }
+
+    // Bounded radial glow: 12 directions x 2 rings x 3 channels per clip + centre tap.
+    let gw_bright = clamp(param("glow_brightness"), 0.0, 32.0);
+    let gw_env = clamp(sin(3.14159265359 * gw_p), 0.0, 1.0);
+    let gw_glr = 0.0; let gw_glg = 0.0; let gw_glb = 0.0;
+    if (gw_bright > 0.00001 && gw_env > 0.0001) {
+      let gw_minwh = max(min(width, height), 1.0);
+      let gw_baseR = clamp(param("glow_width"), 0.0, 4.0) * 0.075 * gw_minwh * (0.25 + 0.75 * gw_env);
+      let gw_wx = clamp(param("width_x"), 0.0, 4.0);
+      let gw_wy = clamp(param("width_y"), 0.0, 4.0);
+      let gw_wr = clamp(param("width_red"), 0.0, 4.0);
+      let gw_wg = clamp(param("width_green"), 0.0, 4.0);
+      let gw_wb = clamp(param("width_blue"), 0.0, 4.0);
+      let gw_rfw = clamp(param("rel_from_width"), 0.0, 4.0) * gw_baseR;
+      let gw_rtw = clamp(param("rel_to_width"), 0.0, 4.0) * gw_baseR;
+
+      // Centre samples (still active when Glow Width is zero).
+      gw_glr = pass_r("hi_from", 0.0, 0.0, 0.0, 0.0) + pass_r("hi_to", 0.0, 0.0, 0.0, 0.0);
+      gw_glg = pass_g("hi_from", 0.0, 0.0, 0.0, 0.0) + pass_g("hi_to", 0.0, 0.0, 0.0, 0.0);
+      gw_glb = pass_b("hi_from", 0.0, 0.0, 0.0, 0.0) + pass_b("hi_to", 0.0, 0.0, 0.0, 0.0);
+
+      for (let gw_k = 0.0; gw_k <= 11.0; gw_k += 1.0) {
+        let gw_ang = gw_k * 0.5235987756;
+        let gw_cxk = cos(gw_ang);
+        let gw_syk = sin(gw_ang);
+        for (let gw_j = 0.0; gw_j <= 1.0; gw_j += 1.0) {
+          let gw_ring = (gw_j < 0.5) ? 0.42 : 0.86;
+          let gw_tw = (gw_j < 0.5) ? 0.90 : 0.45;
+
+          // From highlight buffer, per-channel radius.
+          let gw_frd = gw_ring * gw_rfw * gw_wr;
+          let gw_frx = gw_cxk * gw_frd * gw_wx;
+          let gw_fry = gw_syk * gw_frd * gw_wy;
+          let gw_fgd = gw_ring * gw_rfw * gw_wg;
+          let gw_fgx = gw_cxk * gw_fgd * gw_wx;
+          let gw_fgy = gw_syk * gw_fgd * gw_wy;
+          let gw_fbd = gw_ring * gw_rfw * gw_wb;
+          let gw_fbx = gw_cxk * gw_fbd * gw_wx;
+          let gw_fby = gw_syk * gw_fbd * gw_wy;
+          let gw_mfr = gw_valid(x + gw_frx, y + gw_fry, width, height);
+          let gw_mfg = gw_valid(x + gw_fgx, y + gw_fgy, width, height);
+          let gw_mfb = gw_valid(x + gw_fbx, y + gw_fby, width, height);
+          gw_glr += pass_r("hi_from", gw_frx, gw_fry, 0.0, 0.0) * gw_tw * gw_mfr;
+          gw_glg += pass_g("hi_from", gw_fgx, gw_fgy, 0.0, 0.0) * gw_tw * gw_mfg;
+          gw_glb += pass_b("hi_from", gw_fbx, gw_fby, 0.0, 0.0) * gw_tw * gw_mfb;
+
+          // To highlight buffer, per-channel radius.
+          let gw_trd = gw_ring * gw_rtw * gw_wr;
+          let gw_trx = gw_cxk * gw_trd * gw_wx;
+          let gw_try = gw_syk * gw_trd * gw_wy;
+          let gw_tgd = gw_ring * gw_rtw * gw_wg;
+          let gw_tgx = gw_cxk * gw_tgd * gw_wx;
+          let gw_tgy = gw_syk * gw_tgd * gw_wy;
+          let gw_tbd = gw_ring * gw_rtw * gw_wb;
+          let gw_tbx = gw_cxk * gw_tbd * gw_wx;
+          let gw_tby = gw_syk * gw_tbd * gw_wy;
+          let gw_mtr = gw_valid(x + gw_trx, y + gw_try, width, height);
+          let gw_mtg = gw_valid(x + gw_tgx, y + gw_tgy, width, height);
+          let gw_mtb = gw_valid(x + gw_tbx, y + gw_tby, width, height);
+          gw_glr += pass_r("hi_to", gw_trx, gw_try, 0.0, 0.0) * gw_tw * gw_mtr;
+          gw_glg += pass_g("hi_to", gw_tgx, gw_tgy, 0.0, 0.0) * gw_tw * gw_mtg;
+          gw_glb += pass_b("hi_to", gw_tbx, gw_tby, 0.0, 0.0) * gw_tw * gw_mtb;
+        }
+      }
+
+      // Normalise by total tap weight (1 + 12 * 1.35 = 17.2, slightly boosted to 15),
+      // apply rise/fall envelope, brightness and Glow Color.
+      let gw_gs = gw_env * gw_bright * (0.5 / 15.0);
+      gw_glr = max(gw_glr * gw_gs * param_r("glow_color"), 0.0);
+      gw_glg = max(gw_glg * gw_gs * param_g("glow_color"), 0.0);
+      gw_glb = max(gw_glb * gw_gs * param_b("glow_color"), 0.0);
+    }
+
+    // Combine additive glow with the base dissolve.
+    let gw_gmax = max(gw_glr, max(gw_glg, gw_glb));
+    let gw_ga = clamp(gw_gmax, 0.0, 1.0);
+    if (gw_all) {
+      r = clamp(gw_cr + gw_glr, 0.0, 1.0);
+      g = clamp(gw_cg + gw_glg, 0.0, 1.0);
+      b = clamp(gw_cb + gw_glb, 0.0, 1.0);
+      a = 1.0;
+    } else if (gw_pre) {
+      let gw_ao = clamp(gw_ca + gw_ga, 0.0, 1.0);
+      r = clamp(gw_cr + gw_glr, 0.0, gw_ao);
+      g = clamp(gw_cg + gw_glg, 0.0, gw_ao);
+      b = clamp(gw_cb + gw_glb, 0.0, gw_ao);
+      a = gw_ao;
+    } else {
+      let gw_ao = clamp(gw_ca + gw_ga, 0.0, 1.0);
+      r = clamp((gw_cr + gw_glr) * gw_ao, 0.0, gw_ao);
+      g = clamp((gw_cg + gw_glg) * gw_ao, 0.0, gw_ao);
+      b = clamp((gw_cb + gw_glb) * gw_ao, 0.0, gw_ao);
+      a = gw_ao;
+    }
+  }
+}

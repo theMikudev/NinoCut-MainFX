@@ -1,0 +1,145 @@
+// WarpBubble2 - NinoCut MainFX (v3) - clean-room Sapphire 2027 S_WarpBubble2
+// Single shader: two overlapping seeded fbm bubble displacement fields A and B summed into one warp, one nearest source tap per pixel.
+output rgba8;
+
+fn bb_wrap(v, x0, span, mode) =
+  (mode < 0.5) ? clamp(v, x0, x0 + span - 1.0) :
+  ((mode < 1.5) ? clamp(x0 + mod(v - x0 + 0.5, span) - 0.5, x0, x0 + span - 1.0) :
+  clamp(x0 + ((mod(v - x0 + 0.5, 2.0 * span) < span) ? mod(v - x0 + 0.5, 2.0 * span) : 2.0 * span - mod(v - x0 + 0.5, 2.0 * span)) - 0.5, x0, x0 + span - 1.0));
+
+fn bb_luma(cr, cg, cb) = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
+
+shader {
+  // Crop box: sampling and wrapping use the cropped rectangle; outside it is transparent when Wrap is No.
+  let bb_cl = clamp(param("crop_left"), 0.0, 4096.0);
+  let bb_cr = clamp(param("crop_right"), 0.0, 4096.0);
+  let bb_ct = clamp(param("crop_top"), 0.0, 4096.0);
+  let bb_cb = clamp(param("crop_bottom"), 0.0, 4096.0);
+  let bb_bx0 = min(bb_cl, max(width - 1.0, 0.0));
+  let bb_bx1 = max(width - 1.0 - bb_cr, bb_bx0);
+  let bb_bwx = max(bb_bx1 - bb_bx0 + 1.0, 1.0);
+  let bb_by0 = min(bb_ct, max(height - 1.0, 0.0));
+  let bb_by1 = max(height - 1.0 - bb_cb, bb_by0);
+  let bb_bwy = max(bb_by1 - bb_by0 + 1.0, 1.0);
+  let bb_wx = param("wrap_x");
+  let bb_wy = param("wrap_y");
+
+  // Optional gated matte: gray value scales warp amplitude (coordinate interpolation).
+  let bb_use_m = param_bool("use_mask");
+  let bb_mask = 1.0;
+  if (bb_use_m) {
+    let bb_am = param_enum_is("mask_use", "Alpha");
+    let bb_sig = clamp(param("blur_mask"), 0.0, 8.0) * 0.5 * min(width, height);
+    if (bb_sig < 0.001) {
+      if (bb_am) {
+        bb_mask = clamp(input_a("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+      } else {
+        let bb_mlr = clamp(input_r("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        let bb_mlg = clamp(input_g("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        let bb_mlb = clamp(input_b("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        bb_mask = bb_luma(bb_mlr, bb_mlg, bb_mlb);
+      }
+    } else {
+      let bb_mw1 = exp(-0.5);
+      let bb_msum = 0.0;
+      let bb_mwsum = 0.0;
+      for (let bb_mi = 0.0; bb_mi < 5.0; bb_mi += 1.0) {
+        let bb_mox = 0.0;
+        let bb_moy = 0.0;
+        if (bb_mi == 1.0) { bb_mox = bb_sig; }
+        else if (bb_mi == 2.0) { bb_mox = -bb_sig; }
+        else if (bb_mi == 3.0) { bb_moy = bb_sig; }
+        else if (bb_mi == 4.0) { bb_moy = -bb_sig; }
+        let bb_mw = (bb_mi == 0.0) ? 1.0 : bb_mw1;
+        let bb_mv = 0.0;
+        if (bb_am) {
+          bb_mv = clamp(input_a("matte", x + bb_mox, y + bb_moy, 0.0, 0.0), 0.0, 1.0);
+        } else {
+          let bb_mr = clamp(input_r("matte", x + bb_mox, y + bb_moy, 0.0, 0.0), 0.0, 1.0);
+          let bb_mg = clamp(input_g("matte", x + bb_mox, y + bb_moy, 0.0, 0.0), 0.0, 1.0);
+          let bb_mb = clamp(input_b("matte", x + bb_mox, y + bb_moy, 0.0, 0.0), 0.0, 1.0);
+          bb_mv = bb_luma(bb_mr, bb_mg, bb_mb);
+        }
+        bb_msum += bb_mv * bb_mw;
+        bb_mwsum += bb_mw;
+      }
+      bb_mask = bb_msum / bb_mwsum;
+    }
+    if (param_bool("invert_mask")) { bb_mask = 1.0 - bb_mask; }
+    bb_mask = clamp(bb_mask, 0.0, 1.0);
+  }
+
+  let bb_fcx = (width - 1.0) * 0.5;
+  let bb_fcy = (height - 1.0) * 0.5;
+  let bb_mind = max(min(width, height), 1.0);
+  let bb_zd = clamp(param("z_dist"), 0.001, 64.0);
+  let bb_fx = bb_fcx + (x - bb_fcx) * bb_zd;
+  let bb_fy = bb_fcy + (y - bb_fcy) * bb_zd;
+  let bb_u = (bb_fx - bb_fcx) / bb_mind;
+  let bb_v = (bb_fy - bb_fcy) / bb_mind;
+  let bb_aa = clamp(param("a_amplitude"), -4.0, 4.0);
+  let bb_ba = clamp(param("b_amplitude"), -4.0, 4.0);
+  let bb_qx = bb_fx;
+  let bb_qy = bb_fy;
+
+  // Early-out: both amplitudes zero or zero matte skips all fbm noise evaluation.
+  if (((abs(bb_aa) > 0.00001) || (abs(bb_ba) > 0.00001)) && (bb_mask > 0.00001)) {
+    let bb_dx = 0.0;
+    let bb_dy = 0.0;
+    let bb_sc = 0.15 * bb_mind;
+    if (abs(bb_aa) > 0.00001) {
+      let bb_af = clamp(param("a_frequency"), 0.01, 128.0);
+      let bb_ao = clamp(param("a_octaves"), 1.0, 8.0);
+      let bb_as = clamp(param("a_seed"), 0.0, 1000.0);
+      let bb_ashx = param_x("a_shift_start") + param_x("a_shift_speed") * time;
+      let bb_ashy = param_y("a_shift_start") + param_y("a_shift_speed") * time;
+      let bb_anx = (bb_u - bb_ashx) * bb_af;
+      let bb_any = (bb_v - bb_ashy) * bb_af;
+      let bb_an1 = fbm2(bb_anx, bb_any, bb_as + 1.0, bb_ao) * 2.0 - 1.0;
+      let bb_an2 = fbm2(bb_anx + 17.31, bb_any - 9.73, bb_as + 53.0, bb_ao) * 2.0 - 1.0;
+      bb_dx += bb_an1 * bb_aa * bb_sc;
+      bb_dy += bb_an2 * bb_aa * bb_sc;
+    }
+    if (abs(bb_ba) > 0.00001) {
+      let bb_bf = clamp(param("b_frequency"), 0.01, 128.0);
+      let bb_bo = clamp(param("b_octaves"), 1.0, 8.0);
+      let bb_bs = clamp(param("b_seed"), 0.0, 1000.0);
+      let bb_bshx = param_x("b_shift_start") + param_x("b_shift_speed") * time;
+      let bb_bshy = param_y("b_shift_start") + param_y("b_shift_speed") * time;
+      let bb_bnx = (bb_u - bb_bshx) * bb_bf;
+      let bb_bny = (bb_v - bb_bshy) * bb_bf;
+      let bb_bn1 = fbm2(bb_bnx, bb_bny, bb_bs + 1.0, bb_bo) * 2.0 - 1.0;
+      let bb_bn2 = fbm2(bb_bnx + 17.31, bb_bny - 9.73, bb_bs + 53.0, bb_bo) * 2.0 - 1.0;
+      bb_dx += bb_bn1 * bb_ba * bb_sc;
+      bb_dy += bb_bn2 * bb_ba * bb_sc;
+    }
+    bb_qx = bb_fx + bb_dx;
+    bb_qy = bb_fy + bb_dy;
+  }
+
+  // Matte scales warp amplitude: interpolate between untouched pixel and fully warped coordinate.
+  let bb_mx = x + (bb_qx - x) * bb_mask;
+  let bb_my = y + (bb_qy - y) * bb_mask;
+
+  let bb_oob = (0.0 > 1.0);
+  if (bb_wx < 0.5) {
+    if ((bb_mx < bb_bx0 - 0.5) || (bb_mx > bb_bx0 + bb_bwx - 0.5)) { bb_oob = (1.0 > 0.0); }
+  }
+  if (bb_wy < 0.5) {
+    if ((bb_my < bb_by0 - 0.5) || (bb_my > bb_by0 + bb_bwy - 0.5)) { bb_oob = (1.0 > 0.0); }
+  }
+  if (bb_oob) {
+    r = 0.0;
+    g = 0.0;
+    b = 0.0;
+    a = 0.0;
+  } else {
+    let bb_sx = bb_wrap(bb_mx, bb_bx0, bb_bwx, bb_wx);
+    let bb_sy = bb_wrap(bb_my, bb_by0, bb_bwy, bb_wy);
+    r = clamp(input_r("source", bb_sx, bb_sy, 0.0, 0.0), 0.0, 1.0);
+    g = clamp(input_g("source", bb_sx, bb_sy, 0.0, 0.0), 0.0, 1.0);
+    b = clamp(input_b("source", bb_sx, bb_sy, 0.0, 0.0), 0.0, 1.0);
+    a = clamp(input_a("source", bb_sx, bb_sy, 0.0, 0.0), 0.0, 1.0);
+  }
+  if (param_enum_is("opacity", "All Opaque")) { a = 1.0; }
+}

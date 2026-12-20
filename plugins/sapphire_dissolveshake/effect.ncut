@@ -1,0 +1,254 @@
+// DissolveShake - NinoCut MainFX (v3)
+// Clean-room remake of the documented Boris FX Sapphire 2027 DissolveShake (S_DissolveShake) transition.
+// Direct procedural shake (noise1 random + sine waves) with up to 3 motion-blur time taps and nearest single-sample lookups.
+output rgba8;
+
+fn dsh_rand(t, f, sd) = noise1(t * f + sd * 0.137, sd + 11.7) * 2.0 - 1.0;
+fn dsh_wave(t, f) = sin(6.28318530718 * f * t);
+fn dsh_mapc(c, size, mode) =
+  (size <= 1.0) ? 0.0 :
+  ((mode < 0.5) ? clamp(c, 0.0, size - 1.0) :
+  ((mode < 1.5) ? mod(c, size) :
+  ((mod(c, 2.0 * (size - 1.0)) <= (size - 1.0)) ? mod(c, 2.0 * (size - 1.0)) : (2.0 * (size - 1.0)) - mod(c, 2.0 * (size - 1.0)))));
+
+shader {
+  let dsh_prog = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let dsh_tot = duration * fps;
+    dsh_prog = (dsh_tot > 1.000001) ? clamp(frame / (dsh_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let dsh_p = dsh_prog;
+  if (param_enum_is("transition_dir", "Dissolve On from Bg")) {
+    dsh_p = 1.0 - dsh_p;
+  }
+
+  if (dsh_p <= 0.000001) {
+    r = r;
+    g = g;
+    b = b;
+    a = a;
+  } else if (dsh_p >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    // Speed compresses the clip cross-fade around the midpoint; shake envelope spans the whole transition.
+    let dsh_speed = clamp(param("dissolve_speed"), 1.0, 10.0);
+    let dsh_pd = clamp((dsh_p - 0.5) * dsh_speed + 0.5, 0.0, 1.0);
+    let dsh_env = clamp(sin(3.14159265359 * dsh_p), 0.0, 1.0);
+    let dsh_amp = clamp(param("amplitude"), 0.0, 10.0) * dsh_env;
+    let dsh_minwh = max(min(width, height), 1.0);
+    let dsh_span = dsh_amp * 0.01 * dsh_minwh;
+    let dsh_zspan = dsh_amp * 0.01;
+    let dsh_freq = clamp(param("frequency"), 0.0, 64.0);
+    let dsh_seed = clamp(param("seed"), 0.0, 100000.0);
+    let dsh_flip = param_bool("flip_shake_vertically");
+    let dsh_wx = param_enum("wrap_x");
+    let dsh_wy = param_enum("wrap_y");
+    let dsh_ra = clamp(param("red_amplitude"), 0.0, 4.0);
+    let dsh_ga = clamp(param("green_amplitude"), 0.0, 4.0);
+    let dsh_ba = clamp(param("blue_amplitude"), 0.0, 4.0);
+    let dsh_rph = clamp(param("red_phase"), -3600.0, 3600.0);
+    let dsh_gph = clamp(param("green_phase"), -3600.0, 3600.0);
+    let dsh_bph = clamp(param("blue_phase"), -3600.0, 3600.0);
+    let dsh_rgbvar = clamp(param("rgb_randomness"), 0.0, 8.0);
+    let dsh_rgf = clamp(param("rgb_frequency"), 0.0, 64.0);
+    let dsh_same = (abs(dsh_ra - dsh_ga) < 0.00001) && (abs(dsh_ra - dsh_ba) < 0.00001) && (dsh_rgbvar < 0.00001);
+
+    // X/Y/Z/Tilt shake amplitudes and frequencies.
+    let dsh_xra = clamp(param("x_rand_amp"), 0.0, 8.0);
+    let dsh_xrf = clamp(param("x_rand_freq"), 0.0, 64.0);
+    let dsh_xwa = clamp(param("x_wave_amp"), 0.0, 8.0);
+    let dsh_xwf = clamp(param("x_wave_freq"), 0.0, 64.0);
+    let dsh_xph = clamp(param("x_phase"), -3600.0, 3600.0);
+    let dsh_yra = clamp(param("y_rand_amp"), 0.0, 8.0);
+    let dsh_yrf = clamp(param("y_rand_freq"), 0.0, 64.0);
+    let dsh_ywa = clamp(param("y_wave_amp"), 0.0, 8.0);
+    let dsh_ywf = clamp(param("y_wave_freq"), 0.0, 64.0);
+    let dsh_yph = clamp(param("y_phase"), -3600.0, 3600.0);
+    let dsh_zra = clamp(param("z_rand_amp"), 0.0, 8.0);
+    let dsh_zrf = clamp(param("z_rand_freq"), 0.0, 64.0);
+    let dsh_zwa = clamp(param("z_wave_amp"), 0.0, 8.0);
+    let dsh_zwf = clamp(param("z_wave_freq"), 0.0, 64.0);
+    let dsh_zph = clamp(param("z_phase"), -3600.0, 3600.0);
+    let dsh_tra = clamp(param("tilt_rand_amp"), 0.0, 8.0);
+    let dsh_trf = clamp(param("tilt_rand_freq"), 0.0, 64.0);
+    let dsh_twa = clamp(param("tilt_wave_amp"), 0.0, 8.0);
+    let dsh_twf = clamp(param("tilt_wave_freq"), 0.0, 64.0);
+    let dsh_tph = clamp(param("tilt_phase"), -3600.0, 3600.0);
+
+    // Image dimensions and frame center.
+    let dsh_sw = max(width, 1.0);
+    let dsh_sh = max(height, 1.0);
+    let dsh_tw = max(input_width("to"), 1.0);
+    let dsh_th = max(input_height("to"), 1.0);
+    let dsh_cx = (width - 1.0) * 0.5;
+    let dsh_cy = (height - 1.0) * 0.5;
+
+    // Motion blur: 1 tap when disabled/zero, else 3 taps across the shutter centered on time.
+    let dsh_mbl = clamp(param("mo_blur_length"), 0.0, 4.0);
+    let dsh_taps = (param_bool("motion_blur") && (dsh_mbl > 0.00001)) ? 3.0 : 1.0;
+    let dsh_tshift = dsh_mbl / max(fps, 1.0);
+    let dsh_chn = dsh_same ? 1.0 : 4.0;
+
+    let dsh_ar = 0.0;
+    let dsh_ag = 0.0;
+    let dsh_ab = 0.0;
+    let dsh_aa = 0.0;
+    let dsh_br = 0.0;
+    let dsh_bg = 0.0;
+    let dsh_bb = 0.0;
+    let dsh_ba0 = 0.0;
+
+    let dsh_ti = 0.0;
+    while (dsh_ti < dsh_taps) {
+      let dsh_t0 = time;
+      if (dsh_taps > 1.5) {
+        dsh_t0 = time + (dsh_ti / (dsh_taps - 1.0) - 0.5) * dsh_tshift;
+      }
+      let dsh_ch = 0.0;
+      while (dsh_ch < dsh_chn) {
+        let dsh_ca = 1.0;
+        let dsh_cp = 0.0;
+        let dsh_crnd = 0.0;
+        if (dsh_ch < 0.5) {
+          dsh_ca = dsh_ra; dsh_cp = dsh_rph; dsh_crnd = dsh_rgbvar;
+        } else if (dsh_ch < 1.5) {
+          dsh_ca = dsh_ga; dsh_cp = dsh_gph; dsh_crnd = dsh_rgbvar;
+        } else if (dsh_ch < 2.5) {
+          dsh_ca = dsh_ba; dsh_cp = dsh_bph; dsh_crnd = dsh_rgbvar;
+        }
+        let dsh_tbase = dsh_t0 + dsh_cp;
+
+        // X motion (normalized; positive moves image right).
+        let dsh_mx = 0.0;
+        let dsh_tx = (dsh_tbase + dsh_xph) * dsh_freq;
+        if ((dsh_xra > 0.00001) || (dsh_xwa > 0.00001) || (dsh_crnd > 0.00001)) {
+          let dsh_rx = 0.0;
+          if (dsh_xra > 0.00001) { dsh_rx = dsh_rx + dsh_xra * dsh_rand(dsh_tx, dsh_xrf, dsh_seed + 1.0); }
+          if (dsh_crnd > 0.00001) { dsh_rx = dsh_rx + dsh_crnd * dsh_xra * dsh_rand(dsh_tx, dsh_rgf, dsh_seed + 31.1 + dsh_ch * 7.7); }
+          if (dsh_xwa > 0.00001) { dsh_rx = dsh_rx + dsh_xwa * dsh_wave(dsh_tx, dsh_xwf); }
+          dsh_mx = dsh_ca * dsh_rx;
+        }
+
+        // Y motion (normalized; positive moves image down unless flipped).
+        let dsh_my = 0.0;
+        let dsh_ty = (dsh_tbase + dsh_yph) * dsh_freq;
+        if ((dsh_yra > 0.00001) || (dsh_ywa > 0.00001) || (dsh_crnd > 0.00001)) {
+          let dsh_ry = 0.0;
+          if (dsh_yra > 0.00001) { dsh_ry = dsh_ry + dsh_yra * dsh_rand(dsh_ty, dsh_yrf, dsh_seed + 2.0); }
+          if (dsh_crnd > 0.00001) { dsh_ry = dsh_ry + dsh_crnd * dsh_yra * dsh_rand(dsh_ty, dsh_rgf, dsh_seed + 41.3 + dsh_ch * 7.7); }
+          if (dsh_ywa > 0.00001) { dsh_ry = dsh_ry + dsh_ywa * dsh_wave(dsh_ty, dsh_ywf); }
+          dsh_my = dsh_ca * dsh_ry;
+        }
+        if (dsh_flip) { dsh_my = -dsh_my; }
+
+        // Z motion (relative zoom: 1% per unit at Amplitude 1).
+        let dsh_mz = 0.0;
+        let dsh_tz = (dsh_tbase + dsh_zph) * dsh_freq;
+        if ((dsh_zra > 0.00001) || (dsh_zwa > 0.00001) || (dsh_crnd > 0.00001 && dsh_zra > 0.00001)) {
+          let dsh_rz = 0.0;
+          if (dsh_zra > 0.00001) { dsh_rz = dsh_rz + dsh_zra * dsh_rand(dsh_tz, dsh_zrf, dsh_seed + 3.0); }
+          if (dsh_crnd > 0.00001 && dsh_zra > 0.00001) { dsh_rz = dsh_rz + dsh_crnd * dsh_zra * dsh_rand(dsh_tz, dsh_rgf, dsh_seed + 47.9 + dsh_ch * 7.7); }
+          if (dsh_zwa > 0.00001) { dsh_rz = dsh_rz + dsh_zwa * dsh_wave(dsh_tz, dsh_zwf); }
+          dsh_mz = dsh_ca * dsh_rz;
+        }
+
+        // Tilt motion (degrees at Amplitude 1).
+        let dsh_mt = 0.0;
+        let dsh_tt = (dsh_tbase + dsh_tph) * dsh_freq;
+        if ((dsh_tra > 0.00001) || (dsh_twa > 0.00001) || (dsh_crnd > 0.00001 && dsh_tra > 0.00001)) {
+          let dsh_rt = 0.0;
+          if (dsh_tra > 0.00001) { dsh_rt = dsh_rt + dsh_tra * dsh_rand(dsh_tt, dsh_trf, dsh_seed + 4.0); }
+          if (dsh_crnd > 0.00001 && dsh_tra > 0.00001) { dsh_rt = dsh_rt + dsh_crnd * dsh_tra * dsh_rand(dsh_tt, dsh_rgf, dsh_seed + 53.7 + dsh_ch * 7.7); }
+          if (dsh_twa > 0.00001) { dsh_rt = dsh_rt + dsh_twa * dsh_wave(dsh_tt, dsh_twf); }
+          dsh_mt = dsh_ca * dsh_rt;
+        }
+
+        // Affine shake transform around frame center, sampled inversely.
+        let dsh_zoom = max(0.02, 1.0 + dsh_zspan * dsh_mz);
+        let dsh_tilt = radians(dsh_amp * dsh_mt);
+        let dsh_cc = cos(dsh_tilt);
+        let dsh_ss = sin(dsh_tilt);
+        let dsh_dx = x - dsh_cx;
+        let dsh_dy = y - dsh_cy;
+        let dsh_rxs = (dsh_dx * dsh_cc + dsh_dy * dsh_ss) * dsh_zoom;
+        let dsh_rys = (-dsh_dx * dsh_ss + dsh_dy * dsh_cc) * dsh_zoom;
+        let dsh_qx = dsh_cx + dsh_rxs - dsh_mx * dsh_span;
+        let dsh_qy = dsh_cy + dsh_rys - dsh_my * dsh_span;
+
+        // Wrap and bounds masks for source and to.
+        let dsh_sok = ((dsh_wx > 0.5) || ((dsh_qx >= 0.0) && (dsh_qx <= dsh_sw - 1.0))) && ((dsh_wy > 0.5) || ((dsh_qy >= 0.0) && (dsh_qy <= dsh_sh - 1.0)));
+        let dsh_tok = ((dsh_wx > 0.5) || ((dsh_qx >= 0.0) && (dsh_qx <= dsh_tw - 1.0))) && ((dsh_wy > 0.5) || ((dsh_qy >= 0.0) && (dsh_qy <= dsh_th - 1.0)));
+        let dsh_qsx = dsh_mapc(dsh_qx, dsh_sw, dsh_wx);
+        let dsh_qsy = dsh_mapc(dsh_qy, dsh_sh, dsh_wy);
+        let dsh_qtx = dsh_mapc(dsh_qx, dsh_tw, dsh_wx);
+        let dsh_qty = dsh_mapc(dsh_qy, dsh_th, dsh_wy);
+
+        if (dsh_same) {
+          // One transform for all RGBA channels.
+          if (dsh_sok) {
+            dsh_ar = dsh_ar + clamp(input_r("source", dsh_qsx, dsh_qsy, 0.0, 0.0), 0.0, 1.0);
+            dsh_ag = dsh_ag + clamp(input_g("source", dsh_qsx, dsh_qsy, 0.0, 0.0), 0.0, 1.0);
+            dsh_ab = dsh_ab + clamp(input_b("source", dsh_qsx, dsh_qsy, 0.0, 0.0), 0.0, 1.0);
+            dsh_aa = dsh_aa + clamp(input_a("source", dsh_qsx, dsh_qsy, 0.0, 0.0), 0.0, 1.0);
+          }
+          if (dsh_tok) {
+            dsh_br = dsh_br + clamp(input_r("to", dsh_qtx, dsh_qty, 0.0, 0.0), 0.0, 1.0);
+            dsh_bg = dsh_bg + clamp(input_g("to", dsh_qtx, dsh_qty, 0.0, 0.0), 0.0, 1.0);
+            dsh_bb = dsh_bb + clamp(input_b("to", dsh_qtx, dsh_qty, 0.0, 0.0), 0.0, 1.0);
+            dsh_ba0 = dsh_ba0 + clamp(input_a("to", dsh_qtx, dsh_qty, 0.0, 0.0), 0.0, 1.0);
+          }
+        } else {
+          // Per-channel transforms: accumulate only the current channel's component.
+          if (dsh_ch < 0.5) {
+            if (dsh_sok) { dsh_ar = dsh_ar + clamp(input_r("source", dsh_qsx, dsh_qsy, 0.0, 0.0), 0.0, 1.0); }
+            if (dsh_tok) { dsh_br = dsh_br + clamp(input_r("to", dsh_qtx, dsh_qty, 0.0, 0.0), 0.0, 1.0); }
+          } else if (dsh_ch < 1.5) {
+            if (dsh_sok) { dsh_ag = dsh_ag + clamp(input_g("source", dsh_qsx, dsh_qsy, 0.0, 0.0), 0.0, 1.0); }
+            if (dsh_tok) { dsh_bg = dsh_bg + clamp(input_g("to", dsh_qtx, dsh_qty, 0.0, 0.0), 0.0, 1.0); }
+          } else if (dsh_ch < 2.5) {
+            if (dsh_sok) { dsh_ab = dsh_ab + clamp(input_b("source", dsh_qsx, dsh_qsy, 0.0, 0.0), 0.0, 1.0); }
+            if (dsh_tok) { dsh_bb = dsh_bb + clamp(input_b("to", dsh_qtx, dsh_qty, 0.0, 0.0), 0.0, 1.0); }
+          } else {
+            if (dsh_sok) { dsh_aa = dsh_aa + clamp(input_a("source", dsh_qsx, dsh_qsy, 0.0, 0.0), 0.0, 1.0); }
+            if (dsh_tok) { dsh_ba0 = dsh_ba0 + clamp(input_a("to", dsh_qtx, dsh_qty, 0.0, 0.0), 0.0, 1.0); }
+          }
+        }
+        dsh_ch = dsh_ch + 1.0;
+      }
+      dsh_ti = dsh_ti + 1.0;
+    }
+
+    // Average motion-blur taps.
+    let dsh_inv = 1.0 / dsh_taps;
+    let dsh_sr = dsh_ar * dsh_inv;
+    let dsh_sg = dsh_ag * dsh_inv;
+    let dsh_sb = dsh_ab * dsh_inv;
+    let dsh_sa = dsh_aa * dsh_inv;
+    let dsh_tr = dsh_br * dsh_inv;
+    let dsh_tg = dsh_bg * dsh_inv;
+    let dsh_tb = dsh_bb * dsh_inv;
+    let dsh_ta = dsh_ba0 * dsh_inv;
+
+    // Opacity modes and clip cross-fade.
+    let dsh_all = param_enum_is("opacity", "All Opaque");
+    let dsh_pre = param_enum_is("opacity", "As Premult");
+    if (dsh_all) {
+      let dsh_si = (dsh_sa > 0.00001) ? (1.0 / dsh_sa) : 0.0;
+      let dsh_ti2 = (dsh_ta > 0.00001) ? (1.0 / dsh_ta) : 0.0;
+      r = clamp(mix(clamp(dsh_sr * dsh_si, 0.0, 1.0), clamp(dsh_tr * dsh_ti2, 0.0, 1.0), dsh_pd), 0.0, 1.0);
+      g = clamp(mix(clamp(dsh_sg * dsh_si, 0.0, 1.0), clamp(dsh_tg * dsh_ti2, 0.0, 1.0), dsh_pd), 0.0, 1.0);
+      b = clamp(mix(clamp(dsh_sb * dsh_si, 0.0, 1.0), clamp(dsh_tb * dsh_ti2, 0.0, 1.0), dsh_pd), 0.0, 1.0);
+      a = 1.0;
+    } else if (dsh_pre || !dsh_all) {
+      // Normal straight-space cross-fade + premultiplication and As Premult premultiplied cross-fade are algebraically identical.
+      let dsh_ao = clamp(mix(dsh_sa, dsh_ta, dsh_pd), 0.0, 1.0);
+      r = clamp(mix(dsh_sr, dsh_tr, dsh_pd), 0.0, dsh_ao);
+      g = clamp(mix(dsh_sg, dsh_tg, dsh_pd), 0.0, dsh_ao);
+      b = clamp(mix(dsh_sb, dsh_tb, dsh_pd), 0.0, dsh_ao);
+      a = dsh_ao;
+    }
+  }
+}

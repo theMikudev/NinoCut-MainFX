@@ -1,0 +1,150 @@
+// WarpPuff - NinoCut MainFX (v3) - clean-room Sapphire 2027 S_WarpPuff
+// Single shader: luminance-gradient displacement (4 nearest gradient probes + 1 nearest source warp tap per pixel).
+output rgba8;
+
+fn pf_wrap(v, x0, span, mode) =
+  (mode < 0.5) ? clamp(v, x0, x0 + span - 1.0) :
+  ((mode < 1.5) ? clamp(x0 + mod(v - x0 + 0.5, span) - 0.5, x0, x0 + span - 1.0) :
+  clamp(x0 + ((mod(v - x0 + 0.5, 2.0 * span) < span) ? mod(v - x0 + 0.5, 2.0 * span) : 2.0 * span - mod(v - x0 + 0.5, 2.0 * span)) - 0.5, x0, x0 + span - 1.0));
+
+fn pf_luma(cr, cg, cb) = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
+
+shader {
+  // Crop box: sampling and wrapping use the cropped rectangle; outside it is transparent when Wrap is No.
+  let pf_cl = clamp(param("crop_left"), 0.0, 4096.0);
+  let pf_cr = clamp(param("crop_right"), 0.0, 4096.0);
+  let pf_ct = clamp(param("crop_top"), 0.0, 4096.0);
+  let pf_cb = clamp(param("crop_bottom"), 0.0, 4096.0);
+  let pf_bx0 = min(pf_cl, max(width - 1.0, 0.0));
+  let pf_bx1 = max(width - 1.0 - pf_cr, pf_bx0);
+  let pf_bwx = max(pf_bx1 - pf_bx0 + 1.0, 1.0);
+  let pf_by0 = min(pf_ct, max(height - 1.0, 0.0));
+  let pf_by1 = max(height - 1.0 - pf_cb, pf_by0);
+  let pf_bwy = max(pf_by1 - pf_by0 + 1.0, 1.0);
+  let pf_wx = param("wrap_x");
+  let pf_wy = param("wrap_y");
+
+  // Optional gated matte: gray value scales warp amplitude (coordinate interpolation).
+  let pf_use_m = param_bool("use_mask");
+  let pf_mask = 1.0;
+  if (pf_use_m) {
+    let pf_am = param_enum_is("mask_use", "Alpha");
+    let pf_sig = clamp(param("blur_mask"), 0.0, 8.0) * 0.5 * min(width, height);
+    if (pf_sig < 0.001) {
+      if (pf_am) {
+        pf_mask = clamp(input_a("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+      } else {
+        let pf_mlr = clamp(input_r("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        let pf_mlg = clamp(input_g("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        let pf_mlb = clamp(input_b("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        pf_mask = pf_luma(pf_mlr, pf_mlg, pf_mlb);
+      }
+    } else {
+      let pf_mw1 = exp(-0.5);
+      let pf_msum = 0.0;
+      let pf_mwsum = 0.0;
+      for (let pf_mi = 0.0; pf_mi < 5.0; pf_mi += 1.0) {
+        let pf_mox = 0.0;
+        let pf_moy = 0.0;
+        if (pf_mi == 1.0) { pf_mox = pf_sig; }
+        else if (pf_mi == 2.0) { pf_mox = -pf_sig; }
+        else if (pf_mi == 3.0) { pf_moy = pf_sig; }
+        else if (pf_mi == 4.0) { pf_moy = -pf_sig; }
+        let pf_mw = (pf_mi == 0.0) ? 1.0 : pf_mw1;
+        let pf_mv = 0.0;
+        if (pf_am) {
+          pf_mv = clamp(input_a("matte", x + pf_mox, y + pf_moy, 0.0, 0.0), 0.0, 1.0);
+        } else {
+          let pf_mr = clamp(input_r("matte", x + pf_mox, y + pf_moy, 0.0, 0.0), 0.0, 1.0);
+          let pf_mg = clamp(input_g("matte", x + pf_mox, y + pf_moy, 0.0, 0.0), 0.0, 1.0);
+          let pf_mb = clamp(input_b("matte", x + pf_mox, y + pf_moy, 0.0, 0.0), 0.0, 1.0);
+          pf_mv = pf_luma(pf_mr, pf_mg, pf_mb);
+        }
+        pf_msum += pf_mv * pf_mw;
+        pf_mwsum += pf_mw;
+      }
+      pf_mask = pf_msum / pf_mwsum;
+    }
+    if (param_bool("invert_mask")) { pf_mask = 1.0 - pf_mask; }
+    pf_mask = clamp(pf_mask, 0.0, 1.0);
+  }
+
+  let pf_raw = clamp(param("amount"), -8.0, 8.0);
+  let pf_sgn = param_enum_is("direction", "Puff") ? 1.0 : -1.0;
+  let pf_amt = pf_raw * pf_sgn;
+  let pf_qx = x;
+  let pf_qy = y;
+
+  // Early-out: zero amount or zero matte skips all gradient probes and warp math.
+  if ((abs(pf_amt) > 0.00001) && (pf_mask > 0.00001)) {
+    let pf_mind = max(min(width, height), 1.0);
+    let pf_sm = clamp(param("smoothness"), 0.0, 4.0);
+    let pf_d = max(1.0, pf_sm * 0.025 * pf_mind);
+    let pf_ll = 0.0;
+    let pf_lr = 0.0;
+    let pf_lu = 0.0;
+    let pf_ld = 0.0;
+    for (let pf_gi = 0.0; pf_gi < 4.0; pf_gi += 1.0) {
+      let pf_px = x;
+      let pf_py = y;
+      if (pf_gi == 0.0) { pf_px = x - pf_d; }
+      else if (pf_gi == 1.0) { pf_px = x + pf_d; }
+      else if (pf_gi == 2.0) { pf_py = y - pf_d; }
+      else { pf_py = y + pf_d; }
+      let pf_ax = pf_wrap(pf_px, pf_bx0, pf_bwx, pf_wx);
+      let pf_ay = pf_wrap(pf_py, pf_by0, pf_bwy, pf_wy);
+      let pf_pr = clamp(input_r("source", pf_ax, pf_ay, 0.0, 0.0), 0.0, 1.0);
+      let pf_pg = clamp(input_g("source", pf_ax, pf_ay, 0.0, 0.0), 0.0, 1.0);
+      let pf_pb = clamp(input_b("source", pf_ax, pf_ay, 0.0, 0.0), 0.0, 1.0);
+      let pf_lum = pf_luma(pf_pr, pf_pg, pf_pb);
+      if (pf_gi == 0.0) { pf_ll = pf_lum; }
+      else if (pf_gi == 1.0) { pf_lr = pf_lum; }
+      else if (pf_gi == 2.0) { pf_lu = pf_lum; }
+      else { pf_ld = pf_lum; }
+    }
+    let pf_gx = (pf_lr - pf_ll) / (2.0 * pf_d);
+    let pf_gy = (pf_ld - pf_lu) / (2.0 * pf_d);
+    let pf_ra = radians(clamp(param("rotate_warp_dir"), -3600.0, 3600.0));
+    let pf_rc = cos(pf_ra);
+    let pf_rs = sin(pf_ra);
+    let pf_rgx = pf_gx * pf_rc - pf_gy * pf_rs;
+    let pf_rgy = pf_gx * pf_rs + pf_gy * pf_rc;
+    let pf_dx = pf_rgx * pf_amt * 0.4 * pf_mind;
+    let pf_dy = pf_rgy * pf_amt * 0.4 * pf_mind;
+    let pf_dm = hypot(pf_dx, pf_dy);
+    let pf_cap = abs(pf_amt) * 0.0625 * pf_mind;
+    if ((pf_dm > pf_cap) && (pf_dm > 0.000001)) {
+      let pf_cs = pf_cap / pf_dm;
+      pf_dx = pf_dx * pf_cs;
+      pf_dy = pf_dy * pf_cs;
+    }
+    pf_qx = x + pf_dx;
+    pf_qy = y + pf_dy;
+  }
+
+  // Matte scales warp amplitude: interpolate between untouched pixel and fully warped coordinate.
+  let pf_fx = x + (pf_qx - x) * pf_mask;
+  let pf_fy = y + (pf_qy - y) * pf_mask;
+
+  let pf_oob = (0.0 > 1.0);
+  if (pf_wx < 0.5) {
+    if ((pf_fx < pf_bx0 - 0.5) || (pf_fx > pf_bx0 + pf_bwx - 0.5)) { pf_oob = (1.0 > 0.0); }
+  }
+  if (pf_wy < 0.5) {
+    if ((pf_fy < pf_by0 - 0.5) || (pf_fy > pf_by0 + pf_bwy - 0.5)) { pf_oob = (1.0 > 0.0); }
+  }
+  if (pf_oob) {
+    r = 0.0;
+    g = 0.0;
+    b = 0.0;
+    a = 0.0;
+  } else {
+    let pf_sx = pf_wrap(pf_fx, pf_bx0, pf_bwx, pf_wx);
+    let pf_sy = pf_wrap(pf_fy, pf_by0, pf_bwy, pf_wy);
+    r = clamp(input_r("source", pf_sx, pf_sy, 0.0, 0.0), 0.0, 1.0);
+    g = clamp(input_g("source", pf_sx, pf_sy, 0.0, 0.0), 0.0, 1.0);
+    b = clamp(input_b("source", pf_sx, pf_sy, 0.0, 0.0), 0.0, 1.0);
+    a = clamp(input_a("source", pf_sx, pf_sy, 0.0, 0.0), 0.0, 1.0);
+  }
+  if (param_enum_is("opacity", "All Opaque")) { a = 1.0; }
+}

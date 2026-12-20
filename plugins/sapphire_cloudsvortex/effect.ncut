@@ -1,0 +1,305 @@
+// CloudsVortex - NinoCut MainFX (v3)
+// Clean-room implementation of the Boris FX Sapphire 2027 CloudsVortex documented controls.
+// Procedural fBm clouds sampled through a radial vortex twist (Vortex Start/Speed, Inner Radius, Angle Offset),
+// a latitude plane tilt and Z Dist. Optional mask scales the warp amplitude (0 = untwisted clouds, 1 = full vortex).
+output rgba8;
+
+fn cvx_luma(cr, cg, cb) = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
+
+// Pass 1: optional mask input -> monochrome matte (Luma of straight RGB, or Alpha).
+pass cvx_mask_prep : rgba32f {
+  let cvx_cmp_ma = clamp(input_a("mask", x, y, 0.0, 0.0), 0.0, 1.0);
+  let cvx_cmp_m = 0.0;
+  if (param_enum_is("mask_use", "Alpha")) {
+    cvx_cmp_m = cvx_cmp_ma;
+  } else {
+    let cvx_cmp_inv = (cvx_cmp_ma > 0.00001) ? 1.0 / cvx_cmp_ma : 0.0;
+    let cvx_cmp_pr = input_r("mask", x, y, 0.0, 0.0);
+    let cvx_cmp_pg = input_g("mask", x, y, 0.0, 0.0);
+    let cvx_cmp_pb = input_b("mask", x, y, 0.0, 0.0);
+    let cvx_cmp_r = clamp(cvx_cmp_pr * cvx_cmp_inv, 0.0, 1.0);
+    let cvx_cmp_g = clamp(cvx_cmp_pg * cvx_cmp_inv, 0.0, 1.0);
+    let cvx_cmp_b = clamp(cvx_cmp_pb * cvx_cmp_inv, 0.0, 1.0);
+    cvx_cmp_m = clamp(0.2126 * cvx_cmp_r + 0.7152 * cvx_cmp_g + 0.0722 * cvx_cmp_b, 0.0, 1.0);
+  }
+  r = cvx_cmp_m;
+  g = cvx_cmp_m;
+  b = cvx_cmp_m;
+  a = 1.0;
+}
+
+// Pass 2: horizontal 5-tap Gaussian mask blur (sigma = Blur Mask pixels).
+pass cvx_mask_blur_h : rgba32f {
+  let cvx_cmh_sig = clamp(param("blur_mask"), 0.0, 100.0);
+  let cvx_cmh_acc = 0.0;
+  if (cvx_cmh_sig < 0.0001) {
+    cvx_cmh_acc = pass_r("cvx_mask_prep", 0.0, 0.0, 1.0, 0.0);
+  } else {
+    let cvx_cmh_ws = 0.0;
+    for (let cvx_cmh_i = -2.0; cvx_cmh_i <= 2.0; cvx_cmh_i = cvx_cmh_i + 1.0) {
+      let cvx_cmh_w = exp(-0.5 * cvx_cmh_i * cvx_cmh_i);
+      cvx_cmh_ws = cvx_cmh_ws + cvx_cmh_w;
+      cvx_cmh_acc = cvx_cmh_acc + cvx_cmh_w * pass_r("cvx_mask_prep", cvx_cmh_i * cvx_cmh_sig, 0.0, 1.0, 0.0);
+    }
+    cvx_cmh_acc = cvx_cmh_acc / cvx_cmh_ws;
+  }
+  r = cvx_cmh_acc;
+  g = cvx_cmh_acc;
+  b = cvx_cmh_acc;
+  a = 1.0;
+}
+
+// Pass 3: vertical 5-tap Gaussian mask blur.
+pass cvx_mask_blur_v : rgba32f {
+  let cvx_cmv_sig = clamp(param("blur_mask"), 0.0, 100.0);
+  let cvx_cmv_acc = 0.0;
+  if (cvx_cmv_sig < 0.0001) {
+    cvx_cmv_acc = pass_r("cvx_mask_blur_h", 0.0, 0.0, 1.0, 0.0);
+  } else {
+    let cvx_cmv_ws = 0.0;
+    for (let cvx_cmv_i = -2.0; cvx_cmv_i <= 2.0; cvx_cmv_i = cvx_cmv_i + 1.0) {
+      let cvx_cmv_w = exp(-0.5 * cvx_cmv_i * cvx_cmv_i);
+      cvx_cmv_ws = cvx_cmv_ws + cvx_cmv_w;
+      cvx_cmv_acc = cvx_cmv_acc + cvx_cmv_w * pass_r("cvx_mask_blur_h", 0.0, cvx_cmv_i * cvx_cmv_sig, 1.0, 0.0);
+    }
+    cvx_cmv_acc = cvx_cmv_acc / cvx_cmv_ws;
+  }
+  r = cvx_cmv_acc;
+  g = cvx_cmv_acc;
+  b = cvx_cmv_acc;
+  a = 1.0;
+}
+
+shader {
+  let cvx_sr = r;
+  let cvx_sg = g;
+  let cvx_sb = b;
+  let cvx_sa = clamp(a, 0.0, 1.0);
+  let cvx_w = max(width, 1.0);
+  let cvx_h = max(height, 1.0);
+  let cvx_min = min(cvx_w, cvx_h);
+  let cvx_u = (x - (cvx_w - 1.0) * 0.5) / cvx_min;
+  let cvx_v = (y - (cvx_h - 1.0) * 0.5) / cvx_min;
+
+  let cvx_oct = clamp(floor(param("octaves") + 0.5), 1.0, 8.0);
+  let cvx_relx = clamp(param("frequency_rel_x"), 0.01, 100.0);
+  let cvx_fbase = clamp(param("frequency"), 0.01, 64.0);
+  let cvx_seed = clamp(param("seed"), 0.0, 10000.0) * 53.0 + 3.0;
+
+  // Centre-relative polar coordinates (Center in frame units; edge of frame at radius ~0.5).
+  let cvx_dx = cvx_u - param_x("center");
+  let cvx_dy = cvx_v - param_y("center");
+  let cvx_r = hypot(cvx_dx, cvx_dy);
+  let cvx_a = atan2(cvx_dy, cvx_dx);
+  let cvx_inr = clamp(param("inner_radius"), 0.0, 4.0);
+  let cvx_k = clamp(cvx_r / 0.5, 0.0, 1.0);
+  let cvx_gate = smoothstep(cvx_inr, max(0.5, cvx_inr + 0.001), cvx_r);
+  let cvx_vwt = cvx_k * cvx_gate;
+  let cvx_vdeg = clamp(param("vortex_start"), -36000.0, 36000.0) + clamp(param("vortex_speed"), -36000.0, 36000.0) * time;
+  let cvx_aoff = clamp(param("angle_offset"), -36000.0, 36000.0);
+  // Vortex twist phased in from Inner Radius to the frame edge; Angle Offset rotates the inner region oppositely.
+  let cvx_a2 = cvx_a + radians(cvx_vdeg) * cvx_vwt + radians(cvx_aoff) * (1.0 - cvx_vwt);
+  let cvx_rx = cvx_r * cos(cvx_a2);
+  let cvx_ry = cvx_r * sin(cvx_a2);
+
+  // Latitude plane tilt and Z Dist (horizon guard floors the projection denominator).
+  let cvx_lat = radians(clamp(param("latitude"), -80.0, 80.0));
+  let cvx_cl = cos(cvx_lat);
+  let cvx_sl = sin(cvx_lat);
+  let cvx_sf = cvx_cl / max(cvx_cl - cvx_ry * cvx_sl, 0.05);
+  let cvx_zd = clamp(param("z_dist"), 0.001, 100.0);
+  let cvx_wx = cvx_rx * cvx_sf * cvx_zd;
+  let cvx_wy = cvx_ry * cvx_sf * cvx_zd;
+  let cvx_fx = cvx_dx * cvx_zd;
+  let cvx_fy = cvx_dy * cvx_zd;
+  // Optional mask scales warp amplitude rather than crossfading with the source.
+  let cvx_mact = param_bool("use_mask") && input_available("mask");
+  let cvx_mv = cvx_mact ? clamp(pass_r("cvx_mask_blur_v", 0.0, 0.0, 1.0, 0.0), 0.0, 1.0) : 1.0;
+  let cvx_m = cvx_mact ? (param_bool("invert_mask") ? (1.0 - cvx_mv) : cvx_mv) : 1.0;
+  let cvx_px = mix(cvx_fx, cvx_wx, cvx_m);
+  let cvx_py = mix(cvx_fy, cvx_wy, cvx_m);
+
+  let cvx_boil = param_bool("boiling_mode");
+  let cvx_bdet = clamp(param("boil_details"), 0.0, 1.0);
+  let cvx_bspd = clamp(param("boil_speed"), -8.0, 8.0);
+  let cvx_bt = time * cvx_bspd;
+  let cvx_den = max(cvx_oct - 1.0, 1.0);
+
+  let cvx_acc = 0.0;
+  let cvx_amps = 0.0;
+  let cvx_amp = 1.0;
+  let cvx_frq = cvx_fbase;
+  for (let cvx_i = 0.0; cvx_i < cvx_oct; cvx_i += 1.0) {
+    let cvx_qx = cvx_px * cvx_frq * cvx_relx;
+    let cvx_qy = cvx_py * cvx_frq;
+    let cvx_sd = cvx_seed + cvx_i * 17.31;
+    let cvx_nv = 0.0;
+    if (cvx_boil) {
+      let cvx_z = cvx_bt * (0.35 + 1.3 * cvx_bdet * (cvx_i / cvx_den)) + cvx_i * 7.3;
+      cvx_nv = noise3(cvx_qx, cvx_qy, cvx_z, cvx_sd);
+    } else {
+      cvx_nv = noise2(cvx_qx, cvx_qy, cvx_sd);
+    }
+    cvx_acc = cvx_acc + cvx_amp * cvx_nv;
+    cvx_amps = cvx_amps + cvx_amp;
+    cvx_amp = cvx_amp * 0.5;
+    cvx_frq = cvx_frq * 2.0;
+  }
+  let cvx_norm = cvx_acc / max(cvx_amps, 0.0001);
+  // Pre Scale Lights then Pre Offset Darks (adds to darker regions of the noise pattern).
+  let cvx_ps = clamp(param("pre_scale_lights"), 0.0, 8.0);
+  let cvx_po = clamp(param("pre_offset_darks"), -8.0, 8.0);
+  let cvx_n0 = clamp((cvx_norm - 0.5) * 1.9 + 0.5, 0.0, 1.0) * cvx_ps;
+  let cvx_n1 = cvx_n0 + cvx_po * (1.0 - clamp(cvx_n0, 0.0, 1.0));
+  let cvx_t = clamp(cvx_n1, 0.0, 1.0);
+
+  // Colour ramp stops: Color0 (0) -> Mid Color3 (0.25) -> Mid Color2 (0.5) -> Mid Color1 (0.75) -> Color1 (1).
+  let cvx_off0 = clamp(param("offset0"), -4.0, 4.0);
+  let cvx_b1 = clamp(param("brightness1"), 0.0, 8.0);
+  let cvx_c0r = clamp(param_r("color0") + cvx_off0, 0.0, 1.0);
+  let cvx_c0g = clamp(param_g("color0") + cvx_off0, 0.0, 1.0);
+  let cvx_c0b = clamp(param_b("color0") + cvx_off0, 0.0, 1.0);
+  let cvx_c1r = clamp(param_r("color1") * cvx_b1, 0.0, 1.0);
+  let cvx_c1g = clamp(param_g("color1") * cvx_b1, 0.0, 1.0);
+  let cvx_c1b = clamp(param_b("color1") * cvx_b1, 0.0, 1.0);
+  let cvx_m3r = clamp(param_r("mid_color3"), 0.0, 1.0);
+  let cvx_m3g = clamp(param_g("mid_color3"), 0.0, 1.0);
+  let cvx_m3b = clamp(param_b("mid_color3"), 0.0, 1.0);
+  let cvx_m2r = clamp(param_r("mid_color2"), 0.0, 1.0);
+  let cvx_m2g = clamp(param_g("mid_color2"), 0.0, 1.0);
+  let cvx_m2b = clamp(param_b("mid_color2"), 0.0, 1.0);
+  let cvx_m1r = clamp(param_r("mid_color1"), 0.0, 1.0);
+  let cvx_m1g = clamp(param_g("mid_color1"), 0.0, 1.0);
+  let cvx_m1b = clamp(param_b("mid_color1"), 0.0, 1.0);
+  let cvx_e3 = param_bool("mid_color3_enable");
+  let cvx_e2 = param_bool("mid_color2_enable");
+  let cvx_e1 = param_bool("mid_color1_enable");
+
+  let cvx_cr = cvx_c0r;
+  let cvx_cg = cvx_c0g;
+  let cvx_cb = cvx_c0b;
+  let cvx_pos = 0.0;
+  if (cvx_e3) {
+    let cvx_k3 = clamp((cvx_t - cvx_pos) / max(0.25 - cvx_pos, 0.0001), 0.0, 1.0);
+    cvx_cr = mix(cvx_cr, cvx_m3r, cvx_k3);
+    cvx_cg = mix(cvx_cg, cvx_m3g, cvx_k3);
+    cvx_cb = mix(cvx_cb, cvx_m3b, cvx_k3);
+    cvx_pos = 0.25;
+  }
+  if (cvx_e2) {
+    let cvx_k2 = clamp((cvx_t - cvx_pos) / max(0.5 - cvx_pos, 0.0001), 0.0, 1.0);
+    cvx_cr = mix(cvx_cr, cvx_m2r, cvx_k2);
+    cvx_cg = mix(cvx_cg, cvx_m2g, cvx_k2);
+    cvx_cb = mix(cvx_cb, cvx_m2b, cvx_k2);
+    cvx_pos = 0.5;
+  }
+  if (cvx_e1) {
+    let cvx_k1 = clamp((cvx_t - cvx_pos) / max(0.75 - cvx_pos, 0.0001), 0.0, 1.0);
+    cvx_cr = mix(cvx_cr, cvx_m1r, cvx_k1);
+    cvx_cg = mix(cvx_cg, cvx_m1g, cvx_k1);
+    cvx_cb = mix(cvx_cb, cvx_m1b, cvx_k1);
+    cvx_pos = 0.75;
+  }
+  let cvx_kf = clamp((cvx_t - cvx_pos) / max(1.0 - cvx_pos, 0.0001), 0.0, 1.0);
+  cvx_cr = clamp(mix(cvx_cr, cvx_c1r, cvx_kf), 0.0, 1.0);
+  cvx_cg = clamp(mix(cvx_cg, cvx_c1g, cvx_kf), 0.0, 1.0);
+  cvx_cb = clamp(mix(cvx_cb, cvx_c1b, cvx_kf), 0.0, 1.0);
+
+  // Scale Lights, then Offset Darks (gray value added to darker regions of the result).
+  let cvx_scl = clamp(param("scale_lights"), 0.0, 8.0);
+  cvx_cr = cvx_cr * cvx_scl;
+  cvx_cg = cvx_cg * cvx_scl;
+  cvx_cb = cvx_cb * cvx_scl;
+  let cvx_od = clamp(param("offset_darks"), -8.0, 2.0) * (1.0 - clamp(cvx_luma(cvx_cr, cvx_cg, cvx_cb), 0.0, 1.0));
+  cvx_cr = cvx_cr + cvx_od;
+  cvx_cg = cvx_cg + cvx_od;
+  cvx_cb = cvx_cb + cvx_od;
+
+  // Hue Shift: rotate RGB around the neutral (1,1,1) axis, hue_shift in revolutions.
+  let cvx_hue = clamp(param("hue_shift"), -8.0, 8.0);
+  if (abs(cvx_hue) > 0.00001) {
+    let cvx_ang = cvx_hue * 6.28318530718;
+    let cvx_ca = cos(cvx_ang);
+    let cvx_sn = sin(cvx_ang);
+    let cvx_q = 0.57735026919 * cvx_sn;
+    let cvx_ax = (1.0 + 2.0 * cvx_ca) / 3.0;
+    let cvx_b0 = (1.0 - cvx_ca) / 3.0;
+    let cvx_hm = cvx_b0 - cvx_q;
+    let cvx_hp = cvx_b0 + cvx_q;
+    let cvx_hr = cvx_ax * cvx_cr + cvx_hm * cvx_cg + cvx_hp * cvx_cb;
+    let cvx_hg = cvx_hp * cvx_cr + cvx_ax * cvx_cg + cvx_hm * cvx_cb;
+    let cvx_hb = cvx_hm * cvx_cr + cvx_hp * cvx_cg + cvx_ax * cvx_cb;
+    cvx_cr = cvx_hr;
+    cvx_cg = cvx_hg;
+    cvx_cb = cvx_hb;
+  }
+  // Saturation around Rec.709 luma (-2..8).
+  let cvx_sat = clamp(param("saturation"), -2.0, 8.0);
+  if (abs(cvx_sat - 1.0) > 0.00001) {
+    let cvx_yl = cvx_luma(cvx_cr, cvx_cg, cvx_cb);
+    cvx_cr = clamp(cvx_yl + (cvx_cr - cvx_yl) * cvx_sat, 0.0, 1.0);
+    cvx_cg = clamp(cvx_yl + (cvx_cg - cvx_yl) * cvx_sat, 0.0, 1.0);
+    cvx_cb = clamp(cvx_yl + (cvx_cb - cvx_yl) * cvx_sat, 0.0, 1.0);
+  } else {
+    cvx_cr = clamp(cvx_cr, 0.0, 1.0);
+    cvx_cg = clamp(cvx_cg, 0.0, 1.0);
+    cvx_cb = clamp(cvx_cb, 0.0, 1.0);
+  }
+
+
+  // Background layer: optional background input overrides the implicit source.
+  let cvx_bgon = input_available("background");
+  let cvx_br0 = cvx_bgon ? input_r("background", x, y, 0.0, 0.0) : cvx_sr;
+  let cvx_bg0 = cvx_bgon ? input_g("background", x, y, 0.0, 0.0) : cvx_sg;
+  let cvx_bb0 = cvx_bgon ? input_b("background", x, y, 0.0, 0.0) : cvx_sb;
+  let cvx_ba0 = cvx_bgon ? clamp(input_a("background", x, y, 0.0, 0.0), 0.0, 1.0) : cvx_sa;
+  let cvx_in_all = param_enum_is("input_opacity", "All Opaque");
+  let cvx_in_pre = param_enum_is("input_opacity", "As Premult");
+  let cvx_bi = (cvx_ba0 > 0.00001) ? 1.0 / cvx_ba0 : 0.0;
+  let cvx_bgr0 = cvx_in_all ? clamp(cvx_br0, 0.0, 1.0) : (cvx_in_pre ? clamp(cvx_br0, 0.0, 1.0) : clamp(cvx_br0 * cvx_bi, 0.0, 1.0));
+  let cvx_bgg0 = cvx_in_all ? clamp(cvx_bg0, 0.0, 1.0) : (cvx_in_pre ? clamp(cvx_bg0, 0.0, 1.0) : clamp(cvx_bg0 * cvx_bi, 0.0, 1.0));
+  let cvx_bgb0 = cvx_in_all ? clamp(cvx_bb0, 0.0, 1.0) : (cvx_in_pre ? clamp(cvx_bb0, 0.0, 1.0) : clamp(cvx_bb0 * cvx_bi, 0.0, 1.0));
+  let cvx_bgb = clamp(param("bg_brightness"), 0.0, 8.0);
+  let cvx_bkr = clamp(cvx_bgr0 * cvx_bgb, 0.0, 1.0);
+  let cvx_bkg = clamp(cvx_bgg0 * cvx_bgb, 0.0, 1.0);
+  let cvx_bkb = clamp(cvx_bgb0 * cvx_bgb, 0.0, 1.0);
+
+  // Combine the texture with the Background (straight channels).
+  let cvx_mode = param_enum("combine");
+  let cvx_or = cvx_cr;
+  let cvx_og = cvx_cg;
+  let cvx_ob = cvx_cb;
+  if (cvx_mode == 1.0) {
+    cvx_or = cvx_cr * cvx_bkr;
+    cvx_og = cvx_cg * cvx_bkg;
+    cvx_ob = cvx_cb * cvx_bkb;
+  } else if (cvx_mode == 2.0) {
+    cvx_or = cvx_cr + cvx_bkr;
+    cvx_og = cvx_cg + cvx_bkg;
+    cvx_ob = cvx_cb + cvx_bkb;
+  } else if (cvx_mode == 3.0) {
+    cvx_or = cvx_cr + cvx_bkr - cvx_cr * cvx_bkr;
+    cvx_og = cvx_cg + cvx_bkg - cvx_cg * cvx_bkg;
+    cvx_ob = cvx_cb + cvx_bkb - cvx_cb * cvx_bkb;
+  } else if (cvx_mode == 4.0) {
+    cvx_or = abs(cvx_cr - cvx_bkr);
+    cvx_og = abs(cvx_cg - cvx_bkg);
+    cvx_ob = abs(cvx_cb - cvx_bkb);
+  } else if (cvx_mode == 5.0) {
+    cvx_or = (cvx_bkr < 0.5) ? (2.0 * cvx_bkr * cvx_cr) : (1.0 - 2.0 * (1.0 - cvx_bkr) * (1.0 - cvx_cr));
+    cvx_og = (cvx_bkg < 0.5) ? (2.0 * cvx_bkg * cvx_cg) : (1.0 - 2.0 * (1.0 - cvx_bkg) * (1.0 - cvx_cg));
+    cvx_ob = (cvx_bkb < 0.5) ? (2.0 * cvx_bkb * cvx_cb) : (1.0 - 2.0 * (1.0 - cvx_bkb) * (1.0 - cvx_cb));
+  }
+  cvx_or = clamp(cvx_or, 0.0, 1.0);
+  cvx_og = clamp(cvx_og, 0.0, 1.0);
+  cvx_ob = clamp(cvx_ob, 0.0, 1.0);
+
+  // Output opacity: All Opaque forces alpha 1; Copy From Input copies source alpha.
+  let cvx_out_all = param_enum_is("output_opacity", "All Opaque");
+  let cvx_oa = (cvx_out_all || cvx_in_all) ? 1.0 : cvx_sa;
+
+  r = clamp(cvx_or * cvx_oa, 0.0, 1.0);
+  g = clamp(cvx_og * cvx_oa, 0.0, 1.0);
+  b = clamp(cvx_ob * cvx_oa, 0.0, 1.0);
+  a = cvx_oa;
+}

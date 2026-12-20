@@ -1,0 +1,286 @@
+// BCC Ice Halos - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 control documentation.
+// Three matte passes (extract + separable 3-tap blur) then a procedural shader:
+// chromatic 22/46 degree rings, sun dogs, upper tangent arc, circumzenithal arc,
+// pillar and parhelic circle weighted by Sun Altitude; optional gradient displacement.
+output rgba8;
+
+fn ih_luma(rr, gg, bb) = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
+fn ih_gauss(u) = exp(-0.5 * u * u);
+
+// Blend modes: 0 Add, 1 Screen.
+fn ih_blend(base, light, m) =
+  (m < 0.5) ? clamp(base + light, 0.0, 1.0) :
+  clamp(1.0 - (1.0 - base) * (1.0 - light), 0.0, 1.0);
+
+// Pass 1: matte extraction (Extract On, Position, Range).
+pass ih_matte : rgba32f {
+  let ihm_sa = clamp(a, 0.0, 1.0);
+  let ihm_inv = (ihm_sa > 0.00001) ? (1.0 / ihm_sa) : 0.0;
+  let ihm_r = clamp(r * ihm_inv, 0.0, 1.0);
+  let ihm_g = clamp(g * ihm_inv, 0.0, 1.0);
+  let ihm_b = clamp(b * ihm_inv, 0.0, 1.0);
+  let ihm_max = max(ihm_r, max(ihm_g, ihm_b));
+  let ihm_min = min(ihm_r, min(ihm_g, ihm_b));
+  let ihm_del = ihm_max - ihm_min;
+  let ihm_sat = (ihm_max > 0.00001) ? (ihm_del / ihm_max) : 0.0;
+  let ihm_hue = 0.0;
+  if (ihm_del > 0.00001) {
+    if (ihm_max == ihm_r) {
+      ihm_hue = fract((ihm_g - ihm_b) / (6.0 * ihm_del));
+    } else if (ihm_max == ihm_g) {
+      ihm_hue = fract((ihm_b - ihm_r) / (6.0 * ihm_del) + 0.3333333);
+    } else {
+      ihm_hue = fract((ihm_r - ihm_g) / (6.0 * ihm_del) + 0.6666667);
+    }
+  }
+  let ihm_pos = clamp(param("matte_position"), 0.0, 100.0) / 100.0;
+  let ihm_rng = clamp(param("matte_range"), 0.0, 100.0) / 100.0;
+  let ihm_ex = param_enum("extract_on");
+  let ihm_val = 0.0;
+  let ihm_diff = 0.0;
+  if (ihm_ex < 0.5) {
+    // Luminance.
+    ihm_val = ih_luma(ihm_r, ihm_g, ihm_b);
+    ihm_diff = abs(ihm_val - ihm_pos);
+  } else if (ihm_ex < 1.5) {
+    // Hue: circular distance around the color wheel, scaled to 0..1.
+    let ihm_hd0 = abs(ihm_hue - ihm_pos);
+    let ihm_hd1 = (ihm_hd0 > 0.5) ? (1.0 - ihm_hd0) : ihm_hd0;
+    ihm_diff = ihm_hd1 * 2.0;
+  } else if (ihm_ex < 2.5) {
+    // Saturation.
+    ihm_diff = abs(ihm_sat - ihm_pos);
+  } else if (ihm_ex < 3.5) {
+    // Average RGB.
+    ihm_val = (ihm_r + ihm_g + ihm_b) / 3.0;
+    ihm_diff = abs(ihm_val - ihm_pos);
+  } else if (ihm_ex < 4.5) {
+    // Red.
+    ihm_diff = abs(ihm_r - ihm_pos);
+  } else if (ihm_ex < 5.5) {
+    // Green.
+    ihm_diff = abs(ihm_g - ihm_pos);
+  } else if (ihm_ex < 6.5) {
+    // Blue.
+    ihm_diff = abs(ihm_b - ihm_pos);
+  } else if (ihm_ex < 7.5) {
+    // Cyan strength.
+    ihm_val = (1.0 - ihm_r) * 0.5 * (ihm_g + ihm_b);
+    ihm_diff = abs(ihm_val - ihm_pos);
+  } else if (ihm_ex < 8.5) {
+    // Magenta strength.
+    ihm_val = (1.0 - ihm_g) * 0.5 * (ihm_r + ihm_b);
+    ihm_diff = abs(ihm_val - ihm_pos);
+  } else {
+    // Yellow strength.
+    ihm_val = (1.0 - ihm_b) * 0.5 * (ihm_r + ihm_g);
+    ihm_diff = abs(ihm_val - ihm_pos);
+  }
+  let ihm_w = max(ihm_rng, 0.001);
+  let ihm_lo = ihm_w * 0.5;
+  let ihm_hi = ihm_lo + 0.05;
+  let ihm_m = 1.0 - smoothstep(ihm_lo, ihm_hi, ihm_diff);
+  r = ihm_m;
+  g = ihm_m;
+  b = ihm_m;
+  a = 1.0;
+}
+
+// Pass 2: horizontal 3-tap Gaussian blur of the extracted matte.
+pass ih_matte_h : rgba32f {
+  let ihh_sig = clamp(param("matte_blur"), 0.0, 100.0) * 0.5;
+  let ihh_m = 0.0;
+  if (ihh_sig > 0.25) {
+    let ihh_o = ihh_sig * 1.41421356;
+    ihh_m = 0.25 * pass_r("ih_matte", -ihh_o, 0.0, 0.0, 0.0) + 0.5 * pass_r("ih_matte", 0.0, 0.0, 0.0, 0.0) + 0.25 * pass_r("ih_matte", ihh_o, 0.0, 0.0, 0.0);
+  } else {
+    ihh_m = pass_r("ih_matte", 0.0, 0.0, 0.0, 0.0);
+  }
+  r = ihh_m;
+  g = ihh_m;
+  b = ihh_m;
+  a = 1.0;
+}
+
+// Pass 3: vertical 3-tap Gaussian blur of the extracted matte.
+pass ih_matte_v : rgba32f {
+  let ihv_sig = clamp(param("matte_blur"), 0.0, 100.0) * 0.5;
+  let ihv_m = 0.0;
+  if (ihv_sig > 0.25) {
+    let ihv_o = ihv_sig * 1.41421356;
+    ihv_m = 0.25 * pass_r("ih_matte_h", 0.0, -ihv_o, 0.0, 0.0) + 0.5 * pass_r("ih_matte_h", 0.0, 0.0, 0.0, 0.0) + 0.25 * pass_r("ih_matte_h", 0.0, ihv_o, 0.0, 0.0);
+  } else {
+    ihv_m = pass_r("ih_matte_h", 0.0, 0.0, 0.0, 0.0);
+  }
+  r = ihv_m;
+  g = ihv_m;
+  b = ihv_m;
+  a = 1.0;
+}
+
+shader {
+  let ih_sa = clamp(a, 0.0, 1.0);
+  let ih_inv = (ih_sa > 0.00001) ? (1.0 / ih_sa) : 0.0;
+  let ih_sr = clamp(r * ih_inv, 0.0, 1.0);
+  let ih_sg = clamp(g * ih_inv, 0.0, 1.0);
+  let ih_sb = clamp(b * ih_inv, 0.0, 1.0);
+  let ih_m = clamp(pass_r("ih_matte_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+
+  if (param_enum_is("view", "Matte")) {
+    // Matte view: blurred extracted matte as grayscale premultiplied by source alpha.
+    let ih_mg = ih_m * ih_sa;
+    r = ih_mg;
+    g = ih_mg;
+    b = ih_mg;
+    a = ih_sa;
+  } else {
+    // Position and optional luminance-gradient displacement (4 source luma taps).
+    let ih_px = x - param_x("position") * width;
+    let ih_py = y - param_y("position") * height;
+    let ih_disp = clamp(param("displacement"), 0.0, 100.0);
+    if (ih_disp > 0.01) {
+      let ih_dl = ih_luma(sample_r(-1.0, 0.0), sample_g(-1.0, 0.0), sample_b(-1.0, 0.0));
+      let ih_dr = ih_luma(sample_r(1.0, 0.0), sample_g(1.0, 0.0), sample_b(1.0, 0.0));
+      let ih_du = ih_luma(sample_r(0.0, -1.0), sample_g(0.0, -1.0), sample_b(0.0, -1.0));
+      let ih_dd = ih_luma(sample_r(0.0, 1.0), sample_g(0.0, 1.0), sample_b(0.0, 1.0));
+      let ih_gx = 0.5 * (ih_dr - ih_dl);
+      let ih_gy = 0.5 * (ih_dd - ih_du);
+      ih_px = ih_px - ih_gx * ih_disp * 0.6;
+      ih_py = ih_py - ih_gy * ih_disp * 0.6;
+    }
+
+    // Scaled polar coordinates: 22 degree halo radius R, vertical anisotropy ys.
+    let ih_sx0 = clamp(param("scale_x"), 10.0, 400.0);
+    let ih_sy0 = param_bool("gang_scale") ? ih_sx0 : clamp(param("scale_y"), 10.0, 400.0);
+    let ih_R = max(min(width, height) * 0.5 * ih_sx0 / 100.0, 1.0);
+    let ih_ys = max(ih_sy0 / ih_sx0, 0.05);
+    let ih_qx = ih_px / ih_R;
+    let ih_qy = ih_py / (ih_R * ih_ys);
+    let ih_q = hypot(ih_qx, ih_qy);
+    let ih_blur = clamp(param("halo_blur"), 0.0, 100.0);
+    let ih_w = clamp((1.5 + ih_blur * 0.35) / ih_R, 0.004, 0.35);
+
+    // Sun-altitude weights: low = sun dogs/pillar/parhelic; mid = 22/46 rings + tangent arc; high = CZA.
+    let ih_alt = clamp(param("sun_altitude"), 0.0, 90.0) / 90.0;
+    let ih_low = 1.0 - smoothstep(0.0, 0.55, ih_alt);
+    let ih_mid = exp(-0.5 * pow((ih_alt - 0.45) / 0.27, 2.0));
+    let ih_high = smoothstep(0.55, 0.95, ih_alt);
+
+    // 22 degree chromatic ring: red inside, green centre, blue outside.
+    let ih_sh22 = ih_w * 0.55;
+    let ih_r22r = ih_gauss((ih_q - (1.0 - ih_sh22)) / ih_w);
+    let ih_r22g = ih_gauss((ih_q - 1.0) / ih_w);
+    let ih_r22b = ih_gauss((ih_q - (1.0 + ih_sh22)) / ih_w);
+    let ih_w22 = (0.46 + 0.24 * ih_mid + 0.08 * ih_high) * 0.90;
+
+    // 46 degree fainter chromatic ring.
+    let ih_q46 = 2.0909;
+    let ih_w46 = ih_w * 1.55;
+    let ih_sh46 = ih_w46 * 0.45;
+    let ih_a46 = 0.22 + 0.10 * ih_mid + 0.05 * ih_high;
+    let ih_r46r = ih_gauss((ih_q - (ih_q46 - ih_sh46)) / ih_w46) * ih_a46;
+    let ih_r46g = ih_gauss((ih_q - ih_q46) / ih_w46) * ih_a46;
+    let ih_r46b = ih_gauss((ih_q - (ih_q46 + ih_sh46)) / ih_w46) * ih_a46;
+
+    // Sun dogs (parhelia): folded |qx| pair at radius ~1 with chromatic dispersion, vertical flare.
+    let ih_ax = abs(ih_qx);
+    let ih_dsx = 0.048 + 3.0 * ih_w;
+    let ih_dsy = 0.13 + 4.5 * ih_w;
+    let ih_dsh = 0.030 + 1.2 * ih_w;
+    let ih_dyv = ih_gauss(ih_qy / ih_dsy);
+    let ih_d0r = ih_gauss((ih_ax - (1.0 - ih_dsh)) / ih_dsx) * ih_dyv;
+    let ih_d0g = ih_gauss((ih_ax - 1.0) / ih_dsx) * ih_dyv;
+    let ih_d0b = ih_gauss((ih_ax - (1.0 + ih_dsh)) / ih_dsx) * ih_dyv;
+    let ih_wd = 0.28 + 1.05 * ih_low;
+
+    // Upper tangent arc touching the 22 degree halo at the top.
+    let ih_phi = acos(clamp(-ih_qy / max(ih_q, 0.0001), -1.0, 1.0));
+    let ih_twin = smoothstep(0.0, 0.08, -ih_qy) * ih_gauss(ih_phi / 0.62);
+    let ih_trad = 1.0 + 0.17 * (1.0 - cos(ih_phi));
+    let ih_tw = ih_w * 1.45;
+    let ih_tsh = ih_tw * 0.40;
+    let ih_t0r = ih_gauss((ih_q - (ih_trad - ih_tsh)) / ih_tw) * ih_twin;
+    let ih_t0g = ih_gauss((ih_q - ih_trad) / ih_tw) * ih_twin;
+    let ih_t0b = ih_gauss((ih_q - (ih_trad + ih_tsh)) / ih_tw) * ih_twin;
+    let ih_wt = 0.10 + 0.85 * ih_mid + 0.06 * ih_low;
+
+    // Circumzenithal arc: colorful smile on a circle above the sun, bottom half selected.
+    let ih_cv = ih_qy + 2.05;
+    let ih_cq = hypot(ih_qx, ih_cv);
+    let ih_cwin = ih_gauss(ih_qx / 0.36) * smoothstep(0.0, 0.15, ih_cv);
+    let ih_cw = ih_w * 1.45;
+    let ih_csh = ih_cw * 0.95;
+    let ih_c0r = ih_gauss((ih_cq - (0.55 - ih_csh)) / ih_cw) * ih_cwin;
+    let ih_c0g = ih_gauss((ih_cq - 0.55) / ih_cw) * ih_cwin;
+    let ih_c0b = ih_gauss((ih_cq - (0.55 + ih_csh)) / ih_cw) * ih_cwin;
+    let ih_wc = 0.12 + 1.0 * ih_high + 0.05 * ih_mid;
+
+    // Parhelic circle (horizontal white line) and light pillar (vertical streak).
+    let ih_par = ih_gauss(ih_qy / (0.020 + 1.2 * ih_w)) / (1.0 + 0.22 * ih_qx * ih_qx);
+    let ih_wp = 0.42 * ih_low;
+    let ih_pil = ih_gauss(ih_qx / (0.028 + 2.2 * ih_w)) * exp(-abs(ih_qy) * 0.72);
+    let ih_wl = 0.52 * ih_low + 0.05;
+
+    let ih_ar = ih_w22 * ih_r22r + ih_r46r + ih_wd * ih_d0r + ih_wt * ih_t0r + ih_wc * ih_c0r + ih_wp * ih_par * 0.85 + ih_wl * ih_pil * 0.95;
+    let ih_ag = ih_w22 * ih_r22g + ih_r46g + ih_wd * ih_d0g + ih_wt * ih_t0g + ih_wc * ih_c0g + ih_wp * ih_par * 0.95 + ih_wl * ih_pil * 0.92;
+    let ih_ab = ih_w22 * ih_r22b + ih_r46b + ih_wd * ih_d0b + ih_wt * ih_t0b + ih_wc * ih_c0b + ih_wp * ih_par * 1.05 + ih_wl * ih_pil * 0.98;
+
+    let ih_br = clamp(param("brightness"), 0.0, 500.0) / 100.0;
+    let ih_mask = 1.0;
+    if (param_enum_is("halo_blend", "Matte")) {
+      ih_mask = ih_m;
+    }
+    let ih_hr = max(ih_ar * ih_br * ih_mask, 0.0);
+    let ih_hg = max(ih_ag * ih_br * ih_mask, 0.0);
+    let ih_hb = max(ih_ab * ih_br * ih_mask, 0.0);
+    let ih_hpr = clamp(ih_hr, 0.0, 1.0);
+    let ih_hpg = clamp(ih_hg, 0.0, 1.0);
+    let ih_hpb = clamp(ih_hb, 0.0, 1.0);
+    let ih_ha = clamp(max(ih_hr, max(ih_hg, ih_hb)), 0.0, 1.0);
+
+    if (param_enum_is("view", "Halo")) {
+      // Isolated premultiplied halo layer; alpha = strongest channel.
+      r = ih_hpr;
+      g = ih_hpg;
+      b = ih_hpb;
+      a = ih_ha;
+    } else {
+      let ih_mode = param_enum("blend_mode");
+      let ih_gsr = (ih_ha > 0.00001) ? clamp(ih_hpr / ih_ha, 0.0, 1.0) : 0.0;
+      let ih_gsg = (ih_ha > 0.00001) ? clamp(ih_hpg / ih_ha, 0.0, 1.0) : 0.0;
+      let ih_gsb = (ih_ha > 0.00001) ? clamp(ih_hpb / ih_ha, 0.0, 1.0) : 0.0;
+      let ih_fr = ih_blend(ih_sr, ih_gsr, ih_mode);
+      let ih_fg = ih_blend(ih_sg, ih_gsg, ih_mode);
+      let ih_fb = ih_blend(ih_sb, ih_gsb, ih_mode);
+
+      let ih_oa = clamp(ih_sa + ih_ha * (1.0 - ih_sa), 0.0, 1.0);
+      let ih_fpr = ih_fr * ih_oa;
+      let ih_fpg = ih_fg * ih_oa;
+      let ih_fpb = ih_fb * ih_oa;
+
+      // Behind source: source over halo, hidden behind opaque pixels.
+      let ih_bhr = clamp(ih_sr * ih_sa + ih_hpr * (1.0 - ih_sa), 0.0, ih_oa);
+      let ih_bhg = clamp(ih_sg * ih_sa + ih_hpg * (1.0 - ih_sa), 0.0, ih_oa);
+      let ih_bhb = clamp(ih_sb * ih_sa + ih_hpb * (1.0 - ih_sa), 0.0, ih_oa);
+
+      let ih_under = clamp(param("halo_under_source"), 0.0, 100.0) / 100.0;
+      let ih_pr = mix(ih_fpr, ih_bhr, ih_under);
+      let ih_pg = mix(ih_fpg, ih_bhg, ih_under);
+      let ih_pb = mix(ih_fpb, ih_bhb, ih_under);
+      let ih_sr2 = (ih_oa > 0.00001) ? clamp(ih_pr / ih_oa, 0.0, 1.0) : 0.0;
+      let ih_sg2 = (ih_oa > 0.00001) ? clamp(ih_pg / ih_oa, 0.0, 1.0) : 0.0;
+      let ih_sb2 = (ih_oa > 0.00001) ? clamp(ih_pb / ih_oa, 0.0, 1.0) : 0.0;
+
+      let ih_mx = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+      let ih_fa = clamp(mix(ih_oa, ih_sa, ih_mx), 0.0, 1.0);
+      let ih_or = clamp(mix(ih_sr2, ih_sr, ih_mx), 0.0, 1.0);
+      let ih_og = clamp(mix(ih_sg2, ih_sg, ih_mx), 0.0, 1.0);
+      let ih_ob = clamp(mix(ih_sb2, ih_sb, ih_mx), 0.0, 1.0);
+      r = ih_or * ih_fa;
+      g = ih_og * ih_fa;
+      b = ih_ob * ih_fa;
+      a = ih_fa;
+    }
+  }
+}

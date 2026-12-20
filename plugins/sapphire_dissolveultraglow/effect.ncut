@@ -1,0 +1,607 @@
+// DissolveUltraGlow - NinoCut MainFX (v3)
+// Clean-room remake of the documented Boris FX Sapphire 2027 DissolveUltraGlow (S_DissolveUltraGlow) transition.
+// Multipass (7 rgba32f passes + final shader): thresholded glow source, 5-tap separable primary glow,
+// 3-tap separable after-glow, 3-tap horizontal/vertical streaks, final glow/atmosphere/edge combine.
+// Bounded taps, nearest input sampling, exact effective progress 0/1 early-outs.
+output rgba8;
+
+fn dug_speed_p(p, speed) = clamp((p - 0.5) * speed + 0.5, 0.0, 1.0);
+fn dug_luma(rr, gg, bb) = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
+fn dug_gw(k) =
+  (k < -1.5) ? 0.0544887 : ((k < -0.5) ? 0.2442013 : ((k < 0.5) ? 0.4026193 : ((k < 1.5) ? 0.2442013 : 0.0544887)));
+fn dug_aw(k) = (k < -0.5) ? 0.25 : ((k < 0.5) ? 0.5 : 0.25);
+fn dug_sw(k) = (k < -0.5) ? 0.3 : ((k < 0.5) ? 0.4 : 0.3);
+
+// Pass 1: thresholded glow source from the dissolving clips (with optional Glow From Alpha, Glow Bias and pre-glow atmosphere).
+pass dug_prep : rgba32f {
+  r = 0.0; g = 0.0; b = 0.0; a = 0.0;
+  let dugp_raw = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let dugp_tot = duration * fps;
+    dugp_raw = (dugp_tot > 1.000001) ? clamp(frame / (dugp_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let dugp_p = dugp_raw;
+  if (param_enum_is("transition_dir", "Dissolve On from Bg")) { dugp_p = 1.0 - dugp_p; }
+  if ((dugp_p > 0.000001) && (dugp_p < 0.999999)) {
+    let dugp_pd = dug_speed_p(dugp_p, clamp(param("dissolve_speed"), 1.0, 10.0));
+    let dugp_pre = param_enum_is("opacity", "As Premult");
+    let dugp_sa = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+    let dugp_ta = clamp(input_a("to", x, y, 0.0, 0.0), 0.0, 1.0);
+    let dugp_sr = sample_r(0.0, 0.0);
+    let dugp_sg = sample_g(0.0, 0.0);
+    let dugp_sb = sample_b(0.0, 0.0);
+    let dugp_tr = input_r("to", x, y, 0.0, 0.0);
+    let dugp_tg = input_g("to", x, y, 0.0, 0.0);
+    let dugp_tb = input_b("to", x, y, 0.0, 0.0);
+    if (!dugp_pre) {
+      let dugp_su = (dugp_sa > 0.00001) ? (1.0 / dugp_sa) : 0.0;
+      let dugp_tu = (dugp_ta > 0.00001) ? (1.0 / dugp_ta) : 0.0;
+      dugp_sr = clamp(dugp_sr * dugp_su, 0.0, 4.0);
+      dugp_sg = clamp(dugp_sg * dugp_su, 0.0, 4.0);
+      dugp_sb = clamp(dugp_sb * dugp_su, 0.0, 4.0);
+      dugp_tr = clamp(dugp_tr * dugp_tu, 0.0, 4.0);
+      dugp_tg = clamp(dugp_tg * dugp_tu, 0.0, 4.0);
+      dugp_tb = clamp(dugp_tb * dugp_tu, 0.0, 4.0);
+    }
+    let dugp_cr = mix(dugp_sr, dugp_tr, dugp_pd);
+    let dugp_cg = mix(dugp_sg, dugp_tg, dugp_pd);
+    let dugp_cb = mix(dugp_sb, dugp_tb, dugp_pd);
+    let dugp_ca = clamp(mix(dugp_sa, dugp_ta, dugp_pd), 0.0, 1.0);
+    let dugp_gfa = clamp(param("glow_from_alpha"), 0.0, 1.0);
+    let dugp_gr = mix(dugp_cr, dugp_ca, dugp_gfa);
+    let dugp_gg = mix(dugp_cg, dugp_ca, dugp_gfa);
+    let dugp_gb = mix(dugp_cb, dugp_ca, dugp_gfa);
+
+    if (param_bool("atmosphere") && param_bool("apply_pre_glow")) {
+      let dugp_fr = clamp(param("atmosphere_freq"), 0.1, 20.0);
+      let dugp_sd = clamp(param("atmosphere_seed"), 0.0, 10.0);
+      let dugp_sp = clamp(param("atmosphere_speed"), -10.0, 10.0);
+      let dugp_dt = clamp(param("atmosphere_detail"), 0.0, 1.0);
+      let dugp_oc = 1.0 + floor(dugp_dt * 3.99);
+      let dugp_nx = (x / max(width, 1.0)) * dugp_fr + dugp_sd * 13.1;
+      let dugp_ny = (y / max(height, 1.0)) * dugp_fr + time * dugp_sp * 0.35 + dugp_sd * 7.7;
+      let dugp_n = fbm2(dugp_nx, dugp_ny, dugp_sd + 0.37, dugp_oc);
+      let dugp_li = clamp(param("atmosphere_lights"), 0.0, 4.0);
+      let dugp_dk = clamp(param("atmosphere_darks"), -2.0, 2.0);
+      let dugp_am = clamp(param("atmosphere_amp"), 0.0, 4.0);
+      let dugp_af = max(0.0, 1.0 + dugp_am * (dugp_li * (dugp_n - 0.5) + dugp_dk * 0.25));
+      dugp_gr = dugp_gr * dugp_af;
+      dugp_gg = dugp_gg * dugp_af;
+      dugp_gb = dugp_gb * dugp_af;
+    }
+
+    let dugp_th = clamp(param("threshold"), 0.0, 4.0);
+    let dugp_tar = dugp_th + clamp(param_r("threshold_add_color"), -2.0, 2.0);
+    let dugp_tag = dugp_th + clamp(param_g("threshold_add_color"), -2.0, 2.0);
+    let dugp_tab = dugp_th + clamp(param_b("threshold_add_color"), -2.0, 2.0);
+    let dugp_hr = clamp(max(dugp_gr - dugp_tar, 0.0) / max(1.0 - dugp_tar, 0.01), 0.0, 1.0);
+    let dugp_hg = clamp(max(dugp_gg - dugp_tag, 0.0) / max(1.0 - dugp_tag, 0.01), 0.0, 1.0);
+    let dugp_hb = clamp(max(dugp_gb - dugp_tab, 0.0) / max(1.0 - dugp_tab, 0.01), 0.0, 1.0);
+    let dugp_bi = clamp(param("glow_bias"), -3.0, 3.0);
+    let dugp_ex = exp2(-dugp_bi);
+    r = (dugp_hr > 0.000001) ? pow(dugp_hr, dugp_ex) : 0.0;
+    g = (dugp_hg > 0.000001) ? pow(dugp_hg, dugp_ex) : 0.0;
+    b = (dugp_hb > 0.000001) ? pow(dugp_hb, dugp_ex) : 0.0;
+    a = 0.0;
+  }
+}
+
+// Pass 2: primary glow horizontal 5-tap Gaussian (separable).
+pass dug_ph : rgba32f {
+  r = 0.0; g = 0.0; b = 0.0; a = 0.0;
+  let dugh_raw = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let dugh_tot = duration * fps;
+    dugh_raw = (dugh_tot > 1.000001) ? clamp(frame / (dugh_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let dugh_p = dugh_raw;
+  if (param_enum_is("transition_dir", "Dissolve On from Bg")) { dugh_p = 1.0 - dugh_p; }
+  if ((dugh_p > 0.000001) && (dugh_p < 0.999999)) {
+    let dugh_fs = exp2(clamp(param("glow_falloff"), -2.0, 2.0) * 0.75);
+    let dugh_bx = clamp(param("glow_width"), 0.0, 2.0) * dugh_fs * 0.5 * max(width, 1.0) * clamp(param("width_x"), 0.0, 4.0);
+    let dugh_sr = dugh_bx * clamp(param("width_red"), 0.0, 4.0);
+    let dugh_sg = dugh_bx * clamp(param("width_green"), 0.0, 4.0);
+    let dugh_sb = dugh_bx * clamp(param("width_blue"), 0.0, 4.0);
+    let dugh_ref = param_enum_is("edge_mode", "Reflect");
+    let dugh_wrap = dugh_ref ? 2.0 : 0.0;
+    let dugh_r = 0.0;
+    let dugh_g = 0.0;
+    let dugh_b = 0.0;
+    if (dugh_sr < 0.05) {
+      dugh_r = pass_r("dug_prep", 0.0, 0.0, 1.0, dugh_wrap);
+    } else {
+      for (let dugh_kr = -2.0; dugh_kr <= 2.0; dugh_kr += 1.0) {
+        let dugh_or = dugh_kr * dugh_sr;
+        if (dugh_ref || ((x + dugh_or >= 0.0) && (x + dugh_or <= width - 1.0))) {
+          dugh_r += dug_gw(dugh_kr) * pass_r("dug_prep", dugh_or, 0.0, 1.0, dugh_wrap);
+        }
+      }
+    }
+    if (dugh_sg < 0.05) {
+      dugh_g = pass_g("dug_prep", 0.0, 0.0, 1.0, dugh_wrap);
+    } else {
+      for (let dugh_kg = -2.0; dugh_kg <= 2.0; dugh_kg += 1.0) {
+        let dugh_og = dugh_kg * dugh_sg;
+        if (dugh_ref || ((x + dugh_og >= 0.0) && (x + dugh_og <= width - 1.0))) {
+          dugh_g += dug_gw(dugh_kg) * pass_g("dug_prep", dugh_og, 0.0, 1.0, dugh_wrap);
+        }
+      }
+    }
+    if (dugh_sb < 0.05) {
+      dugh_b = pass_b("dug_prep", 0.0, 0.0, 1.0, dugh_wrap);
+    } else {
+      for (let dugh_kb = -2.0; dugh_kb <= 2.0; dugh_kb += 1.0) {
+        let dugh_ob = dugh_kb * dugh_sb;
+        if (dugh_ref || ((x + dugh_ob >= 0.0) && (x + dugh_ob <= width - 1.0))) {
+          dugh_b += dug_gw(dugh_kb) * pass_b("dug_prep", dugh_ob, 0.0, 1.0, dugh_wrap);
+        }
+      }
+    }
+    r = dugh_r;
+    g = dugh_g;
+    b = dugh_b;
+    a = 0.0;
+  }
+}
+
+// Pass 3: primary glow vertical 5-tap Gaussian (separable).
+pass dug_pv : rgba32f {
+  r = 0.0; g = 0.0; b = 0.0; a = 0.0;
+  let dugv_raw = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let dugv_tot = duration * fps;
+    dugv_raw = (dugv_tot > 1.000001) ? clamp(frame / (dugv_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let dugv_p = dugv_raw;
+  if (param_enum_is("transition_dir", "Dissolve On from Bg")) { dugv_p = 1.0 - dugv_p; }
+  if ((dugv_p > 0.000001) && (dugv_p < 0.999999)) {
+    let dugv_fs = exp2(clamp(param("glow_falloff"), -2.0, 2.0) * 0.75);
+    let dugv_bx = clamp(param("glow_width"), 0.0, 2.0) * dugv_fs * 0.5 * max(height, 1.0) * clamp(param("width_y"), 0.0, 4.0);
+    let dugv_sr = dugv_bx * clamp(param("width_red"), 0.0, 4.0);
+    let dugv_sg = dugv_bx * clamp(param("width_green"), 0.0, 4.0);
+    let dugv_sb = dugv_bx * clamp(param("width_blue"), 0.0, 4.0);
+    let dugv_ref = param_enum_is("edge_mode", "Reflect");
+    let dugv_wrap = dugv_ref ? 2.0 : 0.0;
+    let dugv_r = 0.0;
+    let dugv_g = 0.0;
+    let dugv_b = 0.0;
+    if (dugv_sr < 0.05) {
+      dugv_r = pass_r("dug_ph", 0.0, 0.0, 1.0, dugv_wrap);
+    } else {
+      for (let dugv_kr = -2.0; dugv_kr <= 2.0; dugv_kr += 1.0) {
+        let dugv_or = dugv_kr * dugv_sr;
+        if (dugv_ref || ((y + dugv_or >= 0.0) && (y + dugv_or <= height - 1.0))) {
+          dugv_r += dug_gw(dugv_kr) * pass_r("dug_ph", 0.0, dugv_or, 1.0, dugv_wrap);
+        }
+      }
+    }
+    if (dugv_sg < 0.05) {
+      dugv_g = pass_g("dug_ph", 0.0, 0.0, 1.0, dugv_wrap);
+    } else {
+      for (let dugv_kg = -2.0; dugv_kg <= 2.0; dugv_kg += 1.0) {
+        let dugv_og = dugv_kg * dugv_sg;
+        if (dugv_ref || ((y + dugv_og >= 0.0) && (y + dugv_og <= height - 1.0))) {
+          dugv_g += dug_gw(dugv_kg) * pass_g("dug_ph", 0.0, dugv_og, 1.0, dugv_wrap);
+        }
+      }
+    }
+    if (dugv_sb < 0.05) {
+      dugv_b = pass_b("dug_ph", 0.0, 0.0, 1.0, dugv_wrap);
+    } else {
+      for (let dugv_kb = -2.0; dugv_kb <= 2.0; dugv_kb += 1.0) {
+        let dugv_ob = dugv_kb * dugv_sb;
+        if (dugv_ref || ((y + dugv_ob >= 0.0) && (y + dugv_ob <= height - 1.0))) {
+          dugv_b += dug_gw(dugv_kb) * pass_b("dug_ph", 0.0, dugv_ob, 1.0, dugv_wrap);
+        }
+      }
+    }
+    r = dugv_r;
+    g = dugv_g;
+    b = dugv_b;
+    a = 0.0;
+  }
+}
+
+// Pass 4: secondary after-glow horizontal 3-tap pass over the primary glow.
+pass dug_ah : rgba32f {
+  r = 0.0; g = 0.0; b = 0.0; a = 0.0;
+  let duga_raw = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let duga_tot = duration * fps;
+    duga_raw = (duga_tot > 1.000001) ? clamp(frame / (duga_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let duga_p = duga_raw;
+  if (param_enum_is("transition_dir", "Dissolve On from Bg")) { duga_p = 1.0 - duga_p; }
+  let duga_on = clamp(param("after_glow_width"), 0.0, 4.0) > 0.0001;
+  if ((duga_p > 0.000001) && (duga_p < 0.999999) && duga_on) {
+    let duga_fs = exp2(clamp(param("glow_falloff"), -2.0, 2.0) * 0.75);
+    let duga_bx = clamp(param("after_glow_width"), 0.0, 4.0) * duga_fs * 0.5 * max(width, 1.0) * clamp(param("after_glow_stretch_x"), 0.0, 4.0);
+    let duga_sr = duga_bx * clamp(param("width_red"), 0.0, 4.0);
+    let duga_sg = duga_bx * clamp(param("width_green"), 0.0, 4.0);
+    let duga_sb = duga_bx * clamp(param("width_blue"), 0.0, 4.0);
+    let duga_ref = param_enum_is("edge_mode", "Reflect");
+    let duga_wrap = duga_ref ? 2.0 : 0.0;
+    let duga_r = 0.0;
+    let duga_g = 0.0;
+    let duga_b = 0.0;
+    if (duga_sr < 0.05) {
+      duga_r = pass_r("dug_pv", 0.0, 0.0, 1.0, duga_wrap);
+    } else {
+      for (let duga_kr = -1.0; duga_kr <= 1.0; duga_kr += 1.0) {
+        let duga_or = duga_kr * duga_sr;
+        if (duga_ref || ((x + duga_or >= 0.0) && (x + duga_or <= width - 1.0))) {
+          duga_r += dug_aw(duga_kr) * pass_r("dug_pv", duga_or, 0.0, 1.0, duga_wrap);
+        }
+      }
+    }
+    if (duga_sg < 0.05) {
+      duga_g = pass_g("dug_pv", 0.0, 0.0, 1.0, duga_wrap);
+    } else {
+      for (let duga_kg = -1.0; duga_kg <= 1.0; duga_kg += 1.0) {
+        let duga_og = duga_kg * duga_sg;
+        if (duga_ref || ((x + duga_og >= 0.0) && (x + duga_og <= width - 1.0))) {
+          duga_g += dug_aw(duga_kg) * pass_g("dug_pv", duga_og, 0.0, 1.0, duga_wrap);
+        }
+      }
+    }
+    if (duga_sb < 0.05) {
+      duga_b = pass_b("dug_pv", 0.0, 0.0, 1.0, duga_wrap);
+    } else {
+      for (let duga_kb = -1.0; duga_kb <= 1.0; duga_kb += 1.0) {
+        let duga_ob = duga_kb * duga_sb;
+        if (duga_ref || ((x + duga_ob >= 0.0) && (x + duga_ob <= width - 1.0))) {
+          duga_b += dug_aw(duga_kb) * pass_b("dug_pv", duga_ob, 0.0, 1.0, duga_wrap);
+        }
+      }
+    }
+    r = duga_r;
+    g = duga_g;
+    b = duga_b;
+    a = 0.0;
+  }
+}
+
+// Pass 5: secondary after-glow vertical 3-tap pass.
+pass dug_av : rgba32f {
+  r = 0.0; g = 0.0; b = 0.0; a = 0.0;
+  let dugz_raw = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let dugz_tot = duration * fps;
+    dugz_raw = (dugz_tot > 1.000001) ? clamp(frame / (dugz_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let dugz_p = dugz_raw;
+  if (param_enum_is("transition_dir", "Dissolve On from Bg")) { dugz_p = 1.0 - dugz_p; }
+  let dugz_on = clamp(param("after_glow_width"), 0.0, 4.0) > 0.0001;
+  if ((dugz_p > 0.000001) && (dugz_p < 0.999999) && dugz_on) {
+    let dugz_fs = exp2(clamp(param("glow_falloff"), -2.0, 2.0) * 0.75);
+    let dugz_bx = clamp(param("after_glow_width"), 0.0, 4.0) * dugz_fs * 0.5 * max(height, 1.0) * clamp(param("after_glow_stretch_y"), 0.0, 4.0);
+    let dugz_sr = dugz_bx * clamp(param("width_red"), 0.0, 4.0);
+    let dugz_sg = dugz_bx * clamp(param("width_green"), 0.0, 4.0);
+    let dugz_sb = dugz_bx * clamp(param("width_blue"), 0.0, 4.0);
+    let dugz_ref = param_enum_is("edge_mode", "Reflect");
+    let dugz_wrap = dugz_ref ? 2.0 : 0.0;
+    let dugz_r = 0.0;
+    let dugz_g = 0.0;
+    let dugz_b = 0.0;
+    if (dugz_sr < 0.05) {
+      dugz_r = pass_r("dug_ah", 0.0, 0.0, 1.0, dugz_wrap);
+    } else {
+      for (let dugz_kr = -1.0; dugz_kr <= 1.0; dugz_kr += 1.0) {
+        let dugz_or = dugz_kr * dugz_sr;
+        if (dugz_ref || ((y + dugz_or >= 0.0) && (y + dugz_or <= height - 1.0))) {
+          dugz_r += dug_aw(dugz_kr) * pass_r("dug_ah", 0.0, dugz_or, 1.0, dugz_wrap);
+        }
+      }
+    }
+    if (dugz_sg < 0.05) {
+      dugz_g = pass_g("dug_ah", 0.0, 0.0, 1.0, dugz_wrap);
+    } else {
+      for (let dugz_kg = -1.0; dugz_kg <= 1.0; dugz_kg += 1.0) {
+        let dugz_og = dugz_kg * dugz_sg;
+        if (dugz_ref || ((y + dugz_og >= 0.0) && (y + dugz_og <= height - 1.0))) {
+          dugz_g += dug_aw(dugz_kg) * pass_g("dug_ah", 0.0, dugz_og, 1.0, dugz_wrap);
+        }
+      }
+    }
+    if (dugz_sb < 0.05) {
+      dugz_b = pass_b("dug_ah", 0.0, 0.0, 1.0, dugz_wrap);
+    } else {
+      for (let dugz_kb = -1.0; dugz_kb <= 1.0; dugz_kb += 1.0) {
+        let dugz_ob = dugz_kb * dugz_sb;
+        if (dugz_ref || ((y + dugz_ob >= 0.0) && (y + dugz_ob <= height - 1.0))) {
+          dugz_b += dug_aw(dugz_kb) * pass_b("dug_ah", 0.0, dugz_ob, 1.0, dugz_wrap);
+        }
+      }
+    }
+    r = dugz_r;
+    g = dugz_g;
+    b = dugz_b;
+    a = 0.0;
+  }
+}
+
+// Pass 6: horizontal streaks (3 taps across the primary glow; skipped when Horizontal Streaks = 0).
+pass dug_sh : rgba32f {
+  r = 0.0; g = 0.0; b = 0.0; a = 0.0;
+  let dugs_raw = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let dugs_tot = duration * fps;
+    dugs_raw = (dugs_tot > 1.000001) ? clamp(frame / (dugs_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let dugs_p = dugs_raw;
+  if (param_enum_is("transition_dir", "Dissolve On from Bg")) { dugs_p = 1.0 - dugs_p; }
+  let dugs_hs = clamp(param("horizontal_streaks"), 0.0, 4.0);
+  if ((dugs_p > 0.000001) && (dugs_p < 0.999999) && (dugs_hs > 0.0001)) {
+    let dugs_gw = max(clamp(param("glow_width"), 0.0, 2.0), 0.05);
+    let dugs_wx = max(clamp(param("width_x"), 0.0, 4.0), 0.05);
+    let dugs_step = dugs_gw * 0.5 * max(width, 1.0) * dugs_wx * (0.35 + dugs_hs) * 0.6;
+    let dugs_ref = param_enum_is("edge_mode", "Reflect");
+    let dugs_wrap = dugs_ref ? 2.0 : 0.0;
+    let dugs_r = 0.0;
+    let dugs_g = 0.0;
+    let dugs_b = 0.0;
+    for (let dugs_k = -1.0; dugs_k <= 1.0; dugs_k += 1.0) {
+      let dugs_o = dugs_k * dugs_step;
+      if (dugs_ref || ((x + dugs_o >= 0.0) && (x + dugs_o <= width - 1.0))) {
+        let dugs_w = dug_sw(dugs_k);
+        dugs_r += dugs_w * pass_r("dug_pv", dugs_o, 0.0, 1.0, dugs_wrap);
+        dugs_g += dugs_w * pass_g("dug_pv", dugs_o, 0.0, 1.0, dugs_wrap);
+        dugs_b += dugs_w * pass_b("dug_pv", dugs_o, 0.0, 1.0, dugs_wrap);
+      }
+    }
+    r = dugs_r;
+    g = dugs_g;
+    b = dugs_b;
+    a = 0.0;
+  }
+}
+
+// Pass 7: vertical streaks (3 taps across the primary glow; skipped when Vertical Streaks = 0).
+pass dug_sv : rgba32f {
+  r = 0.0; g = 0.0; b = 0.0; a = 0.0;
+  let dugt_raw = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let dugt_tot = duration * fps;
+    dugt_raw = (dugt_tot > 1.000001) ? clamp(frame / (dugt_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let dugt_p = dugt_raw;
+  if (param_enum_is("transition_dir", "Dissolve On from Bg")) { dugt_p = 1.0 - dugt_p; }
+  let dugt_vs = clamp(param("vertical_streaks"), 0.0, 4.0);
+  if ((dugt_p > 0.000001) && (dugt_p < 0.999999) && (dugt_vs > 0.0001)) {
+    let dugt_gw = max(clamp(param("glow_width"), 0.0, 2.0), 0.05);
+    let dugt_wy = max(clamp(param("width_y"), 0.0, 4.0), 0.05);
+    let dugt_step = dugt_gw * 0.5 * max(height, 1.0) * dugt_wy * (0.35 + dugt_vs) * 0.6;
+    let dugt_ref = param_enum_is("edge_mode", "Reflect");
+    let dugt_wrap = dugt_ref ? 2.0 : 0.0;
+    let dugt_r = 0.0;
+    let dugt_g = 0.0;
+    let dugt_b = 0.0;
+    for (let dugt_k = -1.0; dugt_k <= 1.0; dugt_k += 1.0) {
+      let dugt_o = dugt_k * dugt_step;
+      if (dugt_ref || ((y + dugt_o >= 0.0) && (y + dugt_o <= height - 1.0))) {
+        let dugt_w = dug_sw(dugt_k);
+        dugt_r += dugt_w * pass_r("dug_pv", 0.0, dugt_o, 1.0, dugt_wrap);
+        dugt_g += dugt_w * pass_g("dug_pv", 0.0, dugt_o, 1.0, dugt_wrap);
+        dugt_b += dugt_w * pass_b("dug_pv", 0.0, dugt_o, 1.0, dugt_wrap);
+      }
+    }
+    r = dugt_r;
+    g = dugt_g;
+    b = dugt_b;
+    a = 0.0;
+  }
+}
+
+// Final shader: combine base dissolve, animated glows, atmosphere, optional edge detect and opacity.
+shader {
+  let dugf_raw = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let dugf_tot = duration * fps;
+    dugf_raw = (dugf_tot > 1.000001) ? clamp(frame / (dugf_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let dugf_p = dugf_raw;
+  if (param_enum_is("transition_dir", "Dissolve On from Bg")) { dugf_p = 1.0 - dugf_p; }
+
+  if (dugf_p <= 0.000001) {
+    r = r;
+    g = g;
+    b = b;
+    a = a;
+  } else if (dugf_p >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else if (param_enum_is("show", "Threshold")) {
+    r = clamp(pass_r("dug_prep", 0.0, 0.0, 1.0, 0.0), 0.0, 1.0);
+    g = clamp(pass_g("dug_prep", 0.0, 0.0, 1.0, 0.0), 0.0, 1.0);
+    b = clamp(pass_b("dug_prep", 0.0, 0.0, 1.0, 0.0), 0.0, 1.0);
+    a = 1.0;
+  } else {
+    let dugf_pd = dug_speed_p(dugf_p, clamp(param("dissolve_speed"), 1.0, 10.0));
+    let dugf_env = clamp(sin(3.14159265359 * dugf_p), 0.0, 1.0);
+    let dugf_all = param_enum_is("opacity", "All Opaque");
+    let dugf_pre = param_enum_is("opacity", "As Premult");
+
+    // Base dissolve in the selected opacity workspace.
+    let dugf_sa0 = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+    let dugf_ta0 = clamp(input_a("to", x, y, 0.0, 0.0), 0.0, 1.0);
+    let dugf_sr = sample_r(0.0, 0.0);
+    let dugf_sg = sample_g(0.0, 0.0);
+    let dugf_sb = sample_b(0.0, 0.0);
+    let dugf_tr = input_r("to", x, y, 0.0, 0.0);
+    let dugf_tg = input_g("to", x, y, 0.0, 0.0);
+    let dugf_tb = input_b("to", x, y, 0.0, 0.0);
+    if (!dugf_pre) {
+      let dugf_su = (dugf_sa0 > 0.00001) ? (1.0 / dugf_sa0) : 0.0;
+      let dugf_tu = (dugf_ta0 > 0.00001) ? (1.0 / dugf_ta0) : 0.0;
+      dugf_sr = clamp(dugf_sr * dugf_su, 0.0, 1.0);
+      dugf_sg = clamp(dugf_sg * dugf_su, 0.0, 1.0);
+      dugf_sb = clamp(dugf_sb * dugf_su, 0.0, 1.0);
+      dugf_tr = clamp(dugf_tr * dugf_tu, 0.0, 1.0);
+      dugf_tg = clamp(dugf_tg * dugf_tu, 0.0, 1.0);
+      dugf_tb = clamp(dugf_tb * dugf_tu, 0.0, 1.0);
+    }
+    let dugf_cr = clamp(mix(dugf_sr, dugf_tr, dugf_pd), 0.0, 1.0);
+    let dugf_cg = clamp(mix(dugf_sg, dugf_tg, dugf_pd), 0.0, 1.0);
+    let dugf_cb = clamp(mix(dugf_sb, dugf_tb, dugf_pd), 0.0, 1.0);
+    let dugf_ca = dugf_all ? 1.0 : clamp(mix(dugf_sa0, dugf_ta0, dugf_pd), 0.0, 1.0);
+
+    // Primary glow + after-glow + optional streak samples.
+    let dugf_pr = pass_r("dug_pv", 0.0, 0.0, 1.0, 0.0);
+    let dugf_pg = pass_g("dug_pv", 0.0, 0.0, 1.0, 0.0);
+    let dugf_pb = pass_b("dug_pv", 0.0, 0.0, 1.0, 0.0);
+    let dugf_agate = (clamp(param("after_glow_width"), 0.0, 4.0) > 0.0001) ? 1.0 : 0.0;
+    let dugf_agr = pass_r("dug_av", 0.0, 0.0, 1.0, 0.0) * dugf_agate;
+    let dugf_agg = pass_g("dug_av", 0.0, 0.0, 1.0, 0.0) * dugf_agate;
+    let dugf_agb = pass_b("dug_av", 0.0, 0.0, 1.0, 0.0) * dugf_agate;
+    let dugf_hs = clamp(param("horizontal_streaks"), 0.0, 4.0);
+    let dugf_hr = 0.0;
+    let dugf_hg = 0.0;
+    let dugf_hb = 0.0;
+    if (dugf_hs > 0.0001) {
+      dugf_hr = pass_r("dug_sh", 0.0, 0.0, 1.0, 0.0) * dugf_hs;
+      dugf_hg = pass_g("dug_sh", 0.0, 0.0, 1.0, 0.0) * dugf_hs;
+      dugf_hb = pass_b("dug_sh", 0.0, 0.0, 1.0, 0.0) * dugf_hs;
+    }
+    let dugf_vs = clamp(param("vertical_streaks"), 0.0, 4.0);
+    let dugf_vr = 0.0;
+    let dugf_vg = 0.0;
+    let dugf_vb = 0.0;
+    if (dugf_vs > 0.0001) {
+      dugf_vr = pass_r("dug_sv", 0.0, 0.0, 1.0, 0.0) * dugf_vs;
+      dugf_vg = pass_g("dug_sv", 0.0, 0.0, 1.0, 0.0) * dugf_vs;
+      dugf_vb = pass_b("dug_sv", 0.0, 0.0, 1.0, 0.0) * dugf_vs;
+    }
+
+    let dugf_bri = clamp(param("brightness"), 0.0, 20.0);
+    let dugf_cr_scale = clamp(param_r("color"), 0.0, 4.0);
+    let dugf_cg_scale = clamp(param_g("color"), 0.0, 4.0);
+    let dugf_cb_scale = clamp(param_b("color"), 0.0, 4.0);
+    let dugf_acr = clamp(param_r("after_glow_color"), 0.0, 4.0);
+    let dugf_acg = clamp(param_g("after_glow_color"), 0.0, 4.0);
+    let dugf_acb = clamp(param_b("after_glow_color"), 0.0, 4.0);
+    let dugf_glr = dugf_bri * ((dugf_pr + dugf_hr + dugf_vr) * dugf_cr_scale + dugf_agr * dugf_acr);
+    let dugf_glg = dugf_bri * ((dugf_pg + dugf_hg + dugf_vg) * dugf_cg_scale + dugf_agg * dugf_acg);
+    let dugf_glb = dugf_bri * ((dugf_pb + dugf_hb + dugf_vb) * dugf_cb_scale + dugf_agb * dugf_acb);
+
+    // Post-glow atmosphere modulation.
+    if (param_bool("atmosphere") && !param_bool("apply_pre_glow")) {
+      let dugf_fr = clamp(param("atmosphere_freq"), 0.1, 20.0);
+      let dugf_sd = clamp(param("atmosphere_seed"), 0.0, 10.0);
+      let dugf_sp = clamp(param("atmosphere_speed"), -10.0, 10.0);
+      let dugf_dt = clamp(param("atmosphere_detail"), 0.0, 1.0);
+      let dugf_oc = 1.0 + floor(dugf_dt * 3.99);
+      let dugf_nx = (x / max(width, 1.0)) * dugf_fr + dugf_sd * 13.1;
+      let dugf_ny = (y / max(height, 1.0)) * dugf_fr + time * dugf_sp * 0.35 + dugf_sd * 7.7;
+      let dugf_n = fbm2(dugf_nx, dugf_ny, dugf_sd + 0.37, dugf_oc);
+      let dugf_li = clamp(param("atmosphere_lights"), 0.0, 4.0);
+      let dugf_dk = clamp(param("atmosphere_darks"), -2.0, 2.0);
+      let dugf_am = clamp(param("atmosphere_amp"), 0.0, 4.0);
+      let dugf_af = max(0.0, 1.0 + dugf_am * (dugf_li * (dugf_n - 0.5) + dugf_dk * 0.25));
+      dugf_glr = dugf_glr * dugf_af;
+      dugf_glg = dugf_glg * dugf_af;
+      dugf_glb = dugf_glb * dugf_af;
+    }
+
+    // Glow ramps up and down across the whole transition (peaks at sin(pi*p) = 1).
+    dugf_glr = max(dugf_glr * dugf_env, 0.0);
+    dugf_glg = max(dugf_glg * dugf_env, 0.0);
+    dugf_glb = max(dugf_glb * dugf_env, 0.0);
+
+    // Screen-style combine of base and glow in the chosen workspace.
+    let dugf_cmr = clamp(dugf_cr + dugf_glr * (1.0 - clamp(dugf_cr, 0.0, 1.0)), 0.0, 1.0);
+    let dugf_cmg = clamp(dugf_cg + dugf_glg * (1.0 - clamp(dugf_cg, 0.0, 1.0)), 0.0, 1.0);
+    let dugf_cmb = clamp(dugf_cb + dugf_glb * (1.0 - clamp(dugf_cb, 0.0, 1.0)), 0.0, 1.0);
+    let dugf_gmax = clamp(max(dugf_glr, max(dugf_glg, dugf_glb)), 0.0, 1.0);
+    let dugf_oa = dugf_all ? 1.0 : clamp(dugf_ca + dugf_gmax * (1.0 - dugf_ca), 0.0, 1.0);
+    let dugf_or = 0.0;
+    let dugf_og = 0.0;
+    let dugf_ob = 0.0;
+    if (dugf_all) {
+      dugf_or = dugf_cmr;
+      dugf_og = dugf_cmg;
+      dugf_ob = dugf_cmb;
+      dugf_oa = 1.0;
+    } else if (dugf_pre) {
+      dugf_or = clamp(dugf_cmr, 0.0, dugf_oa);
+      dugf_og = clamp(dugf_cmg, 0.0, dugf_oa);
+      dugf_ob = clamp(dugf_cmb, 0.0, dugf_oa);
+    } else {
+      dugf_or = clamp(dugf_cmr * dugf_oa, 0.0, dugf_oa);
+      dugf_og = clamp(dugf_cmg * dugf_oa, 0.0, dugf_oa);
+      dugf_ob = clamp(dugf_cmb * dugf_oa, 0.0, dugf_oa);
+    }
+
+    // Optional edge detect and combine (source luminance gradient; nearest probes, screen/add/edges-only).
+    if (param_bool("edge_detect")) {
+      let dugf_es = 1.0 + clamp(param("edge_smooth"), 0.0, 20.0) * 0.5;
+      let dugf_eref = param_enum_is("edge_mode", "Reflect");
+      let dugf_ew = dugf_eref ? 2.0 : 0.0;
+      let dugf_xp = x + dugf_es;
+      let dugf_xm = x - dugf_es;
+      let dugf_yp = y + dugf_es;
+      let dugf_ym = y - dugf_es;
+      let dugf_lxp = 0.0;
+      if (dugf_eref || ((dugf_xp >= 0.0) && (dugf_xp <= width - 1.0))) {
+        dugf_lxp = dug_luma(input_r("source", dugf_xp, y, 0.0, dugf_ew), input_g("source", dugf_xp, y, 0.0, dugf_ew), input_b("source", dugf_xp, y, 0.0, dugf_ew));
+      }
+      let dugf_lxm = 0.0;
+      if (dugf_eref || ((dugf_xm >= 0.0) && (dugf_xm <= width - 1.0))) {
+        dugf_lxm = dug_luma(input_r("source", dugf_xm, y, 0.0, dugf_ew), input_g("source", dugf_xm, y, 0.0, dugf_ew), input_b("source", dugf_xm, y, 0.0, dugf_ew));
+      }
+      let dugf_lyp = 0.0;
+      if (dugf_eref || ((dugf_yp >= 0.0) && (dugf_yp <= height - 1.0))) {
+        dugf_lyp = dug_luma(input_r("source", x, dugf_yp, 0.0, dugf_ew), input_g("source", x, dugf_yp, 0.0, dugf_ew), input_b("source", x, dugf_yp, 0.0, dugf_ew));
+      }
+      let dugf_lym = 0.0;
+      if (dugf_eref || ((dugf_ym >= 0.0) && (dugf_ym <= height - 1.0))) {
+        dugf_lym = dug_luma(input_r("source", x, dugf_ym, 0.0, dugf_ew), input_g("source", x, dugf_ym, 0.0, dugf_ew), input_b("source", x, dugf_ym, 0.0, dugf_ew));
+      }
+      let dugf_gx = dugf_lxp - dugf_lxm;
+      let dugf_gy = dugf_lyp - dugf_lym;
+      let dugf_mag = clamp(sqrt(dugf_gx * dugf_gx + dugf_gy * dugf_gy) - clamp(param("edge_thin"), 0.0, 1.0), 0.0, 1.0);
+      let dugf_er = clamp(dugf_mag * clamp(dugf_sr, 0.0, 1.0), 0.0, 1.0);
+      let dugf_eg = clamp(dugf_mag * clamp(dugf_sg, 0.0, 1.0), 0.0, 1.0);
+      let dugf_eb = clamp(dugf_mag * clamp(dugf_sb, 0.0, 1.0), 0.0, 1.0);
+      if (param_enum_is("edge_combine", "Edges Only")) {
+        dugf_or = dugf_er;
+        dugf_og = dugf_eg;
+        dugf_ob = dugf_eb;
+        if (dugf_all) {
+          dugf_oa = 1.0;
+        } else {
+          dugf_oa = param_bool("edge_fill") ? 1.0 : clamp(dugf_mag, 0.0, 1.0);
+        }
+      } else {
+        if (param_enum_is("edge_combine", "Add")) {
+          dugf_or = clamp(dugf_or + dugf_er, 0.0, 1.0);
+          dugf_og = clamp(dugf_og + dugf_eg, 0.0, 1.0);
+          dugf_ob = clamp(dugf_ob + dugf_eb, 0.0, 1.0);
+        } else {
+          dugf_or = clamp(dugf_or + dugf_er * (1.0 - dugf_or), 0.0, 1.0);
+          dugf_og = clamp(dugf_og + dugf_eg * (1.0 - dugf_og), 0.0, 1.0);
+          dugf_ob = clamp(dugf_ob + dugf_eb * (1.0 - dugf_ob), 0.0, 1.0);
+        }
+        if (dugf_all) {
+          dugf_oa = 1.0;
+        } else if (param_bool("edge_fill")) {
+          dugf_oa = clamp(max(dugf_oa, dugf_mag), 0.0, 1.0);
+        }
+      }
+    }
+
+    if (dugf_all) {
+      r = clamp(dugf_or, 0.0, 1.0);
+      g = clamp(dugf_og, 0.0, 1.0);
+      b = clamp(dugf_ob, 0.0, 1.0);
+      a = 1.0;
+    } else {
+      let dugf_fa = clamp(dugf_oa, 0.0, 1.0);
+      r = clamp(dugf_or, 0.0, dugf_fa);
+      g = clamp(dugf_og, 0.0, dugf_fa);
+      b = clamp(dugf_ob, 0.0, dugf_fa);
+      a = dugf_fa;
+    }
+  }
+}

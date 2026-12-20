@@ -1,0 +1,223 @@
+// Glint - NinoCut MainFX (v3)
+// Clean-room implementation of the Boris FX Sapphire 2027 Glint (S_Glint) documented controls.
+// Thresholded highlights -> smoothed highlight buffer -> star-shaped glints gathered from 4 ray axes
+// with two radial taps per side and per-channel ray lengths (Size Red/Green/Blue), plus a soft core bloom.
+output rgba8;
+
+// Pass 1: thresholded glint source (RGB highlights, or grayscale from alpha mixed by glint_from_alpha).
+// Matte input scales source highlight colours (Color) or brightness (Luma / Alpha) before glints are generated.
+pass gt_prep : rgba32f {
+  let gt_all = param_enum_is("opacity", "All Opaque");
+  let gt_pre = param_enum_is("opacity", "As Premult");
+  let gt_araw = clamp(a, 0.0, 1.0);
+  let gt_sa = gt_all ? 1.0 : gt_araw;
+  let gt_inv = (gt_sa > 0.00001) ? (1.0 / gt_sa) : 0.0;
+  let gt_er = (gt_pre || gt_all) ? clamp(r, 0.0, 1.0) : clamp(r * gt_inv, 0.0, 1.0);
+  let gt_eg = (gt_pre || gt_all) ? clamp(g, 0.0, 1.0) : clamp(g * gt_inv, 0.0, 1.0);
+  let gt_eb = (gt_pre || gt_all) ? clamp(b, 0.0, 1.0) : clamp(b * gt_inv, 0.0, 1.0);
+
+  let gt_mr0 = input_r("matte", x, y, 0.0, 0.0);
+  let gt_mg0 = input_g("matte", x, y, 0.0, 0.0);
+  let gt_mb0 = input_b("matte", x, y, 0.0, 0.0);
+  let gt_ma0 = clamp(input_a("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+  let gt_mhas = input_available("matte") && ((gt_ma0 > 0.00001) || ((gt_mr0 + gt_mg0 + gt_mb0) > 0.00001));
+  let gt_minv = param_bool("invert_matte");
+  let gt_mr = gt_mhas ? (gt_minv ? clamp(gt_ma0 - gt_mr0, 0.0, 1.0) : clamp(gt_mr0, 0.0, 1.0)) : 1.0;
+  let gt_mg = gt_mhas ? (gt_minv ? clamp(gt_ma0 - gt_mg0, 0.0, 1.0) : clamp(gt_mg0, 0.0, 1.0)) : 1.0;
+  let gt_mb = gt_mhas ? (gt_minv ? clamp(gt_ma0 - gt_mb0, 0.0, 1.0) : clamp(gt_mb0, 0.0, 1.0)) : 1.0;
+  let gt_mal = gt_mhas ? (gt_minv ? clamp(1.0 - gt_ma0, 0.0, 1.0) : gt_ma0) : 1.0;
+  let gt_ml = clamp(0.2126 * gt_mr + 0.7152 * gt_mg + 0.0722 * gt_mb, 0.0, 1.0);
+  let gt_fr = 1.0;
+  let gt_fg = 1.0;
+  let gt_fb = 1.0;
+  let gt_fl = 1.0;
+  if (gt_mhas) {
+    if (param_enum_is("matte_type", "Color")) {
+      gt_fr = gt_mr;
+      gt_fg = gt_mg;
+      gt_fb = gt_mb;
+      gt_fl = gt_ml;
+    } else if (param_enum_is("matte_type", "Alpha")) {
+      gt_fr = gt_mal;
+      gt_fg = gt_mal;
+      gt_fb = gt_mal;
+      gt_fl = gt_mal;
+    } else {
+      gt_fr = gt_ml;
+      gt_fg = gt_ml;
+      gt_fb = gt_ml;
+      gt_fl = gt_ml;
+    }
+  }
+
+  let gt_thr = max(param("threshold"), 0.0);
+  let gt_tar = max(param_r("threshold_add_color"), 0.0);
+  let gt_tag = max(param_g("threshold_add_color"), 0.0);
+  let gt_tab = max(param_b("threshold_add_color"), 0.0);
+  let gt_extra = max(0.0, gt_er * gt_tar + gt_eg * gt_tag + gt_eb * gt_tab);
+  let gt_te = gt_thr + gt_extra;
+  let gt_bright = max(gt_er, max(gt_eg, gt_eb));
+  let gt_tb = clamp(param("threshold_blur"), 0.0, 1.0);
+  let gt_den = max(1.0 - gt_te + 0.3 * gt_tb, 0.001);
+  let gt_w0 = clamp((gt_bright - gt_te + 0.15 * gt_tb) / gt_den, 0.0, 1.0);
+  let gt_w = mix(gt_w0, gt_w0 * gt_w0 * (3.0 - 2.0 * gt_w0), gt_tb);
+
+  let gt_rgb_r = clamp(r, 0.0, 1.0) * gt_fr * gt_w;
+  let gt_rgb_g = clamp(g, 0.0, 1.0) * gt_fg * gt_w;
+  let gt_rgb_b = clamp(b, 0.0, 1.0) * gt_fb * gt_w;
+
+  let gt_avg = (gt_tar + gt_tag + gt_tab) / 3.0;
+  let gt_tea = gt_thr + max(0.0, gt_sa * gt_avg);
+  let gt_w0a = clamp((gt_sa - gt_tea + 0.15 * gt_tb) / max(1.0 - gt_tea + 0.3 * gt_tb, 0.001), 0.0, 1.0);
+  let gt_wa = mix(gt_w0a, gt_w0a * gt_w0a * (3.0 - 2.0 * gt_w0a), gt_tb);
+  let gt_ag = gt_wa * gt_fl;
+  let gt_gfa = clamp(param("glint_from_alpha"), 0.0, 1.0);
+
+  r = clamp(mix(gt_rgb_r, gt_ag, gt_gfa), 0.0, 2.0);
+  g = clamp(mix(gt_rgb_g, gt_ag, gt_gfa), 0.0, 2.0);
+  b = clamp(mix(gt_rgb_b, gt_ag, gt_gfa), 0.0, 2.0);
+  a = 1.0;
+}
+
+// Pass 2: weighted 5-tap cross smoothing of the thresholded highlights (threshold blur + blur glint).
+pass gt_soft : rgba32f {
+  let gts_s = clamp(0.5 + 9.0 * clamp(param("threshold_blur"), 0.0, 1.0) + 14.0 * clamp(param("blur_glint"), 0.0, 1.0), 0.5, 32.0);
+  r = 0.36 * pass_r("gt_prep", 0.0, 0.0, 1.0, 0.0) + 0.16 * (pass_r("gt_prep", gts_s, 0.0, 1.0, 0.0) + pass_r("gt_prep", -gts_s, 0.0, 1.0, 0.0) + pass_r("gt_prep", 0.0, gts_s, 1.0, 0.0) + pass_r("gt_prep", 0.0, -gts_s, 1.0, 0.0));
+  g = 0.36 * pass_g("gt_prep", 0.0, 0.0, 1.0, 0.0) + 0.16 * (pass_g("gt_prep", gts_s, 0.0, 1.0, 0.0) + pass_g("gt_prep", -gts_s, 0.0, 1.0, 0.0) + pass_g("gt_prep", 0.0, gts_s, 1.0, 0.0) + pass_g("gt_prep", 0.0, -gts_s, 1.0, 0.0));
+  b = 0.36 * pass_b("gt_prep", 0.0, 0.0, 1.0, 0.0) + 0.16 * (pass_b("gt_prep", gts_s, 0.0, 1.0, 0.0) + pass_b("gt_prep", -gts_s, 0.0, 1.0, 0.0) + pass_b("gt_prep", 0.0, gts_s, 1.0, 0.0) + pass_b("gt_prep", 0.0, -gts_s, 1.0, 0.0));
+  a = 1.0;
+}
+
+// Pass 3: star glint gather. 5 core taps + 4 axes x 2 directions x 2 radial taps x 3 per-channel lengths.
+pass gt_gather : rgba32f {
+  let gt_br = max(param("brightness"), 0.0);
+  let gt_sz = clamp(param("size"), 0.0, 8.0);
+  let gt_ref = max(min(width, height), 1.0);
+  let gt_sx = clamp(param("size_x"), 0.0, 8.0);
+  let gt_sy = clamp(param("size_y"), 0.0, 8.0);
+  let gt_sd1 = clamp(param("size_diag1"), 0.0, 8.0);
+  let gt_sd2 = clamp(param("size_diag2"), 0.0, 8.0);
+  let gt_swap = param_bool("swap_diagonals");
+  let gt_d1 = gt_swap ? gt_sd2 : gt_sd1;
+  let gt_d2 = gt_swap ? gt_sd1 : gt_sd2;
+  let gt_bx = clamp(param("brightness_x"), 0.0, 16.0);
+  let gt_by = clamp(param("brightness_y"), 0.0, 16.0);
+  let gt_bd1 = clamp(param("brightness_diag1"), 0.0, 16.0);
+  let gt_bd2 = clamp(param("brightness_diag2"), 0.0, 16.0);
+  let gt_bd1s = gt_swap ? gt_bd2 : gt_bd1;
+  let gt_bd2s = gt_swap ? gt_bd1 : gt_bd2;
+  let gt_lr = clamp(param("size_red"), 0.0, 8.0);
+  let gt_lg = clamp(param("size_green"), 0.0, 8.0);
+  let gt_lb = clamp(param("size_blue"), 0.0, 8.0);
+  let gt_x = 0.0;
+  let gt_y = 0.0;
+  let gt_z = 0.0;
+  if (gt_br > 0.0) {
+    // Soft center bloom: always present (even at Size 0), so bright areas are still enhanced.
+    let gt_core_r = max(1.5, gt_ref * 0.004);
+    gt_x += 0.6 * pass_r("gt_soft", 0.0, 0.0, 1.0, 0.0);
+    gt_y += 0.6 * pass_g("gt_soft", 0.0, 0.0, 1.0, 0.0);
+    gt_z += 0.6 * pass_b("gt_soft", 0.0, 0.0, 1.0, 0.0);
+    for (let gt_c = 0.0; gt_c < 4.0; gt_c += 1.0) {
+      let gt_ca = gt_c * 1.5707963268 + 0.7853981634;
+      let gt_cx = cos(gt_ca) * gt_core_r;
+      let gt_cy = sin(gt_ca) * gt_core_r;
+      gt_x += 0.1 * pass_r("gt_soft", gt_cx, gt_cy, 1.0, 0.0);
+      gt_y += 0.1 * pass_g("gt_soft", gt_cx, gt_cy, 1.0, 0.0);
+      gt_z += 0.1 * pass_b("gt_soft", gt_cx, gt_cy, 1.0, 0.0);
+    }
+    // Star rays: 4 axes (horizontal 0 deg, diag1 45 deg TL->BR, vertical 90 deg, diag2 135 deg TR->BL).
+    for (let gt_ax = 0.0; gt_ax < 4.0; gt_ax += 1.0) {
+      let gt_ang = gt_ax * 0.7853981634;
+      let gt_cs = cos(gt_ang);
+      let gt_sn = sin(gt_ang);
+      let gt_axs = (gt_ax < 0.5) ? gt_sx : ((gt_ax < 1.5) ? gt_d1 : ((gt_ax < 2.5) ? gt_sy : gt_d2));
+      let gt_axb = (gt_ax < 0.5) ? gt_bx : ((gt_ax < 1.5) ? gt_bd1s : ((gt_ax < 2.5) ? gt_by : gt_bd2s));
+      let gt_len = gt_ref * 0.045 * gt_sz * gt_axs;
+      let gt_w = gt_axb * 0.5;
+      for (let gt_sg = -1.0; gt_sg <= 1.0; gt_sg += 2.0) {
+        let gt_ux = gt_sg * gt_cs;
+        let gt_uy = gt_sg * gt_sn;
+        gt_x += gt_w * (0.9 * pass_r("gt_soft", gt_ux * gt_len * gt_lr * 0.45, gt_uy * gt_len * gt_lr * 0.45, 1.0, 0.0) + 0.55 * pass_r("gt_soft", gt_ux * gt_len * gt_lr, gt_uy * gt_len * gt_lr, 1.0, 0.0));
+        gt_y += gt_w * (0.9 * pass_g("gt_soft", gt_ux * gt_len * gt_lg * 0.45, gt_uy * gt_len * gt_lg * 0.45, 1.0, 0.0) + 0.55 * pass_g("gt_soft", gt_ux * gt_len * gt_lg, gt_uy * gt_len * gt_lg, 1.0, 0.0));
+        gt_z += gt_w * (0.9 * pass_b("gt_soft", gt_ux * gt_len * gt_lb * 0.45, gt_uy * gt_len * gt_lb * 0.45, 1.0, 0.0) + 0.55 * pass_b("gt_soft", gt_ux * gt_len * gt_lb, gt_uy * gt_len * gt_lb, 1.0, 0.0));
+      }
+    }
+  }
+  r = gt_x;
+  g = gt_y;
+  b = gt_z;
+  a = 1.0;
+}
+
+shader {
+  let gt_so = clamp(param("source_opacity"), 0.0, 1.0);
+  let gt_all = param_enum_is("opacity", "All Opaque");
+  let gt_araw = clamp(a, 0.0, 1.0);
+  let gt_sa = gt_all ? 1.0 : gt_araw;
+  let gt_sa2 = clamp(gt_sa * gt_so, 0.0, 1.0);
+  let gt_lr = clamp(r, 0.0, 1.0) * gt_so;
+  let gt_lg = clamp(g, 0.0, 1.0) * gt_so;
+  let gt_lb = clamp(b, 0.0, 1.0) * gt_so;
+
+  // Gathered light: Scale Colors -> Saturation -> Hue Shift -> Brightness.
+  let gt_qlr = max(pass_r("gt_gather", 0.0, 0.0, 0.0, 0.0), 0.0) * max(param_r("scale_colors"), 0.0);
+  let gt_qlg = max(pass_g("gt_gather", 0.0, 0.0, 0.0, 0.0), 0.0) * max(param_g("scale_colors"), 0.0);
+  let gt_qlb = max(pass_b("gt_gather", 0.0, 0.0, 0.0, 0.0), 0.0) * max(param_b("scale_colors"), 0.0);
+  let gt_tr = gt_qlr;
+  let gt_tg = gt_qlg;
+  let gt_tb = gt_qlb;
+  let gt_ang = clamp(param("hue_shift"), -1.0, 1.0) * 6.2831853072;
+  let gt_hc = cos(gt_ang);
+  let gt_hs = sin(gt_ang);
+  let gt_yy = 0.299 * gt_tr + 0.587 * gt_tg + 0.114 * gt_tb;
+  let gt_ii = 0.596 * gt_tr - 0.274 * gt_tg - 0.322 * gt_tb;
+  let gt_qq = 0.211 * gt_tr - 0.523 * gt_tg + 0.312 * gt_tb;
+  let gt_i2 = gt_ii * gt_hc - gt_qq * gt_hs;
+  let gt_q2 = gt_ii * gt_hs + gt_qq * gt_hc;
+  let gt_bri = max(param("brightness"), 0.0);
+  let gt_gr = max(0.0, (gt_yy + 0.956 * gt_i2 + 0.621 * gt_q2) * gt_bri);
+  let gt_gg = max(0.0, (gt_yy - 0.272 * gt_i2 - 0.647 * gt_q2) * gt_bri);
+  let gt_gb = max(0.0, (gt_yy - 1.106 * gt_i2 + 1.703 * gt_q2) * gt_bri);
+
+  // Optional background input, brightened by Bg Brightness; absent/all-zero falls back to transparent.
+  let gt_bgr0 = input_r("background", x, y, 0.0, 0.0);
+  let gt_bgg0 = input_g("background", x, y, 0.0, 0.0);
+  let gt_bgb0 = input_b("background", x, y, 0.0, 0.0);
+  let gt_bga0 = clamp(input_a("background", x, y, 0.0, 0.0), 0.0, 1.0);
+  let gt_hasbg = input_available("background") && ((gt_bga0 > 0.00001) || ((gt_bgr0 + gt_bgg0 + gt_bgb0) > 0.00001));
+  let gt_bbri = max(param("bg_brightness"), 0.0);
+  let gt_bgr = gt_hasbg ? clamp(gt_bgr0, 0.0, 1.0) * gt_bbri : 0.0;
+  let gt_bgg = gt_hasbg ? clamp(gt_bgg0, 0.0, 1.0) * gt_bbri : 0.0;
+  let gt_bgb = gt_hasbg ? clamp(gt_bgb0, 0.0, 1.0) * gt_bbri : 0.0;
+  let gt_ba = gt_hasbg ? (gt_all ? 1.0 : gt_bga0) : 0.0;
+
+  // Base image: source layer over background.
+  let gt_base_r = gt_lr + gt_bgr * (1.0 - gt_sa2);
+  let gt_base_g = gt_lg + gt_bgg * (1.0 - gt_sa2);
+  let gt_base_b = gt_lb + gt_bgb * (1.0 - gt_sa2);
+  let gt_base_a = gt_sa2 + gt_ba * (1.0 - gt_sa2);
+
+  let gt_ov_r = gt_base_r + gt_gr;
+  let gt_ov_g = gt_base_g + gt_gg;
+  let gt_ov_b = gt_base_b + gt_gb;
+  // glint_under_source = 1: composite the source over (background + light).
+  let gt_un_r = gt_lr + (gt_bgr + gt_gr) * (1.0 - gt_sa2);
+  let gt_un_g = gt_lg + (gt_bgg + gt_gg) * (1.0 - gt_sa2);
+  let gt_un_b = gt_lb + (gt_bgb + gt_gb) * (1.0 - gt_sa2);
+  let gt_gu = clamp(param("glint_under_source"), 0.0, 1.0);
+  let gt_or = mix(gt_ov_r, gt_un_r, gt_gu);
+  let gt_og = mix(gt_ov_g, gt_un_g, gt_gu);
+  let gt_ob = mix(gt_ov_b, gt_un_b, gt_gu);
+
+  let gt_gmax = max(gt_gr, max(gt_gg, gt_gb));
+  let gt_ga = clamp(gt_gmax * max(param("affect_alpha"), 0.0), 0.0, 1.0);
+  let gt_oa = clamp(gt_base_a + gt_ga * (1.0 - gt_base_a), 0.0, 1.0);
+  if (gt_all) {
+    gt_oa = 1.0;
+  }
+  r = clamp(gt_or, 0.0, gt_oa);
+  g = clamp(gt_og, 0.0, gt_oa);
+  b = clamp(gt_ob, 0.0, gt_oa);
+  a = gt_oa;
+}

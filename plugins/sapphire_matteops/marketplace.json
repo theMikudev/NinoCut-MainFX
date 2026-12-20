@@ -1,0 +1,400 @@
+{
+  "schema": "ninocut.plugin/v3",
+  "id": "com.themikudev.mainfx.sapphire_matteops",
+  "name": "MatteOps",
+  "type": "effect",
+  "description": "Sapphire MatteOps clean-room remake: modifies the source alpha matte by shrinking/growing edges (Box/Triangle/Gauss filter, Edge Softness), optional Post Blur, Soft Borders, Luma/Alpha matte extraction, Invert Matte, four output formats (Matte, RGBA, RGBA Premult, Matte Premult) and deterministic multi-octave edge noise (Noise Amplitude/Width, Frequency, Rel X, Octaves, Seed, Noise Shift, Jitter Frames).",
+  "author": "theMikudev",
+  "license": "MIT",
+  "skills": [
+    "SKILL.md"
+  ],
+  "effect": {
+    "name": "MatteOps",
+    "description": "Modifies the alpha matte of the source input by expanding, contracting or adding noise to its edges. The matte is extracted from Source alpha or straight-RGB luma, optionally inverted, filtered by a 5-tap Box/Triangle/Gauss kernel with effective sigma s = max(0.35, |ShrinkGrow| + 0.75*EdgeSoftness), remapped by a shifted threshold (grow positive / shrink negative) and Edge Softness ramp, optionally Post Blurred, then perturbed by deterministic fbm edge noise confined to an edge band of width Noise Width (Gaussian-blurred final matte coverage). Output selects Matte, RGBA, RGBA Premult or Matte Premult. Output is RGBA8, same dimensions.",
+    "params": [
+      {
+        "name": "shrink_grow",
+        "type": "float",
+        "default": 0,
+        "min": -64,
+        "max": 64,
+        "unit": "px",
+        "ui": "slider",
+        "animatable": true,
+        "label": "Shrink- Grow+",
+        "group": "Matte",
+        "description": "Amount to grow the matte edges in approximate pixels, or shrink if negative. Shift = -ShrinkGrow / (sqrt(2*pi) * s) applied as a threshold shift on the filtered matte, where s = max(0.35, |ShrinkGrow| + 0.75 * Edge Softness). Clamped -64..64 px."
+      },
+      {
+        "name": "edge_softness",
+        "type": "float",
+        "default": 1,
+        "min": 0.01,
+        "max": 64,
+        "unit": "px",
+        "ui": "slider",
+        "animatable": true,
+        "label": "Edge Softness",
+        "group": "Matte",
+        "description": "Softness of the resulting edge in approximate pixels (ramp width = Edge Softness / (sqrt(2*pi) * s)). Default 1 gives a crisp anti-aliased edge; larger values soften the matte. Clamped 0.01..64 px."
+      },
+      {
+        "name": "post_blur",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 64,
+        "unit": "px",
+        "ui": "slider",
+        "animatable": true,
+        "label": "Post Blur",
+        "group": "Matte",
+        "description": "If positive, blurs the remapped matte by this Gaussian sigma in pixels (5-tap separable) as an alternative way to soften edges. Clamped 0..64 px."
+      },
+      {
+        "name": "filter",
+        "type": "enum",
+        "default": "Triangle",
+        "options": [
+          "Box",
+          "Triangle",
+          "Gauss"
+        ],
+        "animatable": false,
+        "label": "Filter",
+        "group": "Matte",
+        "description": "Blur filter used for the shrink/grow process. Box: 5 equal taps (spread 0.707*s per tap); Triangle: 5 taps weighted 1-2-3-2-1 (spread 0.866*s); Gauss: 5 taps weighted exp(-0.5k^2) (spread s). All have effective sigma s."
+      },
+      {
+        "name": "matte_use",
+        "type": "enum",
+        "default": "Alpha",
+        "options": [
+          "Luma",
+          "Alpha"
+        ],
+        "animatable": false,
+        "label": "Matte Use",
+        "group": "Matte",
+        "description": "How the source matte is extracted from the input clip: Alpha = only the Alpha channel; Luma = Rec.709 luminance of the straight (unpremultiplied) source RGB."
+      },
+      {
+        "name": "invert_matte",
+        "type": "bool",
+        "default": false,
+        "animatable": false,
+        "label": "Invert Matte",
+        "group": "Matte",
+        "description": "Inverts the extracted matte (black and white swapped) before shrink/grow processing."
+      },
+      {
+        "name": "soft_borders",
+        "type": "bool",
+        "default": false,
+        "animatable": false,
+        "label": "Soft Borders",
+        "group": "Matte",
+        "description": "On: transparent borders are added around the frame before processing, so samples outside the frame count as transparent matte 0 and edges fade at the frame border. Off: samples clamp to the frame edge pixels."
+      },
+      {
+        "name": "output",
+        "type": "enum",
+        "default": "RGBA",
+        "options": [
+          "Matte",
+          "RGBA",
+          "RGBA Premult",
+          "Matte Premult"
+        ],
+        "animatable": false,
+        "label": "Output",
+        "group": "Output",
+        "description": "Output format. Matte: processed matte as opaque grayscale (RGB = matte, A = 1). RGBA: source RGB passed through unchanged, Alpha = processed matte. RGBA Premult: source RGB multiplied by the processed matte, Alpha = processed matte. Matte Premult: processed matte on all channels (RGB = matte, A = matte)."
+      },
+      {
+        "name": "noise_amplitude",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 4,
+        "unit": "x",
+        "ui": "slider",
+        "animatable": true,
+        "label": "Noise Amplitude",
+        "group": "Noise",
+        "description": "Amount of noise texture added to the matte edges (matte + amplitude * edge_band * noise, noise in -1..1). 0 disables noise. Clamped 0..4."
+      },
+      {
+        "name": "noise_width",
+        "type": "float",
+        "default": 0.0224,
+        "min": 0,
+        "max": 4,
+        "unit": "x short side",
+        "ui": "slider",
+        "animatable": true,
+        "label": "Noise Width",
+        "group": "Noise",
+        "description": "Width of the area at the matte edges where noise is included: Gaussian sigma = value * min(width, height) px, edge band = 4*Bw*(1-Bw) from the blurred final matte. No effect unless Noise Amplitude is positive. Sapphire default 0.0224; max 4 is a NinoCut cap."
+      },
+      {
+        "name": "frequency",
+        "type": "float",
+        "default": 100,
+        "min": 0.1,
+        "max": 1000,
+        "unit": "cycles/short side",
+        "ui": "slider",
+        "animatable": true,
+        "label": "Frequency",
+        "group": "Noise",
+        "description": "Noise frequency in cells per min(width, height) pixel: higher = finer grain, lower = coarser. Sapphire default 100, range 0.1 or greater; max 1000 is a NinoCut cap."
+      },
+      {
+        "name": "frequency_rel_x",
+        "type": "float",
+        "default": 1,
+        "min": 0.01,
+        "max": 16,
+        "unit": "x",
+        "ui": "slider",
+        "animatable": true,
+        "label": "Frequency Rel X",
+        "group": "Noise",
+        "description": "Relative horizontal noise frequency: >1 stretches noise vertically (finer horizontally), <1 stretches it horizontally. Clamped 0.01..16."
+      },
+      {
+        "name": "octaves",
+        "type": "int",
+        "default": 1,
+        "min": 1,
+        "max": 10,
+        "ui": "slider",
+        "animatable": true,
+        "label": "Octaves",
+        "group": "Noise",
+        "description": "Number of summed noise layers; each octave doubles frequency and halves amplitude. Sapphire range 1..10; the DSL fbm2 built-in evaluates at most 8 octaves, so values 9 and 10 behave like 8."
+      },
+      {
+        "name": "seed",
+        "type": "float",
+        "default": 0.23,
+        "min": 0,
+        "max": 1000,
+        "ui": "slider",
+        "animatable": true,
+        "label": "Seed",
+        "group": "Noise",
+        "description": "Random seed for the noise field. Different seeds give different noise; the same seed repeats. Clamped 0..1000."
+      },
+      {
+        "name": "noise_shift",
+        "type": "vec2",
+        "default": [
+          0,
+          0
+        ],
+        "label": "Noise Shift",
+        "group": "Noise",
+        "description": "Horizontal and vertical translation of the noise texture in pixels (components clamped -1024..1024 in the shader)."
+      },
+      {
+        "name": "jitter_frames",
+        "type": "int",
+        "default": 1,
+        "min": 0,
+        "max": 100,
+        "unit": "frames",
+        "ui": "slider",
+        "animatable": true,
+        "label": "Jitter Frames",
+        "group": "Noise",
+        "description": "0: noise texture stays the same on every frame. 1: new noise each frame. n: new noise every n frames (time index = floor(frame / n)). Clamped 0..100."
+      }
+    ],
+    "output": {
+      "formats": [
+        "rgba8"
+      ],
+      "dimensions": "same"
+    },
+    "presets": [
+      {
+        "name": "default_cleanup",
+        "description": "Documented defaults: Shrink-Grow 0, Edge Softness 1, Post Blur 0, Triangle filter, Alpha matte use, no inversion, soft borders off, RGBA output, no noise (amplitude 0, width 0.0224, frequency 100, rel X 1, 1 octave, seed 0.23, shift 0,0, jitter 1).",
+        "params": {
+          "shrink_grow": 0,
+          "edge_softness": 1,
+          "post_blur": 0,
+          "filter": "Triangle",
+          "matte_use": "Alpha",
+          "invert_matte": false,
+          "soft_borders": false,
+          "output": "RGBA",
+          "noise_amplitude": 0,
+          "noise_width": 0.0224,
+          "frequency": 100,
+          "frequency_rel_x": 1,
+          "octaves": 1,
+          "seed": 0.23,
+          "noise_shift": [
+            0,
+            0
+          ],
+          "jitter_frames": 1
+        }
+      },
+      {
+        "name": "grow_3px",
+        "description": "Grow the matte by about 3 px with 1.5 px edge softness, output as premultiplied RGBA.",
+        "params": {
+          "shrink_grow": 3,
+          "edge_softness": 1.5,
+          "post_blur": 0,
+          "filter": "Triangle",
+          "matte_use": "Alpha",
+          "invert_matte": false,
+          "soft_borders": false,
+          "output": "RGBA Premult",
+          "noise_amplitude": 0,
+          "noise_width": 0.0224,
+          "frequency": 100,
+          "frequency_rel_x": 1,
+          "octaves": 1,
+          "seed": 0.23,
+          "noise_shift": [
+            0,
+            0
+          ],
+          "jitter_frames": 1
+        }
+      },
+      {
+        "name": "shrink_3px",
+        "description": "Shrink the matte by about 3 px with 1.5 px edge softness, output as premultiplied RGBA.",
+        "params": {
+          "shrink_grow": -3,
+          "edge_softness": 1.5,
+          "post_blur": 0,
+          "filter": "Triangle",
+          "matte_use": "Alpha",
+          "invert_matte": false,
+          "soft_borders": false,
+          "output": "RGBA Premult",
+          "noise_amplitude": 0,
+          "noise_width": 0.0224,
+          "frequency": 100,
+          "frequency_rel_x": 1,
+          "octaves": 1,
+          "seed": 0.23,
+          "noise_shift": [
+            0,
+            0
+          ],
+          "jitter_frames": 1
+        }
+      },
+      {
+        "name": "soft_choke",
+        "description": "1 px choke with wide 4 px softness, Gauss filter and 2 px Post Blur.",
+        "params": {
+          "shrink_grow": -1,
+          "edge_softness": 4,
+          "post_blur": 2,
+          "filter": "Gauss",
+          "matte_use": "Alpha",
+          "invert_matte": false,
+          "soft_borders": false,
+          "output": "RGBA",
+          "noise_amplitude": 0,
+          "noise_width": 0.0224,
+          "frequency": 100,
+          "frequency_rel_x": 1,
+          "octaves": 1,
+          "seed": 0.23,
+          "noise_shift": [
+            0,
+            0
+          ],
+          "jitter_frames": 1
+        }
+      },
+      {
+        "name": "hairy_edges",
+        "description": "Grow 1.5 px and roughen edges: noise amplitude 0.35, noise width 0.03, frequency 120, rel X 1.5, 3 octaves, jitter every frame, premultiplied output.",
+        "params": {
+          "shrink_grow": 1.5,
+          "edge_softness": 1.2,
+          "post_blur": 0,
+          "filter": "Triangle",
+          "matte_use": "Alpha",
+          "invert_matte": false,
+          "soft_borders": false,
+          "output": "RGBA Premult",
+          "noise_amplitude": 0.35,
+          "noise_width": 0.03,
+          "frequency": 120,
+          "frequency_rel_x": 1.5,
+          "octaves": 3,
+          "seed": 0.23,
+          "noise_shift": [
+            0,
+            0
+          ],
+          "jitter_frames": 1
+        }
+      },
+      {
+        "name": "matte_only_grow",
+        "description": "Output the processed matte as opaque grayscale (Matte) after growing 2 px.",
+        "params": {
+          "shrink_grow": 2,
+          "edge_softness": 1,
+          "post_blur": 0,
+          "filter": "Triangle",
+          "matte_use": "Alpha",
+          "invert_matte": false,
+          "soft_borders": false,
+          "output": "Matte",
+          "noise_amplitude": 0,
+          "noise_width": 0.0224,
+          "frequency": 100,
+          "frequency_rel_x": 1,
+          "octaves": 1,
+          "seed": 0.23,
+          "noise_shift": [
+            0,
+            0
+          ],
+          "jitter_frames": 1
+        }
+      },
+      {
+        "name": "alpha_only_luma",
+        "description": "Derive the matte from straight RGB luma, soften 2 px, soft borders on, light edge noise (0.15, every 2 frames), RGBA output.",
+        "params": {
+          "shrink_grow": 0,
+          "edge_softness": 2,
+          "post_blur": 0,
+          "filter": "Triangle",
+          "matte_use": "Luma",
+          "invert_matte": false,
+          "soft_borders": true,
+          "output": "RGBA",
+          "noise_amplitude": 0.15,
+          "noise_width": 0.0224,
+          "frequency": 100,
+          "frequency_rel_x": 1,
+          "octaves": 1,
+          "seed": 0.23,
+          "noise_shift": [
+            0,
+            0
+          ],
+          "jitter_frames": 2
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,253 @@
+// MathOps - NinoCut MainFX (v3)
+// Clean-room remake from public Boris FX Sapphire 2027 documentation (MathOps, Composite).
+// Combines Source A (source) and optional Source B per RGB channel with 17 operations,
+// A/B/Dest tone, opacity handling, optional mask matte (2 blur passes) -> premultiplied RGBA8, same dimensions.
+output rgba8;
+
+fn mo_luma(cr, cg, cb) = cr * 0.2126 + cg * 0.7152 + cb * 0.0722;
+fn mo_satc(c, l, sat) = l + (c - l) * sat;
+fn mo_tc(c, lights, darks) = (c * lights) + darks * max(1.0 - c * lights, 0.0);
+
+// One bit of a bitwise operation: 11 Xor Bits, 12 And Bits, 13 Or Bits.
+fn mo_bit(ba, bb, op) =
+  (op == 11.0) ? ((abs(ba - bb) > 0.5) ? 1.0 : 0.0) :
+  ((op == 12.0) ? (((ba > 0.5) && (bb > 0.5)) ? 1.0 : 0.0) :
+  (((ba > 0.5) || (bb > 0.5)) ? 1.0 : 0.0));
+
+// Continuous per-channel operations; av = Source A working value, bv = Source B working value.
+fn mo_op(av, bv, op) =
+  (op == 0.0) ? (av + bv) :
+  (op == 1.0) ? (av - bv) :
+  (op == 2.0) ? (av * bv) :
+  (op == 3.0) ? ((bv > 0.000001) ? (av / bv) : 0.0) :
+  (op == 4.0) ? (av + bv - av * bv) :
+  (op == 5.0) ? (0.5 * (av + bv)) :
+  (op == 6.0) ? ((bv < 0.5) ? (2.0 * av * bv) : (1.0 - 2.0 * (1.0 - av) * (1.0 - bv))) :
+  (op == 7.0) ? min(av, bv) :
+  (op == 8.0) ? max(av, bv) :
+  (op == 9.0) ? abs(av - bv) :
+  (op == 10.0) ? (av + bv - 2.0 * av * bv) :
+  (op == 14.0) ? ((bv > 0.000001) ? mod(av, bv) : 0.0) :
+  (op == 15.0) ? ((bv > 0.000001) ? (floor(av / bv + 0.5) * bv) : 0.0) :
+  (op == 16.0) ? ((bv > 0.000001) ? ((mod(av, 2.0 * bv) <= bv) ? mod(av, 2.0 * bv) : (2.0 * bv - mod(av, 2.0 * bv))) : 0.0) :
+  av;
+
+// Mask blur pass 1: horizontal 5-tap Gaussian of the optional Mask input (Luma or Alpha). Early-out when absent.
+pass mo_mask_h : rgba32f {
+  let mh_has = input_available("mask");
+  let mh_sig = max(param("blur_mask"), 0.0) * min(width, height);
+  let mh_luma = param_enum_is("mask_use", "Luma");
+  let mh_r = 0.0;
+  let mh_ks = 0.0;
+  if (mh_has) {
+    if (mh_sig > 0.0001) {
+      for (let mh_k = -2.0; mh_k <= 2.0; mh_k = mh_k + 1.0) {
+        let mh_w = exp(-0.5 * mh_k * mh_k);
+        let mh_sx = x + mh_k * mh_sig;
+        let mh_mv = mh_luma
+          ? (input_r("mask", mh_sx, y, 1.0, 0.0) * 0.2126 + input_g("mask", mh_sx, y, 1.0, 0.0) * 0.7152 + input_b("mask", mh_sx, y, 1.0, 0.0) * 0.0722)
+          : input_a("mask", mh_sx, y, 1.0, 0.0);
+        mh_r += mh_mv * mh_w;
+        mh_ks += mh_w;
+      }
+      r = mh_r / mh_ks;
+    } else {
+      r = mh_luma
+        ? (input_r("mask", x, y, 1.0, 0.0) * 0.2126 + input_g("mask", x, y, 1.0, 0.0) * 0.7152 + input_b("mask", x, y, 1.0, 0.0) * 0.0722)
+        : input_a("mask", x, y, 1.0, 0.0);
+    }
+    g = r;
+    b = r;
+    a = r;
+  } else {
+    r = 0.0;
+    g = 0.0;
+    b = 0.0;
+    a = 0.0;
+  }
+}
+
+// Mask blur pass 2: vertical 5-tap Gaussian of pass mo_mask_h.
+pass mo_mask_v : rgba32f {
+  let mv_has = input_available("mask");
+  let mv_sig = max(param("blur_mask"), 0.0) * min(width, height);
+  let mv_r = 0.0;
+  let mv_ks = 0.0;
+  if (mv_has) {
+    if (mv_sig > 0.0001) {
+      for (let mv_k = -2.0; mv_k <= 2.0; mv_k = mv_k + 1.0) {
+        let mv_w = exp(-0.5 * mv_k * mv_k);
+        mv_r += pass_r("mo_mask_h", 0.0, mv_k * mv_sig, 1.0, 0.0) * mv_w;
+        mv_ks += mv_w;
+      }
+      r = mv_r / mv_ks;
+    } else {
+      r = pass_r("mo_mask_h", 0.0, 0.0, 0.0, 0.0);
+    }
+    g = r;
+    b = r;
+    a = r;
+  } else {
+    r = 0.0;
+    g = 0.0;
+    b = 0.0;
+    a = 0.0;
+  }
+}
+
+shader {
+  let mo_allop = param_enum_is("opacity", "All Opaque");
+  let mo_prem = param_enum_is("opacity", "As Premult");
+  let mo_swap = param_bool("swap_inputs");
+  let mo_opv = param_enum("operation");
+  let mo_hasb = input_available("source_b");
+
+  // Stored premultiplied source (Source A normally) and optional source_b input.
+  let mo_sr = clamp(r, 0.0, 1.0);
+  let mo_sg = clamp(g, 0.0, 1.0);
+  let mo_sb = clamp(b, 0.0, 1.0);
+  let mo_sa = clamp(a, 0.0, 1.0);
+  let mo_tr = 0.0;
+  let mo_tg = 0.0;
+  let mo_tb = 0.0;
+  let mo_ta = 0.0;
+  if (mo_hasb) {
+    mo_tr = clamp(input_r("source_b", x, y, 1.0, 0.0), 0.0, 1.0);
+    mo_tg = clamp(input_g("source_b", x, y, 1.0, 0.0), 0.0, 1.0);
+    mo_tb = clamp(input_b("source_b", x, y, 1.0, 0.0), 0.0, 1.0);
+    mo_ta = clamp(input_a("source_b", x, y, 1.0, 0.0), 0.0, 1.0);
+  }
+
+  // Effective A and B stored layers (Swap Inputs exchanges them; A/B parameters follow the effective role).
+  let mo_asr = mo_swap ? mo_tr : mo_sr;
+  let mo_asg = mo_swap ? mo_tg : mo_sg;
+  let mo_asb = mo_swap ? mo_tb : mo_sb;
+  let mo_asa = mo_swap ? mo_ta : mo_sa;
+  let mo_bsr = mo_swap ? mo_sr : mo_tr;
+  let mo_bsg = mo_swap ? mo_sg : mo_tg;
+  let mo_bsb = mo_swap ? mo_sb : mo_tb;
+  let mo_bsa = mo_swap ? mo_sa : mo_ta;
+
+  // Source A straight color (Normal), stored color (All Opaque / As Premult).
+  let mo_acr = mo_asr;
+  let mo_acg = mo_asg;
+  let mo_acb = mo_asb;
+  if (!mo_allop && !mo_prem) {
+    let mo_aden = clamp(mo_asa, 0.0, 1.0);
+    if (mo_aden > 0.00001) {
+      mo_acr = mo_asr / mo_aden;
+      mo_acg = mo_asg / mo_aden;
+      mo_acb = mo_asb / mo_aden;
+    } else {
+      mo_acr = 0.0;
+      mo_acg = 0.0;
+      mo_acb = 0.0;
+    }
+  }
+
+  // Source B straight color.
+  let mo_bcr = mo_bsr;
+  let mo_bcg = mo_bsg;
+  let mo_bcb = mo_bsb;
+  if (!mo_allop && !mo_prem) {
+    let mo_bden = clamp(mo_bsa, 0.0, 1.0);
+    if (mo_bden > 0.00001) {
+      mo_bcr = mo_bsr / mo_bden;
+      mo_bcg = mo_bsg / mo_bden;
+      mo_bcb = mo_bsb / mo_bden;
+    } else {
+      mo_bcr = 0.0;
+      mo_bcg = 0.0;
+      mo_bcb = 0.0;
+    }
+  }
+
+  // A tone: Saturation -> Lights -> Darks.
+  let mo_al = mo_luma(mo_acr, mo_acg, mo_acb);
+  let mo_asatv = clamp(param("a_saturation"), 0.0, 8.0);
+  let mo_algt = clamp(param("a_lights"), 0.0, 8.0);
+  let mo_adrk = clamp(param("a_darks"), -8.0, 8.0);
+  let mo_A1r = clamp(mo_tc(mo_satc(mo_acr, mo_al, mo_asatv), mo_algt, mo_adrk), 0.0, 1.0);
+  let mo_A1g = clamp(mo_tc(mo_satc(mo_acg, mo_al, mo_asatv), mo_algt, mo_adrk), 0.0, 1.0);
+  let mo_A1b = clamp(mo_tc(mo_satc(mo_acb, mo_al, mo_asatv), mo_algt, mo_adrk), 0.0, 1.0);
+
+  // B tone: Saturation -> Lights -> Darks.
+  let mo_bl = mo_luma(mo_bcr, mo_bcg, mo_bcb);
+  let mo_bsatv = clamp(param("b_saturation"), 0.0, 8.0);
+  let mo_blgt = clamp(param("b_lights"), 0.0, 8.0);
+  let mo_bdrk = clamp(param("b_darks"), -8.0, 8.0);
+  let mo_B1r = clamp(mo_tc(mo_satc(mo_bcr, mo_bl, mo_bsatv), mo_blgt, mo_bdrk), 0.0, 1.0);
+  let mo_B1g = clamp(mo_tc(mo_satc(mo_bcg, mo_bl, mo_bsatv), mo_blgt, mo_bdrk), 0.0, 1.0);
+  let mo_B1b = clamp(mo_tc(mo_satc(mo_bcb, mo_bl, mo_bsatv), mo_blgt, mo_bdrk), 0.0, 1.0);
+
+  // Operation per RGB channel.
+  let mo_Rr = 0.0;
+  let mo_Rg = 0.0;
+  let mo_Rb = 0.0;
+  if ((mo_opv > 10.5) && (mo_opv < 13.5)) {
+    // Bitwise Xor/And/Or Bits on 8-bit quantized values, LSB first (8 iterations).
+    let mo_q1r = floor(mo_A1r * 255.0 + 0.5);
+    let mo_q1g = floor(mo_A1g * 255.0 + 0.5);
+    let mo_q1b = floor(mo_A1b * 255.0 + 0.5);
+    let mo_q2r = floor(mo_B1r * 255.0 + 0.5);
+    let mo_q2g = floor(mo_B1g * 255.0 + 0.5);
+    let mo_q2b = floor(mo_B1b * 255.0 + 0.5);
+    let mo_accr = 0.0;
+    let mo_accg = 0.0;
+    let mo_accb = 0.0;
+    let mo_pw = 1.0;
+    for (let mo_bi = 0.0; mo_bi < 8.0; mo_bi = mo_bi + 1.0) {
+      mo_accr += mo_bit(mod(mo_q1r, 2.0), mod(mo_q2r, 2.0), mo_opv) * mo_pw;
+      mo_accg += mo_bit(mod(mo_q1g, 2.0), mod(mo_q2g, 2.0), mo_opv) * mo_pw;
+      mo_accb += mo_bit(mod(mo_q1b, 2.0), mod(mo_q2b, 2.0), mo_opv) * mo_pw;
+      mo_q1r = floor(mo_q1r / 2.0);
+      mo_q1g = floor(mo_q1g / 2.0);
+      mo_q1b = floor(mo_q1b / 2.0);
+      mo_q2r = floor(mo_q2r / 2.0);
+      mo_q2g = floor(mo_q2g / 2.0);
+      mo_q2b = floor(mo_q2b / 2.0);
+      mo_pw *= 2.0;
+    }
+    mo_Rr = mo_accr / 255.0;
+    mo_Rg = mo_accg / 255.0;
+    mo_Rb = mo_accb / 255.0;
+  } else {
+    mo_Rr = clamp(mo_op(mo_A1r, mo_B1r, mo_opv), 0.0, 1.0);
+    mo_Rg = clamp(mo_op(mo_A1g, mo_B1g, mo_opv), 0.0, 1.0);
+    mo_Rb = clamp(mo_op(mo_A1b, mo_B1b, mo_opv), 0.0, 1.0);
+  }
+
+  // Dest tone: Saturation -> Lights -> Darks.
+  let mo_rl = mo_luma(mo_Rr, mo_Rg, mo_Rb);
+  let mo_rsatv = clamp(param("dest_saturation"), 0.0, 8.0);
+  let mo_rlgt = clamp(param("dest_lights"), 0.0, 8.0);
+  let mo_rdrk = clamp(param("dest_darks"), -8.0, 8.0);
+  let mo_Or = clamp(mo_tc(mo_satc(mo_Rr, mo_rl, mo_rsatv), mo_rlgt, mo_rdrk), 0.0, 1.0);
+  let mo_Og = clamp(mo_tc(mo_satc(mo_Rg, mo_rl, mo_rsatv), mo_rlgt, mo_rdrk), 0.0, 1.0);
+  let mo_Ob = clamp(mo_tc(mo_satc(mo_Rb, mo_rl, mo_rsatv), mo_rlgt, mo_rdrk), 0.0, 1.0);
+
+  // Result premultiplied RGBA: alpha = Source A alpha (1 for All Opaque); Normal premultiplies by that alpha.
+  let mo_ra = mo_allop ? 1.0 : clamp(mo_asa, 0.0, 1.0);
+  let mo_pr = mo_prem ? mo_Or : (mo_Or * mo_ra);
+  let mo_pg = mo_prem ? mo_Og : (mo_Og * mo_ra);
+  let mo_pb = mo_prem ? mo_Ob : (mo_Ob * mo_ra);
+
+  // Mask: white = effect result, black = original Source clip (stored premultiplied RGBA). Skipped without a mask input.
+  let mo_fr = mo_pr;
+  let mo_fg = mo_pg;
+  let mo_fb = mo_pb;
+  let mo_fa = mo_ra;
+  if (input_available("mask")) {
+    let mo_mv = clamp(pass_r("mo_mask_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    let mo_m = param_bool("invert_mask") ? (1.0 - mo_mv) : mo_mv;
+    mo_fr = mix(mo_sr, mo_pr, mo_m);
+    mo_fg = mix(mo_sg, mo_pg, mo_m);
+    mo_fb = mix(mo_sb, mo_pb, mo_m);
+    mo_fa = mix(mo_sa, mo_ra, mo_m);
+  }
+
+  r = clamp(mo_fr, 0.0, 1.0);
+  g = clamp(mo_fg, 0.0, 1.0);
+  b = clamp(mo_fb, 0.0, 1.0);
+  a = clamp(mo_fa, 0.0, 1.0);
+}

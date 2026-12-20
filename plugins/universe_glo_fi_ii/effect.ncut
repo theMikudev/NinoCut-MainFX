@@ -1,0 +1,245 @@
+// Glo Fi II - NinoCut MainFX (v3)
+// Clean-room remake of Universe | Blurs and Glows | Glo Fi II (catalog fx-rg-universe-glo-fi-ii).
+// Refactored engine: pattern-gated emission -> Gaussian 5-tap bloom -> directional Streak 5-tap blur -> 5-tap Post Glow -> colorized additive composite.
+output rgba8;
+
+fn g2_lum(pr, pg, pb) = 0.2126 * pr + 0.7152 * pg + 0.0722 * pb;
+fn g2_blend(pa, pb, pm) =
+  (pm < 0.5) ? pb :
+  (pm < 1.5) ? min(pa + pb, 1.0) :
+  (pm < 2.5) ? (pa + pb - pa * pb) :
+  (pm < 3.5) ? ((pa < 0.5) ? 2.0 * pa * pb : 1.0 - 2.0 * (1.0 - pa) * (1.0 - pb)) :
+  (pm < 4.5) ? ((1.0 - 2.0 * pb) * pa * pa + 2.0 * pb * pa) :
+  (pm < 5.5) ? (pa * pb) :
+  (pm < 6.5) ? max(pa, pb) : min(pa, pb);
+fn g2_comp(ps, pgr, pas, pag, pm) = (1.0 - pas) * pgr + (1.0 - pag) * ps + pas * pag * g2_blend((pas > 0.00001) ? ps / pas : 0.0, (pag > 0.00001) ? pgr / pag : 0.0, pm);
+fn g2_pat(px, py, pseed, pphase, pfreq, pox, poy, pcontrast) =
+  clamp(0.5 + (fbm2(px * pfreq + pox + 0.8 * cos(pphase), py * pfreq + poy + 0.8 * sin(pphase), pseed, 3.0) - 0.5) * (1.0 + pcontrast / 250.0), 0.0, 1.0);
+
+pass g2_prep : rgba32f {
+  let e_loop = max(param("loop_duration"), 0.001);
+  let e_phase = 6.28318530718 * mod(time * clamp(param("speed"), 0.0, 50.0) / e_loop, 1.0);
+  let e_sc = clamp(param("source_scale"), 0.0, 1000.0) / 100.0;
+  let e_freq = 0.012 * e_sc;
+  let e_seed = 31.0 + round(clamp(param("random_seed"), 0.0, 1000.0));
+  let e_ox = clamp(param("scroll_x"), -100.0, 100.0) * 0.02;
+  let e_oy = clamp(param("scroll_y"), -100.0, 100.0) * 0.02;
+  let e_pv = 1.0;
+  if (e_sc > 0.0001) {
+    e_pv = g2_pat(x, y, e_seed, e_phase, e_freq, e_ox, e_oy, clamp(param("source_contrast"), -500.0, 500.0));
+  } else {
+    e_pv = clamp(0.5 * (1.0 + clamp(param("source_contrast"), -500.0, 500.0) / 250.0), 0.0, 1.0);
+  }
+  let e_br = clamp(param("brightness"), 0.0, 10.0);
+  let e_lo = 1.0 - e_br / 10.0;
+  let e_gate = 0.0;
+  if (e_br > 0.001 && e_pv > e_lo) {
+    e_gate = smoothstep(e_lo, min(e_lo + 0.2, 1.0001), e_pv);
+  }
+  let e_sr = clamp(sample_r(0.0, 0.0), 0.0, 1.0);
+  let e_sg = clamp(sample_g(0.0, 0.0), 0.0, 1.0);
+  let e_sb = clamp(sample_b(0.0, 0.0), 0.0, 1.0);
+  let e_er = e_sr * e_gate;
+  let e_eg = e_sg * e_gate;
+  let e_eb = e_sb * e_gate;
+  r = e_er;
+  g = e_eg;
+  b = e_eb;
+  a = clamp(max(e_er, max(e_eg, e_eb)), 0.0, 1.0);
+}
+
+pass g2_gauss_h : rgba32f {
+  let h_step = clamp(param("gaussian_blur_size"), 0.0, 200.0) * 0.5;
+  r = 0.0;
+  g = 0.0;
+  b = 0.0;
+  a = 0.0;
+  if (h_step < 0.01) {
+    r = pass_r("g2_prep", 0.0, 0.0, 0.0, 0.0);
+    g = pass_g("g2_prep", 0.0, 0.0, 0.0, 0.0);
+    b = pass_b("g2_prep", 0.0, 0.0, 0.0, 0.0);
+    a = pass_a("g2_prep", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    for (let h_k = -2.0; h_k <= 2.0; h_k += 1.0) {
+      let h_w = 0.06;
+      if (abs(h_k) < 0.5) { h_w = 0.40; }
+      else if (abs(h_k) < 1.5) { h_w = 0.24; }
+      let h_o = h_k * h_step;
+      r += h_w * pass_r("g2_prep", h_o, 0.0, 1.0, 0.0);
+      g += h_w * pass_g("g2_prep", h_o, 0.0, 1.0, 0.0);
+      b += h_w * pass_b("g2_prep", h_o, 0.0, 1.0, 0.0);
+      a += h_w * pass_a("g2_prep", h_o, 0.0, 1.0, 0.0);
+    }
+  }
+}
+
+pass g2_gauss_v : rgba32f {
+  let v_step = clamp(param("gaussian_blur_size"), 0.0, 200.0) * 0.5;
+  r = 0.0;
+  g = 0.0;
+  b = 0.0;
+  a = 0.0;
+  if (v_step < 0.01) {
+    r = pass_r("g2_gauss_h", 0.0, 0.0, 0.0, 0.0);
+    g = pass_g("g2_gauss_h", 0.0, 0.0, 0.0, 0.0);
+    b = pass_b("g2_gauss_h", 0.0, 0.0, 0.0, 0.0);
+    a = pass_a("g2_gauss_h", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    for (let v_k = -2.0; v_k <= 2.0; v_k += 1.0) {
+      let v_w = 0.06;
+      if (abs(v_k) < 0.5) { v_w = 0.40; }
+      else if (abs(v_k) < 1.5) { v_w = 0.24; }
+      let v_o = v_k * v_step;
+      r += v_w * pass_r("g2_gauss_h", 0.0, v_o, 1.0, 0.0);
+      g += v_w * pass_g("g2_gauss_h", 0.0, v_o, 1.0, 0.0);
+      b += v_w * pass_b("g2_gauss_h", 0.0, v_o, 1.0, 0.0);
+      a += v_w * pass_a("g2_gauss_h", 0.0, v_o, 1.0, 0.0);
+    }
+  }
+}
+
+pass g2_streak : rgba32f {
+  let t_dir = param_enum("directional_blur");
+  let t_step = clamp(param("streak_blur_size"), 0.0, 200.0) * 0.5 * 1.4;
+  r = 0.0;
+  g = 0.0;
+  b = 0.0;
+  a = 0.0;
+  if (t_dir > 1.5 || t_step < 0.01) {
+    r = pass_r("g2_gauss_v", 0.0, 0.0, 0.0, 0.0);
+    g = pass_g("g2_gauss_v", 0.0, 0.0, 0.0, 0.0);
+    b = pass_b("g2_gauss_v", 0.0, 0.0, 0.0, 0.0);
+    a = pass_a("g2_gauss_v", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    for (let t_k = -2.0; t_k <= 2.0; t_k += 1.0) {
+      let t_w = 0.06;
+      if (abs(t_k) < 0.5) { t_w = 0.40; }
+      else if (abs(t_k) < 1.5) { t_w = 0.24; }
+      let t_o = t_k * t_step;
+      let t_ox = 0.0;
+      let t_oy = 0.0;
+      if (t_dir < 0.5) { t_ox = t_o; } else { t_oy = t_o; }
+      r += t_w * pass_r("g2_gauss_v", t_ox, t_oy, 1.0, 0.0);
+      g += t_w * pass_g("g2_gauss_v", t_ox, t_oy, 1.0, 0.0);
+      b += t_w * pass_b("g2_gauss_v", t_ox, t_oy, 1.0, 0.0);
+      a += t_w * pass_a("g2_gauss_v", t_ox, t_oy, 1.0, 0.0);
+    }
+  }
+}
+
+pass g2_post : rgba32f {
+  let p_gmix = clamp(param("gaussian_blur_mix"), 0.0, 100.0) / 100.0;
+  let p_smix = clamp(param("streak_blur_mix"), 0.0, 100.0) / 100.0;
+  let p_dir = param_enum("directional_blur");
+  let p_is = (p_dir < 1.5) ? 1.0 : 0.0;
+  let p_r = pass_r("g2_gauss_v", 0.0, 0.0, 0.0, 0.0) * p_gmix + pass_r("g2_streak", 0.0, 0.0, 0.0, 0.0) * p_smix * p_is;
+  let p_g = pass_g("g2_gauss_v", 0.0, 0.0, 0.0, 0.0) * p_gmix + pass_g("g2_streak", 0.0, 0.0, 0.0, 0.0) * p_smix * p_is;
+  let p_b = pass_b("g2_gauss_v", 0.0, 0.0, 0.0, 0.0) * p_gmix + pass_b("g2_streak", 0.0, 0.0, 0.0, 0.0) * p_smix * p_is;
+  let p_post = clamp(param("post_glow"), 0.0, 100.0);
+  if (p_post <= 0.01) {
+    r = p_r;
+    g = p_g;
+    b = p_b;
+  } else {
+    let p_rad = 3.0 + p_post * 0.6;
+    let p_gr = 0.36 * p_r + 0.16 * (pass_r("g2_gauss_v", -p_rad, 0.0, 1.0, 0.0) * p_gmix + pass_r("g2_streak", -p_rad, 0.0, 1.0, 0.0) * p_smix * p_is + pass_r("g2_gauss_v", p_rad, 0.0, 1.0, 0.0) * p_gmix + pass_r("g2_streak", p_rad, 0.0, 1.0, 0.0) * p_smix * p_is + pass_r("g2_gauss_v", 0.0, -p_rad, 1.0, 0.0) * p_gmix + pass_r("g2_streak", 0.0, -p_rad, 1.0, 0.0) * p_smix * p_is + pass_r("g2_gauss_v", 0.0, p_rad, 1.0, 0.0) * p_gmix + pass_r("g2_streak", 0.0, p_rad, 1.0, 0.0) * p_smix * p_is);
+    let p_gg = 0.36 * p_g + 0.16 * (pass_g("g2_gauss_v", -p_rad, 0.0, 1.0, 0.0) * p_gmix + pass_g("g2_streak", -p_rad, 0.0, 1.0, 0.0) * p_smix * p_is + pass_g("g2_gauss_v", p_rad, 0.0, 1.0, 0.0) * p_gmix + pass_g("g2_streak", p_rad, 0.0, 1.0, 0.0) * p_smix * p_is + pass_g("g2_gauss_v", 0.0, -p_rad, 1.0, 0.0) * p_gmix + pass_g("g2_streak", 0.0, -p_rad, 1.0, 0.0) * p_smix * p_is + pass_g("g2_gauss_v", 0.0, p_rad, 1.0, 0.0) * p_gmix + pass_g("g2_streak", 0.0, p_rad, 1.0, 0.0) * p_smix * p_is);
+    let p_gb = 0.36 * p_b + 0.16 * (pass_b("g2_gauss_v", -p_rad, 0.0, 1.0, 0.0) * p_gmix + pass_b("g2_streak", -p_rad, 0.0, 1.0, 0.0) * p_smix * p_is + pass_b("g2_gauss_v", p_rad, 0.0, 1.0, 0.0) * p_gmix + pass_b("g2_streak", p_rad, 0.0, 1.0, 0.0) * p_smix * p_is + pass_b("g2_gauss_v", 0.0, -p_rad, 1.0, 0.0) * p_gmix + pass_b("g2_streak", 0.0, -p_rad, 1.0, 0.0) * p_smix * p_is + pass_b("g2_gauss_v", 0.0, p_rad, 1.0, 0.0) * p_gmix + pass_b("g2_streak", 0.0, p_rad, 1.0, 0.0) * p_smix * p_is);
+    r = p_gr;
+    g = p_gg;
+    b = p_gb;
+  }
+  a = clamp(g2_lum(r, g, b), 0.0, 1.0);
+}
+
+shader {
+  // Primary glow = Gaussian bloom * mix + directional Streak layer * mix (streak layer only when Directional Blur is not None).
+  let s_gmix = clamp(param("gaussian_blur_mix"), 0.0, 100.0) / 100.0;
+  let s_smix = clamp(param("streak_blur_mix"), 0.0, 100.0) / 100.0;
+  let s_is = param_enum_is("directional_blur", "None") ? 0.0 : 1.0;
+  let s_pr = pass_r("g2_gauss_v", 0.0, 0.0, 0.0, 0.0) * s_gmix + pass_r("g2_streak", 0.0, 0.0, 0.0, 0.0) * s_smix * s_is;
+  let s_pg = pass_g("g2_gauss_v", 0.0, 0.0, 0.0, 0.0) * s_gmix + pass_g("g2_streak", 0.0, 0.0, 0.0, 0.0) * s_smix * s_is;
+  let s_pb = pass_b("g2_gauss_v", 0.0, 0.0, 0.0, 0.0) * s_gmix + pass_b("g2_streak", 0.0, 0.0, 0.0, 0.0) * s_smix * s_is;
+  let s_post = clamp(param("post_glow"), 0.0, 100.0) / 100.0;
+  let s_er = s_pr + pass_r("g2_post", 0.0, 0.0, 0.0, 0.0) * s_post * 1.2;
+  let s_eg = s_pg + pass_g("g2_post", 0.0, 0.0, 0.0, 0.0) * s_post * 1.2;
+  let s_eb = s_pb + pass_b("g2_post", 0.0, 0.0, 0.0, 0.0) * s_post * 1.2;
+  if (param_bool("allow_hdr_results")) {
+    s_er = max(s_er, 0.0);
+    s_eg = max(s_eg, 0.0);
+    s_eb = max(s_eb, 0.0);
+  } else {
+    s_er = clamp(s_er, 0.0, 1.0);
+    s_eg = clamp(s_eg, 0.0, 1.0);
+    s_eb = clamp(s_eb, 0.0, 1.0);
+  }
+  let s_lum = clamp(g2_lum(s_er, s_eg, s_eb), 0.0, 4.0);
+
+  // Color Map -> Colorize (Highlights / Midtones / Shadows / Saturation).
+  let s_cm = param_enum("color_map");
+  let s_hr = 0.0;
+  let s_hg = 0.0;
+  let s_hb = 0.0;
+  let s_mr = 0.0;
+  let s_mg = 0.0;
+  let s_mb = 0.0;
+  let s_lr = 0.0;
+  let s_lg = 0.0;
+  let s_lb = 0.0;
+  if (s_cm < 0.5) {
+    s_hr = 0.918; s_hg = 1.000; s_hb = 0.816;
+    s_mr = 0.310; s_mg = 0.839; s_mb = 0.420;
+    s_lr = 0.039; s_lg = 0.239; s_lb = 0.102;
+  } else if (s_cm < 1.5) {
+    s_hr = 1.000; s_hg = 0.878; s_hb = 0.400;
+    s_mr = 1.000; s_mg = 0.478; s_mb = 0.784;
+    s_lr = 0.416; s_lg = 0.173; s_lb = 0.569;
+  } else if (s_cm < 2.5) {
+    s_hr = 1.000; s_hg = 1.000; s_hb = 1.000;
+    s_mr = 0.624; s_mg = 0.902; s_mb = 1.000;
+    s_lr = 0.086; s_lg = 0.314; s_lb = 0.690;
+  } else if (s_cm < 3.5) {
+    s_hr = 1.000; s_hg = 0.941; s_hb = 0.816;
+    s_mr = 1.000; s_mg = 0.604; s_mb = 0.353;
+    s_lr = 0.478; s_lg = 0.165; s_lb = 0.118;
+  } else {
+    s_hr = param_r("highlights"); s_hg = param_g("highlights"); s_hb = param_b("highlights");
+    s_mr = param_r("midtones"); s_mg = param_g("midtones"); s_mb = param_b("midtones");
+    s_lr = param_r("shadows"); s_lg = param_g("shadows"); s_lb = param_b("shadows");
+  }
+  let s_t = clamp(s_lum * 1.8, 0.0, 1.0);
+  let s_cr = 0.0;
+  let s_cg = 0.0;
+  let s_cb = 0.0;
+  if (s_t < 0.5) {
+    s_cr = mix(s_lr, s_mr, s_t * 2.0);
+    s_cg = mix(s_lg, s_mg, s_t * 2.0);
+    s_cb = mix(s_lb, s_mb, s_t * 2.0);
+  } else {
+    s_cr = mix(s_mr, s_hr, (s_t - 0.5) * 2.0);
+    s_cg = mix(s_mg, s_hg, (s_t - 0.5) * 2.0);
+    s_cb = mix(s_mb, s_hb, (s_t - 0.5) * 2.0);
+  }
+  let s_sat = clamp(param("saturation"), 0.0, 200.0) / 100.0;
+  let s_grey = g2_lum(s_cr, s_cg, s_cb);
+  s_cr = mix(s_grey, s_cr, s_sat);
+  s_cg = mix(s_grey, s_cg, s_sat);
+  s_cb = mix(s_grey, s_cb, s_sat);
+
+  let s_boost = clamp(param("boost"), 0.0, 10.0);
+  let s_gm = clamp(param("glow_mix"), 0.0, 100.0) / 100.0;
+  let s_gl = s_lum * s_boost * 2.4 * s_gm;
+  let s_gr = s_cr * s_gl;
+  let s_gg = s_cg * s_gl;
+  let s_gb = s_cb * s_gl;
+  let s_ag = clamp(max(s_gr, max(s_gg, s_gb)), 0.0, 1.0);
+  let s_as = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+  let s_sr = clamp(sample_r(0.0, 0.0), 0.0, 1.0);
+  let s_sg = clamp(sample_g(0.0, 0.0), 0.0, 1.0);
+  let s_sb = clamp(sample_b(0.0, 0.0), 0.0, 1.0);
+  let s_ao = clamp(s_ag + s_as - s_ag * s_as, 0.0, 1.0);
+  r = clamp(g2_comp(s_sr, s_gr, s_as, s_ag, 1.0), 0.0, s_ao);
+  g = clamp(g2_comp(s_sg, s_gg, s_as, s_ag, 1.0), 0.0, s_ao);
+  b = clamp(g2_comp(s_sb, s_gb, s_as, s_ag, 1.0), 0.0, s_ao);
+  a = s_ao;
+}

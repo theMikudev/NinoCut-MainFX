@@ -1,0 +1,149 @@
+// DissolvePuddle - NinoCut MainFX (v3)
+// Clean-room remake of the documented Boris FX Sapphire 2027 DissolvePuddle (S_DissolvePuddle) transition.
+// Single shader: eased dissolve + elliptical concentric puddle waves warping source and to in opposite directions.
+// Direct procedural radial math with nearest-neighbour source/to sampling, explicit No/Tile/Reflect wrap and
+// exact effective progress 0/1 early-outs. No passes, no state, no unbounded loops.
+output rgba8;
+
+fn pd_wrapc(c, size, mode) =
+  (size <= 1.0) ? 0.0 :
+  ((mode < 0.5) ? clamp(c, 0.0, size - 1.0) :
+  ((mode < 1.5) ? mod(c, size) :
+  ((mod(c, 2.0 * (size - 1.0)) <= (size - 1.0)) ? mod(c, 2.0 * (size - 1.0)) : (2.0 * (size - 1.0)) - mod(c, 2.0 * (size - 1.0)))));
+
+shader {
+  let pd_prog = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let pd_tot = duration * fps;
+    pd_prog = (pd_tot > 1.000001) ? clamp(frame / (pd_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let pd_m0 = 1.0 - clamp(param("slow_in"), 0.0, 1.0);
+  let pd_m1 = 1.0 - clamp(param("slow_out"), 0.0, 1.0);
+  let pd_p2 = pd_prog * pd_prog;
+  let pd_p3 = pd_p2 * pd_prog;
+  let pd_p = clamp((pd_p3 - 2.0 * pd_p2 + pd_prog) * pd_m0 + (-2.0 * pd_p3 + 3.0 * pd_p2) + (pd_p3 - pd_p2) * pd_m1, 0.0, 1.0);
+  if (param_enum_is("transition_dir", "Dissolve On from Bg")) {
+    pd_p = 1.0 - pd_p;
+  }
+
+  if (pd_p <= 0.0) {
+    r = r;
+    g = g;
+    b = b;
+    a = a;
+  } else if (pd_p >= 1.0) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    let pd_minwh = max(min(width, height), 1.0);
+    let pd_env = clamp(sin(3.14159265359 * pd_p), 0.0, 1.0);
+
+    // Puddle centre in pixels and vector from the centre.
+    let pd_cx = (0.5 + param_x("center")) * width;
+    let pd_cy = (0.5 + param_y("center")) * height;
+    let pd_dx = x - pd_cx;
+    let pd_dy = y - pd_cy;
+    let pd_dist = hypot(pd_dx, pd_dy);
+    let pd_ux = (pd_dist > 0.00001) ? (pd_dx / pd_dist) : 0.0;
+    let pd_uy = (pd_dist > 0.00001) ? (pd_dy / pd_dist) : 0.0;
+
+    // Stretch Y by Rel Height first, then rotate by Rotate Puddle for the wave pattern.
+    let pd_rh = max(clamp(param("rel_height"), 0.01, 10.0), 0.01);
+    let pd_rot = radians(clamp(param("rotate_puddle"), -360.0, 360.0));
+    let pd_cr = cos(pd_rot);
+    let pd_sn = sin(pd_rot);
+    let pd_ey = pd_dy / pd_rh;
+    let pd_rx = pd_dx * pd_cr + pd_ey * pd_sn;
+    let pd_ry = -pd_dx * pd_sn + pd_ey * pd_cr;
+    let pd_rn = hypot(pd_rx, pd_ry) / pd_minwh;
+
+    // Radial envelope: fade in at Inner Radius, fade out at Outer Radius.
+    let pd_ir = clamp(param("inner_radius"), 0.0, 4.0);
+    let pd_is = max(clamp(param("inner_softness"), 0.0056, 4.0), 0.001);
+    let pd_or = clamp(param("outer_radius"), 0.0, 4.0);
+    let pd_os = max(clamp(param("outer_softness"), 0.0056, 4.0), 0.001);
+    let pd_in_env = (pd_ir <= 0.00001) ? 1.0 : smoothstep(pd_ir - pd_is * 0.5, pd_ir + pd_is * 0.5, pd_rn);
+    let pd_out_env = 1.0 - smoothstep(pd_or - pd_os * 0.5, pd_or + pd_os * 0.5, pd_rn);
+    let pd_renv = pd_in_env * pd_out_env;
+
+    // Concentric waves: phase = 2*pi*(frequency*r - phase_speed*p + phase_start).
+    let pd_freq = clamp(param("frequency"), 0.01, 64.0);
+    let pd_pspd = clamp(param("phase_speed"), -16.0, 16.0);
+    let pd_pstart = clamp(param("phase_start"), -64.0, 64.0);
+    let pd_phase = 6.28318530718 * (pd_freq * pd_rn - pd_pspd * pd_p + pd_pstart);
+    let pd_wave = sin(pd_phase);
+
+    // Radial displacement in pixels: source and to use Amplitude and Amplitude * Rel Amp2.
+    let pd_amp = clamp(param("amplitude"), -4.0, 4.0);
+    let pd_ra2 = clamp(param("rel_amp2"), -4.0, 4.0);
+    let pd_common = pd_amp * pd_env * pd_renv * pd_wave * 0.09 * pd_minwh;
+    let pd_ws = pd_common;
+    let pd_wt = pd_common * pd_ra2;
+    let pd_sx = x + pd_ux * pd_ws;
+    let pd_sy = y + pd_uy * pd_ws;
+    let pd_tx = x + pd_ux * pd_wt;
+    let pd_ty = y + pd_uy * pd_wt;
+
+    // Explicit wrap policy; mode 0 (No) is transparent black beyond the border.
+    let pd_mx = param_enum("wrap_x");
+    let pd_my = param_enum("wrap_y");
+    let pd_w = max(width, 1.0);
+    let pd_h = max(height, 1.0);
+    let pd_twi = max(input_width("to"), 1.0);
+    let pd_thi = max(input_height("to"), 1.0);
+    let pd_qsx = pd_wrapc(pd_sx, pd_w, pd_mx);
+    let pd_qsy = pd_wrapc(pd_sy, pd_h, pd_my);
+    let pd_qtx = pd_wrapc(pd_tx, pd_twi, pd_mx);
+    let pd_qty = pd_wrapc(pd_ty, pd_thi, pd_my);
+    let pd_ins = ((pd_mx > 0.5) || ((pd_sx >= 0.0) && (pd_sx <= pd_w - 1.0))) && ((pd_my > 0.5) || ((pd_sy >= 0.0) && (pd_sy <= pd_h - 1.0)));
+    let pd_int = ((pd_mx > 0.5) || ((pd_tx >= 0.0) && (pd_tx <= pd_twi - 1.0))) && ((pd_my > 0.5) || ((pd_ty >= 0.0) && (pd_ty <= pd_thi - 1.0)));
+    let pd_ms = pd_ins ? 1.0 : 0.0;
+    let pd_mt = pd_int ? 1.0 : 0.0;
+
+    // Nearest-neighbour lookups (filter 0).
+    let pd_sr = input_r("source", pd_qsx, pd_qsy, 0.0, 0.0) * pd_ms;
+    let pd_sg = input_g("source", pd_qsx, pd_qsy, 0.0, 0.0) * pd_ms;
+    let pd_sb = input_b("source", pd_qsx, pd_qsy, 0.0, 0.0) * pd_ms;
+    let pd_sa = clamp(input_a("source", pd_qsx, pd_qsy, 0.0, 0.0) * pd_ms, 0.0, 1.0);
+    let pd_tr = input_r("to", pd_qtx, pd_qty, 0.0, 0.0) * pd_mt;
+    let pd_tg = input_g("to", pd_qtx, pd_qty, 0.0, 0.0) * pd_mt;
+    let pd_tb = input_b("to", pd_qtx, pd_qty, 0.0, 0.0) * pd_mt;
+    let pd_ta = clamp(input_a("to", pd_qtx, pd_qty, 0.0, 0.0) * pd_mt, 0.0, 1.0);
+
+    let pd_all = param_enum_is("opacity", "All Opaque");
+    let pd_pre = param_enum_is("opacity", "As Premult");
+    if (pd_pre) {
+      let pd_ao = clamp(mix(pd_sa, pd_ta, pd_p), 0.0, 1.0);
+      r = clamp(mix(pd_sr, pd_tr, pd_p), 0.0, pd_ao);
+      g = clamp(mix(pd_sg, pd_tg, pd_p), 0.0, pd_ao);
+      b = clamp(mix(pd_sb, pd_tb, pd_p), 0.0, pd_ao);
+      a = pd_ao;
+    } else {
+      let pd_su = pd_all ? 1.0 : ((pd_sa > 0.00001) ? (1.0 / pd_sa) : 0.0);
+      let pd_tu = pd_all ? 1.0 : ((pd_ta > 0.00001) ? (1.0 / pd_ta) : 0.0);
+      let pd_bsr = clamp(pd_sr * pd_su, 0.0, 1.0);
+      let pd_bsg = clamp(pd_sg * pd_su, 0.0, 1.0);
+      let pd_bsb = clamp(pd_sb * pd_su, 0.0, 1.0);
+      let pd_btr = clamp(pd_tr * pd_tu, 0.0, 1.0);
+      let pd_btg = clamp(pd_tg * pd_tu, 0.0, 1.0);
+      let pd_btb = clamp(pd_tb * pd_tu, 0.0, 1.0);
+      let pd_mr = mix(pd_bsr, pd_btr, pd_p);
+      let pd_mg = mix(pd_bsg, pd_btg, pd_p);
+      let pd_mb = mix(pd_bsb, pd_btb, pd_p);
+      if (pd_all) {
+        r = clamp(pd_mr, 0.0, 1.0);
+        g = clamp(pd_mg, 0.0, 1.0);
+        b = clamp(pd_mb, 0.0, 1.0);
+        a = 1.0;
+      } else {
+        let pd_ao = clamp(mix(pd_sa, pd_ta, pd_p), 0.0, 1.0);
+        r = clamp(pd_mr * pd_ao, 0.0, pd_ao);
+        g = clamp(pd_mg * pd_ao, 0.0, pd_ao);
+        b = clamp(pd_mb * pd_ao, 0.0, pd_ao);
+        a = pd_ao;
+      }
+    }
+  }
+}

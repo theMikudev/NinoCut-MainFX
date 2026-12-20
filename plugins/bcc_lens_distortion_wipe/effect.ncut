@@ -1,0 +1,87 @@
+// BCC Lens Distortion Wipe - NinoCut MainFX (v3, clean-room)
+// Growing circular lens front reveals the incoming to layer through radial magnification; optional drop shadow on the outgoing source.
+output rgba8;
+
+shader {
+  let ld_raw = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  if (ld_raw <= 0.000001) {
+    r = r; g = g; b = b; a = a;
+  } else if (ld_raw >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    let ld_ei = clamp(param("ease_in"), 0.0, 100.0) / 100.0;
+    let ld_eo = clamp(param("ease_out"), 0.0, 100.0) / 100.0;
+    let ld_u = mix(ld_raw, ld_raw * ld_raw, ld_ei);
+    ld_u = mix(ld_u, 1.0 - (1.0 - ld_u) * (1.0 - ld_u), ld_eo);
+
+    // Circular lens front geometry in pixel space, normalized to the farthest frame corner.
+    let ld_cx = clamp(param_x("lens_center"), 0.0, 1.0) * (width - 1.0);
+    let ld_cy = clamp(param_y("lens_center"), 0.0, 1.0) * (height - 1.0);
+    let ld_max = max(max(hypot(ld_cx, ld_cy), hypot((width - 1.0) - ld_cx, ld_cy)), max(hypot(ld_cx, (height - 1.0) - ld_cy), hypot((width - 1.0) - ld_cx, (height - 1.0) - ld_cy)));
+    ld_max = max(ld_max, 1.0);
+    let ld_soft = clamp(param("edge_softness"), 0.0, 100.0) / 100.0;
+    let ld_rp = clamp(param("lens_radius"), 20.0, 160.0) / 100.0;
+    // sqrt(progress) gives roughly linear revealed area; softness extends the outer falloff margin.
+    let ld_r = sqrt(ld_u) * ld_max * ld_rp * (1.0 + 0.35 * ld_soft);
+    let ld_sw = ld_soft * 0.22 * ld_max;
+    let ld_dx = x - ld_cx;
+    let ld_dy = y - ld_cy;
+    let ld_dist = hypot(ld_dx, ld_dy);
+    let ld_m = 0.0;
+    if (ld_sw <= 0.0001) {
+      ld_m = (ld_dist <= ld_r) ? 1.0 : 0.0;
+    } else {
+      ld_m = 1.0 - smoothstep(ld_r - ld_sw, ld_r + ld_sw, ld_dist);
+    }
+
+    // Radial thin-lens magnification: samples inside the lens are pulled toward the center (1/(1+k(1-d^2))).
+    let ld_dn = clamp(ld_dist / max(ld_r, 0.0001), 0.0, 1.0);
+    let ld_k = clamp(param("distortion"), 0.0, 200.0) / 100.0 * 0.65;
+    let ld_sf = 1.0 / (1.0 + ld_k * (1.0 - ld_dn * ld_dn));
+    let ld_sx = ld_cx + ld_dx * ld_sf;
+    let ld_sy = ld_cy + ld_dy * ld_sf;
+
+    // Nearest samples: lens interior shows refracted incoming to; exterior keeps outgoing source.
+    let ld_ir = input_r("to", ld_sx, ld_sy, 0.0, 0.0);
+    let ld_ig = input_g("to", ld_sx, ld_sy, 0.0, 0.0);
+    let ld_ib = input_b("to", ld_sx, ld_sy, 0.0, 0.0);
+    let ld_ia = input_a("to", ld_sx, ld_sy, 0.0, 0.0);
+    let ld_or = mix(r, ld_ir, ld_m);
+    let ld_og = mix(g, ld_ig, ld_m);
+    let ld_ob = mix(b, ld_ib, ld_m);
+    let ld_oa = clamp(mix(a, ld_ia, ld_m), 0.0, 1.0);
+
+    // Optional drop shadow cast by the lens onto the source outside the lens.
+    let ld_sm = 0.0;
+    if (param_bool("drop_shadow_on") && (ld_m < 0.999999)) {
+      let ld_sa = radians(clamp(param("shadow_direction"), -360.0, 360.0));
+      let ld_sd = clamp(param("shadow_distance"), 0.0, 300.0);
+      let ld_ox = cos(ld_sa) * ld_sd;
+      let ld_oy = sin(ld_sa) * ld_sd;
+      let ld_sft = clamp(param("shadow_softness"), 0.0, 150.0);
+      let ld_rad_s = ld_r + 0.15 * ld_sw;
+      let ld_ds = hypot(x - ld_cx - ld_ox, y - ld_cy - ld_oy);
+      let ld_shape = 0.0;
+      if (ld_sft <= 0.0001) {
+        ld_shape = (ld_ds <= ld_rad_s) ? 1.0 : 0.0;
+      } else {
+        ld_shape = 1.0 - smoothstep(ld_rad_s - ld_sft, ld_rad_s + ld_sft, ld_ds);
+      }
+      ld_sm = ld_shape * clamp(param("shadow_strength"), 0.0, 100.0) / 100.0 * (1.0 - ld_m);
+    }
+    let ld_shr = param_r("shadow_color");
+    let ld_shg = param_g("shadow_color");
+    let ld_shb = param_b("shadow_color");
+    // Shadow contributes in the source's own alpha region; it never adds alpha outside the transition layers.
+    let ld_fr = ld_or * (1.0 - ld_sm) + ld_shr * ld_sm * a;
+    let ld_fg = ld_og * (1.0 - ld_sm) + ld_shg * ld_sm * a;
+    let ld_fb = ld_ob * (1.0 - ld_sm) + ld_shb * ld_sm * a;
+    r = clamp(ld_fr, 0.0, ld_oa);
+    g = clamp(ld_fg, 0.0, ld_oa);
+    b = clamp(ld_fb, 0.0, ld_oa);
+    a = ld_oa;
+  }
+}

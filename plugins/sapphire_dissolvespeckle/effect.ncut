@@ -1,0 +1,109 @@
+// DissolveSpeckle - NinoCut MainFX (v3)
+// Clean-room remake of the documented Boris FX Sapphire 2027 DissolveSpeckle (S_DissolveSpeckle) transition.
+// Single pass, no spatial taps: procedural value-noise fbm pattern (1..10 bounded octaves) selects/mixes the two clips.
+output rgba8;
+
+shader {
+  let dsp_prog = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let dsp_tot = duration * fps;
+    dsp_prog = (dsp_tot > 1.000001) ? clamp(frame / (dsp_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let dsp_p = dsp_prog;
+  if (param_enum_is("transition_dir", "Dissolve On from Bg")) {
+    dsp_p = 1.0 - dsp_p;
+  }
+
+  if (dsp_p <= 0.000001) {
+    r = r;
+    g = g;
+    b = b;
+    a = a;
+  } else if (dsp_p >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    // Speckle noise field: fbm with 1..10 bounded octaves of deterministic value noise.
+    let dsp_freq = clamp(param("frequency"), 0.01, 200.0);
+    let dsp_fy = dsp_freq * clamp(param("frequency_rel_y"), 0.01, 16.0);
+    let dsp_seed = max(param("seed"), 0.0);
+    let dsp_oct = clamp(floor(param("octaves") + 0.5), 1.0, 10.0);
+    let dsp_u = ((x + 0.5) / max(width, 1.0)) * dsp_freq + dsp_seed * 13.17;
+    let dsp_v = ((y + 0.5) / max(height, 1.0)) * dsp_fy + dsp_seed * 7.31;
+    let dsp_sum = 0.0;
+    let dsp_amp = 1.0;
+    let dsp_norm = 0.0;
+    let dsp_f = 1.0;
+    let dsp_i = 0.0;
+    while (dsp_i < dsp_oct) {
+      dsp_sum = dsp_sum + dsp_amp * noise2(dsp_u * dsp_f, dsp_v * dsp_f, dsp_seed + dsp_i * 11.37 + 0.5);
+      dsp_norm = dsp_norm + dsp_amp;
+      dsp_amp = dsp_amp * 0.5;
+      dsp_f = dsp_f * 2.0;
+      dsp_i = dsp_i + 1.0;
+    }
+    let dsp_n = clamp(dsp_sum / max(dsp_norm, 0.000001), 0.0, 1.0);
+
+    // Threshold sweeps 1 -> 0 so more speckles select 'to' as progress advances.
+    let dsp_thr = 1.0 - dsp_p;
+    let dsp_soft = clamp(param("edge_softness"), 0.0, 1.0);
+    let dsp_h = dsp_soft * 0.25;
+    let dsp_mask = 0.0;
+    if (dsp_h <= 0.000001) {
+      dsp_mask = (dsp_n >= dsp_thr) ? 1.0 : 0.0;
+    } else {
+      dsp_mask = smoothstep(dsp_thr - dsp_h, dsp_thr + dsp_h, dsp_n);
+    }
+
+    // Opacity workspaces: Normal/All Opaque use straight RGBA; As Premult uses stored premultiplied RGBA.
+    let dsp_all = param_enum_is("opacity", "All Opaque");
+    let dsp_pre = param_enum_is("opacity", "As Premult");
+    let dsp_sa0 = clamp(a, 0.0, 1.0);
+    let dsp_ta0 = clamp(input_a("to", x, y, 0.0, 0.0), 0.0, 1.0);
+    let dsp_sr = r;
+    let dsp_sg = g;
+    let dsp_sb = b;
+    let dsp_tr = input_r("to", x, y, 0.0, 0.0);
+    let dsp_tg = input_g("to", x, y, 0.0, 0.0);
+    let dsp_tb = input_b("to", x, y, 0.0, 0.0);
+    let dsp_sa = dsp_sa0;
+    let dsp_ta = dsp_ta0;
+    if (!dsp_pre) {
+      let dsp_su = (dsp_sa0 > 0.00001) ? (1.0 / dsp_sa0) : 0.0;
+      let dsp_tu = (dsp_ta0 > 0.00001) ? (1.0 / dsp_ta0) : 0.0;
+      dsp_sr = clamp(dsp_sr * dsp_su, 0.0, 1.0);
+      dsp_sg = clamp(dsp_sg * dsp_su, 0.0, 1.0);
+      dsp_sb = clamp(dsp_sb * dsp_su, 0.0, 1.0);
+      dsp_tr = clamp(dsp_tr * dsp_tu, 0.0, 1.0);
+      dsp_tg = clamp(dsp_tg * dsp_tu, 0.0, 1.0);
+      dsp_tb = clamp(dsp_tb * dsp_tu, 0.0, 1.0);
+      if (dsp_all) {
+        dsp_sa = 1.0;
+        dsp_ta = 1.0;
+      }
+    }
+
+    let dsp_wr = mix(dsp_sr, dsp_tr, dsp_mask);
+    let dsp_wg = mix(dsp_sg, dsp_tg, dsp_mask);
+    let dsp_wb = mix(dsp_sb, dsp_tb, dsp_mask);
+    let dsp_wa = clamp(mix(dsp_sa, dsp_ta, dsp_mask), 0.0, 1.0);
+    if (dsp_all) {
+      r = clamp(dsp_wr, 0.0, 1.0);
+      g = clamp(dsp_wg, 0.0, 1.0);
+      b = clamp(dsp_wb, 0.0, 1.0);
+      a = 1.0;
+    } else if (dsp_pre) {
+      r = clamp(dsp_wr, 0.0, dsp_wa);
+      g = clamp(dsp_wg, 0.0, dsp_wa);
+      b = clamp(dsp_wb, 0.0, dsp_wa);
+      a = dsp_wa;
+    } else {
+      r = clamp(dsp_wr * dsp_wa, 0.0, 1.0);
+      g = clamp(dsp_wg * dsp_wa, 0.0, 1.0);
+      b = clamp(dsp_wb * dsp_wa, 0.0, 1.0);
+      a = dsp_wa;
+    }
+  }
+}

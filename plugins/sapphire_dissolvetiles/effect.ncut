@@ -1,0 +1,193 @@
+// DissolveTiles - NinoCut MainFX (v3)
+// Clean-room remake of the documented Boris FX Sapphire 2027 DissolveTiles (S_DissolveTiles) transition.
+// Single pass, nearest single sample per clip: hashed tile grid with outward+jitter displacement for source, re-forming displacement for to.
+output rgba8;
+
+shader {
+  let dtl_prog = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let dtl_tot = duration * fps;
+    dtl_prog = (dtl_tot > 1.000001) ? clamp(frame / (dtl_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let dtl_p = dtl_prog;
+  if (param_enum_is("transition_dir", "Dissolve On from Bg")) {
+    dtl_p = 1.0 - dtl_p;
+  }
+
+  if (dtl_p <= 0.000001) {
+    r = r;
+    g = g;
+    b = b;
+    a = a;
+  } else if (dtl_p >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    // Slow In / Slow Out: cubic Hermite ratio with endpoint slopes 1 - slow_in and 1 - slow_out.
+    let dtl_m0 = 1.0 - clamp(param("slow_in"), 0.0, 1.0);
+    let dtl_m1 = 1.0 - clamp(param("slow_out"), 0.0, 1.0);
+    let dtl_p2 = dtl_p * dtl_p;
+    let dtl_p3 = dtl_p2 * dtl_p;
+    let dtl_q = clamp((dtl_p3 - 2.0 * dtl_p2 + dtl_p) * dtl_m0 + (-2.0 * dtl_p3 + 3.0 * dtl_p2) + (dtl_p3 - dtl_p2) * dtl_m1, 0.0, 1.0);
+
+    // Tile grid geometry and warp rotation around frame center.
+    let dtl_w = max(width, 1.0);
+    let dtl_h = max(height, 1.0);
+    let dtl_twi = max(input_width("to"), 1.0);
+    let dtl_thi = max(input_height("to"), 1.0);
+    let dtl_tiles = clamp(floor(param("tiles") + 0.5), 1.0, 64.0);
+    let dtl_rw = clamp(param("tile_rel_width"), 0.01, 8.0);
+    let dtl_rh = clamp(param("tile_rel_height"), 0.01, 8.0);
+    let dtl_tw = dtl_w / (dtl_tiles * dtl_rw);
+    let dtl_th = dtl_h / (dtl_tiles * dtl_rh);
+    let dtl_cx = (dtl_w - 1.0) * 0.5;
+    let dtl_cy = (dtl_h - 1.0) * 0.5;
+    let dtl_rot = radians(clamp(param("rotate_warp_dir"), -360.0, 360.0));
+    let dtl_cr = cos(dtl_rot);
+    let dtl_sr = sin(dtl_rot);
+    let dtl_px = x - dtl_cx;
+    let dtl_py = y - dtl_cy;
+    let dtl_rx = dtl_px * dtl_cr + dtl_py * dtl_sr;
+    let dtl_ry = -dtl_px * dtl_sr + dtl_py * dtl_cr;
+    let dtl_ix = floor(dtl_rx / dtl_tw);
+    let dtl_iy = floor(dtl_ry / dtl_th);
+
+    // Per-tile hash vector: outward radial direction (spread from center) blended with random jitter.
+    let dtl_seed = clamp(param("seed"), 0.0, 1000.0);
+    let dtl_h1 = hash3(dtl_ix + dtl_seed * 0.731 + 0.17, dtl_iy + dtl_seed * 1.913 + 0.43, dtl_seed + 3.7);
+    let dtl_h2 = hash3(dtl_ix + dtl_seed * 2.117 + 5.91, dtl_iy + dtl_seed * 0.377 + 8.23, dtl_seed + 9.1);
+    let dtl_tcx = (dtl_ix + 0.5) * dtl_tw;
+    let dtl_tcy = (dtl_iy + 0.5) * dtl_th;
+    let dtl_tl = max(hypot(dtl_tcx, dtl_tcy), 0.0001);
+    let dtl_vx = (dtl_tcx / dtl_tl) * 0.6 + (dtl_h1 * 2.0 - 1.0) * 0.8;
+    let dtl_vy = (dtl_tcy / dtl_tl) * 0.6 + (dtl_h2 * 2.0 - 1.0) * 0.8;
+
+    // Scramble amounts: source grows with q (breaks apart outward); to starts scrambled and re-forms as 1-q -> 0.
+    let dtl_spd = clamp(param("scramble_speed"), -8.0, 8.0);
+    let dtl_srx = clamp(param_x("scramble_rel"), 0.0, 4.0);
+    let dtl_sry = clamp(param_y("scramble_rel"), 0.0, 4.0);
+    let dtl_rf = clamp(param("scramble_rel_from"), -4.0, 4.0);
+    let dtl_rt = clamp(param("scramble_rel_to"), -4.0, 4.0);
+    let dtl_sf = dtl_spd * dtl_rf * dtl_q;
+    let dtl_st = dtl_spd * dtl_rt * (1.0 - dtl_q);
+    let dtl_dfrx = clamp(dtl_sf * dtl_srx * dtl_vx, -8.0, 8.0) * dtl_tw;
+    let dtl_dfry = clamp(dtl_sf * dtl_sry * dtl_vy, -8.0, 8.0) * dtl_th;
+    let dtl_dtrx = clamp(dtl_st * dtl_srx * dtl_vx, -8.0, 8.0) * dtl_tw;
+    let dtl_dtry = clamp(dtl_st * dtl_sry * dtl_vy, -8.0, 8.0) * dtl_th;
+    // Rotate displacements back into frame axes. Sampling at p - displacement moves tile content along +displacement.
+    let dtl_dfx = dtl_dfrx * dtl_cr - dtl_dfry * dtl_sr;
+    let dtl_dfy = dtl_dfrx * dtl_sr + dtl_dfry * dtl_cr;
+    let dtl_dtx = dtl_dtrx * dtl_cr - dtl_dtry * dtl_sr;
+    let dtl_dty = dtl_dtrx * dtl_sr + dtl_dtry * dtl_cr;
+
+    // One nearest sample per clip; samples outside the image are transparent (zero), revealing the layer beneath.
+    let dtl_fsx = x - dtl_dfx;
+    let dtl_fsy = y - dtl_dfy;
+    let dtl_fok = (dtl_fsx >= 0.0) && (dtl_fsx <= dtl_w - 1.0) && (dtl_fsy >= 0.0) && (dtl_fsy <= dtl_h - 1.0);
+    let dtl_fqx = clamp(dtl_fsx, 0.0, dtl_w - 1.0);
+    let dtl_fqy = clamp(dtl_fsy, 0.0, dtl_h - 1.0);
+    let dtl_fm = dtl_fok ? 1.0 : 0.0;
+    let dtl_fr = input_r("source", dtl_fqx, dtl_fqy, 0.0, 0.0) * dtl_fm;
+    let dtl_fg = input_g("source", dtl_fqx, dtl_fqy, 0.0, 0.0) * dtl_fm;
+    let dtl_fb = input_b("source", dtl_fqx, dtl_fqy, 0.0, 0.0) * dtl_fm;
+    let dtl_fa = clamp(input_a("source", dtl_fqx, dtl_fqy, 0.0, 0.0), 0.0, 1.0) * dtl_fm;
+
+    let dtl_tsx = x - dtl_dtx;
+    let dtl_tsy = y - dtl_dty;
+    let dtl_tok = (dtl_tsx >= 0.0) && (dtl_tsx <= dtl_twi - 1.0) && (dtl_tsy >= 0.0) && (dtl_tsy <= dtl_thi - 1.0);
+    let dtl_tqx = clamp(dtl_tsx, 0.0, dtl_twi - 1.0);
+    let dtl_tqy = clamp(dtl_tsy, 0.0, dtl_thi - 1.0);
+    let dtl_tm = dtl_tok ? 1.0 : 0.0;
+    let dtl_tr = input_r("to", dtl_tqx, dtl_tqy, 0.0, 0.0) * dtl_tm;
+    let dtl_tg = input_g("to", dtl_tqx, dtl_tqy, 0.0, 0.0) * dtl_tm;
+    let dtl_tb = input_b("to", dtl_tqx, dtl_tqy, 0.0, 0.0) * dtl_tm;
+    let dtl_ta = clamp(input_a("to", dtl_tqx, dtl_tqy, 0.0, 0.0), 0.0, 1.0) * dtl_tm;
+
+    // Dissolve Delay: hold 0..delay, then cross-fade over the remaining 1 - delay.
+    let dtl_delay = clamp(param("dissolve_delay"), 0.0, 1.0);
+    let dtl_mix = clamp((dtl_q - dtl_delay) / max(1.0 - dtl_delay, 0.000001), 0.0, 1.0);
+    let dtl_all = param_enum_is("opacity", "All Opaque");
+    let dtl_pre = param_enum_is("opacity", "As Premult");
+    let dtl_over_to = param_enum_is("combine", "To Over From");
+
+    if (dtl_all) {
+      // All Opaque: unpremultiply, ignore input alpha, output alpha 1.
+      let dtl_fi = (dtl_fa > 0.00001) ? (1.0 / dtl_fa) : 0.0;
+      let dtl_ti = (dtl_ta > 0.00001) ? (1.0 / dtl_ta) : 0.0;
+      let dtl_fsr = clamp(dtl_fr * dtl_fi, 0.0, 1.0);
+      let dtl_fsg = clamp(dtl_fg * dtl_fi, 0.0, 1.0);
+      let dtl_fsb = clamp(dtl_fb * dtl_fi, 0.0, 1.0);
+      let dtl_tsr = clamp(dtl_tr * dtl_ti, 0.0, 1.0);
+      let dtl_tsg = clamp(dtl_tg * dtl_ti, 0.0, 1.0);
+      let dtl_tsb = clamp(dtl_tb * dtl_ti, 0.0, 1.0);
+      let dtl_wr = 0.0;
+      let dtl_wg = 0.0;
+      let dtl_wb = 0.0;
+      if (dtl_over_to) {
+        dtl_wr = mix(dtl_fsr, dtl_tsr, dtl_mix);
+        dtl_wg = mix(dtl_fsg, dtl_tsg, dtl_mix);
+        dtl_wb = mix(dtl_fsb, dtl_tsb, dtl_mix);
+      } else {
+        let dtl_wf = 1.0 - dtl_mix;
+        dtl_wr = dtl_fsr * dtl_wf + dtl_tsr * (1.0 - dtl_wf);
+        dtl_wg = dtl_fsg * dtl_wf + dtl_tsg * (1.0 - dtl_wf);
+        dtl_wb = dtl_fsb * dtl_wf + dtl_tsb * (1.0 - dtl_wf);
+      }
+      r = clamp(dtl_wr, 0.0, 1.0);
+      g = clamp(dtl_wg, 0.0, 1.0);
+      b = clamp(dtl_wb, 0.0, 1.0);
+      a = 1.0;
+    } else if (dtl_pre) {
+      // As Premult: over-composite stored premultiplied RGBA.
+      let dtl_wa = 1.0;
+      let dtl_or = 0.0;
+      let dtl_og = 0.0;
+      let dtl_ob = 0.0;
+      let dtl_oa = 1.0;
+      if (dtl_over_to) {
+        dtl_wa = dtl_ta * dtl_mix;
+        dtl_or = dtl_tr * dtl_mix + dtl_fr * (1.0 - dtl_wa);
+        dtl_og = dtl_tg * dtl_mix + dtl_fg * (1.0 - dtl_wa);
+        dtl_ob = dtl_tb * dtl_mix + dtl_fb * (1.0 - dtl_wa);
+        dtl_oa = clamp(dtl_wa + dtl_fa * (1.0 - dtl_wa), 0.0, 1.0);
+      } else {
+        dtl_wa = dtl_fa * (1.0 - dtl_mix);
+        dtl_or = dtl_fr * (1.0 - dtl_mix) + dtl_tr * (1.0 - dtl_wa);
+        dtl_og = dtl_fg * (1.0 - dtl_mix) + dtl_tg * (1.0 - dtl_wa);
+        dtl_ob = dtl_fb * (1.0 - dtl_mix) + dtl_tb * (1.0 - dtl_wa);
+        dtl_oa = clamp(dtl_wa + dtl_ta * (1.0 - dtl_wa), 0.0, 1.0);
+      }
+      r = clamp(dtl_or, 0.0, dtl_oa);
+      g = clamp(dtl_og, 0.0, dtl_oa);
+      b = clamp(dtl_ob, 0.0, dtl_oa);
+      a = dtl_oa;
+    } else {
+      // Normal: straight-space over-compositing followed by premultiplication is algebraically identical
+      // to over-compositing the stored premultiplied samples, so reuse the premultiplied result.
+      let dtl_wa = 1.0;
+      let dtl_or = 0.0;
+      let dtl_og = 0.0;
+      let dtl_ob = 0.0;
+      let dtl_oa = 1.0;
+      if (dtl_over_to) {
+        dtl_wa = dtl_ta * dtl_mix;
+        dtl_or = dtl_tr * dtl_mix + dtl_fr * (1.0 - dtl_wa);
+        dtl_og = dtl_tg * dtl_mix + dtl_fg * (1.0 - dtl_wa);
+        dtl_ob = dtl_tb * dtl_mix + dtl_fb * (1.0 - dtl_wa);
+        dtl_oa = clamp(dtl_wa + dtl_fa * (1.0 - dtl_wa), 0.0, 1.0);
+      } else {
+        dtl_wa = dtl_fa * (1.0 - dtl_mix);
+        dtl_or = dtl_fr * (1.0 - dtl_mix) + dtl_tr * (1.0 - dtl_wa);
+        dtl_og = dtl_fg * (1.0 - dtl_mix) + dtl_tg * (1.0 - dtl_wa);
+        dtl_ob = dtl_fb * (1.0 - dtl_mix) + dtl_tb * (1.0 - dtl_wa);
+        dtl_oa = clamp(dtl_wa + dtl_ta * (1.0 - dtl_wa), 0.0, 1.0);
+      }
+      r = clamp(dtl_or, 0.0, dtl_oa);
+      g = clamp(dtl_og, 0.0, dtl_oa);
+      b = clamp(dtl_ob, 0.0, dtl_oa);
+      a = dtl_oa;
+    }
+  }
+}

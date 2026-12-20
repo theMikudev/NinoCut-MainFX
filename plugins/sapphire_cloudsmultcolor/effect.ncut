@@ -1,0 +1,238 @@
+// CloudsMultColor - NinoCut MainFX (v3)
+// Clean-room implementation of the Boris FX Sapphire 2027 CloudsMultColor documented controls.
+// Luminance fBm clouds (2D or 3D boiling) multiplied by an independent RGB colour-noise tint, grade, combine and mask.
+output rgba8;
+
+// Pass 1: optional mask input -> monochrome matte (Luma of straight RGB, or Alpha).
+pass cmc_mask_prep : rgba32f {
+  let cmc_cmp_ma = clamp(input_a("mask", x, y, 0.0, 0.0), 0.0, 1.0);
+  let cmc_cmp_m = 0.0;
+  if (param_enum_is("mask_use", "Alpha")) {
+    cmc_cmp_m = cmc_cmp_ma;
+  } else {
+    let cmc_cmp_inv = (cmc_cmp_ma > 0.00001) ? 1.0 / cmc_cmp_ma : 0.0;
+    let cmc_cmp_pr = input_r("mask", x, y, 0.0, 0.0);
+    let cmc_cmp_pg = input_g("mask", x, y, 0.0, 0.0);
+    let cmc_cmp_pb = input_b("mask", x, y, 0.0, 0.0);
+    let cmc_cmp_r = clamp(cmc_cmp_pr * cmc_cmp_inv, 0.0, 1.0);
+    let cmc_cmp_g = clamp(cmc_cmp_pg * cmc_cmp_inv, 0.0, 1.0);
+    let cmc_cmp_b = clamp(cmc_cmp_pb * cmc_cmp_inv, 0.0, 1.0);
+    cmc_cmp_m = clamp(0.2126 * cmc_cmp_r + 0.7152 * cmc_cmp_g + 0.0722 * cmc_cmp_b, 0.0, 1.0);
+  }
+  r = cmc_cmp_m;
+  g = cmc_cmp_m;
+  b = cmc_cmp_m;
+  a = 1.0;
+}
+
+// Pass 2: horizontal 5-tap Gaussian mask blur (sigma = Blur Mask pixels).
+pass cmc_mask_blur_h : rgba32f {
+  let cmc_cmh_sig = clamp(param("blur_mask"), 0.0, 100.0);
+  let cmc_cmh_acc = 0.0;
+  if (cmc_cmh_sig < 0.0001) {
+    cmc_cmh_acc = pass_r("cmc_mask_prep", 0.0, 0.0, 1.0, 0.0);
+  } else {
+    let cmc_cmh_ws = 0.0;
+    for (let cmc_cmh_i = -2.0; cmc_cmh_i <= 2.0; cmc_cmh_i = cmc_cmh_i + 1.0) {
+      let cmc_cmh_w = exp(-0.5 * cmc_cmh_i * cmc_cmh_i);
+      cmc_cmh_ws = cmc_cmh_ws + cmc_cmh_w;
+      cmc_cmh_acc = cmc_cmh_acc + cmc_cmh_w * pass_r("cmc_mask_prep", cmc_cmh_i * cmc_cmh_sig, 0.0, 1.0, 0.0);
+    }
+    cmc_cmh_acc = cmc_cmh_acc / cmc_cmh_ws;
+  }
+  r = cmc_cmh_acc;
+  g = cmc_cmh_acc;
+  b = cmc_cmh_acc;
+  a = 1.0;
+}
+
+// Pass 3: vertical 5-tap Gaussian mask blur.
+pass cmc_mask_blur_v : rgba32f {
+  let cmc_cmv_sig = clamp(param("blur_mask"), 0.0, 100.0);
+  let cmc_cmv_acc = 0.0;
+  if (cmc_cmv_sig < 0.0001) {
+    cmc_cmv_acc = pass_r("cmc_mask_blur_h", 0.0, 0.0, 1.0, 0.0);
+  } else {
+    let cmc_cmv_ws = 0.0;
+    for (let cmc_cmv_i = -2.0; cmc_cmv_i <= 2.0; cmc_cmv_i = cmc_cmv_i + 1.0) {
+      let cmc_cmv_w = exp(-0.5 * cmc_cmv_i * cmc_cmv_i);
+      cmc_cmv_ws = cmc_cmv_ws + cmc_cmv_w;
+      cmc_cmv_acc = cmc_cmv_acc + cmc_cmv_w * pass_r("cmc_mask_blur_h", 0.0, cmc_cmv_i * cmc_cmv_sig, 1.0, 0.0);
+    }
+    cmc_cmv_acc = cmc_cmv_acc / cmc_cmv_ws;
+  }
+  r = cmc_cmv_acc;
+  g = cmc_cmv_acc;
+  b = cmc_cmv_acc;
+  a = 1.0;
+}
+
+shader {
+  let cmc_sr = r;
+  let cmc_sg = g;
+  let cmc_sb = b;
+  let cmc_sa = clamp(a, 0.0, 1.0);
+  let cmc_w = max(width, 1.0);
+  let cmc_h = max(height, 1.0);
+  let cmc_min = min(cmc_w, cmc_h);
+  let cmc_u = (x - (cmc_w - 1.0) * 0.5) / cmc_min;
+  let cmc_v = (y - (cmc_h - 1.0) * 0.5) / cmc_min;
+
+  // Base cloud noise: octaves capped at 8 for fuel; frequency keeps >= 2 px grain at the finest octave.
+  let cmc_oct = clamp(floor(param("octaves") + 0.5), 1.0, 8.0);
+  let cmc_relx = clamp(param("frequency_rel_x"), 0.01, 100.0);
+  let cmc_fmax = 0.5 * cmc_min / pow(2.0, cmc_oct - 1.0);
+  let cmc_fbase = clamp(min(clamp(param("frequency"), 0.01, 100.0), cmc_fmax), 0.001, 100.0);
+  let cmc_seed = clamp(param("seed"), 0.0, 10000.0) * 53.0 + 3.0;
+  let cmc_sx = param_x("shift_start") + param_x("shift_speed") * time;
+  let cmc_sy = param_y("shift_start") + param_y("shift_speed") * time;
+  let cmc_boil = param_bool("boiling_mode");
+  let cmc_bdet = clamp(param("boil_details"), 0.0, 1.0);
+  let cmc_bspd = clamp(param("boil_speed"), -8.0, 8.0);
+  let cmc_bt = time * cmc_bspd;
+  let cmc_den = max(cmc_oct - 1.0, 1.0);
+
+  let cmc_acc = 0.0;
+  let cmc_amps = 0.0;
+  let cmc_amp = 1.0;
+  let cmc_frq = cmc_fbase;
+  for (let cmc_i = 0.0; cmc_i < cmc_oct; cmc_i += 1.0) {
+    let cmc_qx = (cmc_u + cmc_sx) * cmc_frq * cmc_relx;
+    let cmc_qy = (cmc_v + cmc_sy) * cmc_frq;
+    let cmc_sd = cmc_seed + cmc_i * 17.31;
+    let cmc_nv = 0.0;
+    if (cmc_boil) {
+      let cmc_z = cmc_bt * (0.35 + 1.3 * cmc_bdet * (cmc_i / cmc_den)) + cmc_i * 7.3;
+      cmc_nv = noise3(cmc_qx, cmc_qy, cmc_z, cmc_sd);
+    } else {
+      cmc_nv = noise2(cmc_qx, cmc_qy, cmc_sd);
+    }
+    cmc_acc = cmc_acc + cmc_amp * cmc_nv;
+    cmc_amps = cmc_amps + cmc_amp;
+    cmc_amp = cmc_amp * 0.5;
+    cmc_frq = cmc_frq * 2.0;
+  }
+  let cmc_lum = clamp((cmc_acc / max(cmc_amps, 0.0001) - 0.5) * 1.9 + 0.5, 0.0, 1.0);
+
+  // Colour-noise tint: independent RGB fBm (2D, color_seed, capped at 6 octaves for fuel).
+  let cmc_coct = clamp(floor(param("color_octaves") + 0.5), 1.0, 6.0);
+  let cmc_crelx = clamp(param("color_freq_relx"), 0.01, 100.0);
+  let cmc_cfmax = 0.5 * cmc_min / pow(2.0, cmc_coct - 1.0);
+  let cmc_cfbase = clamp(min(clamp(param("color_freq"), 0.01, 100.0), cmc_cfmax), 0.001, 100.0);
+  let cmc_cseed = clamp(param("color_seed"), 0.0, 10000.0) * 53.0 + 3.0;
+  let cmc_tr = 0.0;
+  let cmc_tg = 0.0;
+  let cmc_tb = 0.0;
+  let cmc_tamps = 0.0;
+  let cmc_tamp = 1.0;
+  let cmc_tfrq = cmc_cfbase;
+  for (let cmc_j = 0.0; cmc_j < cmc_coct; cmc_j += 1.0) {
+    let cmc_cqx = (cmc_u + cmc_sx) * cmc_tfrq * cmc_crelx;
+    let cmc_cqy = (cmc_v + cmc_sy) * cmc_tfrq;
+    let cmc_csd = cmc_cseed + cmc_j * 19.17;
+    cmc_tr = cmc_tr + cmc_tamp * noise2(cmc_cqx + 17.3, cmc_cqy + 1.9, cmc_csd + 401.0);
+    cmc_tg = cmc_tg + cmc_tamp * noise2(cmc_cqx - 9.4, cmc_cqy - 6.1, cmc_csd + 503.0);
+    cmc_tb = cmc_tb + cmc_tamp * noise2(cmc_cqx + 4.8, cmc_cqy + 12.5, cmc_csd + 607.0);
+    cmc_tamps = cmc_tamps + cmc_tamp;
+    cmc_tamp = cmc_tamp * 0.5;
+    cmc_tfrq = cmc_tfrq * 2.0;
+  }
+  let cmc_tinv = 1.0 / max(cmc_tamps, 0.0001);
+  let cmc_tnr = clamp((cmc_tr * cmc_tinv - 0.5) * 1.9 + 0.5, 0.0, 1.0);
+  let cmc_tng = clamp((cmc_tg * cmc_tinv - 0.5) * 1.9 + 0.5, 0.0, 1.0);
+  let cmc_tnb = clamp((cmc_tb * cmc_tinv - 0.5) * 1.9 + 0.5, 0.0, 1.0);
+
+  // Tint strength around neutral 1.0: tint_c = (0.35 + 1.3 * c) * Color Noise Color; mixed from 1 by Color Amount.
+  let cmc_amt = clamp(param("color_amount"), 0.0, 8.0);
+  let cmc_ncr = clamp(param_r("color_noise_color"), 0.0, 8.0);
+  let cmc_ncg = clamp(param_g("color_noise_color"), 0.0, 8.0);
+  let cmc_ncb = clamp(param_b("color_noise_color"), 0.0, 8.0);
+  let cmc_kr = max(mix(1.0, (0.35 + 1.3 * cmc_tnr) * cmc_ncr, cmc_amt), 0.0);
+  let cmc_kg = max(mix(1.0, (0.35 + 1.3 * cmc_tng) * cmc_ncg, cmc_amt), 0.0);
+  let cmc_kb = max(mix(1.0, (0.35 + 1.3 * cmc_tnb) * cmc_ncb, cmc_amt), 0.0);
+
+  // Brightness, Color, Offset.
+  let cmc_br = clamp(param("brightness"), 0.0, 8.0);
+  let cmc_cr = cmc_lum * cmc_kr * cmc_br * clamp(param_r("color"), 0.0, 8.0);
+  let cmc_cg = cmc_lum * cmc_kg * cmc_br * clamp(param_g("color"), 0.0, 8.0);
+  let cmc_cb = cmc_lum * cmc_kb * cmc_br * clamp(param_b("color"), 0.0, 8.0);
+  let cmc_off = clamp(param("offset"), -8.0, 8.0);
+  if (abs(cmc_off) > 0.000001) {
+    cmc_cr = cmc_cr + cmc_off;
+    cmc_cg = cmc_cg + cmc_off;
+    cmc_cb = cmc_cb + cmc_off;
+  }
+  cmc_cr = clamp(cmc_cr, 0.0, 1.0);
+  cmc_cg = clamp(cmc_cg, 0.0, 1.0);
+  cmc_cb = clamp(cmc_cb, 0.0, 1.0);
+
+  // Background layer: optional background input overrides the implicit source.
+  let cmc_bgon = input_available("background");
+  let cmc_br0 = cmc_bgon ? input_r("background", x, y, 0.0, 0.0) : cmc_sr;
+  let cmc_bg0 = cmc_bgon ? input_g("background", x, y, 0.0, 0.0) : cmc_sg;
+  let cmc_bb0 = cmc_bgon ? input_b("background", x, y, 0.0, 0.0) : cmc_sb;
+  let cmc_ba0 = cmc_bgon ? clamp(input_a("background", x, y, 0.0, 0.0), 0.0, 1.0) : cmc_sa;
+  let cmc_in_all = param_enum_is("input_opacity", "All Opaque");
+  let cmc_in_pre = param_enum_is("input_opacity", "As Premult");
+  let cmc_bi = (cmc_ba0 > 0.00001) ? 1.0 / cmc_ba0 : 0.0;
+  let cmc_bgr0 = cmc_in_all ? clamp(cmc_br0, 0.0, 1.0) : (cmc_in_pre ? clamp(cmc_br0, 0.0, 1.0) : clamp(cmc_br0 * cmc_bi, 0.0, 1.0));
+  let cmc_bgg0 = cmc_in_all ? clamp(cmc_bg0, 0.0, 1.0) : (cmc_in_pre ? clamp(cmc_bg0, 0.0, 1.0) : clamp(cmc_bg0 * cmc_bi, 0.0, 1.0));
+  let cmc_bgb0 = cmc_in_all ? clamp(cmc_bb0, 0.0, 1.0) : (cmc_in_pre ? clamp(cmc_bb0, 0.0, 1.0) : clamp(cmc_bb0 * cmc_bi, 0.0, 1.0));
+  let cmc_bgb = clamp(param("bg_brightness"), 0.0, 8.0);
+  let cmc_bkr = clamp(cmc_bgr0 * cmc_bgb, 0.0, 1.0);
+  let cmc_bkg = clamp(cmc_bgg0 * cmc_bgb, 0.0, 1.0);
+  let cmc_bkb = clamp(cmc_bgb0 * cmc_bgb, 0.0, 1.0);
+
+  // Combine the texture with the Background (straight channels).
+  let cmc_mode = param_enum("combine");
+  let cmc_or = cmc_cr;
+  let cmc_og = cmc_cg;
+  let cmc_ob = cmc_cb;
+  if (cmc_mode == 1.0) {
+    cmc_or = cmc_cr * cmc_bkr;
+    cmc_og = cmc_cg * cmc_bkg;
+    cmc_ob = cmc_cb * cmc_bkb;
+  } else if (cmc_mode == 2.0) {
+    cmc_or = cmc_cr + cmc_bkr;
+    cmc_og = cmc_cg + cmc_bkg;
+    cmc_ob = cmc_cb + cmc_bkb;
+  } else if (cmc_mode == 3.0) {
+    cmc_or = cmc_cr + cmc_bkr - cmc_cr * cmc_bkr;
+    cmc_og = cmc_cg + cmc_bkg - cmc_cg * cmc_bkg;
+    cmc_ob = cmc_cb + cmc_bkb - cmc_cb * cmc_bkb;
+  } else if (cmc_mode == 4.0) {
+    cmc_or = abs(cmc_cr - cmc_bkr);
+    cmc_og = abs(cmc_cg - cmc_bkg);
+    cmc_ob = abs(cmc_cb - cmc_bkb);
+  } else if (cmc_mode == 5.0) {
+    cmc_or = (cmc_bkr < 0.5) ? (2.0 * cmc_bkr * cmc_cr) : (1.0 - 2.0 * (1.0 - cmc_bkr) * (1.0 - cmc_cr));
+    cmc_og = (cmc_bkg < 0.5) ? (2.0 * cmc_bkg * cmc_cg) : (1.0 - 2.0 * (1.0 - cmc_bkg) * (1.0 - cmc_cg));
+    cmc_ob = (cmc_bkb < 0.5) ? (2.0 * cmc_bkb * cmc_cb) : (1.0 - 2.0 * (1.0 - cmc_bkb) * (1.0 - cmc_cb));
+  }
+  cmc_or = clamp(cmc_or, 0.0, 1.0);
+  cmc_og = clamp(cmc_og, 0.0, 1.0);
+  cmc_ob = clamp(cmc_ob, 0.0, 1.0);
+
+  // Output opacity: All Opaque forces alpha 1; Copy From Input copies source alpha.
+  let cmc_out_all = param_enum_is("output_opacity", "All Opaque");
+  let cmc_oa = (cmc_out_all || cmc_in_all) ? 1.0 : cmc_sa;
+
+  // Mask crossfade: white uses the effect result, black uses the Source clip.
+  let cmc_use = param_bool("use_mask") && input_available("mask");
+  if (cmc_use) {
+    let cmc_sinv = (cmc_sa > 0.00001) ? 1.0 / cmc_sa : 0.0;
+    let cmc_ssr = cmc_in_all ? clamp(cmc_sr, 0.0, 1.0) : (cmc_in_pre ? clamp(cmc_sr, 0.0, 1.0) : clamp(cmc_sr * cmc_sinv, 0.0, 1.0));
+    let cmc_ssg = cmc_in_all ? clamp(cmc_sg, 0.0, 1.0) : (cmc_in_pre ? clamp(cmc_sg, 0.0, 1.0) : clamp(cmc_sg * cmc_sinv, 0.0, 1.0));
+    let cmc_ssb = cmc_in_all ? clamp(cmc_sb, 0.0, 1.0) : (cmc_in_pre ? clamp(cmc_sb, 0.0, 1.0) : clamp(cmc_sb * cmc_sinv, 0.0, 1.0));
+    let cmc_mv = clamp(pass_r("cmc_mask_blur_v", 0.0, 0.0, 1.0, 0.0), 0.0, 1.0);
+    let cmc_mf = param_bool("invert_mask") ? (1.0 - cmc_mv) : cmc_mv;
+    cmc_or = mix(cmc_ssr, cmc_or, cmc_mf);
+    cmc_og = mix(cmc_ssg, cmc_og, cmc_mf);
+    cmc_ob = mix(cmc_ssb, cmc_ob, cmc_mf);
+  }
+
+  r = clamp(cmc_or * cmc_oa, 0.0, 1.0);
+  g = clamp(cmc_og * cmc_oa, 0.0, 1.0);
+  b = clamp(cmc_ob * cmc_oa, 0.0, 1.0);
+  a = cmc_oa;
+}

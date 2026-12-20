@@ -1,0 +1,134 @@
+// WarpVortex - NinoCut MainFX (v3) - clean-room Sapphire 2027 S_WarpVortex
+// Single shader: Z Dist + radius-weighted vortex twist about an offset Center, one nearest source tap per pixel.
+output rgba8;
+
+fn vt_wrap(v, x0, span, mode) =
+  (mode < 0.5) ? clamp(v, x0, x0 + span - 1.0) :
+  ((mode < 1.5) ? clamp(x0 + mod(v - x0 + 0.5, span) - 0.5, x0, x0 + span - 1.0) :
+  clamp(x0 + ((mod(v - x0 + 0.5, 2.0 * span) < span) ? mod(v - x0 + 0.5, 2.0 * span) : 2.0 * span - mod(v - x0 + 0.5, 2.0 * span)) - 0.5, x0, x0 + span - 1.0));
+
+fn vt_luma(cr, cg, cb) = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
+
+shader {
+  // Crop box: sampling and wrapping use the cropped rectangle; outside it is transparent when Wrap is No.
+  let vt_cl = clamp(param("crop_left"), 0.0, 4096.0);
+  let vt_cr = clamp(param("crop_right"), 0.0, 4096.0);
+  let vt_ct = clamp(param("crop_top"), 0.0, 4096.0);
+  let vt_cb = clamp(param("crop_bottom"), 0.0, 4096.0);
+  let vt_bx0 = min(vt_cl, max(width - 1.0, 0.0));
+  let vt_bx1 = max(width - 1.0 - vt_cr, vt_bx0);
+  let vt_bwx = max(vt_bx1 - vt_bx0 + 1.0, 1.0);
+  let vt_by0 = min(vt_ct, max(height - 1.0, 0.0));
+  let vt_by1 = max(height - 1.0 - vt_cb, vt_by0);
+  let vt_bwy = max(vt_by1 - vt_by0 + 1.0, 1.0);
+  let vt_wx = param("wrap_x");
+  let vt_wy = param("wrap_y");
+
+  // Optional gated matte: gray value scales warp amplitude (coordinate interpolation).
+  let vt_use_m = param_bool("use_mask");
+  let vt_mask = 1.0;
+  if (vt_use_m) {
+    let vt_am = param_enum_is("mask_use", "Alpha");
+    let vt_sig = clamp(param("blur_mask"), 0.0, 8.0) * 0.5 * min(width, height);
+    if (vt_sig < 0.001) {
+      if (vt_am) {
+        vt_mask = clamp(input_a("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+      } else {
+        let vt_mlr = clamp(input_r("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        let vt_mlg = clamp(input_g("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        let vt_mlb = clamp(input_b("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        vt_mask = vt_luma(vt_mlr, vt_mlg, vt_mlb);
+      }
+    } else {
+      let vt_mw1 = exp(-0.5);
+      let vt_msum = 0.0;
+      let vt_mwsum = 0.0;
+      for (let vt_mi = 0.0; vt_mi < 5.0; vt_mi += 1.0) {
+        let vt_mox = 0.0;
+        let vt_moy = 0.0;
+        if (vt_mi == 1.0) { vt_mox = vt_sig; }
+        else if (vt_mi == 2.0) { vt_mox = -vt_sig; }
+        else if (vt_mi == 3.0) { vt_moy = vt_sig; }
+        else if (vt_mi == 4.0) { vt_moy = -vt_sig; }
+        let vt_mw = (vt_mi == 0.0) ? 1.0 : vt_mw1;
+        let vt_mv = 0.0;
+        if (vt_am) {
+          vt_mv = clamp(input_a("matte", x + vt_mox, y + vt_moy, 0.0, 0.0), 0.0, 1.0);
+        } else {
+          let vt_mr = clamp(input_r("matte", x + vt_mox, y + vt_moy, 0.0, 0.0), 0.0, 1.0);
+          let vt_mg = clamp(input_g("matte", x + vt_mox, y + vt_moy, 0.0, 0.0), 0.0, 1.0);
+          let vt_mb = clamp(input_b("matte", x + vt_mox, y + vt_moy, 0.0, 0.0), 0.0, 1.0);
+          vt_mv = vt_luma(vt_mr, vt_mg, vt_mb);
+        }
+        vt_msum += vt_mv * vt_mw;
+        vt_mwsum += vt_mw;
+      }
+      vt_mask = vt_msum / vt_mwsum;
+    }
+    if (param_bool("invert_mask")) { vt_mask = 1.0 - vt_mask; }
+    vt_mask = clamp(vt_mask, 0.0, 1.0);
+  }
+
+  let vt_fcx = (width - 1.0) * 0.5;
+  let vt_fcy = (height - 1.0) * 0.5;
+  let vt_zd = clamp(param("z_dist"), 0.001, 64.0);
+  let vt_fx = vt_fcx + (x - vt_fcx) * vt_zd;
+  let vt_fy = vt_fcy + (y - vt_fcy) * vt_zd;
+
+  let vt_vo = clamp(param("vortex_start"), -3600.0, 3600.0) + clamp(param("vortex_speed"), -3600.0, 3600.0) * time;
+  let vt_ao = clamp(param("angle_offset"), -3600.0, 3600.0);
+  let vt_qx = vt_fx;
+  let vt_qy = vt_fy;
+
+  // Early-out: no vortex and no angle offset skips all vortex math (Z Dist alone still applies).
+  if ((abs(vt_vo) + abs(vt_ao) > 0.00001) && (vt_mask > 0.00001)) {
+    let vt_vx = vt_fcx + clamp(param_x("center"), -8.0, 8.0) * width;
+    let vt_vy = vt_fcy + clamp(param_y("center"), -8.0, 8.0) * width;
+    let vt_rx = vt_fx - vt_vx;
+    let vt_ry = vt_fy - vt_vy;
+    let vt_rad = hypot(vt_rx, vt_ry);
+    let vt_minr = max(0.5 * min(width, height), 0.001);
+    let vt_rho = vt_rad / vt_minr;
+    let vt_ir = clamp(param("inner_radius"), 0.0, 8.0);
+    let vt_tw = 0.0;
+    if (vt_rho > 0.000001) {
+      if (vt_ir > 0.0001) {
+        vt_tw = vt_vo * smoothstep(0.0, vt_ir, vt_rho) / vt_rho;
+      } else {
+        vt_tw = vt_vo / vt_rho;
+      }
+    }
+    let vt_ang = mod(radians(vt_ao + vt_tw), 6.283185307179586);
+    let vt_cs = cos(vt_ang);
+    let vt_sn = sin(vt_ang);
+    // Positive total angle samples the source rotated counter-clockwise, so the picture turns clockwise.
+    vt_qx = vt_vx + vt_rx * vt_cs + vt_ry * vt_sn;
+    vt_qy = vt_vy - vt_rx * vt_sn + vt_ry * vt_cs;
+  }
+
+  // Matte scales warp amplitude: interpolate between untouched pixel and fully warped coordinate.
+  let vt_mx = x + (vt_qx - x) * vt_mask;
+  let vt_my = y + (vt_qy - y) * vt_mask;
+
+  let vt_oob = (0.0 > 1.0);
+  if (vt_wx < 0.5) {
+    if ((vt_mx < vt_bx0 - 0.5) || (vt_mx > vt_bx0 + vt_bwx - 0.5)) { vt_oob = (1.0 > 0.0); }
+  }
+  if (vt_wy < 0.5) {
+    if ((vt_my < vt_by0 - 0.5) || (vt_my > vt_by0 + vt_bwy - 0.5)) { vt_oob = (1.0 > 0.0); }
+  }
+  if (vt_oob) {
+    r = 0.0;
+    g = 0.0;
+    b = 0.0;
+    a = 0.0;
+  } else {
+    let vt_sx = vt_wrap(vt_mx, vt_bx0, vt_bwx, vt_wx);
+    let vt_sy = vt_wrap(vt_my, vt_by0, vt_bwy, vt_wy);
+    r = clamp(input_r("source", vt_sx, vt_sy, 0.0, 0.0), 0.0, 1.0);
+    g = clamp(input_g("source", vt_sx, vt_sy, 0.0, 0.0), 0.0, 1.0);
+    b = clamp(input_b("source", vt_sx, vt_sy, 0.0, 0.0), 0.0, 1.0);
+    a = clamp(input_a("source", vt_sx, vt_sy, 0.0, 0.0), 0.0, 1.0);
+  }
+  if (param_enum_is("opacity", "All Opaque")) { a = 1.0; }
+}

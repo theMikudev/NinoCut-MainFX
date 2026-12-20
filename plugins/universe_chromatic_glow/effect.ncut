@@ -1,0 +1,232 @@
+// Chromatic Glow - Universe (NinoCut MainFX clean-room v3 remake, fx-rg-universe-chromatic-glow)
+// 7 passes + shader: cg_prep threshold map, R/G/B horizontal+vertical 5-tap blur passes, final channel shifts/mixes/tint/mask/blend.
+output rgba8;
+
+fn cgl_luma(rr, gg, bb) = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
+fn cgl_blend(s, g, m) = (m < 0.5) ? g : ((m < 1.5) ? clamp(s + g, 0.0, 1.0) : ((m < 2.5) ? clamp(1.0 - (1.0 - s) * (1.0 - g), 0.0, 1.0) : ((m < 3.5) ? clamp(s * g, 0.0, 1.0) : ((m < 4.5) ? clamp((s < 0.5) ? (2.0 * s * g) : (1.0 - 2.0 * (1.0 - s) * (1.0 - g)), 0.0, 1.0) : ((m < 5.5) ? clamp((1.0 - 2.0 * g) * s * s + 2.0 * g * s, 0.0, 1.0) : ((m < 6.5) ? clamp((g < 0.5) ? (2.0 * s * g) : (1.0 - 2.0 * (1.0 - s) * (1.0 - g)), 0.0, 1.0) : ((m < 7.5) ? clamp(abs(s - g), 0.0, 1.0) : ((m < 8.5) ? clamp(s + g - 2.0 * s * g, 0.0, 1.0) : ((m < 9.5) ? max(s, g) : ((m < 10.5) ? min(s, g) : ((m < 11.5) ? clamp(s / max(1.0 - g, 0.001), 0.0, 1.0) : (clamp(1.0 - (1.0 - s) / max(g, 0.001), 0.0, 1.0)))))))))))));
+
+pass cg_prep : rgba32f {
+  let cgp_a = clamp(a, 0.0, 1.0);
+  let cgp_ia = (cgp_a > 0.00001) ? 1.0 / cgp_a : 0.0;
+  let cgp_sr = clamp(r * cgp_ia, 0.0, 1.0);
+  let cgp_sg = clamp(g * cgp_ia, 0.0, 1.0);
+  let cgp_sb = clamp(b * cgp_ia, 0.0, 1.0);
+  let cgp_l = cgl_luma(cgp_sr, cgp_sg, cgp_sb);
+  let cgp_v = cgp_l * cgp_a;
+  let cgp_thr = clamp(param("threshold"), 0.0, 1.0) * (1.0 - 0.75 * clamp(param("highlight_cutoff"), 0.0, 1.0));
+  let cgp_tb = clamp(param("threshold_blur"), 0.0, 10.0) * 0.04;
+  let cgp_lo = max(cgp_thr - cgp_tb, 0.0);
+  let cgp_hi = min(cgp_thr + cgp_tb + 0.0001, 1.0);
+  let cgp_gate = 0.0;
+  if (cgp_hi - cgp_lo > 0.0002) {
+    cgp_gate = smoothstep(cgp_lo, cgp_hi, cgp_v);
+  } else {
+    cgp_gate = (cgp_v >= cgp_thr) ? 1.0 : 0.0;
+  }
+  let cgp_cfs = clamp(param("color_from_source"), 0.0, 100.0) / 100.0;
+  let cgp_w = cgp_gate * (0.08 + 0.92 * cgp_cfs);
+  r = cgp_w * mix(cgp_l, cgp_sr, cgp_cfs) * cgp_a;
+  g = cgp_w * mix(cgp_l, cgp_sg, cgp_cfs) * cgp_a;
+  b = cgp_w * mix(cgp_l, cgp_sb, cgp_cfs) * cgp_a;
+  a = cgp_gate;
+}
+
+pass cg_rh : rgba32f {
+  let crh_sig = clamp(param("glow_radius"), 0.0, 100.0) * 0.40 + 0.5 * clamp(param("red_blur_h"), 0.0, 100.0);
+  let crh_a = 0.0;
+  if (crh_sig < 0.05) {
+    crh_a = pass_r("cg_prep", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    let crh_reach = 2.0 * crh_sig;
+    let crh_half = 0.5 * crh_reach;
+    crh_a = 0.402619947 * pass_r("cg_prep", 0.0, 0.0, 0.0, 0.0);
+    crh_a += 0.244201342 * pass_r("cg_prep", crh_half, 0.0, 0.0, 0.0) + 0.244201342 * pass_r("cg_prep", -crh_half, 0.0, 0.0, 0.0);
+    crh_a += 0.054488685 * pass_r("cg_prep", crh_reach, 0.0, 0.0, 0.0) + 0.054488685 * pass_r("cg_prep", -crh_reach, 0.0, 0.0, 0.0);
+  }
+  r = crh_a;
+  g = 0.0;
+  b = 0.0;
+  a = 0.0;
+}
+
+pass cg_rv : rgba32f {
+  let crv_sig = clamp(param("glow_radius"), 0.0, 100.0) * 0.40 + 0.5 * clamp(param("red_blur_v"), 0.0, 100.0);
+  let crv_a = 0.0;
+  if (crv_sig < 0.05) {
+    crv_a = pass_r("cg_rh", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    let crv_reach = 2.0 * crv_sig;
+    let crv_half = 0.5 * crv_reach;
+    crv_a = 0.402619947 * pass_r("cg_rh", 0.0, 0.0, 0.0, 0.0);
+    crv_a += 0.244201342 * pass_r("cg_rh", 0.0, crv_half, 0.0, 0.0) + 0.244201342 * pass_r("cg_rh", 0.0, -crv_half, 0.0, 0.0);
+    crv_a += 0.054488685 * pass_r("cg_rh", 0.0, crv_reach, 0.0, 0.0) + 0.054488685 * pass_r("cg_rh", 0.0, -crv_reach, 0.0, 0.0);
+  }
+  r = crv_a;
+  g = 0.0;
+  b = 0.0;
+  a = 0.0;
+}
+
+pass cg_gh : rgba32f {
+  let cgh_sig = clamp(param("glow_radius"), 0.0, 100.0) * 0.40 + 0.5 * clamp(param("green_blur_h"), 0.0, 100.0);
+  let cgh_a = 0.0;
+  if (cgh_sig < 0.05) {
+    cgh_a = pass_g("cg_prep", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    let cgh_reach = 2.0 * cgh_sig;
+    let cgh_half = 0.5 * cgh_reach;
+    cgh_a = 0.402619947 * pass_g("cg_prep", 0.0, 0.0, 0.0, 0.0);
+    cgh_a += 0.244201342 * pass_g("cg_prep", cgh_half, 0.0, 0.0, 0.0) + 0.244201342 * pass_g("cg_prep", -cgh_half, 0.0, 0.0, 0.0);
+    cgh_a += 0.054488685 * pass_g("cg_prep", cgh_reach, 0.0, 0.0, 0.0) + 0.054488685 * pass_g("cg_prep", -cgh_reach, 0.0, 0.0, 0.0);
+  }
+  r = 0.0;
+  g = cgh_a;
+  b = 0.0;
+  a = 0.0;
+}
+
+pass cg_gv : rgba32f {
+  let cgv_sig = clamp(param("glow_radius"), 0.0, 100.0) * 0.40 + 0.5 * clamp(param("green_blur_v"), 0.0, 100.0);
+  let cgv_a = 0.0;
+  if (cgv_sig < 0.05) {
+    cgv_a = pass_g("cg_gh", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    let cgv_reach = 2.0 * cgv_sig;
+    let cgv_half = 0.5 * cgv_reach;
+    cgv_a = 0.402619947 * pass_g("cg_gh", 0.0, 0.0, 0.0, 0.0);
+    cgv_a += 0.244201342 * pass_g("cg_gh", 0.0, cgv_half, 0.0, 0.0) + 0.244201342 * pass_g("cg_gh", 0.0, -cgv_half, 0.0, 0.0);
+    cgv_a += 0.054488685 * pass_g("cg_gh", 0.0, cgv_reach, 0.0, 0.0) + 0.054488685 * pass_g("cg_gh", 0.0, -cgv_reach, 0.0, 0.0);
+  }
+  r = 0.0;
+  g = cgv_a;
+  b = 0.0;
+  a = 0.0;
+}
+
+pass cg_bh : rgba32f {
+  let cbh_sig = clamp(param("glow_radius"), 0.0, 100.0) * 0.40 + 0.5 * clamp(param("blue_blur_h"), 0.0, 100.0);
+  let cbh_a = 0.0;
+  if (cbh_sig < 0.05) {
+    cbh_a = pass_b("cg_prep", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    let cbh_reach = 2.0 * cbh_sig;
+    let cbh_half = 0.5 * cbh_reach;
+    cbh_a = 0.402619947 * pass_b("cg_prep", 0.0, 0.0, 0.0, 0.0);
+    cbh_a += 0.244201342 * pass_b("cg_prep", cbh_half, 0.0, 0.0, 0.0) + 0.244201342 * pass_b("cg_prep", -cbh_half, 0.0, 0.0, 0.0);
+    cbh_a += 0.054488685 * pass_b("cg_prep", cbh_reach, 0.0, 0.0, 0.0) + 0.054488685 * pass_b("cg_prep", -cbh_reach, 0.0, 0.0, 0.0);
+  }
+  r = 0.0;
+  g = 0.0;
+  b = cbh_a;
+  a = 0.0;
+}
+
+pass cg_bv : rgba32f {
+  let cbv_sig = clamp(param("glow_radius"), 0.0, 100.0) * 0.40 + 0.5 * clamp(param("blue_blur_v"), 0.0, 100.0);
+  let cbv_a = 0.0;
+  if (cbv_sig < 0.05) {
+    cbv_a = pass_b("cg_bh", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    let cbv_reach = 2.0 * cbv_sig;
+    let cbv_half = 0.5 * cbv_reach;
+    cbv_a = 0.402619947 * pass_b("cg_bh", 0.0, 0.0, 0.0, 0.0);
+    cbv_a += 0.244201342 * pass_b("cg_bh", 0.0, cbv_half, 0.0, 0.0) + 0.244201342 * pass_b("cg_bh", 0.0, -cbv_half, 0.0, 0.0);
+    cbv_a += 0.054488685 * pass_b("cg_bh", 0.0, cbv_reach, 0.0, 0.0) + 0.054488685 * pass_b("cg_bh", 0.0, -cbv_reach, 0.0, 0.0);
+  }
+  r = 0.0;
+  g = 0.0;
+  b = cbv_a;
+  a = 0.0;
+}
+
+shader {
+  let cgs_gate_map = clamp(pass_a("cg_prep", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+  if (param_bool("show_threshold")) {
+    r = cgs_gate_map;
+    g = cgs_gate_map;
+    b = cgs_gate_map;
+    a = 1.0;
+  } else {
+    let cgs_sa = clamp(a, 0.0, 1.0);
+    let cgs_ia = (cgs_sa > 0.00001) ? 1.0 / cgs_sa : 0.0;
+    let cgs_sr = clamp(r * cgs_ia, 0.0, 1.0);
+    let cgs_sg = clamp(g * cgs_ia, 0.0, 1.0);
+    let cgs_sb = clamp(b * cgs_ia, 0.0, 1.0);
+    let cgs_rx = clamp(param("radius_x"), 0.0, 10.0) * 4.0;
+    let cgs_ry = clamp(param("radius_y"), 0.0, 10.0) * 4.0;
+    let cgs_sh = clamp(param("rgb_split_h"), -100.0, 100.0) * 0.6;
+    let cgs_sv = clamp(param("rgb_split_v"), -100.0, 100.0) * 0.6;
+    let cgs_oxr = cgs_rx + cgs_sh + clamp(param("red_shift_h"), -200.0, 200.0);
+    let cgs_oyr = cgs_ry + cgs_sv + clamp(param("red_shift_v"), -200.0, 200.0);
+    let cgs_oxg = clamp(param("green_shift_h"), -200.0, 200.0);
+    let cgs_oyg = clamp(param("green_shift_v"), -200.0, 200.0);
+    let cgs_oxb = -cgs_rx - cgs_sh + clamp(param("blue_shift_h"), -200.0, 200.0);
+    let cgs_oyb = -cgs_ry - cgs_sv + clamp(param("blue_shift_v"), -200.0, 200.0);
+    let cgs_gr = max(pass_r("cg_rv", cgs_oxr, cgs_oyr, 0.0, 0.0), 0.0) * clamp(param("red_mix"), 0.0, 200.0) / 100.0;
+    let cgs_gg = max(pass_g("cg_gv", cgs_oxg, cgs_oyg, 0.0, 0.0), 0.0) * clamp(param("green_mix"), 0.0, 200.0) / 100.0;
+    let cgs_gb = max(pass_b("cg_bv", cgs_oxb, cgs_oyb, 0.0, 0.0), 0.0) * clamp(param("blue_mix"), 0.0, 200.0) / 100.0;
+    let cgs_gain = clamp(param("intensity"), 0.0, 5.0) * (1.0 + clamp(param("boost"), 0.0, 100.0) * 0.04);
+    cgs_gr *= cgs_gain;
+    cgs_gg *= cgs_gain;
+    cgs_gb *= cgs_gain;
+    let cgs_ts = clamp(param("tint_strength"), 0.0, 100.0) / 100.0;
+    cgs_gr *= mix(1.0, param_r("tint"), cgs_ts);
+    cgs_gg *= mix(1.0, param_g("tint"), cgs_ts);
+    cgs_gb *= mix(1.0, param_b("tint"), cgs_ts);
+    let cgs_mk = 1.0;
+    if (param_bool("use_mask")) {
+      let cgs_mx = param_x("mask_position") * width;
+      let cgs_my = param_y("mask_position") * height;
+      let cgs_rad = clamp(param("mask_radius"), 0.0, 500.0);
+      let cgs_mw = max(param("mask_width"), 1.0);
+      let cgs_mh = max(param("mask_height"), 1.0);
+      if (param_bool("link_width_height")) { cgs_mh = cgs_mw; }
+      let cgs_hw = cgs_mw * 0.5 + cgs_rad;
+      let cgs_hh = cgs_mh * 0.5 + cgs_rad;
+      let cgs_ang = radians(param("mask_rotation"));
+      let cgs_ca = cos(cgs_ang);
+      let cgs_sna = sin(cgs_ang);
+      let cgs_dx = x - cgs_mx;
+      let cgs_dy = y - cgs_my;
+      let cgs_lx = cgs_dx * cgs_ca + cgs_dy * cgs_sna;
+      let cgs_ly = -cgs_dx * cgs_sna + cgs_dy * cgs_ca;
+      let cgs_d = 0.0;
+      if (param_enum_is("mask_shape", "Rectangle")) {
+        cgs_d = min(cgs_hw - abs(cgs_lx), cgs_hh - abs(cgs_ly));
+      } else {
+        let cgs_rho = sqrt((cgs_lx / cgs_hw) * (cgs_lx / cgs_hw) + (cgs_ly / cgs_hh) * (cgs_ly / cgs_hh));
+        cgs_d = (1.0 - cgs_rho) * min(cgs_hw, cgs_hh);
+      }
+      let cgs_fw = clamp(param("feather_mask"), 0.0, 100.0) / 100.0 * min(cgs_hw, cgs_hh) + 0.0001;
+      let cgs_dir = clamp(param("feather_direction"), -100.0, 100.0) / 100.0;
+      let cgs_flo = -cgs_fw * max(cgs_dir, 0.0);
+      let cgs_fhi = cgs_fw * (1.0 - cgs_dir) + 0.0001;
+      cgs_mk = smoothstep(cgs_flo, cgs_fhi, cgs_d);
+      if (param_bool("invert_mask")) { cgs_mk = 1.0 - cgs_mk; }
+    }
+    if (param_bool("use_mask") && param_bool("show_masked_area")) {
+      r = clamp(cgs_mk, 0.0, 1.0);
+      g = clamp(cgs_mk, 0.0, 1.0);
+      b = clamp(cgs_mk, 0.0, 1.0);
+      a = 1.0;
+    } else {
+      cgs_gr = clamp(cgs_gr * cgs_mk, 0.0, 1.0);
+      cgs_gg = clamp(cgs_gg * cgs_mk, 0.0, 1.0);
+      cgs_gb = clamp(cgs_gb * cgs_mk, 0.0, 1.0);
+      let cgs_bw = clamp(param("blend_with_original"), 0.0, 100.0) / 100.0;
+      let cgs_mode = param_enum("blend_mode");
+      let cgs_blr = cgl_blend(cgs_sr, cgs_gr, cgs_mode);
+      let cgs_blg = cgl_blend(cgs_sg, cgs_gg, cgs_mode);
+      let cgs_blb = cgl_blend(cgs_sb, cgs_gb, cgs_mode);
+      let cgs_fr = mix(cgs_gr, cgs_blr, cgs_bw);
+      let cgs_fg = mix(cgs_gg, cgs_blg, cgs_bw);
+      let cgs_fb = mix(cgs_gb, cgs_blb, cgs_bw);
+      let cgs_ga = clamp(max(cgs_gr, max(cgs_gg, cgs_gb)), 0.0, 1.0);
+      let cgs_oa = clamp(mix(cgs_ga, cgs_sa + cgs_ga * (1.0 - cgs_sa), cgs_bw), 0.0, 1.0);
+      r = clamp(cgs_fr * cgs_oa, 0.0, cgs_oa);
+      g = clamp(cgs_fg * cgs_oa, 0.0, cgs_oa);
+      b = clamp(cgs_fb * cgs_oa, 0.0, cgs_oa);
+      a = cgs_oa;
+    }
+  }
+}

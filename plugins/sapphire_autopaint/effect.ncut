@@ -1,0 +1,167 @@
+// AutoPaint - NinoCut MainFX (v3)
+// Clean-room remake of Boris FX Sapphire 2027 AutoPaint (S_AutoPaint) from public documentation.
+// Bounded taps: 2 forward luminance taps (stroke direction) + 1 displaced stroke colour tap
+// (+ 1 mask pass with a 5-point cross when Use Mask Input is on). Nearest sampling unless
+// Smooth Colors > 0, which switches only the stroke tap to bilinear.
+output rgba8;
+
+fn ap_luma(cr, cg, cb) = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
+
+// Mask pass: optional mask input -> monochrome matte (0..1). When Use Mask Input is off,
+// or the mask input is missing, the matte is 1 (effect everywhere).
+pass ap_mask : rgba32f {
+  let apm_m = 1.0;
+  if (param_bool("use_mask")) {
+    if (input_available("mask")) {
+      let apm_sig = clamp(param("blur_mask"), 0.0, 100.0);
+      let apm_off = (apm_sig >= 0.0001) ? apm_sig : 0.0;
+      let apm_acc = 0.0;
+      // 5-point cross Gaussian: centre weight 0.4, four neighbours (offset = sigma) weight 0.15.
+      for (let apm_k = 0.0; apm_k < 5.0; apm_k += 1.0) {
+        let apm_ox = 0.0;
+        let apm_oy = 0.0;
+        let apm_w = 0.4;
+        if (apm_k == 1.0) { apm_ox = apm_off; apm_w = 0.15; }
+        if (apm_k == 2.0) { apm_ox = -apm_off; apm_w = 0.15; }
+        if (apm_k == 3.0) { apm_oy = apm_off; apm_w = 0.15; }
+        if (apm_k == 4.0) { apm_oy = -apm_off; apm_w = 0.15; }
+        let apm_v = 0.0;
+        if (param_enum_is("mask_use", "Alpha")) {
+          apm_v = clamp(input_a("mask", x + apm_ox, y + apm_oy, 1.0, 0.0), 0.0, 1.0);
+        } else {
+          let apm_a = clamp(input_a("mask", x + apm_ox, y + apm_oy, 1.0, 0.0), 0.0, 1.0);
+          let apm_i = (apm_a > 0.00001) ? (1.0 / apm_a) : 0.0;
+          apm_v = ap_luma(clamp(input_r("mask", x + apm_ox, y + apm_oy, 1.0, 0.0) * apm_i, 0.0, 1.0), clamp(input_g("mask", x + apm_ox, y + apm_oy, 1.0, 0.0) * apm_i, 0.0, 1.0), clamp(input_b("mask", x + apm_ox, y + apm_oy, 1.0, 0.0) * apm_i, 0.0, 1.0));
+        }
+        apm_acc += apm_w * apm_v;
+      }
+      apm_m = apm_acc;
+    }
+  }
+  if (param_bool("invert_mask")) { apm_m = 1.0 - apm_m; }
+  let apm_o = clamp(apm_m, 0.0, 1.0);
+  r = apm_o;
+  g = apm_o;
+  b = apm_o;
+  a = 1.0;
+}
+
+shader {
+  let ap_mixs = clamp(param("mix_with_source"), 0.0, 1.0);
+  let ap_srcm = pass_r("ap_mask", 0.0, 0.0, 0.0, 0.0);
+  if (ap_mixs >= 0.999999) {
+    // 100% Mix With Source: identity early-out.
+    r = r;
+    g = g;
+    b = b;
+    a = a;
+  } else if (a <= 0.000001) {
+    // Transparent pixels stay transparent in the painted result.
+    r = 0.0;
+    g = 0.0;
+    b = 0.0;
+    a = 0.0;
+  } else {
+    let ap_freq = clamp(param("frequency"), 0.1, 200.0);
+    let ap_sl = clamp(param("stroke_length"), -4.0, 4.0);
+    let ap_align = clamp(param("stroke_align"), 0.0, 1.0) * 0.85;
+    let ap_sm = clamp(param("smooth_colors"), 0.0, 4.0);
+    let ap_filt = (ap_sm > 0.001) ? 1.0 : 0.0;
+    let ap_jf = max(param("jitter_frames"), 0.0);
+    let ap_jit = (ap_jf >= 1.0) ? floor(frame / ap_jf) : 0.0;
+    let ap_seed = clamp(param("seed"), 0.0, 9999.0) + ap_jit * 0.731;
+    let ap_pt = param_enum_is("style", "Pointalize");
+    // Brush-cell spacing in pixels: smaller at higher Frequency.
+    let ap_sp = clamp(min(width, height) * 0.9 / (ap_freq + 8.0), 1.0, 96.0);
+    let ap_cx = floor(x / ap_sp);
+    let ap_cy = floor(y / ap_sp);
+    let ap_r1 = hash3(ap_cx + 1.3, ap_cy + 4.7, ap_seed + 0.37);
+    let ap_r2 = hash3(ap_cx + 7.9, ap_cy + 2.1, ap_seed + 3.91);
+    let ap_r3 = hash3(ap_cx + 3.3, ap_cy + 8.4, ap_seed + 7.13);
+
+    // Centre straight colour (from the pixel already loaded into r,g,b,a).
+    let ap_ca = clamp(a, 0.0, 1.0);
+    let ap_ci = (ap_ca > 0.00001) ? (1.0 / ap_ca) : 0.0;
+    let ap_cr = clamp(r * ap_ci, 0.0, 1.0);
+    let ap_cg = clamp(g * ap_ci, 0.0, 1.0);
+    let ap_cb = clamp(b * ap_ci, 0.0, 1.0);
+    let ap_l0 = ap_luma(ap_cr, ap_cg, ap_cb);
+
+    // Forward luminance gradient (2 nearest taps: right and down).
+    let ap_xa = clamp(input_a("source", x + 1.0, y, 0.0, 0.0), 0.0, 1.0);
+    let ap_xi = (ap_xa > 0.00001) ? (1.0 / ap_xa) : 0.0;
+    let ap_lx = ap_luma(clamp(input_r("source", x + 1.0, y, 0.0, 0.0) * ap_xi, 0.0, 1.0), clamp(input_g("source", x + 1.0, y, 0.0, 0.0) * ap_xi, 0.0, 1.0), clamp(input_b("source", x + 1.0, y, 0.0, 0.0) * ap_xi, 0.0, 1.0));
+    let ap_ya = clamp(input_a("source", x, y + 1.0, 0.0, 0.0), 0.0, 1.0);
+    let ap_yi = (ap_ya > 0.00001) ? (1.0 / ap_ya) : 0.0;
+    let ap_ly = ap_luma(clamp(input_r("source", x, y + 1.0, 0.0, 0.0) * ap_yi, 0.0, 1.0), clamp(input_g("source", x, y + 1.0, 0.0, 0.0) * ap_yi, 0.0, 1.0), clamp(input_b("source", x, y + 1.0, 0.0, 0.0) * ap_yi, 0.0, 1.0));
+    let ap_gx = ap_lx - ap_l0;
+    let ap_gy = ap_ly - ap_l0;
+
+    // Random cell direction, aligned toward the contour tangent (Van Gogh) or gradient (Hairy Paint).
+    let ap_ra = (ap_r2 - 0.5) * 1.4;
+    let ap_rcx = cos(ap_ra);
+    let ap_rcy = sin(ap_ra);
+    let ap_dx = ap_rcx;
+    let ap_dy = ap_rcy;
+    if (!ap_pt) {
+      let ap_gl = max(hypot(ap_gx, ap_gy), 0.0001);
+      let ap_ux = ap_gx / ap_gl;
+      let ap_uy = ap_gy / ap_gl;
+      // A negative Stroke Length swaps the two directional styles.
+      let ap_hairy = (param_enum_is("style", "Hairy Paint") && ap_sl >= 0.0) || (param_enum_is("style", "Van Gogh") && ap_sl < 0.0);
+      let ap_tx = ap_hairy ? ap_ux : (-ap_uy);
+      let ap_ty = ap_hairy ? ap_uy : ap_ux;
+      let ap_mx = mix(ap_tx, ap_rcx, ap_align);
+      let ap_my = mix(ap_ty, ap_rcy, ap_align);
+      let ap_ml = max(hypot(ap_mx, ap_my), 0.0001);
+      ap_dx = ap_mx / ap_ml;
+      ap_dy = ap_my / ap_ml;
+    }
+
+    // Stroke anchor inside the brush cell.
+    let ap_sgn = (ap_sl < 0.0) ? -1.0 : 1.0;
+    let ap_alen = abs(ap_sl) * 0.5 * ap_sp;
+    let ap_fl = (ap_r1 * 2.0 - 1.0) * ap_alen;
+    let ap_fp = (ap_r3 * 2.0 - 1.0) * ap_sp * 0.3;
+    let ap_ox = ap_sgn * (ap_dx * ap_fl - ap_dy * ap_fp);
+    let ap_oy = ap_sgn * (ap_dy * ap_fl + ap_dx * ap_fp);
+    if (ap_pt) {
+      ap_ox = (ap_r1 * 2.0 - 1.0) * ap_sp * 0.5;
+      ap_oy = (ap_r3 * 2.0 - 1.0) * ap_sp * 0.5;
+    }
+
+    // Displaced stroke colour tap (1 tap; bilinear only when Smooth Colors > 0).
+    let ap_tr = input_r("source", x + ap_ox, y + ap_oy, ap_filt, 0.0);
+    let ap_tg = input_g("source", x + ap_ox, y + ap_oy, ap_filt, 0.0);
+    let ap_tb = input_b("source", x + ap_ox, y + ap_oy, ap_filt, 0.0);
+    let ap_ta = clamp(input_a("source", x + ap_ox, y + ap_oy, ap_filt, 0.0), 0.0, 1.0);
+    let ap_sw = (ap_sm * 0.25) / (1.0 + ap_sm * 0.25);
+    let ap_pr = mix(ap_tr, r, ap_sw);
+    let ap_pg = mix(ap_tg, g, ap_sw);
+    let ap_pb = mix(ap_tb, b, ap_sw);
+    let ap_pa = clamp(mix(ap_ta, ap_ca, ap_sw), 0.0, 1.0);
+    let ap_pi = (ap_pa > 0.00001) ? (1.0 / ap_pa) : 0.0;
+    let ap_psr = clamp(ap_pr * ap_pi, 0.0, 1.0);
+    let ap_psg = clamp(ap_pg * ap_pi, 0.0, 1.0);
+    let ap_psb = clamp(ap_pb * ap_pi, 0.0, 1.0);
+
+    // Post sharpen against the centre colour, damped by Sharpen Width.
+    let ap_sh = clamp(param("sharpen"), 0.0, 4.0) * 0.25 / (1.0 + 1.5 * clamp(param("sharpen_width"), 0.0, 2.0));
+    let ap_sr = clamp(ap_psr + ap_sh * (ap_psr - ap_cr), 0.0, 1.0);
+    let ap_sg = clamp(ap_psg + ap_sh * (ap_psg - ap_cg), 0.0, 1.0);
+    let ap_sb = clamp(ap_psb + ap_sh * (ap_psb - ap_cb), 0.0, 1.0);
+
+    // Mask blend (white = painted result, black = source), then Mix With Source.
+    let ap_er = ap_sr * ap_pa;
+    let ap_eg = ap_sg * ap_pa;
+    let ap_eb = ap_sb * ap_pa;
+    let ap_mr = mix(r, ap_er, ap_srcm);
+    let ap_mg = mix(g, ap_eg, ap_srcm);
+    let ap_mb = mix(b, ap_eb, ap_srcm);
+    let ap_ma = mix(ap_ca, ap_pa, ap_srcm);
+    r = clamp(mix(ap_mr, r, ap_mixs), 0.0, 1.0);
+    g = clamp(mix(ap_mg, g, ap_mixs), 0.0, 1.0);
+    b = clamp(mix(ap_mb, b, ap_mixs), 0.0, 1.0);
+    a = clamp(mix(ap_ma, ap_ca, ap_mixs), 0.0, 1.0);
+  }
+}

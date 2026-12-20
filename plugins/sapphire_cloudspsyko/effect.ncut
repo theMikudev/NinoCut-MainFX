@@ -1,0 +1,227 @@
+// CloudsPsyko - NinoCut MainFX (v3)
+// Clean-room implementation of the Boris FX Sapphire 2027 CloudsPsyko documented controls.
+// Luminance fBm clouds modulated by three phase-shifted RGB sine colour waves (Color Freq, Freq Red/Green/Blue, Phase Start/Speed).
+output rgba8;
+
+fn cpk_luma(cr, cg, cb) = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
+
+// Pass 1: optional mask input -> monochrome matte (Luma of straight RGB, or Alpha).
+pass cpk_mask_prep : rgba32f {
+  let cpk_cmp_ma = clamp(input_a("mask", x, y, 0.0, 0.0), 0.0, 1.0);
+  let cpk_cmp_m = 0.0;
+  if (param_enum_is("mask_use", "Alpha")) {
+    cpk_cmp_m = cpk_cmp_ma;
+  } else {
+    let cpk_cmp_inv = (cpk_cmp_ma > 0.00001) ? 1.0 / cpk_cmp_ma : 0.0;
+    let cpk_cmp_pr = input_r("mask", x, y, 0.0, 0.0);
+    let cpk_cmp_pg = input_g("mask", x, y, 0.0, 0.0);
+    let cpk_cmp_pb = input_b("mask", x, y, 0.0, 0.0);
+    let cpk_cmp_r = clamp(cpk_cmp_pr * cpk_cmp_inv, 0.0, 1.0);
+    let cpk_cmp_g = clamp(cpk_cmp_pg * cpk_cmp_inv, 0.0, 1.0);
+    let cpk_cmp_b = clamp(cpk_cmp_pb * cpk_cmp_inv, 0.0, 1.0);
+    cpk_cmp_m = clamp(0.2126 * cpk_cmp_r + 0.7152 * cpk_cmp_g + 0.0722 * cpk_cmp_b, 0.0, 1.0);
+  }
+  r = cpk_cmp_m;
+  g = cpk_cmp_m;
+  b = cpk_cmp_m;
+  a = 1.0;
+}
+
+// Pass 2: horizontal 5-tap Gaussian mask blur (sigma = Blur Mask pixels).
+pass cpk_mask_blur_h : rgba32f {
+  let cpk_cmh_sig = clamp(param("blur_mask"), 0.0, 100.0);
+  let cpk_cmh_acc = 0.0;
+  if (cpk_cmh_sig < 0.0001) {
+    cpk_cmh_acc = pass_r("cpk_mask_prep", 0.0, 0.0, 1.0, 0.0);
+  } else {
+    let cpk_cmh_ws = 0.0;
+    for (let cpk_cmh_i = -2.0; cpk_cmh_i <= 2.0; cpk_cmh_i = cpk_cmh_i + 1.0) {
+      let cpk_cmh_w = exp(-0.5 * cpk_cmh_i * cpk_cmh_i);
+      cpk_cmh_ws = cpk_cmh_ws + cpk_cmh_w;
+      cpk_cmh_acc = cpk_cmh_acc + cpk_cmh_w * pass_r("cpk_mask_prep", cpk_cmh_i * cpk_cmh_sig, 0.0, 1.0, 0.0);
+    }
+    cpk_cmh_acc = cpk_cmh_acc / cpk_cmh_ws;
+  }
+  r = cpk_cmh_acc;
+  g = cpk_cmh_acc;
+  b = cpk_cmh_acc;
+  a = 1.0;
+}
+
+// Pass 3: vertical 5-tap Gaussian mask blur.
+pass cpk_mask_blur_v : rgba32f {
+  let cpk_cmv_sig = clamp(param("blur_mask"), 0.0, 100.0);
+  let cpk_cmv_acc = 0.0;
+  if (cpk_cmv_sig < 0.0001) {
+    cpk_cmv_acc = pass_r("cpk_mask_blur_h", 0.0, 0.0, 1.0, 0.0);
+  } else {
+    let cpk_cmv_ws = 0.0;
+    for (let cpk_cmv_i = -2.0; cpk_cmv_i <= 2.0; cpk_cmv_i = cpk_cmv_i + 1.0) {
+      let cpk_cmv_w = exp(-0.5 * cpk_cmv_i * cpk_cmv_i);
+      cpk_cmv_ws = cpk_cmv_ws + cpk_cmv_w;
+      cpk_cmv_acc = cpk_cmv_acc + cpk_cmv_w * pass_r("cpk_mask_blur_h", 0.0, cpk_cmv_i * cpk_cmv_sig, 1.0, 0.0);
+    }
+    cpk_cmv_acc = cpk_cmv_acc / cpk_cmv_ws;
+  }
+  r = cpk_cmv_acc;
+  g = cpk_cmv_acc;
+  b = cpk_cmv_acc;
+  a = 1.0;
+}
+
+shader {
+  let cpk_sr = r;
+  let cpk_sg = g;
+  let cpk_sb = b;
+  let cpk_sa = clamp(a, 0.0, 1.0);
+  let cpk_w = max(width, 1.0);
+  let cpk_h = max(height, 1.0);
+  let cpk_min = min(cpk_w, cpk_h);
+  let cpk_u = (x - (cpk_w - 1.0) * 0.5) / cpk_min;
+  let cpk_v = (y - (cpk_h - 1.0) * 0.5) / cpk_min;
+
+  let cpk_oct = clamp(floor(param("octaves") + 0.5), 1.0, 8.0);
+  let cpk_relx = clamp(param("frequency_rel_x"), 0.01, 100.0);
+  let cpk_fmax = 0.5 * cpk_min / pow(2.0, cpk_oct - 1.0);
+  let cpk_fbase = clamp(min(clamp(param("frequency"), 0.01, 100.0), cpk_fmax), 0.001, 100.0);
+  let cpk_seed = clamp(param("seed"), 0.0, 10000.0) * 53.0 + 3.0;
+  let cpk_sx = param_x("shift_start") + param_x("shift_speed") * time;
+  let cpk_sy = param_y("shift_start") + param_y("shift_speed") * time;
+  let cpk_boil = param_bool("boiling_mode");
+  let cpk_bdet = clamp(param("boil_details"), 0.0, 1.0);
+  let cpk_bspd = clamp(param("boil_speed"), -8.0, 8.0);
+  let cpk_bt = time * cpk_bspd;
+  let cpk_den = max(cpk_oct - 1.0, 1.0);
+
+  let cpk_acc = 0.0;
+  let cpk_amps = 0.0;
+  let cpk_amp = 1.0;
+  let cpk_frq = cpk_fbase;
+  for (let cpk_i = 0.0; cpk_i < cpk_oct; cpk_i += 1.0) {
+    let cpk_qx = (cpk_u + cpk_sx) * cpk_frq * cpk_relx;
+    let cpk_qy = (cpk_v + cpk_sy) * cpk_frq;
+    let cpk_sd = cpk_seed + cpk_i * 17.31;
+    let cpk_nv = 0.0;
+    if (cpk_boil) {
+      let cpk_z = cpk_bt * (0.35 + 1.3 * cpk_bdet * (cpk_i / cpk_den)) + cpk_i * 7.3;
+      cpk_nv = noise3(cpk_qx, cpk_qy, cpk_z, cpk_sd);
+    } else {
+      cpk_nv = noise2(cpk_qx, cpk_qy, cpk_sd);
+    }
+    cpk_acc = cpk_acc + cpk_amp * cpk_nv;
+    cpk_amps = cpk_amps + cpk_amp;
+    cpk_amp = cpk_amp * 0.5;
+    cpk_frq = cpk_frq * 2.0;
+  }
+  let cpk_lum = clamp((cpk_acc / max(cpk_amps, 0.0001) - 0.5) * 1.9 + 0.5, 0.0, 1.0);
+
+  // Psyko colourising: turn-based sine waves, 1/3-turn staggered per channel, spatial Color Freq + animated phase.
+  let cpk_cf = clamp(param("color_freq"), 0.01, 100.0);
+  let cpk_ph = clamp(param("phase_start"), -1000.0, 1000.0) + clamp(param("phase_speed"), -100.0, 100.0) * time;
+  let cpk_sp = cpk_cf * ((cpk_u + cpk_sx) + 0.35 * (cpk_v + cpk_sy));
+  let cpk_fr = clamp(param("freq_red"), 0.0, 100.0);
+  let cpk_fg = clamp(param("freq_green"), 0.0, 100.0);
+  let cpk_fb = clamp(param("freq_blue"), 0.0, 100.0);
+  let cpk_tr = 0.5 + 0.5 * sin(6.28318530718 * (cpk_sp * cpk_fr + cpk_ph));
+  let cpk_tg = 0.5 + 0.5 * sin(6.28318530718 * (cpk_sp * cpk_fg + cpk_ph + 0.3333333333));
+  let cpk_tb = 0.5 + 0.5 * sin(6.28318530718 * (cpk_sp * cpk_fb + cpk_ph + 0.6666666667));
+  let cpk_wr = 0.35 + 1.3 * cpk_tr;
+  let cpk_wg = 0.35 + 1.3 * cpk_tg;
+  let cpk_wb = 0.35 + 1.3 * cpk_tb;
+
+  // Brightness, Scale Color.
+  let cpk_br = clamp(param("brightness"), 0.0, 8.0);
+  let cpk_cr = cpk_lum * cpk_wr * cpk_br * clamp(param_r("scale_color"), 0.0, 8.0);
+  let cpk_cg = cpk_lum * cpk_wg * cpk_br * clamp(param_g("scale_color"), 0.0, 8.0);
+  let cpk_cb = cpk_lum * cpk_wb * cpk_br * clamp(param_b("scale_color"), 0.0, 8.0);
+  cpk_cr = clamp(cpk_cr, 0.0, 1.0);
+  cpk_cg = clamp(cpk_cg, 0.0, 1.0);
+  cpk_cb = clamp(cpk_cb, 0.0, 1.0);
+
+  // Saturation around Rec.709 luma (0..10; 0 is monochrome).
+  let cpk_sat = clamp(param("saturation"), 0.0, 10.0);
+  if (abs(cpk_sat - 1.0) > 0.00001) {
+    let cpk_yl = cpk_luma(cpk_cr, cpk_cg, cpk_cb);
+    cpk_cr = clamp(cpk_yl + (cpk_cr - cpk_yl) * cpk_sat, 0.0, 1.0);
+    cpk_cg = clamp(cpk_yl + (cpk_cg - cpk_yl) * cpk_sat, 0.0, 1.0);
+    cpk_cb = clamp(cpk_yl + (cpk_cb - cpk_yl) * cpk_sat, 0.0, 1.0);
+  }
+
+  // Offset (gray value added to every channel, -8..8).
+  let cpk_off = clamp(param("offset"), -8.0, 8.0);
+  if (abs(cpk_off) > 0.000001) {
+    cpk_cr = clamp(cpk_cr + cpk_off, 0.0, 1.0);
+    cpk_cg = clamp(cpk_cg + cpk_off, 0.0, 1.0);
+    cpk_cb = clamp(cpk_cb + cpk_off, 0.0, 1.0);
+  }
+
+  // Background layer: optional background input overrides the implicit source.
+  let cpk_bgon = input_available("background");
+  let cpk_br0 = cpk_bgon ? input_r("background", x, y, 0.0, 0.0) : cpk_sr;
+  let cpk_bg0 = cpk_bgon ? input_g("background", x, y, 0.0, 0.0) : cpk_sg;
+  let cpk_bb0 = cpk_bgon ? input_b("background", x, y, 0.0, 0.0) : cpk_sb;
+  let cpk_ba0 = cpk_bgon ? clamp(input_a("background", x, y, 0.0, 0.0), 0.0, 1.0) : cpk_sa;
+  let cpk_in_all = param_enum_is("input_opacity", "All Opaque");
+  let cpk_in_pre = param_enum_is("input_opacity", "As Premult");
+  let cpk_bi = (cpk_ba0 > 0.00001) ? 1.0 / cpk_ba0 : 0.0;
+  let cpk_bgr0 = cpk_in_all ? clamp(cpk_br0, 0.0, 1.0) : (cpk_in_pre ? clamp(cpk_br0, 0.0, 1.0) : clamp(cpk_br0 * cpk_bi, 0.0, 1.0));
+  let cpk_bgg0 = cpk_in_all ? clamp(cpk_bg0, 0.0, 1.0) : (cpk_in_pre ? clamp(cpk_bg0, 0.0, 1.0) : clamp(cpk_bg0 * cpk_bi, 0.0, 1.0));
+  let cpk_bgb0 = cpk_in_all ? clamp(cpk_bb0, 0.0, 1.0) : (cpk_in_pre ? clamp(cpk_bb0, 0.0, 1.0) : clamp(cpk_bb0 * cpk_bi, 0.0, 1.0));
+  let cpk_bgb = clamp(param("bg_brightness"), 0.0, 8.0);
+  let cpk_bkr = clamp(cpk_bgr0 * cpk_bgb, 0.0, 1.0);
+  let cpk_bkg = clamp(cpk_bgg0 * cpk_bgb, 0.0, 1.0);
+  let cpk_bkb = clamp(cpk_bgb0 * cpk_bgb, 0.0, 1.0);
+
+  // Combine the texture with the Background (straight channels).
+  let cpk_mode = param_enum("combine");
+  let cpk_or = cpk_cr;
+  let cpk_og = cpk_cg;
+  let cpk_ob = cpk_cb;
+  if (cpk_mode == 1.0) {
+    cpk_or = cpk_cr * cpk_bkr;
+    cpk_og = cpk_cg * cpk_bkg;
+    cpk_ob = cpk_cb * cpk_bkb;
+  } else if (cpk_mode == 2.0) {
+    cpk_or = cpk_cr + cpk_bkr;
+    cpk_og = cpk_cg + cpk_bkg;
+    cpk_ob = cpk_cb + cpk_bkb;
+  } else if (cpk_mode == 3.0) {
+    cpk_or = cpk_cr + cpk_bkr - cpk_cr * cpk_bkr;
+    cpk_og = cpk_cg + cpk_bkg - cpk_cg * cpk_bkg;
+    cpk_ob = cpk_cb + cpk_bkb - cpk_cb * cpk_bkb;
+  } else if (cpk_mode == 4.0) {
+    cpk_or = abs(cpk_cr - cpk_bkr);
+    cpk_og = abs(cpk_cg - cpk_bkg);
+    cpk_ob = abs(cpk_cb - cpk_bkb);
+  } else if (cpk_mode == 5.0) {
+    cpk_or = (cpk_bkr < 0.5) ? (2.0 * cpk_bkr * cpk_cr) : (1.0 - 2.0 * (1.0 - cpk_bkr) * (1.0 - cpk_cr));
+    cpk_og = (cpk_bkg < 0.5) ? (2.0 * cpk_bkg * cpk_cg) : (1.0 - 2.0 * (1.0 - cpk_bkg) * (1.0 - cpk_cg));
+    cpk_ob = (cpk_bkb < 0.5) ? (2.0 * cpk_bkb * cpk_cb) : (1.0 - 2.0 * (1.0 - cpk_bkb) * (1.0 - cpk_cb));
+  }
+  cpk_or = clamp(cpk_or, 0.0, 1.0);
+  cpk_og = clamp(cpk_og, 0.0, 1.0);
+  cpk_ob = clamp(cpk_ob, 0.0, 1.0);
+
+  // Output opacity: All Opaque forces alpha 1; Copy From Input copies source alpha.
+  let cpk_out_all = param_enum_is("output_opacity", "All Opaque");
+  let cpk_oa = (cpk_out_all || cpk_in_all) ? 1.0 : cpk_sa;
+
+  // Mask crossfade: white uses the effect result, black uses the Source clip.
+  let cpk_use = param_bool("use_mask") && input_available("mask");
+  if (cpk_use) {
+    let cpk_sinv = (cpk_sa > 0.00001) ? 1.0 / cpk_sa : 0.0;
+    let cpk_ssr = cpk_in_all ? clamp(cpk_sr, 0.0, 1.0) : (cpk_in_pre ? clamp(cpk_sr, 0.0, 1.0) : clamp(cpk_sr * cpk_sinv, 0.0, 1.0));
+    let cpk_ssg = cpk_in_all ? clamp(cpk_sg, 0.0, 1.0) : (cpk_in_pre ? clamp(cpk_sg, 0.0, 1.0) : clamp(cpk_sg * cpk_sinv, 0.0, 1.0));
+    let cpk_ssb = cpk_in_all ? clamp(cpk_sb, 0.0, 1.0) : (cpk_in_pre ? clamp(cpk_sb, 0.0, 1.0) : clamp(cpk_sb * cpk_sinv, 0.0, 1.0));
+    let cpk_mv = clamp(pass_r("cpk_mask_blur_v", 0.0, 0.0, 1.0, 0.0), 0.0, 1.0);
+    let cpk_mf = param_bool("invert_mask") ? (1.0 - cpk_mv) : cpk_mv;
+    cpk_or = mix(cpk_ssr, cpk_or, cpk_mf);
+    cpk_og = mix(cpk_ssg, cpk_og, cpk_mf);
+    cpk_ob = mix(cpk_ssb, cpk_ob, cpk_mf);
+  }
+
+  r = clamp(cpk_or * cpk_oa, 0.0, 1.0);
+  g = clamp(cpk_og * cpk_oa, 0.0, 1.0);
+  b = clamp(cpk_ob * cpk_oa, 0.0, 1.0);
+  a = cpk_oa;
+}

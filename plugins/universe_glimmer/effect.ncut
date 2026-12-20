@@ -1,0 +1,422 @@
+// Glimmer - NinoCut MainFX (v3)
+// Clean-room remake of Universe | Blurs and Glows | Glimmer (catalog fx-rg-universe-glimmer).
+// Six independent 5-tap star streaks with per-streak enable/map/intensity/angle/lengths/hue shift,
+// three tri-tone color maps, fractal Shimmer noise, thresholded channel driver, parametric mask and blend compositing.
+output rgba8;
+
+fn gl_lum(pr, pg, pb) = 0.2126 * pr + 0.7152 * pg + 0.0722 * pb;
+fn gl_blend(pa, pb, pm) =
+  (pm < 0.5) ? pb :
+  (pm < 1.5) ? min(pa + pb, 1.0) :
+  (pm < 2.5) ? (pa + pb - pa * pb) :
+  (pm < 3.5) ? ((pa < 0.5) ? 2.0 * pa * pb : 1.0 - 2.0 * (1.0 - pa) * (1.0 - pb)) :
+  (pm < 4.5) ? ((1.0 - 2.0 * pb) * pa * pa + 2.0 * pb * pa) :
+  (pm < 5.5) ? (pa * pb) :
+  (pm < 6.5) ? max(pa, pb) : min(pa, pb);
+fn gl_comp(ps, pgr, pas, pag, pm) = (1.0 - pas) * pgr + (1.0 - pag) * ps + pas * pag * gl_blend((pas > 0.00001) ? ps / pas : 0.0, (pag > 0.00001) ? pgr / pag : 0.0, pm);
+fn gl_md(u, v, ax, ay, bx, by, rad, shape) =
+  (shape < 0.5) ?
+    (1.0 - hypot((u - 0.5 * (ax + bx)) / max(abs(bx - ax) * 0.5 + rad / 200.0, 0.01), (v - 0.5 * (ay + by)) / max(abs(by - ay) * 0.5 + rad / 200.0, 0.01))) :
+    min((max(abs(bx - ax) * 0.5 + rad / 200.0, 0.01) - abs(u - 0.5 * (ax + bx))) / max(abs(bx - ax) * 0.5 + rad / 200.0, 0.01), (max(abs(by - ay) * 0.5 + rad / 200.0, 0.01) - abs(v - 0.5 * (ay + by))) / max(abs(by - ay) * 0.5 + rad / 200.0, 0.01));
+fn gl_hr(pr, pg, pb, ang, ch) =
+  (ch < 0.5) ? (pr * (0.213 + 0.787 * cos(ang) - 0.213 * sin(ang)) + pg * (0.715 - 0.715 * cos(ang) - 0.715 * sin(ang)) + pb * (0.072 - 0.072 * cos(ang) + 0.928 * sin(ang))) :
+  (ch < 1.5) ? (pr * (0.213 - 0.213 * cos(ang) + 0.143 * sin(ang)) + pg * (0.715 + 0.285 * cos(ang) + 0.140 * sin(ang)) + pb * (0.072 - 0.072 * cos(ang) - 0.283 * sin(ang))) :
+  (pr * (0.213 - 0.213 * cos(ang) - 0.787 * sin(ang)) + pg * (0.715 - 0.715 * cos(ang) + 0.715 * sin(ang)) + pb * (0.072 + 0.928 * cos(ang) + 0.072 * sin(ang)));
+
+shader {
+  let g_ic = param_enum("input_channel");
+  let g_thr = clamp(param("threshold"), 0.0, 100.0) / 100.0;
+  let g_soft = clamp(param("threshold_softness"), 0.0, 100.0) / 100.0 * 0.5;
+  let g_lo = max(g_thr - g_soft, 0.0);
+  let g_hi = min(g_thr + g_soft, 1.0);
+  let g_len = max(param("streak_length"), 0.0);
+  let g_boost = clamp(param("boost_light"), 0.0, 10.0) * 0.30;
+  let g_rot = param("rotation");
+  let g_leg = param_bool("legacy_mode");
+  let g_shamt = clamp(param("shimmer_amount"), 0.0, 500.0) / 200.0;
+  let g_shmix = clamp(g_shamt, 0.0, 1.0);
+  let g_shsc = clamp(param("shimmer_scale"), 1.0, 1000.0) / 100.0 * 0.06;
+  let g_loop = max(param("shimmer_loop_duration"), 0.001);
+  let g_phase = 6.28318530718 * mod(time * clamp(param("shimmer_animation_speed"), 0.0, 20.0) / g_loop, 1.0);
+  let g_shox = param("shimmer_scroll_x") * 0.02 + 0.6 * cos(g_phase);
+  let g_shoy = param("shimmer_scroll_y") * 0.02 + 0.6 * sin(g_phase);
+  let g_shseed = 17.0 + g_phase;
+  let g_shoct = clamp(round(param("shimmer_complexity")), 1.0, 8.0);
+  let g_use_sh = (!g_leg) && (g_shamt > 0.0001);
+  let g_accr = 0.0;
+  let g_accg = 0.0;
+  let g_accb = 0.0;
+
+  if (param_bool("streak1_enable")) {
+    let g1_ang = radians(param("streak1_angle") + g_rot);
+    let g1_ca = cos(g1_ang);
+    let g1_sa = sin(g1_ang);
+    let g1_la = g_len * clamp(param("streak1_length_a"), 0.0, 200.0) / 100.0;
+    let g1_lb = g_len * clamp(param("streak1_length_b"), 0.0, 200.0) / 100.0;
+    let g1_int = clamp(param("streak1_intensity"), 0.0, 3.0);
+    let g1_map = param_enum("streak1_map");
+    let g1_hue = radians(param("streak1_hue_shift"));
+    let g1_r = 0.0;
+    let g1_g = 0.0;
+    let g1_b = 0.0;
+    if (g1_int > 0.0001 && g_boost > 0.0001 && g_len > 0.0001) {
+      for (let g1_k = -2.0; g1_k <= 2.0; g1_k += 1.0) {
+        let g1_side = (g1_k < 0.0) ? g1_la : g1_lb;
+        let g1_f = abs(g1_k) * 0.5;
+        let g1_off = g1_k * 0.5 * g1_side;
+        let g1_sx = x + g1_off * g1_ca;
+        let g1_sy = y + g1_off * g1_sa;
+        let g1_sw = 0.16;
+        if (abs(g1_k) < 0.5) { g1_sw = 1.0; }
+        else if (abs(g1_k) < 1.5) { g1_sw = 0.50; }
+        let g1_fall = 1.0 - (g_leg ? 0.30 : 0.50) * g1_f;
+        let g1_sr = clamp(input_r("source", g1_sx, g1_sy, 0.0, 0.0), 0.0, 1.0);
+        let g1_sg = clamp(input_g("source", g1_sx, g1_sy, 0.0, 0.0), 0.0, 1.0);
+        let g1_sb = clamp(input_b("source", g1_sx, g1_sy, 0.0, 0.0), 0.0, 1.0);
+        let g1_sa2 = clamp(input_a("source", g1_sx, g1_sy, 0.0, 0.0), 0.0, 1.0);
+        let g1_v2 = (g_ic < 2.5) ? g1_sr : ((g_ic < 3.5) ? g1_sg : ((g_ic < 4.5) ? g1_sb : g1_sa2));
+        let g1_val = (g_ic < 0.5) ? gl_lum(g1_sr, g1_sg, g1_sb) : ((g_ic < 1.5) ? (0.5 * (max(g1_sr, max(g1_sg, g1_sb)) + min(g1_sr, min(g1_sg, g1_sb)))) : g1_v2);
+        let g1_gate = 0.0;
+        if (g_hi - g_lo > 0.0001) { g1_gate = smoothstep(g_lo, g_hi, g1_val); }
+        else { g1_gate = (g1_val >= g_thr) ? 1.0 : 0.0; }
+        let g1_n = 1.0;
+        if (g_use_sh && g1_gate > 0.0001) {
+          let g1_nz = fbm2(g1_sx * g_shsc + g_shox, g1_sy * g_shsc + g_shoy, g_shseed, g_shoct);
+          g1_n = mix(1.0, clamp(g1_nz * 2.4, 0.0, 2.4) * (0.4 + 0.6 * g_shamt), g_shmix);
+        }
+        let g1_w = g1_sw * g1_fall * g1_gate * g1_n;
+        if (g1_w > 0.00001) {
+          let g1_mr = 0.0;
+          let g1_mg = 0.0;
+          let g1_mb = 0.0;
+          if (g1_map < 0.5) { g1_mr = gradient_r("colormap_a", g1_f); g1_mg = gradient_g("colormap_a", g1_f); g1_mb = gradient_b("colormap_a", g1_f); }
+          else if (g1_map < 1.5) { g1_mr = gradient_r("colormap_b", g1_f); g1_mg = gradient_g("colormap_b", g1_f); g1_mb = gradient_b("colormap_b", g1_f); }
+          else { g1_mr = gradient_r("colormap_c", g1_f); g1_mg = gradient_g("colormap_c", g1_f); g1_mb = gradient_b("colormap_c", g1_f); }
+          g1_r += g1_w * gl_hr(g1_mr, g1_mg, g1_mb, g1_hue, 0.0);
+          g1_g += g1_w * gl_hr(g1_mr, g1_mg, g1_mb, g1_hue, 1.0);
+          g1_b += g1_w * gl_hr(g1_mr, g1_mg, g1_mb, g1_hue, 2.0);
+        }
+      }
+    }
+    g_accr += g1_r * g1_int;
+    g_accg += g1_g * g1_int;
+    g_accb += g1_b * g1_int;
+  }
+
+  if (param_bool("streak2_enable")) {
+    let g2_ang = radians(param("streak2_angle") + g_rot);
+    let g2_ca = cos(g2_ang);
+    let g2_sa = sin(g2_ang);
+    let g2_la = g_len * clamp(param("streak2_length_a"), 0.0, 200.0) / 100.0;
+    let g2_lb = g_len * clamp(param("streak2_length_b"), 0.0, 200.0) / 100.0;
+    let g2_int = clamp(param("streak2_intensity"), 0.0, 3.0);
+    let g2_map = param_enum("streak2_map");
+    let g2_hue = radians(param("streak2_hue_shift"));
+    let g2_r = 0.0;
+    let g2_g = 0.0;
+    let g2_b = 0.0;
+    if (g2_int > 0.0001 && g_boost > 0.0001 && g_len > 0.0001) {
+      for (let g2_k = -2.0; g2_k <= 2.0; g2_k += 1.0) {
+        let g2_side = (g2_k < 0.0) ? g2_la : g2_lb;
+        let g2_f = abs(g2_k) * 0.5;
+        let g2_off = g2_k * 0.5 * g2_side;
+        let g2_sx = x + g2_off * g2_ca;
+        let g2_sy = y + g2_off * g2_sa;
+        let g2_sw = 0.16;
+        if (abs(g2_k) < 0.5) { g2_sw = 1.0; }
+        else if (abs(g2_k) < 1.5) { g2_sw = 0.50; }
+        let g2_fall = 1.0 - (g_leg ? 0.30 : 0.50) * g2_f;
+        let g2_sr = clamp(input_r("source", g2_sx, g2_sy, 0.0, 0.0), 0.0, 1.0);
+        let g2_sg = clamp(input_g("source", g2_sx, g2_sy, 0.0, 0.0), 0.0, 1.0);
+        let g2_sb = clamp(input_b("source", g2_sx, g2_sy, 0.0, 0.0), 0.0, 1.0);
+        let g2_sa2 = clamp(input_a("source", g2_sx, g2_sy, 0.0, 0.0), 0.0, 1.0);
+        let g2_v2 = (g_ic < 2.5) ? g2_sr : ((g_ic < 3.5) ? g2_sg : ((g_ic < 4.5) ? g2_sb : g2_sa2));
+        let g2_val = (g_ic < 0.5) ? gl_lum(g2_sr, g2_sg, g2_sb) : ((g_ic < 1.5) ? (0.5 * (max(g2_sr, max(g2_sg, g2_sb)) + min(g2_sr, min(g2_sg, g2_sb)))) : g2_v2);
+        let g2_gate = 0.0;
+        if (g_hi - g_lo > 0.0001) { g2_gate = smoothstep(g_lo, g_hi, g2_val); }
+        else { g2_gate = (g2_val >= g_thr) ? 1.0 : 0.0; }
+        let g2_n = 1.0;
+        if (g_use_sh && g2_gate > 0.0001) {
+          let g2_nz = fbm2(g2_sx * g_shsc + g_shox, g2_sy * g_shsc + g_shoy, g_shseed, g_shoct);
+          g2_n = mix(1.0, clamp(g2_nz * 2.4, 0.0, 2.4) * (0.4 + 0.6 * g_shamt), g_shmix);
+        }
+        let g2_w = g2_sw * g2_fall * g2_gate * g2_n;
+        if (g2_w > 0.00001) {
+          let g2_mr = 0.0;
+          let g2_mg = 0.0;
+          let g2_mb = 0.0;
+          if (g2_map < 0.5) { g2_mr = gradient_r("colormap_a", g2_f); g2_mg = gradient_g("colormap_a", g2_f); g2_mb = gradient_b("colormap_a", g2_f); }
+          else if (g2_map < 1.5) { g2_mr = gradient_r("colormap_b", g2_f); g2_mg = gradient_g("colormap_b", g2_f); g2_mb = gradient_b("colormap_b", g2_f); }
+          else { g2_mr = gradient_r("colormap_c", g2_f); g2_mg = gradient_g("colormap_c", g2_f); g2_mb = gradient_b("colormap_c", g2_f); }
+          g2_r += g2_w * gl_hr(g2_mr, g2_mg, g2_mb, g2_hue, 0.0);
+          g2_g += g2_w * gl_hr(g2_mr, g2_mg, g2_mb, g2_hue, 1.0);
+          g2_b += g2_w * gl_hr(g2_mr, g2_mg, g2_mb, g2_hue, 2.0);
+        }
+      }
+    }
+    g_accr += g2_r * g2_int;
+    g_accg += g2_g * g2_int;
+    g_accb += g2_b * g2_int;
+  }
+
+  if (param_bool("streak3_enable")) {
+    let g3_ang = radians(param("streak3_angle") + g_rot);
+    let g3_ca = cos(g3_ang);
+    let g3_sa = sin(g3_ang);
+    let g3_la = g_len * clamp(param("streak3_length_a"), 0.0, 200.0) / 100.0;
+    let g3_lb = g_len * clamp(param("streak3_length_b"), 0.0, 200.0) / 100.0;
+    let g3_int = clamp(param("streak3_intensity"), 0.0, 3.0);
+    let g3_map = param_enum("streak3_map");
+    let g3_hue = radians(param("streak3_hue_shift"));
+    let g3_r = 0.0;
+    let g3_g = 0.0;
+    let g3_b = 0.0;
+    if (g3_int > 0.0001 && g_boost > 0.0001 && g_len > 0.0001) {
+      for (let g3_k = -2.0; g3_k <= 2.0; g3_k += 1.0) {
+        let g3_side = (g3_k < 0.0) ? g3_la : g3_lb;
+        let g3_f = abs(g3_k) * 0.5;
+        let g3_off = g3_k * 0.5 * g3_side;
+        let g3_sx = x + g3_off * g3_ca;
+        let g3_sy = y + g3_off * g3_sa;
+        let g3_sw = 0.16;
+        if (abs(g3_k) < 0.5) { g3_sw = 1.0; }
+        else if (abs(g3_k) < 1.5) { g3_sw = 0.50; }
+        let g3_fall = 1.0 - (g_leg ? 0.30 : 0.50) * g3_f;
+        let g3_sr = clamp(input_r("source", g3_sx, g3_sy, 0.0, 0.0), 0.0, 1.0);
+        let g3_sg = clamp(input_g("source", g3_sx, g3_sy, 0.0, 0.0), 0.0, 1.0);
+        let g3_sb = clamp(input_b("source", g3_sx, g3_sy, 0.0, 0.0), 0.0, 1.0);
+        let g3_sa2 = clamp(input_a("source", g3_sx, g3_sy, 0.0, 0.0), 0.0, 1.0);
+        let g3_v2 = (g_ic < 2.5) ? g3_sr : ((g_ic < 3.5) ? g3_sg : ((g_ic < 4.5) ? g3_sb : g3_sa2));
+        let g3_val = (g_ic < 0.5) ? gl_lum(g3_sr, g3_sg, g3_sb) : ((g_ic < 1.5) ? (0.5 * (max(g3_sr, max(g3_sg, g3_sb)) + min(g3_sr, min(g3_sg, g3_sb)))) : g3_v2);
+        let g3_gate = 0.0;
+        if (g_hi - g_lo > 0.0001) { g3_gate = smoothstep(g_lo, g_hi, g3_val); }
+        else { g3_gate = (g3_val >= g_thr) ? 1.0 : 0.0; }
+        let g3_n = 1.0;
+        if (g_use_sh && g3_gate > 0.0001) {
+          let g3_nz = fbm2(g3_sx * g_shsc + g_shox, g3_sy * g_shsc + g_shoy, g_shseed, g_shoct);
+          g3_n = mix(1.0, clamp(g3_nz * 2.4, 0.0, 2.4) * (0.4 + 0.6 * g_shamt), g_shmix);
+        }
+        let g3_w = g3_sw * g3_fall * g3_gate * g3_n;
+        if (g3_w > 0.00001) {
+          let g3_mr = 0.0;
+          let g3_mg = 0.0;
+          let g3_mb = 0.0;
+          if (g3_map < 0.5) { g3_mr = gradient_r("colormap_a", g3_f); g3_mg = gradient_g("colormap_a", g3_f); g3_mb = gradient_b("colormap_a", g3_f); }
+          else if (g3_map < 1.5) { g3_mr = gradient_r("colormap_b", g3_f); g3_mg = gradient_g("colormap_b", g3_f); g3_mb = gradient_b("colormap_b", g3_f); }
+          else { g3_mr = gradient_r("colormap_c", g3_f); g3_mg = gradient_g("colormap_c", g3_f); g3_mb = gradient_b("colormap_c", g3_f); }
+          g3_r += g3_w * gl_hr(g3_mr, g3_mg, g3_mb, g3_hue, 0.0);
+          g3_g += g3_w * gl_hr(g3_mr, g3_mg, g3_mb, g3_hue, 1.0);
+          g3_b += g3_w * gl_hr(g3_mr, g3_mg, g3_mb, g3_hue, 2.0);
+        }
+      }
+    }
+    g_accr += g3_r * g3_int;
+    g_accg += g3_g * g3_int;
+    g_accb += g3_b * g3_int;
+  }
+
+  if (param_bool("streak4_enable")) {
+    let g4_ang = radians(param("streak4_angle") + g_rot);
+    let g4_ca = cos(g4_ang);
+    let g4_sa = sin(g4_ang);
+    let g4_la = g_len * clamp(param("streak4_length_a"), 0.0, 200.0) / 100.0;
+    let g4_lb = g_len * clamp(param("streak4_length_b"), 0.0, 200.0) / 100.0;
+    let g4_int = clamp(param("streak4_intensity"), 0.0, 3.0);
+    let g4_map = param_enum("streak4_map");
+    let g4_hue = radians(param("streak4_hue_shift"));
+    let g4_r = 0.0;
+    let g4_g = 0.0;
+    let g4_b = 0.0;
+    if (g4_int > 0.0001 && g_boost > 0.0001 && g_len > 0.0001) {
+      for (let g4_k = -2.0; g4_k <= 2.0; g4_k += 1.0) {
+        let g4_side = (g4_k < 0.0) ? g4_la : g4_lb;
+        let g4_f = abs(g4_k) * 0.5;
+        let g4_off = g4_k * 0.5 * g4_side;
+        let g4_sx = x + g4_off * g4_ca;
+        let g4_sy = y + g4_off * g4_sa;
+        let g4_sw = 0.16;
+        if (abs(g4_k) < 0.5) { g4_sw = 1.0; }
+        else if (abs(g4_k) < 1.5) { g4_sw = 0.50; }
+        let g4_fall = 1.0 - (g_leg ? 0.30 : 0.50) * g4_f;
+        let g4_sr = clamp(input_r("source", g4_sx, g4_sy, 0.0, 0.0), 0.0, 1.0);
+        let g4_sg = clamp(input_g("source", g4_sx, g4_sy, 0.0, 0.0), 0.0, 1.0);
+        let g4_sb = clamp(input_b("source", g4_sx, g4_sy, 0.0, 0.0), 0.0, 1.0);
+        let g4_sa2 = clamp(input_a("source", g4_sx, g4_sy, 0.0, 0.0), 0.0, 1.0);
+        let g4_v2 = (g_ic < 2.5) ? g4_sr : ((g_ic < 3.5) ? g4_sg : ((g_ic < 4.5) ? g4_sb : g4_sa2));
+        let g4_val = (g_ic < 0.5) ? gl_lum(g4_sr, g4_sg, g4_sb) : ((g_ic < 1.5) ? (0.5 * (max(g4_sr, max(g4_sg, g4_sb)) + min(g4_sr, min(g4_sg, g4_sb)))) : g4_v2);
+        let g4_gate = 0.0;
+        if (g_hi - g_lo > 0.0001) { g4_gate = smoothstep(g_lo, g_hi, g4_val); }
+        else { g4_gate = (g4_val >= g_thr) ? 1.0 : 0.0; }
+        let g4_n = 1.0;
+        if (g_use_sh && g4_gate > 0.0001) {
+          let g4_nz = fbm2(g4_sx * g_shsc + g_shox, g4_sy * g_shsc + g_shoy, g_shseed, g_shoct);
+          g4_n = mix(1.0, clamp(g4_nz * 2.4, 0.0, 2.4) * (0.4 + 0.6 * g_shamt), g_shmix);
+        }
+        let g4_w = g4_sw * g4_fall * g4_gate * g4_n;
+        if (g4_w > 0.00001) {
+          let g4_mr = 0.0;
+          let g4_mg = 0.0;
+          let g4_mb = 0.0;
+          if (g4_map < 0.5) { g4_mr = gradient_r("colormap_a", g4_f); g4_mg = gradient_g("colormap_a", g4_f); g4_mb = gradient_b("colormap_a", g4_f); }
+          else if (g4_map < 1.5) { g4_mr = gradient_r("colormap_b", g4_f); g4_mg = gradient_g("colormap_b", g4_f); g4_mb = gradient_b("colormap_b", g4_f); }
+          else { g4_mr = gradient_r("colormap_c", g4_f); g4_mg = gradient_g("colormap_c", g4_f); g4_mb = gradient_b("colormap_c", g4_f); }
+          g4_r += g4_w * gl_hr(g4_mr, g4_mg, g4_mb, g4_hue, 0.0);
+          g4_g += g4_w * gl_hr(g4_mr, g4_mg, g4_mb, g4_hue, 1.0);
+          g4_b += g4_w * gl_hr(g4_mr, g4_mg, g4_mb, g4_hue, 2.0);
+        }
+      }
+    }
+    g_accr += g4_r * g4_int;
+    g_accg += g4_g * g4_int;
+    g_accb += g4_b * g4_int;
+  }
+
+  if (param_bool("streak5_enable")) {
+    let g5_ang = radians(param("streak5_angle") + g_rot);
+    let g5_ca = cos(g5_ang);
+    let g5_sa = sin(g5_ang);
+    let g5_la = g_len * clamp(param("streak5_length_a"), 0.0, 200.0) / 100.0;
+    let g5_lb = g_len * clamp(param("streak5_length_b"), 0.0, 200.0) / 100.0;
+    let g5_int = clamp(param("streak5_intensity"), 0.0, 3.0);
+    let g5_map = param_enum("streak5_map");
+    let g5_hue = radians(param("streak5_hue_shift"));
+    let g5_r = 0.0;
+    let g5_g = 0.0;
+    let g5_b = 0.0;
+    if (g5_int > 0.0001 && g_boost > 0.0001 && g_len > 0.0001) {
+      for (let g5_k = -2.0; g5_k <= 2.0; g5_k += 1.0) {
+        let g5_side = (g5_k < 0.0) ? g5_la : g5_lb;
+        let g5_f = abs(g5_k) * 0.5;
+        let g5_off = g5_k * 0.5 * g5_side;
+        let g5_sx = x + g5_off * g5_ca;
+        let g5_sy = y + g5_off * g5_sa;
+        let g5_sw = 0.16;
+        if (abs(g5_k) < 0.5) { g5_sw = 1.0; }
+        else if (abs(g5_k) < 1.5) { g5_sw = 0.50; }
+        let g5_fall = 1.0 - (g_leg ? 0.30 : 0.50) * g5_f;
+        let g5_sr = clamp(input_r("source", g5_sx, g5_sy, 0.0, 0.0), 0.0, 1.0);
+        let g5_sg = clamp(input_g("source", g5_sx, g5_sy, 0.0, 0.0), 0.0, 1.0);
+        let g5_sb = clamp(input_b("source", g5_sx, g5_sy, 0.0, 0.0), 0.0, 1.0);
+        let g5_sa2 = clamp(input_a("source", g5_sx, g5_sy, 0.0, 0.0), 0.0, 1.0);
+        let g5_v2 = (g_ic < 2.5) ? g5_sr : ((g_ic < 3.5) ? g5_sg : ((g_ic < 4.5) ? g5_sb : g5_sa2));
+        let g5_val = (g_ic < 0.5) ? gl_lum(g5_sr, g5_sg, g5_sb) : ((g_ic < 1.5) ? (0.5 * (max(g5_sr, max(g5_sg, g5_sb)) + min(g5_sr, min(g5_sg, g5_sb)))) : g5_v2);
+        let g5_gate = 0.0;
+        if (g_hi - g_lo > 0.0001) { g5_gate = smoothstep(g_lo, g_hi, g5_val); }
+        else { g5_gate = (g5_val >= g_thr) ? 1.0 : 0.0; }
+        let g5_n = 1.0;
+        if (g_use_sh && g5_gate > 0.0001) {
+          let g5_nz = fbm2(g5_sx * g_shsc + g_shox, g5_sy * g_shsc + g_shoy, g_shseed, g_shoct);
+          g5_n = mix(1.0, clamp(g5_nz * 2.4, 0.0, 2.4) * (0.4 + 0.6 * g_shamt), g_shmix);
+        }
+        let g5_w = g5_sw * g5_fall * g5_gate * g5_n;
+        if (g5_w > 0.00001) {
+          let g5_mr = 0.0;
+          let g5_mg = 0.0;
+          let g5_mb = 0.0;
+          if (g5_map < 0.5) { g5_mr = gradient_r("colormap_a", g5_f); g5_mg = gradient_g("colormap_a", g5_f); g5_mb = gradient_b("colormap_a", g5_f); }
+          else if (g5_map < 1.5) { g5_mr = gradient_r("colormap_b", g5_f); g5_mg = gradient_g("colormap_b", g5_f); g5_mb = gradient_b("colormap_b", g5_f); }
+          else { g5_mr = gradient_r("colormap_c", g5_f); g5_mg = gradient_g("colormap_c", g5_f); g5_mb = gradient_b("colormap_c", g5_f); }
+          g5_r += g5_w * gl_hr(g5_mr, g5_mg, g5_mb, g5_hue, 0.0);
+          g5_g += g5_w * gl_hr(g5_mr, g5_mg, g5_mb, g5_hue, 1.0);
+          g5_b += g5_w * gl_hr(g5_mr, g5_mg, g5_mb, g5_hue, 2.0);
+        }
+      }
+    }
+    g_accr += g5_r * g5_int;
+    g_accg += g5_g * g5_int;
+    g_accb += g5_b * g5_int;
+  }
+
+  if (param_bool("streak6_enable")) {
+    let g6_ang = radians(param("streak6_angle") + g_rot);
+    let g6_ca = cos(g6_ang);
+    let g6_sa = sin(g6_ang);
+    let g6_la = g_len * clamp(param("streak6_length_a"), 0.0, 200.0) / 100.0;
+    let g6_lb = g_len * clamp(param("streak6_length_b"), 0.0, 200.0) / 100.0;
+    let g6_int = clamp(param("streak6_intensity"), 0.0, 3.0);
+    let g6_map = param_enum("streak6_map");
+    let g6_hue = radians(param("streak6_hue_shift"));
+    let g6_r = 0.0;
+    let g6_g = 0.0;
+    let g6_b = 0.0;
+    if (g6_int > 0.0001 && g_boost > 0.0001 && g_len > 0.0001) {
+      for (let g6_k = -2.0; g6_k <= 2.0; g6_k += 1.0) {
+        let g6_side = (g6_k < 0.0) ? g6_la : g6_lb;
+        let g6_f = abs(g6_k) * 0.5;
+        let g6_off = g6_k * 0.5 * g6_side;
+        let g6_sx = x + g6_off * g6_ca;
+        let g6_sy = y + g6_off * g6_sa;
+        let g6_sw = 0.16;
+        if (abs(g6_k) < 0.5) { g6_sw = 1.0; }
+        else if (abs(g6_k) < 1.5) { g6_sw = 0.50; }
+        let g6_fall = 1.0 - (g_leg ? 0.30 : 0.50) * g6_f;
+        let g6_sr = clamp(input_r("source", g6_sx, g6_sy, 0.0, 0.0), 0.0, 1.0);
+        let g6_sg = clamp(input_g("source", g6_sx, g6_sy, 0.0, 0.0), 0.0, 1.0);
+        let g6_sb = clamp(input_b("source", g6_sx, g6_sy, 0.0, 0.0), 0.0, 1.0);
+        let g6_sa2 = clamp(input_a("source", g6_sx, g6_sy, 0.0, 0.0), 0.0, 1.0);
+        let g6_v2 = (g_ic < 2.5) ? g6_sr : ((g_ic < 3.5) ? g6_sg : ((g_ic < 4.5) ? g6_sb : g6_sa2));
+        let g6_val = (g_ic < 0.5) ? gl_lum(g6_sr, g6_sg, g6_sb) : ((g_ic < 1.5) ? (0.5 * (max(g6_sr, max(g6_sg, g6_sb)) + min(g6_sr, min(g6_sg, g6_sb)))) : g6_v2);
+        let g6_gate = 0.0;
+        if (g_hi - g_lo > 0.0001) { g6_gate = smoothstep(g_lo, g_hi, g6_val); }
+        else { g6_gate = (g6_val >= g_thr) ? 1.0 : 0.0; }
+        let g6_n = 1.0;
+        if (g_use_sh && g6_gate > 0.0001) {
+          let g6_nz = fbm2(g6_sx * g_shsc + g_shox, g6_sy * g_shsc + g_shoy, g_shseed, g_shoct);
+          g6_n = mix(1.0, clamp(g6_nz * 2.4, 0.0, 2.4) * (0.4 + 0.6 * g_shamt), g_shmix);
+        }
+        let g6_w = g6_sw * g6_fall * g6_gate * g6_n;
+        if (g6_w > 0.00001) {
+          let g6_mr = 0.0;
+          let g6_mg = 0.0;
+          let g6_mb = 0.0;
+          if (g6_map < 0.5) { g6_mr = gradient_r("colormap_a", g6_f); g6_mg = gradient_g("colormap_a", g6_f); g6_mb = gradient_b("colormap_a", g6_f); }
+          else if (g6_map < 1.5) { g6_mr = gradient_r("colormap_b", g6_f); g6_mg = gradient_g("colormap_b", g6_f); g6_mb = gradient_b("colormap_b", g6_f); }
+          else { g6_mr = gradient_r("colormap_c", g6_f); g6_mg = gradient_g("colormap_c", g6_f); g6_mb = gradient_b("colormap_c", g6_f); }
+          g6_r += g6_w * gl_hr(g6_mr, g6_mg, g6_mb, g6_hue, 0.0);
+          g6_g += g6_w * gl_hr(g6_mr, g6_mg, g6_mb, g6_hue, 1.0);
+          g6_b += g6_w * gl_hr(g6_mr, g6_mg, g6_mb, g6_hue, 2.0);
+        }
+      }
+    }
+    g_accr += g6_r * g6_int;
+    g_accg += g6_g * g6_int;
+    g_accb += g6_b * g6_int;
+  }
+
+  let g_gain = g_boost * (g_leg ? 1.25 : 1.0);
+  let g_gr = clamp(g_accr * g_gain, 0.0, 1.0);
+  let g_gg = clamp(g_accg * g_gain, 0.0, 1.0);
+  let g_gb = clamp(g_accb * g_gain, 0.0, 1.0);
+
+  // Parametric mask from Point A / Point B (normalized), radius, feather and feather direction.
+  let g_md = gl_md((x + 0.5) / width, (y + 0.5) / height, param_x("point_a"), param_y("point_a"), param_x("point_b"), param_y("point_b"), clamp(param("mask_radius"), 0.0, 100.0), param_enum("mask_shape"));
+  let g_mf = clamp(param("mask_feather"), 0.0, 100.0) / 100.0 * 0.5;
+  let g_ms = g_md + clamp(param("feather_direction"), -100.0, 100.0) / 100.0 * g_mf * 0.5;
+  let g_mask = (g_mf > 0.0001) ? smoothstep(-g_mf, g_mf, g_ms) : step(0.0, g_md);
+  if (param_bool("invert_mask")) { g_mask = 1.0 - g_mask; }
+  if (param_bool("mask_alpha")) { g_mask = g_mask * clamp(sample_a(0.0, 0.0), 0.0, 1.0); }
+
+  if (param_bool("show_masked_area")) {
+    r = g_mask;
+    g = g_mask;
+    b = g_mask;
+    a = 1.0;
+  } else {
+    let g_go = clamp(param("glimmer_opacity"), 0.0, 100.0) / 100.0 * g_mask;
+    let g_so = clamp(param("source_opacity"), 0.0, 100.0) / 100.0;
+    let g_er = g_gr * g_go;
+    let g_eg = g_gg * g_go;
+    let g_eb = g_gb * g_go;
+    let g_ag = clamp(max(g_er, max(g_eg, g_eb)), 0.0, 1.0);
+    let g_as = clamp(sample_a(0.0, 0.0), 0.0, 1.0) * g_so;
+    let g_sr = clamp(sample_r(0.0, 0.0), 0.0, 1.0) * g_so;
+    let g_sg = clamp(sample_g(0.0, 0.0), 0.0, 1.0) * g_so;
+    let g_sb = clamp(sample_b(0.0, 0.0), 0.0, 1.0) * g_so;
+    let g_bm = param_enum("blend_mode");
+    let g_ao = clamp(g_ag + g_as - g_ag * g_as, 0.0, 1.0);
+    r = clamp(gl_comp(g_sr, g_er, g_as, g_ag, g_bm), 0.0, g_ao);
+    g = clamp(gl_comp(g_sg, g_eg, g_as, g_ag, g_bm), 0.0, g_ao);
+    b = clamp(gl_comp(g_sb, g_eb, g_as, g_ag, g_bm), 0.0, g_ao);
+    a = g_ao;
+  }
+}

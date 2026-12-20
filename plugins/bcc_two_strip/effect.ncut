@@ -1,0 +1,151 @@
+// BCC+ Two Strip - NinoCut MainFX (v3), clean-room
+// Technicolor-style two-strip recombination from red/green isolations with a synthesized
+// blue record, smoothed by per-channel 3-tap separable Gaussian passes, S-curve dye transfer and a color-correct chain.
+// 3 blur passes + final shader; no Boris code, LUTs or presets used.
+output rgba8;
+
+pass two_matte : rgba32f {
+  let mt_sa = clamp(a, 0.0, 1.0);
+  let mt_inv = (mt_sa > 0.00001) ? (1.0 / mt_sa) : 0.0;
+  let mt_sr = clamp(r * mt_inv, 0.0, 1.0);
+  let mt_sg = clamp(g * mt_inv, 0.0, 1.0);
+  let mt_sb = clamp(b * mt_inv, 0.0, 1.0);
+  let mt_gr = exp2((clamp(param("red_intensity"), 0.0, 100.0) - 50.0) / 50.0 * 0.85);
+  let mt_gg = exp2((clamp(param("green_intensity"), 0.0, 100.0) - 50.0) / 50.0 * 0.85);
+  let mt_gb = exp2((clamp(param("blue_intensity"), 0.0, 100.0) - 50.0) / 50.0 * 0.85);
+  // Two photographed strips (red and green isolations) plus a synthesized blue record:
+  // blue = 0.32*redIso + 0.28*greenIso + 0.40*sourceBlue, reproducing the limited two-strip gamut.
+  let mt_mr0 = clamp((mt_sr - 0.14 * max(mt_sg, mt_sb)) / 0.86, 0.0, 1.0);
+  let mt_mg0 = clamp((mt_sg - 0.14 * max(mt_sr, mt_sb)) / 0.86, 0.0, 1.0);
+  let mt_mb0 = clamp(0.32 * mt_mr0 + 0.28 * mt_mg0 + 0.40 * mt_sb, 0.0, 1.0);
+  r = clamp(mt_mr0 * mt_gr, 0.0, 1.0);
+  g = clamp(mt_mg0 * mt_gg, 0.0, 1.0);
+  b = clamp(mt_mb0 * mt_gb, 0.0, 1.0);
+  a = 1.0;
+}
+
+pass two_blur_h : rgba32f {
+  let bh_orr = 0.5 + clamp(param("red_smooth"), 0.0, 100.0) * 0.12;
+  let bh_og = 0.5 + clamp(param("green_smooth"), 0.0, 100.0) * 0.12;
+  let bh_ob = 0.5 + clamp(param("blue_smooth"), 0.0, 100.0) * 0.12;
+  let bh_r = 0.25 * pass_r("two_matte", -bh_orr, 0.0, 1.0, 0.0) + 0.50 * pass_r("two_matte", 0.0, 0.0, 1.0, 0.0) + 0.25 * pass_r("two_matte", bh_orr, 0.0, 1.0, 0.0);
+  let bh_g = 0.25 * pass_g("two_matte", -bh_og, 0.0, 1.0, 0.0) + 0.50 * pass_g("two_matte", 0.0, 0.0, 1.0, 0.0) + 0.25 * pass_g("two_matte", bh_og, 0.0, 1.0, 0.0);
+  let bh_b = 0.25 * pass_b("two_matte", -bh_ob, 0.0, 1.0, 0.0) + 0.50 * pass_b("two_matte", 0.0, 0.0, 1.0, 0.0) + 0.25 * pass_b("two_matte", bh_ob, 0.0, 1.0, 0.0);
+  r = bh_r;
+  g = bh_g;
+  b = bh_b;
+  a = 1.0;
+}
+
+pass two_blur_v : rgba32f {
+  let bv_orr = 0.5 + clamp(param("red_smooth"), 0.0, 100.0) * 0.12;
+  let bv_og = 0.5 + clamp(param("green_smooth"), 0.0, 100.0) * 0.12;
+  let bv_ob = 0.5 + clamp(param("blue_smooth"), 0.0, 100.0) * 0.12;
+  let bv_r = 0.25 * pass_r("two_blur_h", 0.0, -bv_orr, 1.0, 0.0) + 0.50 * pass_r("two_blur_h", 0.0, 0.0, 1.0, 0.0) + 0.25 * pass_r("two_blur_h", 0.0, bv_orr, 1.0, 0.0);
+  let bv_g = 0.25 * pass_g("two_blur_h", 0.0, -bv_og, 1.0, 0.0) + 0.50 * pass_g("two_blur_h", 0.0, 0.0, 1.0, 0.0) + 0.25 * pass_g("two_blur_h", 0.0, bv_og, 1.0, 0.0);
+  let bv_b = 0.25 * pass_b("two_blur_h", 0.0, -bv_ob, 1.0, 0.0) + 0.50 * pass_b("two_blur_h", 0.0, 0.0, 1.0, 0.0) + 0.25 * pass_b("two_blur_h", 0.0, bv_ob, 1.0, 0.0);
+  r = bv_r;
+  g = bv_g;
+  b = bv_b;
+  a = 1.0;
+}
+
+shader {
+  let tw_view = param_enum("view");
+  let tw_op = clamp(param("opacity"), 0.0, 100.0) / 100.0;
+  let tw_mix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  let tw_sa = clamp(a, 0.0, 1.0);
+  let tw_inv = (tw_sa > 0.00001) ? (1.0 / tw_sa) : 0.0;
+  let tw_sr = clamp(r * tw_inv, 0.0, 1.0);
+  let tw_sg = clamp(g * tw_inv, 0.0, 1.0);
+  let tw_sb = clamp(b * tw_inv, 0.0, 1.0);
+
+  if (tw_view < 0.5 && (tw_op <= 0.0001 || tw_mix >= 0.9999)) {
+    r = clamp(sample_r(0.0, 0.0), 0.0, 1.0);
+    g = clamp(sample_g(0.0, 0.0), 0.0, 1.0);
+    b = clamp(sample_b(0.0, 0.0), 0.0, 1.0);
+    a = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+  } else {
+    // ---- Strips Group: mix raw isolation mattes with per-channel blurred mattes ----
+    let tw_rmr = clamp(param("red_smooth"), 0.0, 100.0) / 100.0;
+    let tw_rmg = clamp(param("green_smooth"), 0.0, 100.0) / 100.0;
+    let tw_rmb = clamp(param("blue_smooth"), 0.0, 100.0) / 100.0;
+    let tw_mr = mix(pass_r("two_matte", 0.0, 0.0, 1.0, 0.0), pass_r("two_blur_v", 0.0, 0.0, 1.0, 0.0), tw_rmr);
+    let tw_mg = mix(pass_g("two_matte", 0.0, 0.0, 1.0, 0.0), pass_g("two_blur_v", 0.0, 0.0, 1.0, 0.0), tw_rmg);
+    let tw_mb = mix(pass_b("two_matte", 0.0, 0.0, 1.0, 0.0), pass_b("two_blur_v", 0.0, 0.0, 1.0, 0.0), tw_rmb);
+    // Dye-transfer tone shaping: blend each strip record with a smoothstep S-curve.
+    let tw_tr = mix(tw_mr, smoothstep(0.0, 1.0, tw_mr), 0.50);
+    let tw_tg = mix(tw_mg, smoothstep(0.0, 1.0, tw_mg), 0.50);
+    let tw_tb = mix(tw_mb, smoothstep(0.0, 1.0, tw_mb), 0.50);
+
+    // ---- Color Correct Group: Hue + Saturation via YIQ chroma rotation ----
+    let tw_y = 0.299 * tw_tr + 0.587 * tw_tg + 0.114 * tw_tb;
+    let tw_i = 0.596 * tw_tr - 0.274 * tw_tg - 0.322 * tw_tb;
+    let tw_q = 0.211 * tw_tr - 0.523 * tw_tg + 0.312 * tw_tb;
+    let tw_ang = radians(clamp(param("hue"), -180.0, 180.0));
+    let tw_hc = cos(tw_ang);
+    let tw_hs = sin(tw_ang);
+    let tw_sat = 1.0 + clamp(param("saturation"), -100.0, 100.0) / 100.0;
+    let tw_ir = (tw_i * tw_hc - tw_q * tw_hs) * tw_sat;
+    let tw_qr = (tw_i * tw_hs + tw_q * tw_hc) * tw_sat;
+    let tw_hr = clamp(tw_y + 0.956 * tw_ir + 0.621 * tw_qr, 0.0, 1.0);
+    let tw_hg = clamp(tw_y - 0.272 * tw_ir - 0.647 * tw_qr, 0.0, 1.0);
+    let tw_hb = clamp(tw_y - 1.106 * tw_ir + 1.703 * tw_qr, 0.0, 1.0);
+
+    // Brightness (additive), Contrast (gain around 0.5), Gamma (midtones).
+    let tw_bri = clamp(param("brightness"), -100.0, 100.0) / 100.0 * 0.35;
+    let tw_br = clamp(tw_hr + tw_bri, 0.0, 1.0);
+    let tw_bg = clamp(tw_hg + tw_bri, 0.0, 1.0);
+    let tw_bb = clamp(tw_hb + tw_bri, 0.0, 1.0);
+    let tw_con = clamp(param("contrast"), -100.0, 100.0) / 100.0;
+    let tw_cg = (tw_con >= 0.0) ? (1.0 + tw_con) : (1.0 / (1.0 - 0.8 * tw_con));
+    let tw_cr = clamp((tw_br - 0.5) * tw_cg + 0.5, 0.0, 1.0);
+    let tw_cgc = clamp((tw_bg - 0.5) * tw_cg + 0.5, 0.0, 1.0);
+    let tw_cb = clamp((tw_bb - 0.5) * tw_cg + 0.5, 0.0, 1.0);
+    let tw_gam = exp2(-clamp(param("gamma"), -100.0, 100.0) / 100.0 * 1.5);
+    let tw_gr = pow(tw_cr, tw_gam);
+    let tw_gg = pow(tw_cgc, tw_gam);
+    let tw_gb = pow(tw_cb, tw_gam);
+
+    // Temperature: positive = cooler/bluer, negative = warmer/redder.
+    let tw_t = clamp(param("temperature"), -100.0, 100.0) / 100.0;
+    let tw_er = tw_gr * (1.0 - 0.18 * tw_t);
+    let tw_eg = tw_gg * (1.0 - 0.04 * tw_t);
+    let tw_eb = tw_gb * (1.0 + 0.18 * tw_t);
+
+    // Cyan/Magenta, then additive Red / Green / Blue trims.
+    let tw_cm = clamp(param("cyan_magenta"), -100.0, 100.0) / 100.0;
+    let tw_fmr = tw_er + 0.12 * tw_cm + clamp(param("red"), -100.0, 100.0) / 100.0 * 0.25;
+    let tw_fmg = tw_eg - 0.12 * tw_cm + clamp(param("green"), -100.0, 100.0) / 100.0 * 0.25;
+    let tw_fmb = tw_eb + 0.12 * tw_cm + clamp(param("blue"), -100.0, 100.0) / 100.0 * 0.25;
+    let tw_fr = clamp(tw_fmr, 0.0, 1.0);
+    let tw_fg = clamp(tw_fmg, 0.0, 1.0);
+    let tw_fb = clamp(tw_fmb, 0.0, 1.0);
+
+    // Opacity blends source -> graded strips; Mix with Original blends back to source.
+    let tw_our = clamp(mix(mix(tw_sr, tw_fr, tw_op), tw_sr, tw_mix), 0.0, 1.0);
+    let tw_oug = clamp(mix(mix(tw_sg, tw_fg, tw_op), tw_sg, tw_mix), 0.0, 1.0);
+    let tw_oub = clamp(mix(mix(tw_sb, tw_fb, tw_op), tw_sb, tw_mix), 0.0, 1.0);
+
+    // Diagnostic channel views bypass Opacity/Mix and show the graded strip channel.
+    if (tw_view > 0.5) {
+      if (tw_view < 1.5) {
+        tw_our = tw_fr;
+        tw_oug = tw_fr;
+        tw_oub = tw_fr;
+      } else if (tw_view < 2.5) {
+        tw_our = tw_fg;
+        tw_oug = tw_fg;
+        tw_oub = tw_fg;
+      } else {
+        tw_our = tw_fb;
+        tw_oug = tw_fb;
+        tw_oub = tw_fb;
+      }
+    }
+    r = tw_our * tw_sa;
+    g = tw_oug * tw_sa;
+    b = tw_oub * tw_sa;
+    a = tw_sa;
+  }
+}

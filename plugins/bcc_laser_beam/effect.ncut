@@ -1,0 +1,152 @@
+// BCC Laser Beam - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 control documentation.
+// Closed-form procedural beams: Z-perspective source/target rig, 1..5 parallel beams,
+// smoothstep-capped ends, super-Gaussian hot core + outside glow + built-in fog haze,
+// deterministic sine/noise strobe, optional fog_map density, Apply Mode/Mix composite.
+output rgba8;
+
+// Apply Mode: 0 Normal, 1 Multiply, 2 Screen, 3 Overlay, 4 Add, 5 Soft Light.
+fn lb_apply(filt, base, m) =
+  (m < 0.5) ? filt :
+  (m < 1.5) ? clamp(base * filt, 0.0, 1.0) :
+  (m < 2.5) ? clamp(base + filt - base * filt, 0.0, 1.0) :
+  (m < 3.5) ? clamp((base < 0.5) ? (2.0 * base * filt) : (1.0 - 2.0 * (1.0 - base) * (1.0 - filt)), 0.0, 1.0) :
+  (m < 4.5) ? clamp(base + filt, 0.0, 1.0) :
+  clamp((1.0 - 2.0 * filt) * base * base + 2.0 * filt * base, 0.0, 1.0);
+
+shader {
+  let lb_sa = clamp(a, 0.0, 1.0);
+  let lb_inv = (lb_sa > 0.00001) ? (1.0 / lb_sa) : 0.0;
+  let lb_sr = clamp(r * lb_inv, 0.0, 1.0);
+  let lb_sg = clamp(g * lb_inv, 0.0, 1.0);
+  let lb_sb = clamp(b * lb_inv, 0.0, 1.0);
+
+  // 3D source/target rig: Z depth applies perspective about the image centre (focal 1000).
+  let lb_f0 = 1000.0 / (1000.0 + clamp(param("position_z"), -800.0, 4000.0));
+  let lb_f1 = 1000.0 / (1000.0 + clamp(param("target_z"), -800.0, 4000.0));
+  let lb_sx = width * 0.5 + (param_x("position_xy") * width - width * 0.5) * lb_f0;
+  let lb_sy = height * 0.5 + (param_y("position_xy") * height - height * 0.5) * lb_f0;
+  let lb_tx = width * 0.5 + (param_x("target_xy") * width - width * 0.5) * lb_f1;
+  let lb_ty = height * 0.5 + (param_y("target_xy") * height - height * 0.5) * lb_f1;
+  let lb_ax = lb_tx - lb_sx;
+  let lb_ay = lb_ty - lb_sy;
+  let lb_seg = max(hypot(lb_ax, lb_ay), 1.0);
+  let lb_ux = lb_ax / lb_seg;
+  let lb_uy = lb_ay / lb_seg;
+  let lb_nx = -lb_uy;
+  let lb_ny = lb_ux;
+  let lb_lp = clamp(param("length"), 10.0, 200.0) / 100.0;
+  let lb_tot = max(lb_seg * lb_lp, 1.0);
+  let lb_px = x - lb_sx;
+  let lb_py = y - lb_sy;
+  let lb_along = lb_px * lb_ux + lb_py * lb_uy;
+  let lb_perp0 = lb_px * lb_nx + lb_py * lb_ny;
+
+  let lb_w0 = max(clamp(param("start_width"), 0.5, 200.0), 0.25) * 0.5 * lb_f0;
+  let lb_w1 = max(clamp(param("end_width"), 0.5, 200.0), 0.25) * 0.5 * lb_f1;
+
+  // Strobe gain: steady sine mixed with seeded deterministic noise functions of frame time.
+  let lb_strobe = 1.0;
+  if (param_bool("strobe_on")) {
+    let lb_spd = max(clamp(param("strobe_speed"), 0.05, 20.0), 0.01);
+    let lb_amt = clamp(param("strobe_amount"), 0.0, 100.0) / 100.0;
+    let lb_rnd = clamp(param("strobe_random"), 0.0, 100.0) / 100.0;
+    let lb_sd = clamp(param("strobe_seed"), 0.0, 1000.0);
+    let lb_steady = 0.5 + 0.5 * sin(time * lb_spd * 6.2831853 + lb_sd * 1.37);
+    let lb_n1 = noise1(time * lb_spd * 0.73 + lb_sd * 3.1, lb_sd + 1.0);
+    let lb_n2 = noise1(time * lb_spd * 2.17 + lb_sd * 5.7, lb_sd + 7.0);
+    let lb_rand = clamp(0.45 * lb_n1 + 0.55 * lb_n2, 0.0, 1.0);
+    let lb_pat = clamp(mix(lb_steady, lb_rand, lb_rnd), 0.0, 1.0);
+    lb_strobe = 1.0 - lb_amt * (1.0 - lb_pat);
+  }
+
+  let lb_on = param_bool("lights_source_on") ? 1.0 : 0.0;
+  let lb_int = clamp(param("intensity"), 0.0, 500.0) / 100.0;
+  let lb_glow = clamp(param("outside_glow_amount"), 0.0, 300.0) / 100.0;
+  let lb_fogd = clamp(param("fog"), 0.0, 100.0) / 100.0;
+  let lb_ca = clamp(param_a("light_color"), 0.0, 1.0);
+  let lb_cr = clamp(param_r("light_color"), 0.0, 1.0) * lb_ca;
+  let lb_cg = clamp(param_g("light_color"), 0.0, 1.0) * lb_ca;
+  let lb_cb = clamp(param_b("light_color"), 0.0, 1.0) * lb_ca;
+
+  // Optional fog density map: straight Rec.709 luma * alpha, bilinear clamped sample.
+  let lb_mapf = 1.0;
+  if (param_bool("use_fog_map") && input_available("fog_map")) {
+    let lb_ma = clamp(input_a("fog_map", x, y, 1.0, 0.0), 0.0, 1.0);
+    let lb_mi = (lb_ma > 0.00001) ? (1.0 / lb_ma) : 0.0;
+    let lb_mr = clamp(input_r("fog_map", x, y, 1.0, 0.0) * lb_mi, 0.0, 1.0);
+    let lb_mg = clamp(input_g("fog_map", x, y, 1.0, 0.0) * lb_mi, 0.0, 1.0);
+    let lb_mb = clamp(input_b("fog_map", x, y, 1.0, 0.0) * lb_mi, 0.0, 1.0);
+    let lb_md = 0.2126 * lb_mr + 0.7152 * lb_mg + 0.0722 * lb_mb;
+    let lb_ma2 = clamp(param("fog_map_amount"), 0.0, 100.0) / 100.0;
+    lb_mapf = mix(1.0, clamp(lb_md * lb_ma, 0.0, 1.0), lb_ma2);
+  }
+
+  let lb_cnt = clamp(round(param("beam_count")), 1.0, 5.0);
+  let lb_spread = clamp(param("beam_spread"), 0.0, 400.0);
+  let lb_er = 0.0;
+  let lb_eg = 0.0;
+  let lb_eb = 0.0;
+  let lb_gate = param_bool("use_source_alpha") ? lb_sa : 1.0;
+  let lb_gain = lb_on * lb_int * lb_strobe * lb_gate;
+
+  if (lb_gain > 0.000001) {
+    for (let lb_k = 0.0; lb_k < lb_cnt; lb_k += 1.0) {
+      let lb_off = (lb_k - 0.5 * (lb_cnt - 1.0)) * lb_spread;
+      let lb_perp = lb_perp0 - lb_off;
+      let lb_u = clamp(lb_along / lb_tot, 0.0, 1.0);
+      let lb_half = max(mix(lb_w0, lb_w1, lb_u), 0.35);
+      let lb_cap = max(lb_half * 1.25, 1.5);
+      let lb_axial = smoothstep(0.0, lb_cap, lb_along) * smoothstep(0.0, lb_cap, lb_tot - lb_along);
+      let lb_q = abs(lb_perp) / lb_half;
+      let lb_core = exp(-0.5 * pow(lb_q, 4.0));
+      let lb_hw = lb_half * 2.8 + 4.0;
+      let lb_halo = exp(-0.5 * (lb_perp / lb_hw) * (lb_perp / lb_hw));
+      let lb_fog = 0.0;
+      if (lb_fogd > 0.0001) {
+        let lb_fw = lb_half * 4.5 + 18.0;
+        let lb_fp = exp(-0.5 * (lb_perp / lb_fw) * (lb_perp / lb_fw));
+        let lb_nz = noise2(x * 0.012 + lb_k * 13.7 + time * 0.35, y * 0.012, 29.0);
+        lb_fog = lb_fogd * lb_fp * (0.45 + 0.75 * lb_nz) * lb_mapf;
+      }
+      let lb_hc = max(lb_half * 0.32, 0.45);
+      let lb_hot = exp(-0.5 * (lb_perp / lb_hc) * (lb_perp / lb_hc));
+      let lb_cr2 = mix(lb_cr, 1.0, 0.55 * lb_hot);
+      let lb_cg2 = mix(lb_cg, 1.0, 0.55 * lb_hot);
+      let lb_cb2 = mix(lb_cb, 1.0, 0.55 * lb_hot);
+      let lb_e = lb_axial * (lb_core + lb_glow * lb_halo * 0.75 + lb_fog * 0.85);
+      lb_er += lb_cr2 * lb_e;
+      lb_eg += lb_cg2 * lb_e;
+      lb_eb += lb_cb2 * lb_e;
+    }
+    lb_er = lb_er * lb_gain;
+    lb_eg = lb_eg * lb_gain;
+    lb_eb = lb_eb * lb_gain;
+  }
+
+  if (param_bool("composite_on_source")) {
+    // Filtered result = source straight + emitted beam; Apply Mode blends it back toward the result.
+    let lb_fr = clamp(lb_sr + lb_er, 0.0, 1.0);
+    let lb_fg = clamp(lb_sg + lb_eg, 0.0, 1.0);
+    let lb_fb = clamp(lb_sb + lb_eb, 0.0, 1.0);
+    let lb_am = param_enum("apply_mode");
+    let lb_ax = clamp(param("apply_mix"), 0.0, 100.0) / 100.0;
+    let lb_or = clamp(mix(lb_fr, lb_apply(lb_fr, lb_sr, lb_am), lb_ax), 0.0, 1.0);
+    let lb_og = clamp(mix(lb_fg, lb_apply(lb_fg, lb_sg, lb_am), lb_ax), 0.0, 1.0);
+    let lb_ob = clamp(mix(lb_fb, lb_apply(lb_fb, lb_sb, lb_am), lb_ax), 0.0, 1.0);
+    r = lb_or * lb_sa;
+    g = lb_og * lb_sa;
+    b = lb_ob * lb_sa;
+    a = lb_sa;
+  } else {
+    // Isolated premultiplied beam layer: alpha equals the strongest emitted channel.
+    let lb_ar = clamp(lb_er, 0.0, 1.0);
+    let lb_ag = clamp(lb_eg, 0.0, 1.0);
+    let lb_ab = clamp(lb_eb, 0.0, 1.0);
+    let lb_aa = clamp(max(lb_ar, max(lb_ag, lb_ab)), 0.0, 1.0);
+    r = lb_ar;
+    g = lb_ag;
+    b = lb_ab;
+    a = lb_aa;
+  }
+}

@@ -1,0 +1,633 @@
+{
+  "schema": "ninocut.plugin/v3",
+  "id": "com.themikudev.mainfx.sapphire_beauty",
+  "name": "Beauty",
+  "type": "effect",
+  "description": "Clean-room remake of Sapphire Beauty: skin detection matte (Skin Color, Luma/Chroma Range, Rel Orange/Purple, Range Softness, Clip Black/White, Post Blur, optional garbage matte), face-region Suppress BG, edge-aware pore-preserving skin blur, skin glow and soft focus, Soften Shadows, Reduce Shine/Shine Saturation, Hue Shift, Saturation, Brightness, Tint, matte-only Show previews and opacity modes.",
+  "author": "theMikudev",
+  "license": "MIT",
+  "skills": [
+    "SKILL.md"
+  ],
+  "effect": {
+    "name": "Beauty",
+    "description": "Applies smoothing, color correction, soft focus and glow to skin areas. Skin areas come from the internal skin detector (skin color luma/chroma distance along the orange skin-tone and purple axes, softness, clip levels, optional post blur, optional face-region suppression) multiplied by an optional matte input. Matte areas receive an edge-aware 5-tap skin blur (Blur Amount, Edge Threshold, Pore Size), optional soft focus, skin glow from blurred highlights, shadow softening, shine reduction/saturation, hue rotation, saturation, brightness, tint, Mix With Source and opacity handling. Show previews skin/garbage mattes and skin isolation.",
+    "inputs": [
+      {
+        "name": "matte",
+        "role": "matte",
+        "required": false,
+        "description": "Optional garbage matte (--effect-input matte=<image>): multiplied with the internal skin matte; when skin detection is off the effect applies only inside this matte. Matte Use Luma = Rec.709 luma of stored matte RGB; Alpha = matte alpha; Invert Matte flips; Blur Matte softens."
+      }
+    ],
+    "output": {
+      "formats": [
+        "rgba8"
+      ],
+      "dimensions": "same"
+    },
+    "params": [
+      {
+        "name": "enable_skin_detection",
+        "type": "bool",
+        "default": true,
+        "label": "Enable Skin Detection",
+        "group": "Skin Detection",
+        "animatable": false,
+        "description": "On: build an internal skin matte from Skin Color, Luma/Chroma Range, Rel Orange/Purple, Range Softness and Clip Black/White. Off: the effect applies uniformly to matted input (or to the whole frame if no matte input is supplied)."
+      },
+      {
+        "name": "skin_color",
+        "type": "color",
+        "default": "#bf7f58",
+        "label": "Skin Color",
+        "group": "Skin Detection",
+        "description": "Representative skin color used by detection (documented default rgb [0.749, 0.498, 0.345])."
+      },
+      {
+        "name": "luma_range",
+        "type": "float",
+        "default": 0.4,
+        "min": 0,
+        "max": 2,
+        "label": "Luma Range",
+        "group": "Skin Detection",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Allowed luma difference from Skin Color for skin detection."
+      },
+      {
+        "name": "chroma_range",
+        "type": "float",
+        "default": 0.2,
+        "min": 0,
+        "max": 2,
+        "label": "Chroma Range",
+        "group": "Skin Detection",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Allowed chroma distance from Skin Color for skin detection."
+      },
+      {
+        "name": "rel_orange",
+        "type": "float",
+        "default": 1,
+        "min": 0,
+        "max": 1,
+        "label": "Rel Orange",
+        "group": "Skin Detection",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Relative sensitivity along the orange/skin-tone (I-line) chroma axis. Lower values exclude hair, warm backgrounds and orange clothing."
+      },
+      {
+        "name": "rel_purple",
+        "type": "float",
+        "default": 0.3,
+        "min": 0,
+        "max": 1,
+        "label": "Rel Purple",
+        "group": "Skin Detection",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Relative sensitivity along the purple axis perpendicular to the skin-tone line. Lower values exclude lips, eyes and jewelry; higher adds purple/green shades."
+      },
+      {
+        "name": "range_softness",
+        "type": "float",
+        "default": 0.75,
+        "min": 0,
+        "max": 1,
+        "label": "Range Softness",
+        "group": "Skin Detection",
+        "ui": "slider",
+        "animatable": true,
+        "description": "1 = matte falls off linearly with distance from Skin Color; 0 = hard binary matte inside the ranges."
+      },
+      {
+        "name": "clip_white",
+        "type": "float",
+        "default": 1,
+        "min": 0,
+        "max": 1,
+        "label": "Clip White",
+        "group": "Skin Detection",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Skin matte values above this become 1."
+      },
+      {
+        "name": "clip_black",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 1,
+        "label": "Clip Black",
+        "group": "Skin Detection",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Skin matte values below this become 0."
+      },
+      {
+        "name": "post_blur",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 8,
+        "label": "Post Blur",
+        "group": "Skin Detection",
+        "unit": "px",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Blurs the skin detection matte with a 5-tap cross by this many approximate pixels."
+      },
+      {
+        "name": "show",
+        "type": "enum",
+        "default": "Final",
+        "options": [
+          "Final",
+          "Skin Detect Matte",
+          "With Garbage Matte",
+          "Skin",
+          "Skin with Garbage Matte"
+        ],
+        "label": "Show",
+        "group": "Output",
+        "animatable": false,
+        "description": "Final renders the result; Skin Detect Matte / With Garbage Matte / Skin / Skin with Garbage Matte output matte and skin-isolation previews."
+      },
+      {
+        "name": "show_color_helper",
+        "type": "bool",
+        "default": false,
+        "label": "Show Color Helper",
+        "group": "Skin Detection",
+        "animatable": false,
+        "description": "Documented interactive vectorscope-style skin-color overlay. Stored for parity; no pixel effect in NinoCut."
+      },
+      {
+        "name": "matte_use",
+        "type": "enum",
+        "default": "Luma",
+        "options": [
+          "Luma",
+          "Alpha"
+        ],
+        "label": "Matte Use",
+        "group": "Matte",
+        "animatable": false,
+        "description": "How the optional matte input becomes monochrome: Luma (Rec.709 luminance of stored RGB) or Alpha."
+      },
+      {
+        "name": "blur_matte",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 8,
+        "label": "Blur Matte",
+        "group": "Matte",
+        "unit": "px",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Blurs the optional matte input with a 5-tap cross before use (no effect without a matte input)."
+      },
+      {
+        "name": "invert_matte",
+        "type": "bool",
+        "default": false,
+        "label": "Invert Matte",
+        "group": "Matte",
+        "animatable": false,
+        "description": "Inverts the optional matte input so the effect applies to matte-black areas (no effect without a matte input)."
+      },
+      {
+        "name": "suppress_bg",
+        "type": "bool",
+        "default": false,
+        "label": "Suppress BG",
+        "group": "Face",
+        "animatable": false,
+        "description": "On: restrict Beauty to an elliptical face region defined by Face Center/Radius/Rel Height/Rotate/Softness."
+      },
+      {
+        "name": "face_center",
+        "type": "vec2",
+        "default": [
+          0,
+          0
+        ],
+        "label": "Face Center",
+        "group": "Face",
+        "description": "Face region center as an offset from the frame center, in units of frame height (y positive down)."
+      },
+      {
+        "name": "face_softness",
+        "type": "float",
+        "default": 0.1,
+        "min": 0,
+        "max": 1,
+        "label": "Face Softness",
+        "group": "Face",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Softness of the face-region boundary (fraction of the face radius); 0 gives a hard ellipse."
+      },
+      {
+        "name": "face_radius",
+        "type": "float",
+        "default": 0.4,
+        "min": 0.01,
+        "max": 2,
+        "label": "Face Radius",
+        "group": "Face",
+        "unit": "x frame height",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Horizontal radius of the face ellipse as a fraction of frame height."
+      },
+      {
+        "name": "face_rel_height",
+        "type": "float",
+        "default": 1.33,
+        "min": 0.05,
+        "max": 4,
+        "label": "Face Rel Height",
+        "group": "Face",
+        "unit": "x",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Vertical radius of the face ellipse relative to Face Radius."
+      },
+      {
+        "name": "face_rotate",
+        "type": "float",
+        "default": 0,
+        "min": -180,
+        "max": 180,
+        "label": "Face Rotate",
+        "group": "Face",
+        "unit": "degrees",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Rotation of the face ellipse in degrees."
+      },
+      {
+        "name": "show_face_widget",
+        "type": "bool",
+        "default": false,
+        "label": "Show Face Widget",
+        "group": "Face",
+        "animatable": false,
+        "description": "Documented interactive overlay for placing the face region. Stored for parity; no pixel effect in NinoCut."
+      },
+      {
+        "name": "pore_size",
+        "type": "float",
+        "default": 0.01,
+        "min": 0,
+        "max": 0.5,
+        "label": "Pore Size",
+        "group": "Beauty",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Features smaller than this size should be preserved while blurring. Clean-room model: fine-detail retention mix = clamp(Pore Size * 20, 0, 0.8) of the unblurred source."
+      },
+      {
+        "name": "blur_amount",
+        "type": "float",
+        "default": 0.056,
+        "min": 0,
+        "max": 4,
+        "label": "Blur Amount",
+        "group": "Beauty",
+        "unit": "x frame dimension",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Scales the skin-smoothing blur width as a fraction of the frame dimension (fixed 5-tap edge-aware Gaussian per axis)."
+      },
+      {
+        "name": "edge_threshold",
+        "type": "float",
+        "default": 0.1,
+        "min": 0,
+        "max": 2,
+        "label": "Edge Threshold",
+        "group": "Beauty",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Blur taps whose RGB differs from the center by more than this value are rejected, so color regions separated by a stronger edge do not blur into each other."
+      },
+      {
+        "name": "soften_shadows",
+        "type": "float",
+        "default": 0.2,
+        "min": -1,
+        "max": 1,
+        "label": "Soften Shadows",
+        "group": "Color",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Positive values lift shadows (luma below Shadow Thresh) to make the subject look younger; negative values darken them."
+      },
+      {
+        "name": "shadow_thresh",
+        "type": "float",
+        "default": 0.6,
+        "min": 0,
+        "max": 1,
+        "label": "Shadow Thresh",
+        "group": "Color",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Luma below which Soften Shadows acts."
+      },
+      {
+        "name": "reduce_shine",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 1,
+        "label": "Reduce Shine",
+        "group": "Color",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Darkens bright shine areas (luma above Shine Thresh) by up to 50% x value."
+      },
+      {
+        "name": "shine_saturation",
+        "type": "float",
+        "default": 1,
+        "min": 0,
+        "max": 4,
+        "label": "Shine Saturation",
+        "group": "Color",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Scales color saturation inside bright shine regions to restore natural skin tone."
+      },
+      {
+        "name": "shine_thresh",
+        "type": "float",
+        "default": 0.9,
+        "min": 0,
+        "max": 1,
+        "label": "Shine Thresh",
+        "group": "Color",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Luma above which Reduce Shine / Shine Saturation act."
+      },
+      {
+        "name": "hue_shift",
+        "type": "float",
+        "default": 0,
+        "min": -1,
+        "max": 1,
+        "label": "Hue Shift",
+        "group": "Color",
+        "unit": "revolutions",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Rotates hue in revolutions (red to green to blue to red)."
+      },
+      {
+        "name": "saturation",
+        "type": "float",
+        "default": 1.1,
+        "min": -2,
+        "max": 8,
+        "label": "Saturation",
+        "group": "Color",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Scales saturation; 0 = monochrome, negative inverts chroma."
+      },
+      {
+        "name": "brightness",
+        "type": "float",
+        "default": 1,
+        "min": 0,
+        "max": 4,
+        "label": "Brightness",
+        "group": "Color",
+        "unit": "x",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Scales result brightness."
+      },
+      {
+        "name": "tint",
+        "type": "color",
+        "default": "#ffffff",
+        "label": "Tint",
+        "group": "Color",
+        "description": "Scales the lighter regions by this color (RGB multiplier, clamped 0..4)."
+      },
+      {
+        "name": "soft_focus",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 4,
+        "label": "Soft Focus",
+        "group": "Glow & Focus",
+        "unit": "x frame dimension",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Width of the soft-focus blur (shares the 5-tap blur with Glow Width); mix toward the blurred source by clamp(soft_focus * 4, 0, 0.85) inside the matte."
+      },
+      {
+        "name": "glow_brightness",
+        "type": "float",
+        "default": 0.1,
+        "min": 0,
+        "max": 4,
+        "label": "Glow Brightness",
+        "group": "Glow & Focus",
+        "unit": "x",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Scales brightness of the skin glow added from blurred highlights above Glow Threshold."
+      },
+      {
+        "name": "glow_color",
+        "type": "color",
+        "default": "#ffffff",
+        "label": "Glow Color",
+        "group": "Glow & Focus",
+        "description": "Color multiplier for the skin glow."
+      },
+      {
+        "name": "glow_threshold",
+        "type": "float",
+        "default": 0.2,
+        "min": 0,
+        "max": 4,
+        "label": "Glow Threshold",
+        "group": "Glow & Focus",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Blurred luma above this value generates glow (0 glows every non-black area)."
+      },
+      {
+        "name": "glow_width",
+        "type": "float",
+        "default": 0.1,
+        "min": 0,
+        "max": 4,
+        "label": "Glow Width",
+        "group": "Glow & Focus",
+        "unit": "x frame dimension",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Width of the glow blur as a fraction of the frame dimension (shares the 5-tap blur with Soft Focus, using max(Soft Focus, Glow Width))."
+      },
+      {
+        "name": "mix_with_source",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 1,
+        "label": "Mix With Source",
+        "group": "Result",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Interpolates between the beauty result (0) and the original source (1). 0.1 gives a misty look."
+      },
+      {
+        "name": "opacity",
+        "type": "enum",
+        "default": "Normal",
+        "options": [
+          "All Opaque",
+          "Normal",
+          "As Premult"
+        ],
+        "label": "Opacity",
+        "group": "Result",
+        "animatable": false,
+        "description": "All Opaque ignores input alpha (output alpha 1); Normal un-premultiplies source RGB, processes straight RGB and re-premultiplies by source alpha; As Premult processes stored premultiplied RGB directly."
+      }
+    ],
+    "presets": [
+      {
+        "name": "documented_defaults",
+        "description": "Documented Sapphire defaults: skin detection on, Skin Color [0.749, 0.498, 0.345], Luma Range 0.4, Chroma Range 0.2, Rel Orange 1, Rel Purple 0.3, Range Softness 0.75, Blur Amount 0.056, Edge Threshold 0.1, Soften Shadows 0.2, Saturation 1.1, Glow Brightness 0.1, Glow Width 0.1.",
+        "params": {}
+      },
+      {
+        "name": "gentle_skin",
+        "description": "Smaller blur with lighter glow and modest softening for natural skin.",
+        "params": {
+          "blur_amount": 0.03,
+          "pore_size": 0.02,
+          "glow_brightness": 0.05,
+          "soften_shadows": 0.12,
+          "saturation": 1.04
+        }
+      },
+      {
+        "name": "glamour_smooth",
+        "description": "Stronger pore-preserving smoothing, soft focus and glow.",
+        "params": {
+          "blur_amount": 0.09,
+          "pore_size": 0.015,
+          "soft_focus": 0.06,
+          "glow_width": 0.14,
+          "glow_brightness": 0.25,
+          "glow_threshold": 0.15,
+          "saturation": 1.15
+        }
+      },
+      {
+        "name": "younger_look",
+        "description": "Lifts shadows and reduces shine for a younger look.",
+        "params": {
+          "soften_shadows": 0.5,
+          "shadow_thresh": 0.65,
+          "reduce_shine": 0.5,
+          "shine_saturation": 1.4,
+          "shine_thresh": 0.8,
+          "saturation": 1.12
+        }
+      },
+      {
+        "name": "dramatic_contrast",
+        "description": "Negative Soften Shadows deepens shadows; adds glow and richer saturation.",
+        "params": {
+          "soften_shadows": -0.4,
+          "saturation": 1.25,
+          "glow_brightness": 0.2,
+          "glow_threshold": 0.3
+        }
+      },
+      {
+        "name": "face_only",
+        "description": "Suppress BG restricts Beauty to a centered elliptical face region.",
+        "params": {
+          "suppress_bg": true,
+          "face_center": [
+            0,
+            -0.05
+          ],
+          "face_radius": 0.34,
+          "face_rel_height": 1.33,
+          "face_softness": 0.15,
+          "blur_amount": 0.07
+        }
+      },
+      {
+        "name": "warm_glow",
+        "description": "Warm orange glow color with hue shift and stronger saturation.",
+        "params": {
+          "glow_color": "#ffcc99",
+          "glow_brightness": 0.35,
+          "glow_width": 0.16,
+          "glow_threshold": 0.1,
+          "hue_shift": 0.01,
+          "saturation": 1.2,
+          "tint": "#ffeedd"
+        }
+      },
+      {
+        "name": "matte_only_skin",
+        "description": "Skin Detect Matte preview to tune Skin Color and ranges.",
+        "params": {
+          "show": "Skin Detect Matte"
+        }
+      },
+      {
+        "name": "uniform_soft_beauty",
+        "description": "Skin detection off: applies the beauty pipeline uniformly (or to the supplied matte).",
+        "params": {
+          "enable_skin_detection": false,
+          "blur_amount": 0.06,
+          "pore_size": 0.015,
+          "soft_focus": 0.05,
+          "glow_brightness": 0.15
+        }
+      },
+      {
+        "name": "premult_fast",
+        "description": "As Premult opacity with whole-pixel taps and light glow.",
+        "params": {
+          "opacity": "As Premult",
+          "blur_amount": 0.05,
+          "glow_width": 0.12,
+          "glow_brightness": 0.18
+        }
+      },
+      {
+        "name": "all_opaque_clean",
+        "description": "All Opaque fast path with moderate smoothing and neutral color.",
+        "params": {
+          "opacity": "All Opaque",
+          "blur_amount": 0.06,
+          "saturation": 1.05,
+          "soften_shadows": 0.1
+        }
+      }
+    ]
+  }
+}

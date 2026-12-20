@@ -1,0 +1,73 @@
+// BCC+ Enhancing - NinoCut MainFX clean-room remake (v3)
+// Selective hue-range saturation enhancement from public Boris FX Continuum 2027 documentation.
+output rgba8;
+
+fn en_cmax(ir, ig, ib) = max(ir, max(ig, ib));
+fn en_cmin(ir, ig, ib) = min(ir, min(ig, ib));
+
+// HSL hue in degrees 0..360 from straight RGB (0 when achromatic).
+fn en_hdeg(ir, ig, ib) = (en_cmax(ir, ig, ib) - en_cmin(ir, ig, ib) > 0.000001) ? mod((en_cmax(ir, ig, ib) == ir) ? (60.0 * ((ig - ib) / (en_cmax(ir, ig, ib) - en_cmin(ir, ig, ib)))) : ((en_cmax(ir, ig, ib) == ig) ? (60.0 * ((ib - ir) / (en_cmax(ir, ig, ib) - en_cmin(ir, ig, ib))) + 120.0) : (60.0 * ((ir - ig) / (en_cmax(ir, ig, ib) - en_cmin(ir, ig, ib))) + 240.0)), 360.0) : 0.0;
+
+shader {
+  let en_gradview = param_enum_is("view", "Gradient");
+  let en_gain = clamp(param("enhancing"), -100.0, 100.0) / 100.0;
+  let en_mix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  let en_rng = clamp(param("range"), 0.0, 100.0) / 100.0;
+  let en_blur = clamp(param("blur"), 0.0, 100.0) / 100.0;
+  let en_active = (abs(en_gain) > 0.000001) && (en_mix < 0.999999);
+
+  // Early-out: Output view with Enhancing 0 (or Mix 100) passes the input through.
+  // Gradient view always renders the matte preview.
+  if (en_gradview || en_active) {
+    let en_sa = clamp(a, 0.0, 1.0);
+    let en_inva = (en_sa > 0.000001) ? 1.0 / en_sa : 0.0;
+    let en_sr = clamp(r * en_inva, 0.0, 1.0);
+    let en_sg = clamp(g * en_inva, 0.0, 1.0);
+    let en_sb = clamp(b * en_inva, 0.0, 1.0);
+
+    let en_mx = en_cmax(en_sr, en_sg, en_sb);
+    let en_mn = en_cmin(en_sr, en_sg, en_sb);
+    let en_ch = en_mx - en_mn;
+    let en_sat = (en_mx > 0.000001) ? clamp(en_ch / en_mx, 0.0, 1.0) : 0.0;
+    let en_hue = en_hdeg(en_sr, en_sg, en_sb);
+
+    // Matte center: Red 0, Green 120, Blue 240 degrees, or the Custom Hue color's HSL hue.
+    let en_center = 0.0;
+    if (param_enum_is("matte_preset", "Green")) {
+      en_center = 120.0;
+    } else if (param_enum_is("matte_preset", "Blue")) {
+      en_center = 240.0;
+    } else if (param_enum_is("matte_preset", "Custom")) {
+      en_center = en_hdeg(clamp(param_r("hue"), 0.0, 1.0), clamp(param_g("hue"), 0.0, 1.0), clamp(param_b("hue"), 0.0, 1.0));
+    }
+
+    // Circular hue distance wrapped to 0..180 degrees.
+    let en_dist = abs(mod(en_hue - en_center + 180.0, 360.0) - 180.0);
+    // Range sets half-width 8..120 degrees; Blur moves the inner edge 65%..5% of half-width.
+    let en_hw = 8.0 + 112.0 * en_rng;
+    let en_inner = en_hw * mix(0.65, 0.05, en_blur);
+    let en_matte = (1.0 - smoothstep(en_inner, en_hw, en_dist)) * smoothstep(0.03, 0.18, en_sat);
+
+    if (en_gradview) {
+      // Gradient view: grayscale matte preview, premultiplied by alpha.
+      let en_gv = clamp(en_matte, 0.0, 1.0);
+      r = en_gv * en_sa;
+      g = en_gv * en_sa;
+      b = en_gv * en_sa;
+    } else if (en_matte > 0.000001) {
+      // Selective chroma scale around Rec.709 luma.
+      let en_l = 0.2126 * en_sr + 0.7152 * en_sg + 0.0722 * en_sb;
+      let en_scale = (en_gain >= 0.0) ? (1.0 + 2.0 * en_gain * en_matte) : (1.0 + en_gain * en_matte);
+      let en_fr = clamp(en_l + (en_sr - en_l) * en_scale, 0.0, 1.0);
+      let en_fg = clamp(en_l + (en_sg - en_l) * en_scale, 0.0, 1.0);
+      let en_fb = clamp(en_l + (en_sb - en_l) * en_scale, 0.0, 1.0);
+      let en_or = clamp(mix(en_fr, en_sr, en_mix), 0.0, 1.0);
+      let en_og = clamp(mix(en_fg, en_sg, en_mix), 0.0, 1.0);
+      let en_ob = clamp(mix(en_fb, en_sb, en_mix), 0.0, 1.0);
+      r = en_or * en_sa;
+      g = en_og * en_sa;
+      b = en_ob * en_sa;
+    }
+    // Else (Output view, matte 0): channels stay at their normalized premultiplied source values.
+  }
+}

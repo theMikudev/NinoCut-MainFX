@@ -1,0 +1,185 @@
+// Point Zoom - NinoCut MainFX (v3)
+// Clean-room remake of Universe | Blurs and Glows | Point Zoom (catalog fx-rg-universe-point-zoom).
+// 5-tap zoom-blur rays converging on Position + 5-tap glow halo, blend modes, Blend with Original and parametric mask modes.
+output rgba8;
+
+fn pz_lum(pr, pg, pb) = 0.2126 * pr + 0.7152 * pg + 0.0722 * pb;
+fn pz_blend(pa, pb, pm) =
+  (pm < 0.5) ? pb :
+  (pm < 1.5) ? min(pa + pb, 1.0) :
+  (pm < 2.5) ? (pa + pb - pa * pb) :
+  (pm < 3.5) ? ((pa < 0.5) ? 2.0 * pa * pb : 1.0 - 2.0 * (1.0 - pa) * (1.0 - pb)) :
+  (pm < 4.5) ? ((1.0 - 2.0 * pb) * pa * pa + 2.0 * pb * pa) :
+  (pm < 5.5) ? (pa * pb) :
+  (pm < 6.5) ? max(pa, pb) : min(pa, pb);
+fn pz_comp(ps, pgr, pas, pag, pm) = (1.0 - pas) * pgr + (1.0 - pag) * ps + pas * pag * pz_blend((pas > 0.00001) ? ps / pas : 0.0, (pag > 0.00001) ? pgr / pag : 0.0, pm);
+fn pz_md(u, v, ax, ay, bx, by, rad, shape) =
+  (shape < 0.5) ?
+    (1.0 - hypot((u - 0.5 * (ax + bx)) / max(abs(bx - ax) * 0.5 + rad / 200.0, 0.01), (v - 0.5 * (ay + by)) / max(abs(by - ay) * 0.5 + rad / 200.0, 0.01))) :
+    min((max(abs(bx - ax) * 0.5 + rad / 200.0, 0.01) - abs(u - 0.5 * (ax + bx))) / max(abs(bx - ax) * 0.5 + rad / 200.0, 0.01), (max(abs(by - ay) * 0.5 + rad / 200.0, 0.01) - abs(v - 0.5 * (ay + by))) / max(abs(by - ay) * 0.5 + rad / 200.0, 0.01));
+
+pass pz_rays : rgba32f {
+  let z_len = clamp(param("length"), 0.0, 500.0);
+  let z_px = param_x("position") * width;
+  let z_py = param_y("position") * height;
+  let z_st = param_bool("straighten");
+  r = 0.0;
+  g = 0.0;
+  b = 0.0;
+  a = 0.0;
+  if (z_len <= 0.001) {
+    let z_a0 = clamp(input_a("source", x, y, 0.0, 0.0), 0.0, 1.0);
+    let z_r0 = input_r("source", x, y, 0.0, 0.0);
+    let z_g0 = input_g("source", x, y, 0.0, 0.0);
+    let z_b0 = input_b("source", x, y, 0.0, 0.0);
+    if (z_st) {
+      let z_i0 = (z_a0 > 0.001) ? 1.0 / z_a0 : 0.0;
+      r = clamp(z_r0 * z_i0, 0.0, 1.0);
+      g = clamp(z_g0 * z_i0, 0.0, 1.0);
+      b = clamp(z_b0 * z_i0, 0.0, 1.0);
+    } else {
+      r = z_r0;
+      g = z_g0;
+      b = z_b0;
+    }
+    a = z_a0;
+  } else {
+    let z_span = min(z_len / 300.0, 1.0);
+    for (let z_i = 0.0; z_i <= 4.0; z_i += 1.0) {
+      let z_k = 1.0 - z_span * z_i * 0.25;
+      let z_sx = z_px + (x - z_px) * z_k;
+      let z_sy = z_py + (y - z_py) * z_k;
+      let z_w = 0.12;
+      if (z_i == 1.0 || z_i == 3.0) { z_w = 0.20; }
+      else if (z_i == 2.0) { z_w = 0.36; }
+      let z_r = input_r("source", z_sx, z_sy, 1.0, 0.0);
+      let z_g = input_g("source", z_sx, z_sy, 1.0, 0.0);
+      let z_b = input_b("source", z_sx, z_sy, 1.0, 0.0);
+      let z_a = input_a("source", z_sx, z_sy, 1.0, 0.0);
+      if (z_st) {
+        let z_si = (z_a > 0.001) ? 1.0 / z_a : 0.0;
+        z_r = z_r * z_si;
+        z_g = z_g * z_si;
+        z_b = z_b * z_si;
+      }
+      r += z_w * z_r;
+      g += z_w * z_g;
+      b += z_w * z_b;
+      a += z_w * z_a;
+    }
+  }
+}
+
+pass pz_glow : rgba32f {
+  let p_len = clamp(param("length"), 0.0, 500.0);
+  let p_gk = clamp(param("glow"), 0.0, 100.0);
+  let p_cr = pass_r("pz_rays", 0.0, 0.0, 0.0, 0.0);
+  let p_cg = pass_g("pz_rays", 0.0, 0.0, 0.0, 0.0);
+  let p_cb = pass_b("pz_rays", 0.0, 0.0, 0.0, 0.0);
+  if (p_gk <= 0.01 || p_len <= 0.001) {
+    r = p_cr;
+    g = p_cg;
+    b = p_cb;
+  } else {
+    let p_rad = 2.0 + p_len * 0.08;
+    r = 0.36 * p_cr + 0.16 * (pass_r("pz_rays", -p_rad, 0.0, 1.0, 0.0) + pass_r("pz_rays", p_rad, 0.0, 1.0, 0.0) + pass_r("pz_rays", 0.0, -p_rad, 1.0, 0.0) + pass_r("pz_rays", 0.0, p_rad, 1.0, 0.0));
+    g = 0.36 * p_cg + 0.16 * (pass_g("pz_rays", -p_rad, 0.0, 1.0, 0.0) + pass_g("pz_rays", p_rad, 0.0, 1.0, 0.0) + pass_g("pz_rays", 0.0, -p_rad, 1.0, 0.0) + pass_g("pz_rays", 0.0, p_rad, 1.0, 0.0));
+    b = 0.36 * p_cb + 0.16 * (pass_b("pz_rays", -p_rad, 0.0, 1.0, 0.0) + pass_b("pz_rays", p_rad, 0.0, 1.0, 0.0) + pass_b("pz_rays", 0.0, -p_rad, 1.0, 0.0) + pass_b("pz_rays", 0.0, p_rad, 1.0, 0.0));
+  }
+  a = 0.0;
+}
+
+shader {
+  // Parametric mask (Point A / Point B) and diagnostic modes.
+  let m_md = pz_md((x + 0.5) / width, (y + 0.5) / height, param_x("point_a"), param_y("point_a"), param_x("point_b"), param_y("point_b"), clamp(param("mask_radius"), 0.0, 100.0), param_enum("mask_shape"));
+  let m_f = clamp(param("feather_size"), 0.0, 100.0) / 100.0 * 0.5;
+  let m_s = m_md + clamp(param("feather_direction"), -100.0, 100.0) / 100.0 * m_f * 0.5;
+  let m_ms = (m_f > 0.0001) ? smoothstep(-m_f, m_f, m_s) : step(0.0, m_md);
+  let m_mask = param_bool("mask_invert") ? (1.0 - m_ms) : m_ms;
+  let m_mode = param_enum("mask_mode");
+  if (param_bool("visualize_mask") || m_mode > 0.5) {
+    let m_vis = param_bool("visualize_mask") ? 1.0 : m_mode;
+    let m_rop = clamp(param("red_opacity"), 0.0, 100.0) / 100.0;
+    if (m_vis < 1.5) {
+      r = m_mask;
+      g = m_mask;
+      b = m_mask;
+    } else if (m_vis < 2.5) {
+      r = m_mask * m_rop;
+      g = 0.0;
+      b = 0.0;
+    } else {
+      r = (1.0 - m_mask) * m_rop;
+      g = 0.0;
+      b = 0.0;
+    }
+    a = 1.0;
+  } else {
+    // Effect: 5-tap zoom rays + glow halo.
+    let s_gk = clamp(param("glow"), 0.0, 100.0) / 100.0;
+    let s_rr = pass_r("pz_rays", 0.0, 0.0, 0.0, 0.0);
+    let s_rg = pass_g("pz_rays", 0.0, 0.0, 0.0, 0.0);
+    let s_rb = pass_b("pz_rays", 0.0, 0.0, 0.0, 0.0);
+    let s_ra = clamp(pass_a("pz_rays", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    let s_gr = max(pass_r("pz_glow", 0.0, 0.0, 0.0, 0.0), 0.0);
+    let s_gg = max(pass_g("pz_glow", 0.0, 0.0, 0.0, 0.0), 0.0);
+    let s_gb = max(pass_b("pz_glow", 0.0, 0.0, 0.0, 0.0), 0.0);
+    let s_boost = 0.5 + 1.6 * pz_lum(s_gr, s_gg, s_gb);
+    let s_eraw = max(s_rr, 0.0) + s_gk * s_boost * s_gr;
+    let s_egraw = max(s_rg, 0.0) + s_gk * s_boost * s_gg;
+    let s_ebraw = max(s_rb, 0.0) + s_gk * s_boost * s_gb;
+
+    // Mask gate (Use Mask, optional Mask Alpha) and Straighten toggle.
+    let s_gate = 1.0;
+    if (param_bool("use_mask")) {
+      s_gate = m_mask;
+      if (param_bool("mask_alpha")) { s_gate = s_gate * clamp(sample_a(0.0, 0.0), 0.0, 1.0); }
+    }
+    let s_st = param_bool("straighten");
+    let s_ea = 1.0;
+    let s_per = 0.0;
+    let s_peg = 0.0;
+    let s_peb = 0.0;
+    if (s_st) {
+      let s_str = clamp(s_eraw, 0.0, 1.0) * s_gate;
+      let s_stg = clamp(s_egraw, 0.0, 1.0) * s_gate;
+      let s_stb = clamp(s_ebraw, 0.0, 1.0) * s_gate;
+      s_ea = clamp(s_ra * s_gate, 0.0, 1.0);
+      s_per = s_str * s_ea;
+      s_peg = s_stg * s_ea;
+      s_peb = s_stb * s_ea;
+    } else {
+      s_ea = clamp(max(s_ra, max(s_eraw, max(s_egraw, s_ebraw))) * s_gate, 0.0, 1.0);
+      s_per = clamp(s_eraw * s_gate, 0.0, s_ea);
+      s_peg = clamp(s_egraw * s_gate, 0.0, s_ea);
+      s_peb = clamp(s_ebraw * s_gate, 0.0, s_ea);
+    }
+
+    // Composite effect over original with Blend Mode, then mix back toward original by Blend with Original.
+    let s_as = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+    let s_sr = clamp(sample_r(0.0, 0.0), 0.0, 1.0);
+    let s_sg = clamp(sample_g(0.0, 0.0), 0.0, 1.0);
+    let s_sb = clamp(sample_b(0.0, 0.0), 0.0, 1.0);
+    let s_bm = param_enum("blend_mode");
+    let s_ao = s_ea + s_as - s_ea * s_as;
+    let s_cr = pz_comp(s_sr, s_per, s_as, s_ea, s_bm);
+    let s_cg = pz_comp(s_sg, s_peg, s_as, s_ea, s_bm);
+    let s_cb = pz_comp(s_sb, s_peb, s_as, s_ea, s_bm);
+    let s_bw = clamp(param("blend_with_original"), 0.0, 100.0) / 100.0;
+    let s_mr = mix(s_cr, s_sr, s_bw);
+    let s_mg = mix(s_cg, s_sg, s_bw);
+    let s_mb = mix(s_cb, s_sb, s_bw);
+    let s_ma = clamp(mix(s_ao, s_as, s_bw), 0.0, 1.0);
+    if (s_st) {
+      let s_di = (s_ma > 0.0001) ? 1.0 / s_ma : 0.0;
+      r = clamp(s_mr * s_di, 0.0, 1.0);
+      g = clamp(s_mg * s_di, 0.0, 1.0);
+      b = clamp(s_mb * s_di, 0.0, 1.0);
+    } else {
+      r = clamp(s_mr, 0.0, s_ma);
+      g = clamp(s_mg, 0.0, s_ma);
+      b = clamp(s_mb, 0.0, s_ma);
+    }
+    a = s_ma;
+  }
+}

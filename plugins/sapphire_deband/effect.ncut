@@ -1,0 +1,253 @@
+// Deband - NinoCut MainFX (v3)
+// Clean-room remake of Boris FX Sapphire 2027 "Deband" (S_Deband) from public docs.
+// 6 passes + shader: prep (working domain + optional pre blur), edge detection, edge grow,
+// 8-neighbour edge-aware diffusion, 2-axis post blur. Fixed tap counts, early-outs at zero radius/blur.
+output rgba8;
+
+fn db_lum(rr, gg, bb) = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
+
+fn db_max3(aa, bb, cc) = max(max(aa, bb), cc);
+
+// Pass 1: working-domain source with optional Pre Blur (5-tap cross, nearest).
+pass prep : rgba32f {
+  let pr_allop = param_enum_is("opacity", "All Opaque");
+  let pr_norm = !pr_allop && !param_enum_is("opacity", "As Premult");
+  let pr_a = clamp(a, 0.0, 1.0);
+  let pr_inv = (pr_norm && pr_a > 0.0001) ? (1.0 / pr_a) : 1.0;
+  let pr_r = r * pr_inv;
+  let pr_g = g * pr_inv;
+  let pr_b = b * pr_inv;
+  let pr_pb = clamp(param("pre_blur"), 0.0, 8.0);
+  if (pr_pb > 0.02) {
+    let pr_off = max(1.0, round(pr_pb));
+    let pr_wr = 2.0 * pr_r;
+    let pr_wg = 2.0 * pr_g;
+    let pr_wb = 2.0 * pr_b;
+    for (let pr_k = 1.0; pr_k <= 4.0; pr_k = pr_k + 1.0) {
+      let pr_ox = (pr_k == 1.0) ? pr_off : ((pr_k == 2.0) ? -pr_off : 0.0);
+      let pr_oy = (pr_k == 3.0) ? pr_off : ((pr_k == 4.0) ? -pr_off : 0.0);
+      let pr_na = input_a("source", x + pr_ox, y + pr_oy, 0.0, 0.0);
+      let pr_nr = input_r("source", x + pr_ox, y + pr_oy, 0.0, 0.0);
+      let pr_ng = input_g("source", x + pr_ox, y + pr_oy, 0.0, 0.0);
+      let pr_nb = input_b("source", x + pr_ox, y + pr_oy, 0.0, 0.0);
+      let pr_ni = (pr_norm && pr_na > 0.0001) ? (1.0 / pr_na) : 1.0;
+      pr_wr = pr_wr + pr_nr * pr_ni;
+      pr_wg = pr_wg + pr_ng * pr_ni;
+      pr_wb = pr_wb + pr_nb * pr_ni;
+    }
+    r = pr_wr / 6.0;
+    g = pr_wg / 6.0;
+    b = pr_wb / 6.0;
+  } else {
+    r = pr_r;
+    g = pr_g;
+    b = pr_b;
+  }
+  a = pr_allop ? 1.0 : pr_a;
+}
+
+// Pass 2: edge detection (4-neighbour max channel difference > Edge Threshold / 255).
+pass edge_p : rgba32f {
+  let ep_thr = clamp(param("edge_threshold"), 0.0, 255.0) / 255.0;
+  let ep_r = pass_r("prep", 0.0, 0.0, 0.0, 0.0);
+  let ep_g = pass_g("prep", 0.0, 0.0, 0.0, 0.0);
+  let ep_b = pass_b("prep", 0.0, 0.0, 0.0, 0.0);
+  let ep_d = 0.0;
+  for (let ep_k = 1.0; ep_k <= 4.0; ep_k = ep_k + 1.0) {
+    let ep_ox = (ep_k == 1.0) ? 1.0 : ((ep_k == 2.0) ? -1.0 : 0.0);
+    let ep_oy = (ep_k == 3.0) ? 1.0 : ((ep_k == 4.0) ? -1.0 : 0.0);
+    let ep_nr = pass_r("prep", ep_ox, ep_oy, 0.0, 0.0);
+    let ep_ng = pass_g("prep", ep_ox, ep_oy, 0.0, 0.0);
+    let ep_nb = pass_b("prep", ep_ox, ep_oy, 0.0, 0.0);
+    ep_d = max(ep_d, db_max3(abs(ep_nr - ep_r), abs(ep_ng - ep_g), abs(ep_nb - ep_b)));
+  }
+  let ep_e = (ep_d > ep_thr) ? 1.0 : 0.0;
+  r = ep_e;
+  g = ep_e;
+  b = ep_e;
+  a = 1.0;
+}
+
+// Pass 3: optional edge growth (9-tap max dilation at Grow Edges px).
+pass edge_g : rgba32f {
+  let eg_v = pass_r("edge_p", 0.0, 0.0, 0.0, 0.0);
+  let eg_gr = clamp(param("grow_edges"), 0.0, 16.0);
+  if (eg_gr >= 0.5) {
+    let eg_o = round(eg_gr);
+    let eg_d = round(eg_gr * 0.70710678);
+    let eg_m = eg_v;
+    for (let eg_k = 1.0; eg_k <= 8.0; eg_k = eg_k + 1.0) {
+      let eg_ox = (eg_k == 1.0) ? eg_o : ((eg_k == 2.0) ? -eg_o : ((eg_k == 3.0) || (eg_k == 4.0) ? 0.0 : ((eg_k == 5.0) || (eg_k == 7.0) ? eg_d : -eg_d)));
+      let eg_oy = (eg_k == 3.0) ? eg_o : ((eg_k == 4.0) ? -eg_o : ((eg_k == 5.0) || (eg_k == 6.0) ? eg_d : ((eg_k <= 2.0) ? 0.0 : -eg_d)));
+      eg_m = max(eg_m, pass_r("edge_p", eg_ox, eg_oy, 0.0, 0.0));
+    }
+    eg_v = eg_m;
+  }
+  r = eg_v;
+  g = eg_v;
+  b = eg_v;
+  a = 1.0;
+}
+
+// Pass 4: edge-aware 8-neighbour diffusion (center + 4 axial + 4 diagonal taps at Diffuse Radius).
+pass diffuse : rgba32f {
+  let df_r = clamp(param("diffuse_radius"), 0.0, 64.0);
+  let df_cr = pass_r("prep", 0.0, 0.0, 0.0, 0.0);
+  let df_cg = pass_g("prep", 0.0, 0.0, 0.0, 0.0);
+  let df_cb = pass_b("prep", 0.0, 0.0, 0.0, 0.0);
+  let df_ce = pass_r("edge_g", 0.0, 0.0, 0.0, 0.0);
+  if (df_r >= 0.5 && df_ce < 0.5) {
+    let df_o = round(df_r);
+    let df_d = round(df_r * 0.70710678);
+    let df_lim = clamp(param("diffuse_threshold"), 0.0, 8.0) * max(clamp(param("edge_threshold"), 0.0, 255.0), 1.0) / 255.0;
+    let df_ar = df_cr;
+    let df_ag = df_cg;
+    let df_ab = df_cb;
+    let df_ws = 1.0;
+    for (let df_k = 1.0; df_k <= 8.0; df_k = df_k + 1.0) {
+      let df_ox = (df_k == 1.0) ? df_o : ((df_k == 2.0) ? -df_o : ((df_k <= 4.0) ? 0.0 : ((df_k == 5.0) || (df_k == 7.0) ? df_d : -df_d)));
+      let df_oy = (df_k == 3.0) ? df_o : ((df_k == 4.0) ? -df_o : ((df_k == 5.0) || (df_k == 6.0) ? df_d : ((df_k <= 2.0) ? 0.0 : -df_d)));
+      let df_ok = (pass_r("edge_g", df_ox, df_oy, 0.0, 0.0) < 0.5);
+      if (df_ok) {
+        let df_nr = pass_r("prep", df_ox, df_oy, 0.0, 0.0);
+        let df_ng = pass_g("prep", df_ox, df_oy, 0.0, 0.0);
+        let df_nb = pass_b("prep", df_ox, df_oy, 0.0, 0.0);
+        let df_diff = db_max3(abs(df_nr - df_cr), abs(df_ng - df_cg), abs(df_nb - df_cb));
+        if (df_diff <= df_lim) {
+          let df_w = (df_k > 4.5) ? 0.70710678 : 1.0;
+          df_ar = df_ar + df_w * df_nr;
+          df_ag = df_ag + df_w * df_ng;
+          df_ab = df_ab + df_w * df_nb;
+          df_ws = df_ws + df_w;
+        }
+      }
+    }
+    r = df_ar / df_ws;
+    g = df_ag / df_ws;
+    b = df_ab / df_ws;
+  } else {
+    r = df_cr;
+    g = df_cg;
+    b = df_cb;
+  }
+  a = pass_a("prep", 0.0, 0.0, 0.0, 0.0);
+}
+
+// Pass 5: horizontal Post Blur (5-tap Gaussian, bilinear, sigma ~ 0.75 * Post Blur px).
+pass post_h : rgba32f {
+  let ph_pb = clamp(param("post_blur"), 0.0, 8.0);
+  if (ph_pb > 0.02) {
+    let ph_step = 0.75 * ph_pb;
+    let ph_r = 0.0;
+    let ph_g = 0.0;
+    let ph_b = 0.0;
+    let ph_ws = 0.0;
+    for (let ph_k = -2.0; ph_k <= 2.0; ph_k = ph_k + 1.0) {
+      let ph_w = exp(-0.5 * ph_k * ph_k);
+      ph_r = ph_r + ph_w * pass_r("diffuse", ph_k * ph_step, 0.0, 1.0, 0.0);
+      ph_g = ph_g + ph_w * pass_g("diffuse", ph_k * ph_step, 0.0, 1.0, 0.0);
+      ph_b = ph_b + ph_w * pass_b("diffuse", ph_k * ph_step, 0.0, 1.0, 0.0);
+      ph_ws = ph_ws + ph_w;
+    }
+    r = ph_r / ph_ws;
+    g = ph_g / ph_ws;
+    b = ph_b / ph_ws;
+  } else {
+    r = pass_r("diffuse", 0.0, 0.0, 0.0, 0.0);
+    g = pass_g("diffuse", 0.0, 0.0, 0.0, 0.0);
+    b = pass_b("diffuse", 0.0, 0.0, 0.0, 0.0);
+  }
+  a = pass_a("diffuse", 0.0, 0.0, 0.0, 0.0);
+}
+
+// Pass 6: vertical Post Blur.
+pass post_v : rgba32f {
+  let pv_pb = clamp(param("post_blur"), 0.0, 8.0);
+  if (pv_pb > 0.02) {
+    let pv_step = 0.75 * pv_pb;
+    let pv_r = 0.0;
+    let pv_g = 0.0;
+    let pv_b = 0.0;
+    let pv_ws = 0.0;
+    for (let pv_k = -2.0; pv_k <= 2.0; pv_k = pv_k + 1.0) {
+      let pv_w = exp(-0.5 * pv_k * pv_k);
+      pv_r = pv_r + pv_w * pass_r("post_h", 0.0, pv_k * pv_step, 1.0, 0.0);
+      pv_g = pv_g + pv_w * pass_g("post_h", 0.0, pv_k * pv_step, 1.0, 0.0);
+      pv_b = pv_b + pv_w * pass_b("post_h", 0.0, pv_k * pv_step, 1.0, 0.0);
+      pv_ws = pv_ws + pv_w;
+    }
+    r = pv_r / pv_ws;
+    g = pv_g / pv_ws;
+    b = pv_b / pv_ws;
+  } else {
+    r = pass_r("post_h", 0.0, 0.0, 0.0, 0.0);
+    g = pass_g("post_h", 0.0, 0.0, 0.0, 0.0);
+    b = pass_b("post_h", 0.0, 0.0, 0.0, 0.0);
+  }
+  a = pass_a("post_h", 0.0, 0.0, 0.0, 0.0);
+}
+
+shader {
+  if (param_enum_is("show", "Edges")) {
+    let f_e = clamp(pass_r("edge_p", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    r = f_e;
+    g = f_e;
+    b = f_e;
+    a = 1.0;
+  } else {
+    let f_allop = param_enum_is("opacity", "All Opaque");
+    let f_norm = !f_allop && !param_enum_is("opacity", "As Premult");
+    let f_r = clamp(pass_r("post_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    let f_g = clamp(pass_g("post_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    let f_b = clamp(pass_b("post_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    let f_a = f_allop ? 1.0 : clamp(a, 0.0, 1.0);
+    let f_or = f_norm ? (f_r * f_a) : f_r;
+    let f_og = f_norm ? (f_g * f_a) : f_g;
+    let f_ob = f_norm ? (f_b * f_a) : f_b;
+
+    // Optional mask with optional 5-tap cross softening.
+    let f_m = 1.0;
+    if (input_available("mask")) {
+      let f_ma = param_enum("mask_use");
+      let f_inv = param_bool("invert_mask");
+      let f_bm = clamp(param("blur_mask"), 0.0, 8.0);
+      let f_acc = 0.0;
+      let f_ws = 0.0;
+      if (f_bm > 0.02) {
+        let f_off = max(1.0, round(f_bm));
+        // center weight 2 + 4 axial neighbour weight 1 (evaluated below without arrays)
+        let f_c_raw = clamp((f_ma > 0.5) ? input_a("mask", x, y, 0.0, 0.0)
+          : (0.2126 * input_r("mask", x, y, 0.0, 0.0) + 0.7152 * input_g("mask", x, y, 0.0, 0.0) + 0.0722 * input_b("mask", x, y, 0.0, 0.0)), 0.0, 1.0);
+        f_acc = 2.0 * f_c_raw;
+        f_ws = 2.0;
+        for (let f_k = 1.0; f_k <= 4.0; f_k = f_k + 1.0) {
+          let f_ox = (f_k == 1.0) ? f_off : ((f_k == 2.0) ? -f_off : 0.0);
+          let f_oy = (f_k == 3.0) ? f_off : ((f_k == 4.0) ? -f_off : 0.0);
+          let f_qx = x + f_ox;
+          let f_qy = y + f_oy;
+          let f_raw = clamp((f_ma > 0.5) ? input_a("mask", f_qx, f_qy, 0.0, 0.0)
+            : (0.2126 * input_r("mask", f_qx, f_qy, 0.0, 0.0) + 0.7152 * input_g("mask", f_qx, f_qy, 0.0, 0.0) + 0.0722 * input_b("mask", f_qx, f_qy, 0.0, 0.0)), 0.0, 1.0);
+          f_acc = f_acc + f_raw;
+          f_ws = f_ws + 1.0;
+        }
+      } else {
+        f_acc = clamp((f_ma > 0.5) ? input_a("mask", x, y, 0.0, 0.0)
+          : (0.2126 * input_r("mask", x, y, 0.0, 0.0) + 0.7152 * input_g("mask", x, y, 0.0, 0.0) + 0.0722 * input_b("mask", x, y, 0.0, 0.0)), 0.0, 1.0);
+        f_ws = 1.0;
+      }
+      f_m = clamp(f_acc / f_ws, 0.0, 1.0);
+      if (f_inv) {
+        f_m = 1.0 - f_m;
+      }
+    }
+
+    let f_sr = clamp(r, 0.0, 1.0);
+    let f_sg = clamp(g, 0.0, 1.0);
+    let f_sb = clamp(b, 0.0, 1.0);
+    let f_sa = clamp(a, 0.0, 1.0);
+    r = clamp(mix(f_sr, f_or, f_m), 0.0, f_allop ? 1.0 : max(mix(f_sa, f_a, f_m), 0.0));
+    g = clamp(mix(f_sg, f_og, f_m), 0.0, f_allop ? 1.0 : max(mix(f_sa, f_a, f_m), 0.0));
+    b = clamp(mix(f_sb, f_ob, f_m), 0.0, f_allop ? 1.0 : max(mix(f_sa, f_a, f_m), 0.0));
+    a = clamp(mix(f_sa, f_a, f_m), 0.0, 1.0);
+  }
+}

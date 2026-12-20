@@ -1,0 +1,169 @@
+// BrushChalk - NinoCut MainFX (v3)
+// Clean-room remake of Boris FX Sapphire 2027 BrushChalk (S_Brush:Chalk) from public documentation.
+// Single shader: 2 shared nearest luminance taps for the contour tangent + 1 colour tap per layer
+// (max 5 layers = 7 taps, default 3 layers = 5 taps). Colour taps are nearest unless Smooth Colors > 0.
+output rgba8;
+
+// Shape coverage in normalized dab coordinates (u along stroke, v across; radius = 1).
+// Shape index: 1 Felt Tip, 2 Splat, 3 Water Color, 4 Stipple, 5 Pencil, 6 Pastel,
+// 7 Sponge, 8 Splodge, 9 Round, 10 Cubes.
+fn bc_covf(si, u, v, px, py) =
+  (si == 1.0) ? ((u >= -1.0) ? clamp((0.4 * (1.0 - u) - abs(v)) * 6.0, 0.0, 1.0) : 0.0) :
+  (si == 2.0) ? (clamp((1.0 - hypot(u / 1.2, v)) * 4.0, 0.0, 1.0) * step(0.45, hash2(floor(px * 0.9) + 1.7, floor(py * 0.9) + 4.1))) :
+  (si == 3.0) ? (1.0 - smoothstep(0.55, 1.05, hypot(u, v) + (hash2(floor(px * 0.35) + 2.3, floor(py * 0.35) + 6.9) - 0.5) * 0.9)) :
+  (si == 4.0) ? ((1.0 - smoothstep(0.7, 1.0, max(abs(u), abs(v)))) * step(0.42, hash2(floor(px * 0.8) + 3.1, floor(py * 0.8) + 8.3))) :
+  (si == 5.0) ? (1.0 - smoothstep(0.75, 1.0, max(abs(u) / 1.6, abs(v) / 0.22))) :
+  (si == 6.0) ? ((abs(u) <= 1.4) ? clamp((0.75 - 0.25 * (u + 1.4) - abs(v)) * 4.0, 0.0, 1.0) : 0.0) :
+  (si == 7.0) ? ((1.0 - smoothstep(0.75, 1.0, max(abs(u), abs(v)))) * clamp((hash2(floor(px * 0.6) + 5.7, floor(py * 0.6) + 1.3) - 0.2) * 2.5, 0.0, 1.0)) :
+  (si == 8.0) ? (1.0 - smoothstep(0.35, 1.05, max(abs(u), abs(v)))) :
+  ((si == 10.0) ? (1.0 - smoothstep(0.85, 0.98, max(abs(u), abs(v)))) : (1.0 - smoothstep(0.45, 1.0, hypot(u / 1.25, v / 0.85))));
+
+shader {
+  let bc_bg = clamp(param("bg_opacity"), 0.0, 1.0);
+  let bc_ms = clamp(param("max_size"), 0.0, 10.0);
+  let bc_usc = clamp(param("use_source_color"), 0.0, 1.0);
+  if (bc_ms <= 0.000001) {
+    // No brushes: background only (early-out).
+    r = r * bc_bg;
+    g = g * bc_bg;
+    b = b * bc_bg;
+    a = a * bc_bg;
+  } else if (a <= 0.000001 && bc_bg <= 0.000001 && bc_usc >= 0.999999) {
+    // Transparent source, transparent background and source-only brush colour: stays transparent.
+    r = 0.0;
+    g = 0.0;
+    b = 0.0;
+    a = 0.0;
+  } else {
+    let bc_minwh = max(min(width, height), 1.0);
+    let bc_px = clamp(bc_ms * 0.02 * bc_minwh, 0.5, 256.0);
+    let bc_sr = clamp(param("size_range"), 0.0, 1.0);
+    let bc_ang = radians(clamp(param("angle"), 0.0, 360.0));
+    let bc_va = radians(clamp(param("vary_angle"), 0.0, 360.0));
+    let bc_cal = clamp(param("contour_alignment"), 0.0, 1.0);
+    let bc_nl = clamp(floor(param("layers") + 0.5), 1.0, 5.0);
+    let bc_den = clamp(param("density"), 1.0, 100.0) / 100.0;
+    let bc_rx = clamp(param("rel_x_density"), 0.05, 4.0);
+    let bc_ry = clamp(param("rel_y_density"), 0.05, 4.0);
+    let bc_vp = clamp(param("vary_position"), 0.0, 10.0);
+    let bc_ct = clamp(param("contrast"), 0.0, 10.0);
+    let bc_chk = clamp(param("chalkiness"), 0.0, 1.0);
+    let bc_bl = clamp(param("blending"), 0.0, 1.0);
+    let bc_sm = clamp(param("smooth_colors"), 0.0, 1.0);
+    let bc_filt = (bc_sm > 0.0005) ? 1.0 : 0.0;
+    let bc_pr = clamp(param_r("paint_color"), 0.0, 1.0);
+    let bc_pg = clamp(param_g("paint_color"), 0.0, 1.0);
+    let bc_pb = clamp(param_b("paint_color"), 0.0, 1.0);
+    let bc_seed = clamp(param("seed"), 0.0, 9999.0);
+
+    // Optional matte: per-channel scales for source brush colours (Luma = straight RGB scales, Alpha = alpha).
+    let bc_kmr = 1.0;
+    let bc_kmg = 1.0;
+    let bc_kmb = 1.0;
+    if (param_bool("use_matte") && input_available("matte")) {
+      if (param_enum_is("matte_use", "Alpha")) {
+        let bc_ma = clamp(input_a("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        bc_kmr = bc_ma;
+        bc_kmg = bc_ma;
+        bc_kmb = bc_ma;
+      } else {
+        let bc_ma = clamp(input_a("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        let bc_mi = (bc_ma > 0.00001) ? (1.0 / bc_ma) : 0.0;
+        bc_kmr = clamp(input_r("matte", x, y, 0.0, 0.0) * bc_mi, 0.0, 1.0);
+        bc_kmg = clamp(input_g("matte", x, y, 0.0, 0.0) * bc_mi, 0.0, 1.0);
+        bc_kmb = clamp(input_b("matte", x, y, 0.0, 0.0) * bc_mi, 0.0, 1.0);
+      }
+      if (param_bool("matte_invert")) {
+        bc_kmr = 1.0 - bc_kmr;
+        bc_kmg = 1.0 - bc_kmg;
+        bc_kmb = 1.0 - bc_kmb;
+      }
+    }
+
+    // Contour tangent from a forward luminance gradient (2 shared nearest taps).
+    let bc_ca = clamp(a, 0.0, 1.0);
+    let bc_ci = (bc_ca > 0.00001) ? (1.0 / bc_ca) : 0.0;
+    let bc_l0 = 0.2126 * r * bc_ci + 0.7152 * g * bc_ci + 0.0722 * b * bc_ci;
+    let bc_xa = clamp(input_a("source", x + 1.0, y, 0.0, 0.0), 0.0, 1.0);
+    let bc_xi = (bc_xa > 0.00001) ? (1.0 / bc_xa) : 0.0;
+    let bc_lx = 0.2126 * input_r("source", x + 1.0, y, 0.0, 0.0) * bc_xi + 0.7152 * input_g("source", x + 1.0, y, 0.0, 0.0) * bc_xi + 0.0722 * input_b("source", x + 1.0, y, 0.0, 0.0) * bc_xi;
+    let bc_ya = clamp(input_a("source", x, y + 1.0, 0.0, 0.0), 0.0, 1.0);
+    let bc_yi = (bc_ya > 0.00001) ? (1.0 / bc_ya) : 0.0;
+    let bc_ly = 0.2126 * input_r("source", x, y + 1.0, 0.0, 0.0) * bc_yi + 0.7152 * input_g("source", x, y + 1.0, 0.0, 0.0) * bc_yi + 0.0722 * input_b("source", x, y + 1.0, 0.0, 0.0) * bc_yi;
+    let bc_gx = bc_lx - bc_l0;
+    let bc_gy = bc_ly - bc_l0;
+    let bc_gl = max(hypot(bc_gx, bc_gy), 0.0001);
+    let bc_tx = -bc_gy / bc_gl;
+    let bc_ty = bc_gx / bc_gl;
+    let bc_bx0 = mix(cos(bc_ang), bc_tx, bc_cal);
+    let bc_by0 = mix(sin(bc_ang), bc_ty, bc_cal);
+    let bc_bl0 = max(hypot(bc_bx0, bc_by0), 0.0001);
+    let bc_bx = bc_bx0 / bc_bl0;
+    let bc_by = bc_by0 / bc_bl0;
+
+    // Shape 0 (Match To Style) -> Sponge (7) for Chalk; 1..10 passthrough.
+    let bc_sraw = clamp(param("shape"), 0.0, 10.0);
+    let bc_si = (bc_sraw < 0.5) ? 7.0 : bc_sraw;
+
+    // Background.
+    let bc_ar = r * bc_bg;
+    let bc_ag = g * bc_bg;
+    let bc_ab = b * bc_bg;
+    let bc_aa = bc_ca * bc_bg;
+
+    // Layered chalk dabs (1 bilinear/nearest colour tap per layer).
+    for (let bc_l = 0.0; bc_l < bc_nl; bc_l += 1.0) {
+      let bc_lt = bc_l / bc_nl;
+      let bc_spx = max(bc_px * (1.25 - 0.6 * bc_den) / bc_rx, 0.75);
+      let bc_spy = max(bc_px * (1.25 - 0.6 * bc_den) / bc_ry, 0.75);
+      let bc_c0 = floor(x / bc_spx + bc_l * 1.37);
+      let bc_c1 = floor(y / bc_spy + bc_l * 2.11);
+      let bc_sd = bc_seed + bc_l * 7.3;
+      let bc_h1 = hash3(bc_c0 + 1.3, bc_c1 + 4.7, bc_sd + 0.37);
+      let bc_h2 = hash3(bc_c0 + 7.9, bc_c1 + 2.1, bc_sd + 3.91);
+      let bc_h3 = hash3(bc_c0 + 3.3, bc_c1 + 8.4, bc_sd + 7.13);
+      let bc_h4 = hash3(bc_c0 + 5.1, bc_c1 + 6.2, bc_sd + 9.57);
+      let bc_px0 = (bc_c0 + 0.5 + (bc_h1 - 0.5) * min(bc_vp, 2.0)) * bc_spx;
+      let bc_py0 = (bc_c1 + 0.5 + (bc_h2 - 0.5) * min(bc_vp, 2.0)) * bc_spy;
+      let bc_rad = max(bc_px * (1.0 - bc_sr * bc_lt) * (0.85 + 0.3 * bc_h3), 0.35);
+      // Vary Angle rotates the interpolated direction by +/- Vary Angle / 2.
+      let bc_ra = bc_va * (bc_h4 - 0.5);
+      let bc_dx = bc_bx * cos(bc_ra) - bc_by * sin(bc_ra);
+      let bc_dy = bc_bx * sin(bc_ra) + bc_by * cos(bc_ra);
+      let bc_rx0 = x - bc_px0;
+      let bc_ry0 = y - bc_py0;
+      let bc_u0 = (bc_dx * bc_rx0 + bc_dy * bc_ry0) / bc_rad;
+      let bc_v0 = (-bc_dy * bc_rx0 + bc_dx * bc_ry0) / bc_rad;
+      // Chalkiness: ragged edge + coarse per-pixel grain breakup.
+      let bc_grain = hash2(floor(x * 0.85) + 13.0 + bc_l * 5.3, floor(y * 0.85) + 7.0 + bc_l * 3.1);
+      let bc_u = bc_u0 + (bc_grain - 0.5) * 0.45 * bc_chk;
+      let bc_v = bc_v0 + (bc_grain - 0.5) * 0.45 * bc_chk;
+      let bc_cv = bc_covf(bc_si, bc_u, bc_v, x + bc_l * 17.0, y + bc_l * 29.0) * mix(1.0, smoothstep(0.12, 0.72, bc_grain), bc_chk);
+      // Colour tap at the dab centre.
+      let bc_tr = input_r("source", bc_px0, bc_py0, bc_filt, 0.0);
+      let bc_tg = input_g("source", bc_px0, bc_py0, bc_filt, 0.0);
+      let bc_tb = input_b("source", bc_px0, bc_py0, bc_filt, 0.0);
+      let bc_ta = clamp(input_a("source", bc_px0, bc_py0, bc_filt, 0.0), 0.0, 1.0);
+      let bc_ti = (bc_ta > 0.00001) ? (1.0 / bc_ta) : 0.0;
+      let bc_cr = mix(bc_pr, clamp(bc_tr * bc_ti, 0.0, 1.0) * bc_kmr, bc_usc);
+      let bc_cg = mix(bc_pg, clamp(bc_tg * bc_ti, 0.0, 1.0) * bc_kmg, bc_usc);
+      let bc_cb = mix(bc_pb, clamp(bc_tb * bc_ti, 0.0, 1.0) * bc_kmb, bc_usc);
+      // Contrast around mid-grey.
+      let bc_c2r = clamp((bc_cr - 0.5) * (1.0 + bc_ct) + 0.5, 0.0, 1.0);
+      let bc_c2g = clamp((bc_cg - 0.5) * (1.0 + bc_ct) + 0.5, 0.0, 1.0);
+      let bc_c2b = clamp((bc_cb - 0.5) * (1.0 + bc_ct) + 0.5, 0.0, 1.0);
+      // Blending scales per-brush transparency; source colour scales with sampled source alpha.
+      let bc_la = mix(1.0, 0.3 + 0.55 * bc_h3, bc_bl);
+      let bc_ba = clamp(bc_cv * bc_la * mix(1.0, bc_ta, bc_usc), 0.0, 1.0);
+      // Premultiplied "over" composite.
+      bc_ar = bc_c2r * bc_ba + bc_ar * (1.0 - bc_ba);
+      bc_ag = bc_c2g * bc_ba + bc_ag * (1.0 - bc_ba);
+      bc_ab = bc_c2b * bc_ba + bc_ab * (1.0 - bc_ba);
+      bc_aa = bc_ba + bc_aa * (1.0 - bc_ba);
+    }
+    r = clamp(bc_ar, 0.0, 1.0);
+    g = clamp(bc_ag, 0.0, 1.0);
+    b = clamp(bc_ab, 0.0, 1.0);
+    a = clamp(bc_aa, 0.0, 1.0);
+  }
+}

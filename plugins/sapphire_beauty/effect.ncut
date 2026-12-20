@@ -1,0 +1,403 @@
+// Beauty - NinoCut MainFX (v3)
+// Clean-room remake of Boris FX Sapphire 2027 "Beauty" (S_Beauty) from public docs.
+// 5 passes + shader: matte_p (skin detector + optional matte + face region), bh/bv (matte-weighted
+// edge-aware 5-tap skin blur), fx_h/fx_v (shared 5-tap soft-focus/glow blur). Nearest taps where possible.
+output rgba8;
+
+fn bty_l(rr, gg, bb) = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
+
+fn bty_y0() = bty_l(param_r("skin_color"), param_g("skin_color"), param_b("skin_color"));
+fn bty_cb0() = param_b("skin_color") - bty_y0();
+fn bty_cr0() = param_r("skin_color") - bty_y0();
+fn bty_clen() = max(sqrt(bty_cb0() * bty_cb0() + bty_cr0() * bty_cr0()), 0.0001);
+
+// Raw skin detection matte: luma distance + chroma distance decomposed along the orange
+// (skin-tone line) axis scaled by Rel Orange and the perpendicular purple axis scaled by Rel Purple.
+fn bty_skm(rr, gg, bb) =
+  (param("range_softness") <= 0.0001) ?
+    ((sqrt(
+      pow((bty_l(rr, gg, bb) - bty_y0()) / max(param("luma_range"), 0.0001), 2.0)
+      + pow((((bb - bty_l(rr, gg, bb)) - bty_cb0()) * bty_cb0() + ((rr - bty_l(rr, gg, bb)) - bty_cr0()) * bty_cr0()) / bty_clen() * param("rel_orange") / max(param("chroma_range"), 0.0001), 2.0)
+      + pow((-((bb - bty_l(rr, gg, bb)) - bty_cb0()) * bty_cr0() + ((rr - bty_l(rr, gg, bb)) - bty_cr0()) * bty_cb0()) / bty_clen() * param("rel_purple") / max(param("chroma_range"), 0.0001), 2.0)
+    ) <= 1.0) ? 1.0 : 0.0)
+  : clamp((1.0 - sqrt(
+      pow((bty_l(rr, gg, bb) - bty_y0()) / max(param("luma_range"), 0.0001), 2.0)
+      + pow((((bb - bty_l(rr, gg, bb)) - bty_cb0()) * bty_cb0() + ((rr - bty_l(rr, gg, bb)) - bty_cr0()) * bty_cr0()) / bty_clen() * param("rel_orange") / max(param("chroma_range"), 0.0001), 2.0)
+      + pow((-((bb - bty_l(rr, gg, bb)) - bty_cb0()) * bty_cr0() + ((rr - bty_l(rr, gg, bb)) - bty_cr0()) * bty_cb0()) / bty_clen() * param("rel_purple") / max(param("chroma_range"), 0.0001), 2.0)
+    )) / max(param("range_softness"), 0.0001), 0.0, 1.0);
+
+fn bty_clip(m) =
+  (param("clip_white") > param("clip_black") + 0.0001) ?
+    clamp((m - param("clip_black")) / (param("clip_white") - param("clip_black")), 0.0, 1.0) :
+    ((m > param("clip_black")) ? 1.0 : 0.0);
+
+// Skin matte at absolute pixel (qx, qy): 1.0 everywhere when skin detection is disabled.
+fn bty_skin_at(qx, qy) =
+  param_bool("enable_skin_detection") ?
+    bty_clip(bty_skm(clamp(input_r("source", qx, qy, 0.0, 0.0), 0.0, 1.0), clamp(input_g("source", qx, qy, 0.0, 0.0), 0.0, 1.0), clamp(input_b("source", qx, qy, 0.0, 0.0), 0.0, 1.0)))
+    : 1.0;
+
+// Optional garbage matte raw value at absolute pixel (qx, qy).
+fn bty_graw(qx, qy) =
+  clamp((param_enum("matte_use") > 0.5) ? input_a("matte", qx, qy, 0.0, 0.0)
+    : (0.2126 * input_r("matte", qx, qy, 0.0, 0.0) + 0.7152 * input_g("matte", qx, qy, 0.0, 0.0) + 0.0722 * input_b("matte", qx, qy, 0.0, 0.0)), 0.0, 1.0);
+
+// Pass 1: matte channels. R = skin matte (with Post Blur + face region), G = garbage matte, B = combined.
+pass matte_p : rgba32f {
+  let mp_skin = bty_skin_at(x, y);
+  let mp_pb = clamp(param("post_blur"), 0.0, 8.0);
+  if (mp_pb > 0.02 && param_bool("enable_skin_detection")) {
+    let mp_off = max(1.0, round(mp_pb));
+    let mp_sum = bty_skin_at(x + mp_off, y) + bty_skin_at(x - mp_off, y) + bty_skin_at(x, y + mp_off) + bty_skin_at(x, y - mp_off);
+    mp_skin = (2.0 * mp_skin + mp_sum) / 6.0;
+  }
+  if (param_bool("suppress_bg")) {
+    let mp_fr = max(param("face_radius"), 0.01) * height;
+    let mp_fry = mp_fr * max(param("face_rel_height"), 0.05);
+    let mp_dx = x - (0.5 * (width - 1.0) + param_x("face_center") * height);
+    let mp_dy = y - (0.5 * (height - 1.0) + param_y("face_center") * height);
+    let mp_ang = radians(clamp(param("face_rotate"), -180.0, 180.0));
+    let mp_ca = cos(mp_ang);
+    let mp_sa = sin(mp_ang);
+    let mp_ex = (mp_dx * mp_ca + mp_dy * mp_sa) / mp_fr;
+    let mp_ey = (-mp_dx * mp_sa + mp_dy * mp_ca) / mp_fry;
+    let mp_d = sqrt(mp_ex * mp_ex + mp_ey * mp_ey);
+    let mp_soft = clamp(param("face_softness"), 0.0, 1.0);
+    let mp_fm = (mp_soft <= 0.0001) ? ((mp_d <= 1.0) ? 1.0 : 0.0) : clamp((1.0 - mp_d) / mp_soft, 0.0, 1.0);
+    mp_skin = mp_skin * mp_fm;
+  }
+  let mp_g = 1.0;
+  if (input_available("matte")) {
+    mp_g = bty_graw(x, y);
+    let mp_bm = clamp(param("blur_matte"), 0.0, 8.0);
+    if (mp_bm > 0.02) {
+      let mp_bo = max(1.0, round(mp_bm));
+      mp_g = (2.0 * mp_g + bty_graw(x + mp_bo, y) + bty_graw(x - mp_bo, y) + bty_graw(x, y + mp_bo) + bty_graw(x, y - mp_bo)) / 6.0;
+    }
+    if (param_bool("invert_matte")) {
+      mp_g = 1.0 - mp_g;
+    }
+  }
+  r = clamp(mp_skin, 0.0, 1.0);
+  g = clamp(mp_g, 0.0, 1.0);
+  b = clamp(mp_skin * mp_g, 0.0, 1.0);
+  a = 1.0;
+}
+
+// Pass 2: horizontal matte-weighted edge-aware 5-tap skin blur.
+pass bh : rgba32f {
+  let h_rad = 0.5 * clamp(param("blur_amount"), 0.0, 4.0) * width;
+  let h_allop = param_enum_is("opacity", "All Opaque");
+  let h_norm = !h_allop && !param_enum_is("opacity", "As Premult");
+  let h_a0 = clamp(input_a("source", x, y, 0.0, 0.0), 0.0, 1.0);
+  let h_inv = (h_norm && h_a0 > 0.0001) ? (1.0 / h_a0) : 1.0;
+  let h_cr = input_r("source", x, y, 0.0, 0.0) * h_inv;
+  let h_cg = input_g("source", x, y, 0.0, 0.0) * h_inv;
+  let h_cb = input_b("source", x, y, 0.0, 0.0) * h_inv;
+  let h_ca = h_allop ? 1.0 : h_a0;
+  let h_ethr = max(param("edge_threshold"), 0.0);
+  if (h_rad >= 0.5) {
+    let h_ar = 0.0;
+    let h_ag = 0.0;
+    let h_ab = 0.0;
+    let h_aa = 0.0;
+    let h_ws = 0.0;
+    for (let h_k = -2.0; h_k <= 2.0; h_k = h_k + 1.0) {
+      let h_off = round((h_k * 0.5) * h_rad);
+      let h_m = pass_b("matte_p", h_off, 0.0, 0.0, 0.0);
+      let h_w = exp(-0.5 * h_k * h_k) * h_m;
+      if (h_w > 0.000001) {
+        let h_qx = x + h_off;
+        let h_na = clamp(input_a("source", h_qx, y, 0.0, 0.0), 0.0, 1.0);
+        let h_ni = (h_norm && h_na > 0.0001) ? (1.0 / h_na) : 1.0;
+        let h_nr = input_r("source", h_qx, y, 0.0, 0.0) * h_ni;
+        let h_ng = input_g("source", h_qx, y, 0.0, 0.0) * h_ni;
+        let h_nb = input_b("source", h_qx, y, 0.0, 0.0) * h_ni;
+        let h_diff = max(abs(h_nr - h_cr), max(abs(h_ng - h_cg), abs(h_nb - h_cb)));
+        if (h_diff <= h_ethr) {
+          h_ar = h_ar + h_w * h_nr;
+          h_ag = h_ag + h_w * h_ng;
+          h_ab = h_ab + h_w * h_nb;
+          h_aa = h_aa + h_w * (h_allop ? 1.0 : h_na);
+          h_ws = h_ws + h_w;
+        }
+      }
+    }
+    if (h_ws > 0.00001) {
+      r = h_ar / h_ws;
+      g = h_ag / h_ws;
+      b = h_ab / h_ws;
+      a = h_aa / h_ws;
+    } else {
+      r = h_cr;
+      g = h_cg;
+      b = h_cb;
+      a = h_ca;
+    }
+  } else {
+    r = h_cr;
+    g = h_cg;
+    b = h_cb;
+    a = h_ca;
+  }
+}
+
+// Pass 3: vertical matte-weighted edge-aware 5-tap skin blur.
+pass bv : rgba32f {
+  let v_rad = 0.5 * clamp(param("blur_amount"), 0.0, 4.0) * height;
+  let v_cr = pass_r("bh", 0.0, 0.0, 0.0, 0.0);
+  let v_cg = pass_g("bh", 0.0, 0.0, 0.0, 0.0);
+  let v_cb = pass_b("bh", 0.0, 0.0, 0.0, 0.0);
+  let v_ca = pass_a("bh", 0.0, 0.0, 0.0, 0.0);
+  let v_ethr = max(param("edge_threshold"), 0.0);
+  if (v_rad >= 0.5) {
+    let v_ar = 0.0;
+    let v_ag = 0.0;
+    let v_ab = 0.0;
+    let v_aa = 0.0;
+    let v_ws = 0.0;
+    for (let v_k = -2.0; v_k <= 2.0; v_k = v_k + 1.0) {
+      let v_off = round((v_k * 0.5) * v_rad);
+      let v_m = pass_b("matte_p", 0.0, v_off, 0.0, 0.0);
+      let v_w = exp(-0.5 * v_k * v_k) * v_m;
+      if (v_w > 0.000001) {
+        let v_nr = pass_r("bh", 0.0, v_off, 0.0, 0.0);
+        let v_ng = pass_g("bh", 0.0, v_off, 0.0, 0.0);
+        let v_nb = pass_b("bh", 0.0, v_off, 0.0, 0.0);
+        let v_diff = max(abs(v_nr - v_cr), max(abs(v_ng - v_cg), abs(v_nb - v_cb)));
+        if (v_diff <= v_ethr) {
+          v_ar = v_ar + v_w * v_nr;
+          v_ag = v_ag + v_w * v_ng;
+          v_ab = v_ab + v_w * v_nb;
+          v_aa = v_aa + v_w * pass_a("bh", 0.0, v_off, 0.0, 0.0);
+          v_ws = v_ws + v_w;
+        }
+      }
+    }
+    if (v_ws > 0.00001) {
+      r = v_ar / v_ws;
+      g = v_ag / v_ws;
+      b = v_ab / v_ws;
+      a = v_aa / v_ws;
+    } else {
+      r = v_cr;
+      g = v_cg;
+      b = v_cb;
+      a = v_ca;
+    }
+  } else {
+    r = v_cr;
+    g = v_cg;
+    b = v_cb;
+    a = v_ca;
+  }
+}
+
+// Pass 4: horizontal shared soft-focus/glow blur (5-tap Gaussian, nearest rounded taps).
+pass fx_h : rgba32f {
+  let fh_amt = max(clamp(param("soft_focus"), 0.0, 4.0), clamp(param("glow_width"), 0.0, 4.0));
+  let fh_rad = 0.5 * fh_amt * width;
+  let fh_allop = param_enum_is("opacity", "All Opaque");
+  let fh_norm = !fh_allop && !param_enum_is("opacity", "As Premult");
+  let fh_act = (clamp(param("soft_focus"), 0.0, 4.0) > 0.0001) || (clamp(param("glow_brightness"), 0.0, 4.0) > 0.0001);
+  if (fh_act && fh_rad >= 0.5) {
+    let fh_r = 0.0;
+    let fh_g = 0.0;
+    let fh_b = 0.0;
+    let fh_a = 0.0;
+    let fh_ws = 0.0;
+    for (let fh_k = -2.0; fh_k <= 2.0; fh_k = fh_k + 1.0) {
+      let fh_off = round((fh_k * 0.5) * fh_rad);
+      let fh_qx = x + fh_off;
+      let fh_na = clamp(input_a("source", fh_qx, y, 0.0, 0.0), 0.0, 1.0);
+      let fh_ni = (fh_norm && fh_na > 0.0001) ? (1.0 / fh_na) : 1.0;
+      let fh_w = exp(-0.5 * fh_k * fh_k);
+      fh_r = fh_r + fh_w * input_r("source", fh_qx, y, 0.0, 0.0) * fh_ni;
+      fh_g = fh_g + fh_w * input_g("source", fh_qx, y, 0.0, 0.0) * fh_ni;
+      fh_b = fh_b + fh_w * input_b("source", fh_qx, y, 0.0, 0.0) * fh_ni;
+      fh_a = fh_a + fh_w * (fh_allop ? 1.0 : fh_na);
+      fh_ws = fh_ws + fh_w;
+    }
+    r = fh_r / fh_ws;
+    g = fh_g / fh_ws;
+    b = fh_b / fh_ws;
+    a = fh_a / fh_ws;
+  } else {
+    let fh_a0 = clamp(input_a("source", x, y, 0.0, 0.0), 0.0, 1.0);
+    let fh_i0 = (fh_norm && fh_a0 > 0.0001) ? (1.0 / fh_a0) : 1.0;
+    r = input_r("source", x, y, 0.0, 0.0) * fh_i0;
+    g = input_g("source", x, y, 0.0, 0.0) * fh_i0;
+    b = input_b("source", x, y, 0.0, 0.0) * fh_i0;
+    a = fh_allop ? 1.0 : fh_a0;
+  }
+}
+
+// Pass 5: vertical shared soft-focus/glow blur.
+pass fx_v : rgba32f {
+  let fv_amt = max(clamp(param("soft_focus"), 0.0, 4.0), clamp(param("glow_width"), 0.0, 4.0));
+  let fv_rad = 0.5 * fv_amt * height;
+  let fv_act = (clamp(param("soft_focus"), 0.0, 4.0) > 0.0001) || (clamp(param("glow_brightness"), 0.0, 4.0) > 0.0001);
+  if (fv_act && fv_rad >= 0.5) {
+    let fv_r = 0.0;
+    let fv_g = 0.0;
+    let fv_b = 0.0;
+    let fv_a = 0.0;
+    let fv_ws = 0.0;
+    for (let fv_k = -2.0; fv_k <= 2.0; fv_k = fv_k + 1.0) {
+      let fv_off = round((fv_k * 0.5) * fv_rad);
+      let fv_w = exp(-0.5 * fv_k * fv_k);
+      fv_r = fv_r + fv_w * pass_r("fx_h", 0.0, fv_off, 0.0, 0.0);
+      fv_g = fv_g + fv_w * pass_g("fx_h", 0.0, fv_off, 0.0, 0.0);
+      fv_b = fv_b + fv_w * pass_b("fx_h", 0.0, fv_off, 0.0, 0.0);
+      fv_a = fv_a + fv_w * pass_a("fx_h", 0.0, fv_off, 0.0, 0.0);
+      fv_ws = fv_ws + fv_w;
+    }
+    r = fv_r / fv_ws;
+    g = fv_g / fv_ws;
+    b = fv_b / fv_ws;
+    a = fv_a / fv_ws;
+  } else {
+    r = pass_r("fx_h", 0.0, 0.0, 0.0, 0.0);
+    g = pass_g("fx_h", 0.0, 0.0, 0.0, 0.0);
+    b = pass_b("fx_h", 0.0, 0.0, 0.0, 0.0);
+    a = pass_a("fx_h", 0.0, 0.0, 0.0, 0.0);
+  }
+}
+
+shader {
+  let f_sr = clamp(r, 0.0, 1.0);
+  let f_sg = clamp(g, 0.0, 1.0);
+  let f_sb = clamp(b, 0.0, 1.0);
+  let f_sa = clamp(a, 0.0, 1.0);
+  let f_show = param_enum("show");
+  let f_skin = clamp(pass_r("matte_p", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+  let f_comb = clamp(pass_b("matte_p", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+
+  if (f_show > 0.5 && f_show < 1.5) {
+    // Skin Detect Matte
+    r = f_skin;
+    g = f_skin;
+    b = f_skin;
+    a = 1.0;
+  } else if (f_show > 1.5 && f_show < 2.5) {
+    // With Garbage Matte (combined matte)
+    r = f_comb;
+    g = f_comb;
+    b = f_comb;
+    a = 1.0;
+  } else if (f_show > 2.5 && f_show < 3.5) {
+    // Skin: source isolated by internal skin matte
+    r = f_sr * f_skin;
+    g = f_sg * f_skin;
+    b = f_sb * f_skin;
+    a = f_sa * f_skin;
+  } else if (f_show > 3.5) {
+    // Skin with Garbage Matte: source isolated by combined matte
+    r = f_sr * f_comb;
+    g = f_sg * f_comb;
+    b = f_sb * f_comb;
+    a = f_sa * f_comb;
+  } else {
+    let f_allop = param_enum_is("opacity", "All Opaque");
+    let f_norm = !f_allop && !param_enum_is("opacity", "As Premult");
+    let f_ainv = (f_norm && f_sa > 0.0001) ? (1.0 / f_sa) : 1.0;
+    let f_wr = f_sr * f_ainv;
+    let f_wg = f_sg * f_ainv;
+    let f_wb = f_sb * f_ainv;
+
+    // Skin smoothing (bv) with pore-preservation detail mix, gated by the combined matte.
+    let f_bl = clamp(pass_r("bv", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    let f_bg = clamp(pass_g("bv", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    let f_bb = clamp(pass_b("bv", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    let f_pw = clamp(clamp(param("pore_size"), 0.0, 0.5) * 20.0, 0.0, 0.8);
+    let f_smr = mix(f_bl, f_wr, f_pw);
+    let f_smg = mix(f_bg, f_wg, f_pw);
+    let f_smb = mix(f_bb, f_wb, f_pw);
+    let f_mr = mix(f_wr, f_smr, f_comb);
+    let f_mg = mix(f_wg, f_smg, f_comb);
+    let f_mb = mix(f_wb, f_smb, f_comb);
+
+    // Soft focus from the shared blur buffer (fx_v working RGB).
+    let f_fxr = clamp(pass_r("fx_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    let f_fxg = clamp(pass_g("fx_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    let f_fxb = clamp(pass_b("fx_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    let f_sf = clamp(param("soft_focus"), 0.0, 4.0);
+    let f_sfm = ((f_sf > 0.0001) ? clamp(f_sf * 4.0, 0.0, 0.85) : 0.0) * f_comb;
+    let f_ar = mix(f_mr, f_fxr, f_sfm);
+    let f_ag = mix(f_mg, f_fxg, f_sfm);
+    let f_ab = mix(f_mb, f_fxb, f_sfm);
+
+    // Skin glow from blurred highlights above Glow Threshold inside the combined matte.
+    let f_gb = max(param("glow_brightness"), 0.0);
+    let f_gh = (f_gb > 0.0001) ? max(bty_l(f_fxr, f_fxg, f_fxb) - max(param("glow_threshold"), 0.0), 0.0) * f_gb * f_comb : 0.0;
+
+    // Soften Shadows: lift darker RGB regions below Shadow Thresh.
+    let f_ss = clamp(param("soften_shadows"), -1.0, 1.0);
+    let f_l1 = bty_l(f_ar, f_ag, f_ab);
+    let f_lift = f_ss * max(clamp(param("shadow_thresh"), 0.0, 1.0) - f_l1, 0.0);
+    let f_cr0 = clamp(f_ar + f_lift, 0.0, 4.0);
+    let f_cg0 = clamp(f_ag + f_lift, 0.0, 4.0);
+    let f_cb0 = clamp(f_ab + f_lift, 0.0, 4.0);
+
+    // Reduce Shine and Shine Saturation on bright regions above Shine Thresh.
+    let f_rs = clamp(param("reduce_shine"), 0.0, 1.0);
+    let f_st = clamp(param("shine_thresh"), 0.0, 1.0);
+    let f_l2 = bty_l(clamp(f_cr0, 0.0, 1.0), clamp(f_cg0, 0.0, 1.0), clamp(f_cb0, 0.0, 1.0));
+    let f_sh = (f_rs > 0.0001 && f_l2 > f_st) ? f_rs * clamp((f_l2 - f_st) / max(1.0 - f_st, 0.01), 0.0, 1.0) : 0.0;
+    let f_dk = 1.0 - 0.5 * f_sh;
+    let f_r1 = f_cr0 * f_dk;
+    let f_g1 = f_cg0 * f_dk;
+    let f_b1 = f_cb0 * f_dk;
+    let f_sat_sh = mix(1.0, max(param("shine_saturation"), 0.0), f_sh);
+    let f_l3 = bty_l(f_r1, f_g1, f_b1);
+    let f_r2 = f_l3 + (f_r1 - f_l3) * f_sat_sh;
+    let f_g2 = f_l3 + (f_g1 - f_l3) * f_sat_sh;
+    let f_b2 = f_l3 + (f_b1 - f_l3) * f_sat_sh;
+
+    // Hue Shift (chroma rotation in Y/Cb/Cr) + Saturation.
+    let f_hr = clamp(f_r2, 0.0, 1.0);
+    let f_hg = clamp(f_g2, 0.0, 1.0);
+    let f_hb = clamp(f_b2, 0.0, 1.0);
+    let f_hy = bty_l(f_hr, f_hg, f_hb);
+    let f_hcb = f_hb - f_hy;
+    let f_hcr = f_hr - f_hy;
+    let f_ang = param("hue_shift") * 6.2831853;
+    let f_hc = cos(f_ang);
+    let f_hs = sin(f_ang);
+    let f_rcb = f_hcb * f_hc - f_hcr * f_hs;
+    let f_rcr = f_hcb * f_hs + f_hcr * f_hc;
+    let f_rr = f_hy + f_rcr;
+    let f_rb = f_hy + f_rcb;
+    let f_rg = f_hy - 0.2973134 * f_rcr - 0.1009490 * f_rcb;
+    let f_sat = clamp(param("saturation"), -2.0, 8.0);
+    let f_sy = bty_l(f_rr, f_rg, f_rb);
+    let f_sr2 = f_sy + (f_rr - f_sy) * f_sat;
+    let f_sg2 = f_sy + (f_rg - f_sy) * f_sat;
+    let f_sb2 = f_sy + (f_rb - f_sy) * f_sat;
+
+    // Brightness, Tint and Glow.
+    let f_bri = clamp(param("brightness"), 0.0, 4.0);
+    let f_tr = clamp(param_r("tint"), 0.0, 4.0);
+    let f_tg = clamp(param_g("tint"), 0.0, 4.0);
+    let f_tb = clamp(param_b("tint"), 0.0, 4.0);
+    let f_outr = f_sr2 * f_bri * f_tr + clamp(param_r("glow_color"), 0.0, 4.0) * f_gh;
+    let f_outg = f_sg2 * f_bri * f_tg + clamp(param_g("glow_color"), 0.0, 4.0) * f_gh;
+    let f_outb = f_sb2 * f_bri * f_tb + clamp(param_b("glow_color"), 0.0, 4.0) * f_gh;
+
+    // Opacity output + Mix With Source (stored premultiplied source).
+    let f_oa = f_allop ? 1.0 : f_sa;
+    let f_pr = f_norm ? (clamp(f_outr, 0.0, 1.0) * f_oa) : clamp(f_outr, 0.0, 1.0);
+    let f_pg = f_norm ? (clamp(f_outg, 0.0, 1.0) * f_oa) : clamp(f_outg, 0.0, 1.0);
+    let f_pb = f_norm ? (clamp(f_outb, 0.0, 1.0) * f_oa) : clamp(f_outb, 0.0, 1.0);
+    let f_mix = clamp(param("mix_with_source"), 0.0, 1.0);
+    let f_finr = mix(f_pr, f_sr, f_mix);
+    let f_fing = mix(f_pg, f_sg, f_mix);
+    let f_finb = mix(f_pb, f_sb, f_mix);
+    let f_fina = clamp(mix(f_oa, f_sa, f_mix), 0.0, 1.0);
+    let f_cap = f_norm ? f_fina : 1.0;
+    r = clamp(f_finr, 0.0, f_cap);
+    g = clamp(f_fing, 0.0, f_cap);
+    b = clamp(f_finb, 0.0, f_cap);
+    a = f_fina;
+  }
+}

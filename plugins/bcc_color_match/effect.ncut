@@ -1,0 +1,121 @@
+// BCC Color Match - NinoCut MainFX clean-room remake (v3)
+// Three-zone shadow/midtone/highlight luma and chroma matching from public documentation.
+output rgba8;
+
+fn cm_lum(ir, ig, ib) = 0.2126 * ir + 0.7152 * ig + 0.0722 * ib;
+
+shader {
+  let cm_normal = param_enum_is("view", "Normal");
+  let cm_smooth = param_enum_is("quality", "Smoother");
+  let cm_mlevel = clamp(param("master_level"), 0.0, 100.0) / 100.0;
+  let cm_mcolor = clamp(param("master_color"), 0.0, 100.0) / 100.0;
+  let cm_hl = clamp(param("highlight_level"), 0.0, 100.0) / 100.0 * cm_mlevel;
+  let cm_ml = clamp(param("midtone_level"), 0.0, 100.0) / 100.0 * cm_mlevel;
+  let cm_sl = clamp(param("shadow_level"), 0.0, 100.0) / 100.0 * cm_mlevel;
+  let cm_hc = clamp(param("highlight_color"), 0.0, 100.0) / 100.0 * cm_mcolor;
+  let cm_mc = clamp(param("midtone_color"), 0.0, 100.0) / 100.0 * cm_mcolor;
+  let cm_sc = clamp(param("shadow_color"), 0.0, 100.0) / 100.0 * cm_mcolor;
+  let cm_mix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  let cm_active = (cm_hl + cm_ml + cm_sl + cm_hc + cm_mc + cm_sc) > 0.000001;
+
+  // Early-out: Normal view with no active matching (or Mix 100) passes the source through.
+  // Diagnostic views always render their zone map.
+  if (!cm_normal || (cm_active && cm_mix < 0.999999)) {
+    let cm_sa = clamp(a, 0.0, 1.0);
+    let cm_inva = (cm_sa > 0.000001) ? 1.0 / cm_sa : 0.0;
+    let cm_sr = clamp(r * cm_inva, 0.0, 1.0);
+    let cm_sg = clamp(g * cm_inva, 0.0, 1.0);
+    let cm_sb = clamp(b * cm_inva, 0.0, 1.0);
+    let cm_y = clamp(cm_lum(cm_sr, cm_sg, cm_sb), 0.0, 1.0);
+
+    // Zone crossover thresholds from biases, with a guaranteed 0.06 midtone gap.
+    let cm_bl0 = 0.08 + 0.50 * clamp(param("midtone_shadow_bias"), 0.0, 100.0) / 100.0;
+    let cm_bh0 = 0.42 + 0.50 * clamp(param("highlight_midtone_bias"), 0.0, 100.0) / 100.0;
+    let cm_bl = min(cm_bl0, cm_bh0 - 0.06);
+    let cm_bh = max(cm_bh0, cm_bl + 0.06);
+
+    // Zone weights sum to 1. Faster uses linear ramps, Smoother uses smoothstep.
+    let cm_ws = 0.0;
+    let cm_wh = 0.0;
+    if (cm_smooth) {
+      cm_ws = 1.0 - smoothstep(0.0, cm_bl, cm_y);
+      cm_wh = smoothstep(cm_bh, 1.0, cm_y);
+    } else {
+      cm_ws = clamp(1.0 - cm_y / max(cm_bl, 0.0001), 0.0, 1.0);
+      cm_wh = clamp((cm_y - cm_bh) / max(1.0 - cm_bh, 0.0001), 0.0, 1.0);
+    }
+    let cm_wm = clamp(1.0 - cm_ws - cm_wh, 0.0, 1.0);
+
+    if (!cm_normal) {
+      // Diagnostic views: grayscale zone masks or HMS false color (shadow blue, mid green, highlight red-orange).
+      let cm_vr = cm_wh;
+      let cm_vg = cm_wh;
+      let cm_vb = cm_wh;
+      if (param_enum_is("view", "Midtone")) {
+        cm_vr = cm_wm;
+        cm_vg = cm_wm;
+        cm_vb = cm_wm;
+      } else if (param_enum_is("view", "Shadow")) {
+        cm_vr = cm_ws;
+        cm_vg = cm_ws;
+        cm_vb = cm_ws;
+      } else if (param_enum_is("view", "HMS Colorized")) {
+        cm_vr = cm_ws * 0.10 + cm_wm * 0.12 + cm_wh * 0.95;
+        cm_vg = cm_ws * 0.25 + cm_wm * 0.80 + cm_wh * 0.82;
+        cm_vb = cm_ws * 0.90 + cm_wm * 0.22 + cm_wh * 0.15;
+      }
+      r = clamp(cm_vr, 0.0, 1.0) * cm_sa;
+      g = clamp(cm_vg, 0.0, 1.0) * cm_sa;
+      b = clamp(cm_vb, 0.0, 1.0) * cm_sa;
+    } else {
+      // Luma and chroma offsets for each zone. When both Level and Color are 100%,
+      // delta = (Yt - Ys) + (Ct - Yt - Cs + Ys) = Ct - Cs (exact target shift).
+      let cm_hsr = clamp(param_r("highlight_source"), 0.0, 1.0);
+      let cm_hsg = clamp(param_g("highlight_source"), 0.0, 1.0);
+      let cm_hsb = clamp(param_b("highlight_source"), 0.0, 1.0);
+      let cm_htr = clamp(param_r("highlight_target"), 0.0, 1.0);
+      let cm_htg = clamp(param_g("highlight_target"), 0.0, 1.0);
+      let cm_htb = clamp(param_b("highlight_target"), 0.0, 1.0);
+      let cm_hys = cm_lum(cm_hsr, cm_hsg, cm_hsb);
+      let cm_hyt = cm_lum(cm_htr, cm_htg, cm_htb);
+      let cm_hdr = cm_hl * (cm_hyt - cm_hys) + cm_hc * ((cm_htr - cm_hyt) - (cm_hsr - cm_hys));
+      let cm_hdg = cm_hl * (cm_hyt - cm_hys) + cm_hc * ((cm_htg - cm_hyt) - (cm_hsg - cm_hys));
+      let cm_hdb = cm_hl * (cm_hyt - cm_hys) + cm_hc * ((cm_htb - cm_hyt) - (cm_hsb - cm_hys));
+
+      let cm_msr = clamp(param_r("midtone_source"), 0.0, 1.0);
+      let cm_msg = clamp(param_g("midtone_source"), 0.0, 1.0);
+      let cm_msb = clamp(param_b("midtone_source"), 0.0, 1.0);
+      let cm_mtr = clamp(param_r("midtone_target"), 0.0, 1.0);
+      let cm_mtg = clamp(param_g("midtone_target"), 0.0, 1.0);
+      let cm_mtb = clamp(param_b("midtone_target"), 0.0, 1.0);
+      let cm_mys = cm_lum(cm_msr, cm_msg, cm_msb);
+      let cm_myt = cm_lum(cm_mtr, cm_mtg, cm_mtb);
+      let cm_mdr = cm_ml * (cm_myt - cm_mys) + cm_mc * ((cm_mtr - cm_myt) - (cm_msr - cm_mys));
+      let cm_mdg = cm_ml * (cm_myt - cm_mys) + cm_mc * ((cm_mtg - cm_myt) - (cm_msg - cm_mys));
+      let cm_mdb = cm_ml * (cm_myt - cm_mys) + cm_mc * ((cm_mtb - cm_myt) - (cm_msb - cm_mys));
+
+      let cm_ssr = clamp(param_r("shadow_source"), 0.0, 1.0);
+      let cm_ssg = clamp(param_g("shadow_source"), 0.0, 1.0);
+      let cm_ssb = clamp(param_b("shadow_source"), 0.0, 1.0);
+      let cm_str = clamp(param_r("shadow_target"), 0.0, 1.0);
+      let cm_stg = clamp(param_g("shadow_target"), 0.0, 1.0);
+      let cm_stb = clamp(param_b("shadow_target"), 0.0, 1.0);
+      let cm_sys = cm_lum(cm_ssr, cm_ssg, cm_ssb);
+      let cm_syt = cm_lum(cm_str, cm_stg, cm_stb);
+      let cm_sdr = cm_sl * (cm_syt - cm_sys) + cm_sc * ((cm_str - cm_syt) - (cm_ssr - cm_sys));
+      let cm_sdg = cm_sl * (cm_syt - cm_sys) + cm_sc * ((cm_stg - cm_syt) - (cm_ssg - cm_sys));
+      let cm_sdb = cm_sl * (cm_syt - cm_sys) + cm_sc * ((cm_stb - cm_syt) - (cm_ssb - cm_sys));
+
+      let cm_dr = cm_wh * cm_hdr + cm_wm * cm_mdr + cm_ws * cm_sdr;
+      let cm_dg = cm_wh * cm_hdg + cm_wm * cm_mdg + cm_ws * cm_sdg;
+      let cm_db = cm_wh * cm_hdb + cm_wm * cm_mdb + cm_ws * cm_sdb;
+
+      let cm_or = clamp(mix(clamp(cm_sr + cm_dr, 0.0, 1.0), cm_sr, cm_mix), 0.0, 1.0);
+      let cm_og = clamp(mix(clamp(cm_sg + cm_dg, 0.0, 1.0), cm_sg, cm_mix), 0.0, 1.0);
+      let cm_ob = clamp(mix(clamp(cm_sb + cm_db, 0.0, 1.0), cm_sb, cm_mix), 0.0, 1.0);
+      r = cm_or * cm_sa;
+      g = cm_og * cm_sa;
+      b = cm_ob * cm_sa;
+    }
+  }
+}

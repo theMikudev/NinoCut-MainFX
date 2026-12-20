@@ -1,0 +1,238 @@
+// MatteOps - NinoCut MainFX (v3)
+// Clean-room remake from public Boris FX Sapphire 2027 documentation (MatteOps, Composite).
+// Raw matte -> 5-tap Box/Triangle/Gauss filter (passes 1-2) -> shifted-threshold grow/shrink + Edge Softness remap
+// -> optional horizontal/vertical Post Blur (passes 3-4) -> optional edge-band Gaussian (passes 5-6) -> edge noise in shader.
+output rgba8;
+
+// Filter tap weight and offset step for effective sigma s: Box (f=0) equal weights, Triangle (f=1) [1,2,3,2,1], Gauss (f=2) exp(-0.5k^2).
+fn mtwgt(k, f) = (f == 0.0) ? 1.0 : ((f == 1.0) ? (3.0 - abs(k)) : exp(-0.5 * k * k));
+fn mtradj(s, f) = (f == 0.0) ? (0.70710678 * s) : ((f == 1.0) ? (0.86602540 * s) : s);
+
+// Pass 1: horizontal shrink/grow filter of the raw matte (Box / Triangle / Gauss, 5 taps, effective sigma s).
+pass mt_blur_h : rgba32f {
+  let mtbh_soft = param_bool("soft_borders");
+  let mtbh_inv = param_bool("invert_matte");
+  let mtbh_ua = param_enum_is("matte_use", "Alpha");
+  let mtbh_g = clamp(param("shrink_grow"), -64.0, 64.0);
+  let mtbh_es = clamp(param("edge_softness"), 0.01, 64.0);
+  let mtbh_s = max(0.35, abs(mtbh_g) + 0.75 * mtbh_es);
+  let mtbh_f = param_enum("filter");
+  let mtbh_step = mtradj(mtbh_s, mtbh_f);
+  let mtbh_acc = 0.0;
+  let mtbh_ks = 0.0;
+  for (let mtbh_k = -2.0; mtbh_k <= 2.0; mtbh_k = mtbh_k + 1.0) {
+    let mtbh_w = mtwgt(mtbh_k, mtbh_f);
+    let mtbh_sx = x + mtbh_k * mtbh_step;
+    let mtbh_ok = (!mtbh_soft) || ((mtbh_sx >= 0.0) && (mtbh_sx <= width - 1.0));
+    let mtbh_v = 0.0;
+    if (mtbh_ok) {
+        let mtbh_xr = input_r("source", mtbh_sx, y, 1.0, 0.0);
+        let mtbh_xg = input_g("source", mtbh_sx, y, 1.0, 0.0);
+        let mtbh_xb = input_b("source", mtbh_sx, y, 1.0, 0.0);
+        let mtbh_xa = clamp(input_a("source", mtbh_sx, y, 1.0, 0.0), 0.0, 1.0);
+        if (mtbh_ua) {
+          mtbh_v = mtbh_xa;
+        } else if (mtbh_xa > 0.00001) {
+          mtbh_v = clamp((mtbh_xr * 0.2126 + mtbh_xg * 0.7152 + mtbh_xb * 0.0722) / mtbh_xa, 0.0, 1.0);
+        }
+        if (mtbh_inv) {
+          mtbh_v = 1.0 - mtbh_v;
+        }
+    }
+    mtbh_acc += mtbh_v * mtbh_w;
+    mtbh_ks += mtbh_w;
+  }
+  r = mtbh_acc / mtbh_ks;
+  g = r;
+  b = r;
+  a = r;
+}
+
+// Pass 2: vertical shrink/grow filter of pass mt_blur_h; output = blurred matte B.
+pass mt_blur_v : rgba32f {
+  let mtbv_g = clamp(param("shrink_grow"), -64.0, 64.0);
+  let mtbv_es = clamp(param("edge_softness"), 0.01, 64.0);
+  let mtbv_s = max(0.35, abs(mtbv_g) + 0.75 * mtbv_es);
+  let mtbv_f = param_enum("filter");
+  let mtbv_step = mtradj(mtbv_s, mtbv_f);
+  let mtbv_acc = 0.0;
+  let mtbv_ks = 0.0;
+  for (let mtbv_k = -2.0; mtbv_k <= 2.0; mtbv_k = mtbv_k + 1.0) {
+    let mtbv_w = mtwgt(mtbv_k, mtbv_f);
+    mtbv_acc += pass_r("mt_blur_h", 0.0, mtbv_k * mtbv_step, 1.0, 0.0) * mtbv_w;
+    mtbv_ks += mtbv_w;
+  }
+  r = mtbv_acc / mtbv_ks;
+  g = r;
+  b = r;
+  a = r;
+}
+
+// Pass 3: shifted-threshold grow/shrink + Edge Softness remap of B, then horizontal Post Blur.
+pass mt_post_h : rgba32f {
+  let mtph_g = clamp(param("shrink_grow"), -64.0, 64.0);
+  let mtph_es = clamp(param("edge_softness"), 0.01, 64.0);
+  let mtph_s = max(0.35, abs(mtph_g) + 0.75 * mtph_es);
+  let mtph_t = clamp(0.5 - mtph_g / (2.5066282746 * mtph_s), 0.02, 0.98);
+  let mtph_wid = mtph_es / (2.5066282746 * mtph_s);
+  let mtph_sig = clamp(param("post_blur"), 0.0, 64.0);
+  let mtph_acc = 0.0;
+  let mtph_ks = 0.0;
+  if (mtph_sig > 0.0001) {
+    for (let mtph_k = -2.0; mtph_k <= 2.0; mtph_k = mtph_k + 1.0) {
+      let mtph_w = exp(-0.5 * mtph_k * mtph_k);
+      let mtph_bq = pass_r("mt_blur_v", mtph_k * mtph_sig, 0.0, 1.0, 0.0);
+      let mtph_mq = clamp((mtph_bq - mtph_t) / mtph_wid + 0.5, 0.0, 1.0);
+      mtph_acc += mtph_mq * mtph_w;
+      mtph_ks += mtph_w;
+    }
+    r = mtph_acc / mtph_ks;
+  } else {
+    r = clamp((pass_r("mt_blur_v", 0.0, 0.0, 0.0, 0.0) - mtph_t) / mtph_wid + 0.5, 0.0, 1.0);
+  }
+  g = r;
+  b = r;
+  a = r;
+}
+
+// Pass 4: vertical Post Blur of pass mt_post_h; output = final matte before noise.
+pass mt_post_v : rgba32f {
+  let mtpv_sig = clamp(param("post_blur"), 0.0, 64.0);
+  let mtpv_acc = 0.0;
+  let mtpv_ks = 0.0;
+  if (mtpv_sig > 0.0001) {
+    for (let mtpv_k = -2.0; mtpv_k <= 2.0; mtpv_k = mtpv_k + 1.0) {
+      let mtpv_w = exp(-0.5 * mtpv_k * mtpv_k);
+      mtpv_acc += pass_r("mt_post_h", 0.0, mtpv_k * mtpv_sig, 1.0, 0.0) * mtpv_w;
+      mtpv_ks += mtpv_w;
+    }
+    r = mtpv_acc / mtpv_ks;
+  } else {
+    r = pass_r("mt_post_h", 0.0, 0.0, 0.0, 0.0);
+  }
+  g = r;
+  b = r;
+  a = r;
+}
+
+// Pass 5: horizontal Gaussian of the final matte (edge coverage for noise). Early-out when noise is disabled.
+pass mt_band_h : rgba32f {
+  let mtnh_on = (clamp(param("noise_amplitude"), 0.0, 4.0) > 0.0001) && (clamp(param("noise_width"), 0.0, 4.0) > 0.0001);
+  let mtnh_sig = clamp(param("noise_width"), 0.0, 4.0) * min(width, height);
+  let mtnh_acc = 0.0;
+  let mtnh_ks = 0.0;
+  if (mtnh_on) {
+    if (mtnh_sig > 0.0001) {
+      for (let mtnh_k = -2.0; mtnh_k <= 2.0; mtnh_k = mtnh_k + 1.0) {
+        let mtnh_w = exp(-0.5 * mtnh_k * mtnh_k);
+        mtnh_acc += pass_r("mt_post_v", mtnh_k * mtnh_sig, 0.0, 1.0, 0.0) * mtnh_w;
+        mtnh_ks += mtnh_w;
+      }
+      r = mtnh_acc / mtnh_ks;
+    } else {
+      r = pass_r("mt_post_v", 0.0, 0.0, 0.0, 0.0);
+    }
+  } else {
+    r = 0.0;
+  }
+  g = r;
+  b = r;
+  a = r;
+}
+
+// Pass 6: vertical Gaussian of pass mt_band_h; output = blurred matte coverage for the edge band.
+pass mt_band_v : rgba32f {
+  let mtnv_on = (clamp(param("noise_amplitude"), 0.0, 4.0) > 0.0001) && (clamp(param("noise_width"), 0.0, 4.0) > 0.0001);
+  let mtnv_sig = clamp(param("noise_width"), 0.0, 4.0) * min(width, height);
+  let mtnv_acc = 0.0;
+  let mtnv_ks = 0.0;
+  if (mtnv_on) {
+    if (mtnv_sig > 0.0001) {
+      for (let mtnv_k = -2.0; mtnv_k <= 2.0; mtnv_k = mtnv_k + 1.0) {
+        let mtnv_w = exp(-0.5 * mtnv_k * mtnv_k);
+        mtnv_acc += pass_r("mt_band_h", 0.0, mtnv_k * mtnv_sig, 1.0, 0.0) * mtnv_w;
+        mtnv_ks += mtnv_w;
+      }
+      r = mtnv_acc / mtnv_ks;
+    } else {
+      r = pass_r("mt_band_h", 0.0, 0.0, 0.0, 0.0);
+    }
+  } else {
+    r = 0.0;
+  }
+  g = r;
+  b = r;
+  a = r;
+}
+
+shader {
+  let mt_g = clamp(param("shrink_grow"), -64.0, 64.0);
+  let mt_es = clamp(param("edge_softness"), 0.01, 64.0);
+  let mt_s = max(0.35, abs(mt_g) + 0.75 * mt_es);
+  let mt_t = clamp(0.5 - mt_g / (2.5066282746 * mt_s), 0.02, 0.98);
+  let mt_wid = mt_es / (2.5066282746 * mt_s);
+  let mt_psig = clamp(param("post_blur"), 0.0, 64.0);
+
+  // Remapped matte M1 (from the filtered matte B); Post Blur result replaces it when Post Blur > 0.
+  let mt_m1 = clamp((pass_r("mt_blur_v", 0.0, 0.0, 0.0, 0.0) - mt_t) / mt_wid + 0.5, 0.0, 1.0);
+  let mt_M = mt_m1;
+  if (mt_psig > 0.0001) {
+    mt_M = clamp(pass_r("mt_post_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+  }
+
+  // Edge-band noise (skipped when Noise Amplitude or Noise Width is 0).
+  let mt_namp = clamp(param("noise_amplitude"), 0.0, 4.0);
+  let mt_nwid = clamp(param("noise_width"), 0.0, 4.0) * min(width, height);
+  let mt_Mn = mt_M;
+  if ((mt_namp > 0.0001) && (mt_nwid > 0.0001)) {
+    let mt_bw = clamp(pass_r("mt_band_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    let mt_band = clamp(4.0 * mt_bw * (1.0 - mt_bw), 0.0, 1.0);
+    if (mt_band > 0.0001) {
+      let mt_short = min(width, height);
+      let mt_freq = clamp(param("frequency"), 0.1, 1000.0);
+      let mt_frel = clamp(param("frequency_rel_x"), 0.01, 16.0);
+      let mt_oct = clamp(param_int("octaves"), 1.0, 10.0);
+      let mt_sd = clamp(param("seed"), 0.0, 1000.0);
+      let mt_jit = clamp(param_int("jitter_frames"), 0.0, 100.0);
+      let mt_tf = (mt_jit >= 1.0) ? floor(frame / mt_jit) : 0.0;
+      let mt_shx = clamp(param_x("noise_shift"), -1024.0, 1024.0);
+      let mt_shy = clamp(param_y("noise_shift"), -1024.0, 1024.0);
+      let mt_qx = (x + mt_shx) * mt_freq * mt_frel / mt_short + mt_sd * 13.7 + mt_tf * 5.31;
+      let mt_qy = (y + mt_shy) * mt_freq / mt_short + mt_sd * 7.3 + mt_tf * 3.17;
+      let mt_nv = fbm2(mt_qx, mt_qy, mt_sd + mt_tf * 3.17, mt_oct) * 2.0 - 1.0;
+      mt_Mn = clamp(mt_M + mt_namp * mt_band * mt_nv, 0.0, 1.0);
+    }
+  }
+
+  // Output format selection.
+  let mt_or = 0.0;
+  let mt_og = 0.0;
+  let mt_ob = 0.0;
+  let mt_oa = 1.0;
+  if (param_enum_is("output", "Matte")) {
+    mt_or = mt_Mn;
+    mt_og = mt_Mn;
+    mt_ob = mt_Mn;
+    mt_oa = 1.0;
+  } else if (param_enum_is("output", "RGBA Premult")) {
+    mt_or = clamp(r, 0.0, 1.0) * mt_Mn;
+    mt_og = clamp(g, 0.0, 1.0) * mt_Mn;
+    mt_ob = clamp(b, 0.0, 1.0) * mt_Mn;
+    mt_oa = mt_Mn;
+  } else if (param_enum_is("output", "Matte Premult")) {
+    mt_or = mt_Mn;
+    mt_og = mt_Mn;
+    mt_ob = mt_Mn;
+    mt_oa = mt_Mn;
+  } else {
+    mt_or = clamp(r, 0.0, 1.0);
+    mt_og = clamp(g, 0.0, 1.0);
+    mt_ob = clamp(b, 0.0, 1.0);
+    mt_oa = mt_Mn;
+  }
+
+  r = clamp(mt_or, 0.0, 1.0);
+  g = clamp(mt_og, 0.0, 1.0);
+  b = clamp(mt_ob, 0.0, 1.0);
+  a = clamp(mt_oa, 0.0, 1.0);
+}

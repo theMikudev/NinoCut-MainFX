@@ -1,0 +1,184 @@
+// VintageColor3Strip - NinoCut MainFX (v3)
+// Clean-room implementation of the Boris FX Sapphire 2027 VintageColor3Strip documented controls.
+// Three-strip model: pure colors matte (sharper narrow-band separation), key layer density from the
+// green record, subtractive print / complementary masks, then Amount, Brightness, Tint, Saturation,
+// Offset Darks, optional grain and mask blending.
+output rgba8;
+
+fn vc3_luma(rr, gg, bb) = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
+fn vc3_fd(t) = t * t * (3.0 - 2.0 * t);
+fn vc3_vn(ux, uy, ox, oy) =
+  mix(
+    mix(hash2(floor(ux) + ox, floor(uy) + oy), hash2(floor(ux) + 1.0 + ox, floor(uy) + oy), vc3_fd(fract(ux))),
+    mix(hash2(floor(ux) + ox, floor(uy) + 1.0 + oy), hash2(floor(ux) + 1.0 + ox, floor(uy) + 1.0 + oy), vc3_fd(fract(ux))),
+    vc3_fd(fract(uy)));
+
+// Pass 1: optional mask input -> monochrome matte (Luma of straight RGB, or Alpha). Outputs 1 when inactive.
+pass vc3_mask_prep : rgba32f {
+  let vc3mp_m = 1.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    let vc3mp_ma = clamp(input_a("mask", x, y, 0.0, 0.0), 0.0, 1.0);
+    if (param_enum_is("mask_use", "Alpha")) {
+      vc3mp_m = vc3mp_ma;
+    } else {
+      let vc3mp_inv = (vc3mp_ma > 0.00001) ? 1.0 / vc3mp_ma : 0.0;
+      let vc3mp_r = clamp(input_r("mask", x, y, 0.0, 0.0) * vc3mp_inv, 0.0, 1.0);
+      let vc3mp_g = clamp(input_g("mask", x, y, 0.0, 0.0) * vc3mp_inv, 0.0, 1.0);
+      let vc3mp_b = clamp(input_b("mask", x, y, 0.0, 0.0) * vc3mp_inv, 0.0, 1.0);
+      vc3mp_m = clamp(0.2126 * vc3mp_r + 0.7152 * vc3mp_g + 0.0722 * vc3mp_b, 0.0, 1.0);
+    }
+    if (param_bool("invert_mask")) {
+      vc3mp_m = 1.0 - vc3mp_m;
+    }
+  }
+  r = vc3mp_m;
+  g = vc3mp_m;
+  b = vc3mp_m;
+  a = 1.0;
+}
+
+// Pass 2: horizontal 5-tap Gaussian mask blur (sigma = Blur Mask pixels, capped at 100).
+pass vc3_mask_blur_h : rgba32f {
+  let vc3mh_acc = 1.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    let vc3mh_sig = clamp(param("blur_mask"), 0.0, 100.0);
+    if (vc3mh_sig < 0.0001) {
+      vc3mh_acc = pass_r("vc3_mask_prep", 0.0, 0.0, 1.0, 0.0);
+    } else {
+      let vc3mh_sum = 0.0;
+      let vc3mh_ws = 0.0;
+      for (let vc3mh_i = -2.0; vc3mh_i <= 2.0; vc3mh_i = vc3mh_i + 1.0) {
+        let vc3mh_w = exp(-0.5 * vc3mh_i * vc3mh_i);
+        vc3mh_ws = vc3mh_ws + vc3mh_w;
+        vc3mh_sum = vc3mh_sum + vc3mh_w * pass_r("vc3_mask_prep", vc3mh_i * vc3mh_sig, 0.0, 1.0, 0.0);
+      }
+      vc3mh_acc = vc3mh_sum / vc3mh_ws;
+    }
+  }
+  r = vc3mh_acc;
+  g = vc3mh_acc;
+  b = vc3mh_acc;
+  a = 1.0;
+}
+
+// Pass 3: vertical 5-tap Gaussian mask blur.
+pass vc3_mask_blur_v : rgba32f {
+  let vc3mv_acc = 1.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    let vc3mv_sig = clamp(param("blur_mask"), 0.0, 100.0);
+    if (vc3mv_sig < 0.0001) {
+      vc3mv_acc = pass_r("vc3_mask_blur_h", 0.0, 0.0, 1.0, 0.0);
+    } else {
+      let vc3mv_sum = 0.0;
+      let vc3mv_ws = 0.0;
+      for (let vc3mv_i = -2.0; vc3mv_i <= 2.0; vc3mv_i = vc3mv_i + 1.0) {
+        let vc3mv_w = exp(-0.5 * vc3mv_i * vc3mv_i);
+        vc3mv_ws = vc3mv_ws + vc3mv_w;
+        vc3mv_sum = vc3mv_sum + vc3mv_w * pass_r("vc3_mask_blur_h", 0.0, vc3mv_i * vc3mv_sig, 1.0, 0.0);
+      }
+      vc3mv_acc = vc3mv_sum / vc3mv_ws;
+    }
+  }
+  r = vc3mv_acc;
+  g = vc3mv_acc;
+  b = vc3mv_acc;
+  a = 1.0;
+}
+
+shader {
+  let vc3_sa = clamp(a, 0.0, 1.0);
+  let vc3_inv = (vc3_sa > 0.00001) ? 1.0 / vc3_sa : 0.0;
+  let vc3_sr = clamp(r * vc3_inv, 0.0, 1.0);
+  let vc3_sg = clamp(g * vc3_inv, 0.0, 1.0);
+  let vc3_sb = clamp(b * vc3_inv, 0.0, 1.0);
+
+  // Pure colors matte: narrow-band separation (each record responds mostly to its own primary).
+  let vc3_pr = clamp(vc3_sr + 0.15 * (vc3_sr - 0.5 * (vc3_sg + vc3_sb)), 0.0, 1.0);
+  let vc3_pg = clamp(vc3_sg + 0.15 * (vc3_sg - 0.5 * (vc3_sr + vc3_sb)), 0.0, 1.0);
+  let vc3_pb = clamp(vc3_sb + 0.15 * (vc3_sb - 0.5 * (vc3_sr + vc3_sg)), 0.0, 1.0);
+
+  // Complementary masks (absorption needed for each subtractive dye).
+  let vc3_cmr = 1.0 - vc3_pr;
+  let vc3_cmg = 1.0 - vc3_pg;
+  let vc3_cmb = 1.0 - vc3_pb;
+
+  // Key layer: black-and-white duplicate of the green original record adds density to all three dyes.
+  let vc3_kd = clamp(param("key_layer_density"), 0.0, 2.0);
+  let vc3_key = clamp(vc3_kd * 0.5 * vc3_pg, 0.0, 1.0);
+
+  if (param_enum_is("show", "Pure Colors")) {
+    r = vc3_pr;
+    g = vc3_pg;
+    b = vc3_pb;
+    a = 1.0;
+  } else if (param_enum_is("show", "Complementary Masks")) {
+    r = vc3_cmr;
+    g = vc3_cmg;
+    b = vc3_cmb;
+    a = 1.0;
+  } else {
+    // Subtractive print: complementary dyes applied to the keyed pure records.
+    let vc3_prt_r = clamp(vc3_pr - vc3_key, 0.0, 1.0);
+    let vc3_prt_g = clamp(vc3_pg - vc3_key, 0.0, 1.0);
+    let vc3_prt_b = clamp(vc3_pb - vc3_key, 0.0, 1.0);
+
+    let vc3_am = max(param("amount"), 0.0);
+    let vc3_or = mix(vc3_sr, vc3_prt_r, vc3_am);
+    let vc3_og = mix(vc3_sg, vc3_prt_g, vc3_am);
+    let vc3_ob = mix(vc3_sb, vc3_prt_b, vc3_am);
+
+    // Brightness and tint.
+    let vc3_bri = max(param("brightness"), 0.0);
+    vc3_or = vc3_or * vc3_bri * clamp(param_r("tint"), 0.0, 4.0);
+    vc3_og = vc3_og * vc3_bri * clamp(param_g("tint"), 0.0, 4.0);
+    vc3_ob = vc3_ob * vc3_bri * clamp(param_b("tint"), 0.0, 4.0);
+
+    // Saturation around Rec.709 luma.
+    let vc3_l = vc3_luma(vc3_or, vc3_og, vc3_ob);
+    let vc3_sat = clamp(param("saturation"), -2.0, 10.0);
+    vc3_or = vc3_l + (vc3_or - vc3_l) * vc3_sat;
+    vc3_og = vc3_l + (vc3_og - vc3_l) * vc3_sat;
+    vc3_ob = vc3_l + (vc3_ob - vc3_l) * vc3_sat;
+
+    // Offset Darks: adds gray to the darker regions, weighted by (1 - luma)^2.
+    let vc3_od = clamp(param("offset_darks"), -8.0, 2.0);
+    if (abs(vc3_od) > 0.00001) {
+      let vc3_l2 = clamp(vc3_luma(vc3_or, vc3_og, vc3_ob), 0.0, 1.0);
+      let vc3_dw = (1.0 - vc3_l2) * (1.0 - vc3_l2);
+      vc3_or = vc3_or + vc3_od * vc3_dw;
+      vc3_og = vc3_og + vc3_od * vc3_dw;
+      vc3_ob = vc3_ob + vc3_od * vc3_dw;
+    }
+
+    // Film grain (animated per frame; Grain Blur mixes fine/coarse fields).
+    let vc3_ga = max(param("grain_amp"), 0.0);
+    if (vc3_ga > 0.00001) {
+      let vc3_gb = clamp(param("grain_blur"), 0.0, 1.0);
+      let vc3_min = min(max(width, 1.0), max(height, 1.0));
+      let vc3_cell = max(0.35, 1.4 * vc3_min / 540.0);
+      let vc3_cellb = vc3_cell * (1.0 + 4.0 * vc3_gb);
+      let vc3_fk = frame * 29.3;
+      let vc3_nf = vc3_vn(x / vc3_cell + 4.7, y / vc3_cell + 8.9, 2.9 + vc3_fk, 12.7 + vc3_fk * 0.7);
+      let vc3_nc = vc3_vn(x / vc3_cellb + 4.7, y / vc3_cellb + 8.9, 6.3 + vc3_fk, 14.9 + vc3_fk * 0.3);
+      let vc3_nr = mix(vc3_nf, vc3_nc, vc3_gb * 0.85);
+      let vc3_nf2 = vc3_vn(x / vc3_cell + 21.8, y / vc3_cell + 39.4, 18.3 + vc3_fk, 4.1 + vc3_fk * 0.6);
+      let vc3_nc2 = vc3_vn(x / vc3_cellb + 21.8, y / vc3_cellb + 39.4, 22.7 + vc3_fk, 6.7 + vc3_fk * 0.4);
+      let vc3_ng = mix(vc3_nf2, vc3_nc2, vc3_gb * 0.85);
+      let vc3_nf3 = vc3_vn(x / vc3_cell + 53.2, y / vc3_cell + 17.5, 33.1 + vc3_fk, 1.7 + vc3_fk * 0.8);
+      let vc3_nc3 = vc3_vn(x / vc3_cellb + 53.2, y / vc3_cellb + 17.5, 39.3 + vc3_fk, 5.3 + vc3_fk * 0.2);
+      let vc3_nb = mix(vc3_nf3, vc3_nc3, vc3_gb * 0.85);
+      vc3_or = vc3_or + (vc3_nr * 2.0 - 1.0) * vc3_ga * 0.06;
+      vc3_og = vc3_og + (vc3_ng * 2.0 - 1.0) * vc3_ga * 0.06;
+      vc3_ob = vc3_ob + (vc3_nb * 2.0 - 1.0) * vc3_ga * 0.06;
+    }
+
+    let vc3_m = 1.0;
+    if (param_bool("use_mask") && input_available("mask")) {
+      vc3_m = clamp(pass_r("vc3_mask_blur_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    }
+    r = clamp(mix(vc3_sr, clamp(vc3_or, 0.0, 1.0), vc3_m) * vc3_sa, 0.0, vc3_sa);
+    g = clamp(mix(vc3_sg, clamp(vc3_og, 0.0, 1.0), vc3_m) * vc3_sa, 0.0, vc3_sa);
+    b = clamp(mix(vc3_sb, clamp(vc3_ob, 0.0, 1.0), vc3_m) * vc3_sa, 0.0, vc3_sa);
+    a = vc3_sa;
+  }
+}

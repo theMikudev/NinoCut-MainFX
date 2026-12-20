@@ -1,0 +1,213 @@
+// CloudsColorSmooth - NinoCut MainFX (v3)
+// Clean-room implementation of the Boris FX Sapphire 2027 CloudsColorSmooth documented controls.
+// Independent per-channel fBm value noise (NinoCut noise2), grade, combine and mask crossfade.
+output rgba8;
+
+fn ccs_luma(cr, cg, cb) = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
+
+// Pass 1: optional mask input -> monochrome matte (Luma of straight RGB, or Alpha).
+pass ccs_mask_prep : rgba32f {
+  let ccs_cmp_ma = clamp(input_a("mask", x, y, 0.0, 0.0), 0.0, 1.0);
+  let ccs_cmp_m = 0.0;
+  if (param_enum_is("mask_use", "Alpha")) {
+    ccs_cmp_m = ccs_cmp_ma;
+  } else {
+    let ccs_cmp_inv = (ccs_cmp_ma > 0.00001) ? 1.0 / ccs_cmp_ma : 0.0;
+    let ccs_cmp_pr = input_r("mask", x, y, 0.0, 0.0);
+    let ccs_cmp_pg = input_g("mask", x, y, 0.0, 0.0);
+    let ccs_cmp_pb = input_b("mask", x, y, 0.0, 0.0);
+    let ccs_cmp_r = clamp(ccs_cmp_pr * ccs_cmp_inv, 0.0, 1.0);
+    let ccs_cmp_g = clamp(ccs_cmp_pg * ccs_cmp_inv, 0.0, 1.0);
+    let ccs_cmp_b = clamp(ccs_cmp_pb * ccs_cmp_inv, 0.0, 1.0);
+    ccs_cmp_m = clamp(0.2126 * ccs_cmp_r + 0.7152 * ccs_cmp_g + 0.0722 * ccs_cmp_b, 0.0, 1.0);
+  }
+  r = ccs_cmp_m;
+  g = ccs_cmp_m;
+  b = ccs_cmp_m;
+  a = 1.0;
+}
+
+// Pass 2: horizontal 5-tap Gaussian mask blur (sigma = Blur Mask pixels).
+pass ccs_mask_blur_h : rgba32f {
+  let ccs_cmh_sig = clamp(param("blur_mask"), 0.0, 100.0);
+  let ccs_cmh_acc = 0.0;
+  if (ccs_cmh_sig < 0.0001) {
+    ccs_cmh_acc = pass_r("ccs_mask_prep", 0.0, 0.0, 1.0, 0.0);
+  } else {
+    let ccs_cmh_ws = 0.0;
+    for (let ccs_cmh_i = -2.0; ccs_cmh_i <= 2.0; ccs_cmh_i = ccs_cmh_i + 1.0) {
+      let ccs_cmh_w = exp(-0.5 * ccs_cmh_i * ccs_cmh_i);
+      ccs_cmh_ws = ccs_cmh_ws + ccs_cmh_w;
+      ccs_cmh_acc = ccs_cmh_acc + ccs_cmh_w * pass_r("ccs_mask_prep", ccs_cmh_i * ccs_cmh_sig, 0.0, 1.0, 0.0);
+    }
+    ccs_cmh_acc = ccs_cmh_acc / ccs_cmh_ws;
+  }
+  r = ccs_cmh_acc;
+  g = ccs_cmh_acc;
+  b = ccs_cmh_acc;
+  a = 1.0;
+}
+
+// Pass 3: vertical 5-tap Gaussian mask blur.
+pass ccs_mask_blur_v : rgba32f {
+  let ccs_cmv_sig = clamp(param("blur_mask"), 0.0, 100.0);
+  let ccs_cmv_acc = 0.0;
+  if (ccs_cmv_sig < 0.0001) {
+    ccs_cmv_acc = pass_r("ccs_mask_blur_h", 0.0, 0.0, 1.0, 0.0);
+  } else {
+    let ccs_cmv_ws = 0.0;
+    for (let ccs_cmv_i = -2.0; ccs_cmv_i <= 2.0; ccs_cmv_i = ccs_cmv_i + 1.0) {
+      let ccs_cmv_w = exp(-0.5 * ccs_cmv_i * ccs_cmv_i);
+      ccs_cmv_ws = ccs_cmv_ws + ccs_cmv_w;
+      ccs_cmv_acc = ccs_cmv_acc + ccs_cmv_w * pass_r("ccs_mask_blur_h", 0.0, ccs_cmv_i * ccs_cmv_sig, 1.0, 0.0);
+    }
+    ccs_cmv_acc = ccs_cmv_acc / ccs_cmv_ws;
+  }
+  r = ccs_cmv_acc;
+  g = ccs_cmv_acc;
+  b = ccs_cmv_acc;
+  a = 1.0;
+}
+
+shader {
+  let ccs_sr = r;
+  let ccs_sg = g;
+  let ccs_sb = b;
+  let ccs_sa = clamp(a, 0.0, 1.0);
+  let ccs_w = max(width, 1.0);
+  let ccs_h = max(height, 1.0);
+  let ccs_min = min(ccs_w, ccs_h);
+  let ccs_u = (x - (ccs_w - 1.0) * 0.5) / ccs_min;
+  let ccs_v = (y - (ccs_h - 1.0) * 0.5) / ccs_min;
+
+  // Frequency clamped so the finest octave grain stays at or above ~2 px wavelength.
+  let ccs_oct = clamp(floor(param("octaves") + 0.5), 1.0, 8.0);
+  let ccs_relx = clamp(param("frequency_rel_x"), 0.01, 100.0);
+  let ccs_fmax = 0.5 * ccs_min / pow(2.0, ccs_oct - 1.0);
+  let ccs_fbase = clamp(min(clamp(param("frequency"), 0.01, 100.0), ccs_fmax), 0.001, 100.0);
+  let ccs_seed = clamp(param("seed"), 0.0, 10000.0) * 53.0 + 3.0;
+  let ccs_sx = param_x("shift_start") + param_x("shift_speed") * time;
+  let ccs_sy = param_y("shift_start") + param_y("shift_speed") * time;
+
+  // Three independent fBm channels sharing the coordinate/octave loop (early-out: no boiling, no mask work in-loop).
+  let ccs_ar = 0.0;
+  let ccs_ag = 0.0;
+  let ccs_ab = 0.0;
+  let ccs_amps = 0.0;
+  let ccs_amp = 1.0;
+  let ccs_frq = ccs_fbase;
+  for (let ccs_i = 0.0; ccs_i < ccs_oct; ccs_i += 1.0) {
+    let ccs_qx = (ccs_u + ccs_sx) * ccs_frq * ccs_relx;
+    let ccs_qy = (ccs_v + ccs_sy) * ccs_frq;
+    let ccs_sd = ccs_seed + ccs_i * 17.31;
+    ccs_ar = ccs_ar + ccs_amp * noise2(ccs_qx + 11.7, ccs_qy - 4.3, ccs_sd + 101.0);
+    ccs_ag = ccs_ag + ccs_amp * noise2(ccs_qx - 5.2, ccs_qy + 8.9, ccs_sd + 211.0);
+    ccs_ab = ccs_ab + ccs_amp * noise2(ccs_qx + 3.1, ccs_qy + 2.7, ccs_sd + 307.0);
+    ccs_amps = ccs_amps + ccs_amp;
+    ccs_amp = ccs_amp * 0.5;
+    ccs_frq = ccs_frq * 2.0;
+  }
+  let ccs_inv = 1.0 / max(ccs_amps, 0.0001);
+  let ccs_nr = clamp((ccs_ar * ccs_inv - 0.5) * 1.9 + 0.5, 0.0, 1.0);
+  let ccs_ng = clamp((ccs_ag * ccs_inv - 0.5) * 1.9 + 0.5, 0.0, 1.0);
+  let ccs_nb = clamp((ccs_ab * ccs_inv - 0.5) * 1.9 + 0.5, 0.0, 1.0);
+
+  // Brightness, Scale Colors.
+  let ccs_br = clamp(param("brightness"), 0.0, 8.0);
+  let ccs_scalr = clamp(param_r("scale_colors"), 0.0, 8.0);
+  let ccs_scalg = clamp(param_g("scale_colors"), 0.0, 8.0);
+  let ccs_scalb = clamp(param_b("scale_colors"), 0.0, 8.0);
+  ccs_nr = clamp(ccs_nr * ccs_br * ccs_scalr, 0.0, 1.0);
+  ccs_ng = clamp(ccs_ng * ccs_br * ccs_scalg, 0.0, 1.0);
+  ccs_nb = clamp(ccs_nb * ccs_br * ccs_scalb, 0.0, 1.0);
+
+  // Saturation around Rec.709 luma (0..10; 0 is monochrome).
+  let ccs_sat = clamp(param("saturation"), 0.0, 10.0);
+  if (abs(ccs_sat - 1.0) > 0.00001) {
+    let ccs_yl = ccs_luma(ccs_nr, ccs_ng, ccs_nb);
+    ccs_nr = clamp(ccs_yl + (ccs_nr - ccs_yl) * ccs_sat, 0.0, 1.0);
+    ccs_ng = clamp(ccs_yl + (ccs_ng - ccs_yl) * ccs_sat, 0.0, 1.0);
+    ccs_nb = clamp(ccs_yl + (ccs_nb - ccs_yl) * ccs_sat, 0.0, 1.0);
+  }
+
+  // Offset (gray value added to every channel, -8..2).
+  let ccs_off = clamp(param("offset"), -8.0, 2.0);
+  if (abs(ccs_off) > 0.000001) {
+    ccs_nr = clamp(ccs_nr + ccs_off, 0.0, 1.0);
+    ccs_ng = clamp(ccs_ng + ccs_off, 0.0, 1.0);
+    ccs_nb = clamp(ccs_nb + ccs_off, 0.0, 1.0);
+  }
+  let ccs_cr = ccs_nr;
+  let ccs_cg = ccs_ng;
+  let ccs_cb = ccs_nb;
+
+  // Background layer: optional background input overrides the implicit source.
+  let ccs_bgon = input_available("background");
+  let ccs_br0 = ccs_bgon ? input_r("background", x, y, 0.0, 0.0) : ccs_sr;
+  let ccs_bg0 = ccs_bgon ? input_g("background", x, y, 0.0, 0.0) : ccs_sg;
+  let ccs_bb0 = ccs_bgon ? input_b("background", x, y, 0.0, 0.0) : ccs_sb;
+  let ccs_ba0 = ccs_bgon ? clamp(input_a("background", x, y, 0.0, 0.0), 0.0, 1.0) : ccs_sa;
+  let ccs_in_all = param_enum_is("input_opacity", "All Opaque");
+  let ccs_in_pre = param_enum_is("input_opacity", "As Premult");
+  let ccs_bi = (ccs_ba0 > 0.00001) ? 1.0 / ccs_ba0 : 0.0;
+  let ccs_bgr0 = ccs_in_all ? clamp(ccs_br0, 0.0, 1.0) : (ccs_in_pre ? clamp(ccs_br0, 0.0, 1.0) : clamp(ccs_br0 * ccs_bi, 0.0, 1.0));
+  let ccs_bgg0 = ccs_in_all ? clamp(ccs_bg0, 0.0, 1.0) : (ccs_in_pre ? clamp(ccs_bg0, 0.0, 1.0) : clamp(ccs_bg0 * ccs_bi, 0.0, 1.0));
+  let ccs_bgb0 = ccs_in_all ? clamp(ccs_bb0, 0.0, 1.0) : (ccs_in_pre ? clamp(ccs_bb0, 0.0, 1.0) : clamp(ccs_bb0 * ccs_bi, 0.0, 1.0));
+  let ccs_bgb = clamp(param("bg_brightness"), 0.0, 8.0);
+  let ccs_bkr = clamp(ccs_bgr0 * ccs_bgb, 0.0, 1.0);
+  let ccs_bkg = clamp(ccs_bgg0 * ccs_bgb, 0.0, 1.0);
+  let ccs_bkb = clamp(ccs_bgb0 * ccs_bgb, 0.0, 1.0);
+
+  // Combine the texture with the Background (straight channels).
+  let ccs_mode = param_enum("combine");
+  let ccs_or = ccs_cr;
+  let ccs_og = ccs_cg;
+  let ccs_ob = ccs_cb;
+  if (ccs_mode == 1.0) {
+    ccs_or = ccs_cr * ccs_bkr;
+    ccs_og = ccs_cg * ccs_bkg;
+    ccs_ob = ccs_cb * ccs_bkb;
+  } else if (ccs_mode == 2.0) {
+    ccs_or = ccs_cr + ccs_bkr;
+    ccs_og = ccs_cg + ccs_bkg;
+    ccs_ob = ccs_cb + ccs_bkb;
+  } else if (ccs_mode == 3.0) {
+    ccs_or = ccs_cr + ccs_bkr - ccs_cr * ccs_bkr;
+    ccs_og = ccs_cg + ccs_bkg - ccs_cg * ccs_bkg;
+    ccs_ob = ccs_cb + ccs_bkb - ccs_cb * ccs_bkb;
+  } else if (ccs_mode == 4.0) {
+    ccs_or = abs(ccs_cr - ccs_bkr);
+    ccs_og = abs(ccs_cg - ccs_bkg);
+    ccs_ob = abs(ccs_cb - ccs_bkb);
+  } else if (ccs_mode == 5.0) {
+    ccs_or = (ccs_bkr < 0.5) ? (2.0 * ccs_bkr * ccs_cr) : (1.0 - 2.0 * (1.0 - ccs_bkr) * (1.0 - ccs_cr));
+    ccs_og = (ccs_bkg < 0.5) ? (2.0 * ccs_bkg * ccs_cg) : (1.0 - 2.0 * (1.0 - ccs_bkg) * (1.0 - ccs_cg));
+    ccs_ob = (ccs_bkb < 0.5) ? (2.0 * ccs_bkb * ccs_cb) : (1.0 - 2.0 * (1.0 - ccs_bkb) * (1.0 - ccs_cb));
+  }
+  ccs_or = clamp(ccs_or, 0.0, 1.0);
+  ccs_og = clamp(ccs_og, 0.0, 1.0);
+  ccs_ob = clamp(ccs_ob, 0.0, 1.0);
+
+  // Output opacity: All Opaque forces alpha 1; Copy From Input copies source alpha.
+  let ccs_out_all = param_enum_is("output_opacity", "All Opaque");
+  let ccs_oa = (ccs_out_all || ccs_in_all) ? 1.0 : ccs_sa;
+
+  // Mask crossfade: white uses the effect result, black uses the Source clip.
+  let ccs_use = param_bool("use_mask") && input_available("mask");
+  if (ccs_use) {
+    let ccs_sinv = (ccs_sa > 0.00001) ? 1.0 / ccs_sa : 0.0;
+    let ccs_ssr = ccs_in_all ? clamp(ccs_sr, 0.0, 1.0) : (ccs_in_pre ? clamp(ccs_sr, 0.0, 1.0) : clamp(ccs_sr * ccs_sinv, 0.0, 1.0));
+    let ccs_ssg = ccs_in_all ? clamp(ccs_sg, 0.0, 1.0) : (ccs_in_pre ? clamp(ccs_sg, 0.0, 1.0) : clamp(ccs_sg * ccs_sinv, 0.0, 1.0));
+    let ccs_ssb = ccs_in_all ? clamp(ccs_sb, 0.0, 1.0) : (ccs_in_pre ? clamp(ccs_sb, 0.0, 1.0) : clamp(ccs_sb * ccs_sinv, 0.0, 1.0));
+    let ccs_mv = clamp(pass_r("ccs_mask_blur_v", 0.0, 0.0, 1.0, 0.0), 0.0, 1.0);
+    let ccs_mf = param_bool("invert_mask") ? (1.0 - ccs_mv) : ccs_mv;
+    ccs_or = mix(ccs_ssr, ccs_or, ccs_mf);
+    ccs_og = mix(ccs_ssg, ccs_og, ccs_mf);
+    ccs_ob = mix(ccs_ssb, ccs_ob, ccs_mf);
+  }
+
+  r = clamp(ccs_or * ccs_oa, 0.0, 1.0);
+  g = clamp(ccs_og * ccs_oa, 0.0, 1.0);
+  b = clamp(ccs_ob * ccs_oa, 0.0, 1.0);
+  a = ccs_oa;
+}

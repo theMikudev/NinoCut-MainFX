@@ -1,0 +1,320 @@
+// Universe ChromaTown - NinoCut MainFX clean-room v3 remake (catalog fx-rg-universe-chromatown)
+// Warping + blur + pseudo light rays: accumulates transformed source samples along a trajectory between
+// two control transforms (Start and End Position/Scale/Rotation/Lens Distortion/Blur), coloring the
+// subdivisions with Chromatic Spectrum, Start/End Colorize or Start/End Fill, with Falloff, Completeness,
+// Colorfulness, Linear Gamma, Repeat Edges, Composite Original and Draw Overlay guides.
+output rgba8;
+
+// ---- HSV -> RGB helpers (clean-room spectral palette) ----
+fn cth_v(p, q, t) = (t < 0.16666667) ? (p + (q - p) * 6.0 * t) : ((t < 0.5) ? q : ((t < 0.66666667) ? (p + (q - p) * (0.66666667 - t) * 6.0) : p));
+fn cth_r(h, s, v) = cth_v(v * (1.0 - s), v * (1.0 - s * (h * 6.0 - floor(h * 6.0))), fract(h + 0.33333333));
+fn cth_g(h, s, v) = cth_v(v * (1.0 - s), v * (1.0 - s * (h * 6.0 - floor(h * 6.0))), fract(h));
+fn cth_b(h, s, v) = cth_v(v * (1.0 - s), v * (1.0 - s * (h * 6.0 - floor(h * 6.0))), fract(h - 0.33333333));
+
+// ---- sRGB <-> CIELAB (D65) helpers for Start/End Color Interpolation = LAB ----
+fn ctf_lin(c) = (c <= 0.04045) ? (c / 12.92) : pow((c + 0.055) / 1.055, 2.4);
+fn ctf_gam(c) = (c <= 0.0031308) ? (12.92 * c) : (1.055 * pow(max(c, 0.0), 0.41666667) - 0.055);
+fn ctf_f(t) = (t > 0.008856) ? pow(max(t, 0.0), 0.33333333) : (7.787 * t + 0.13793103);
+fn ctf_fi(t) = (t > 0.206897) ? (t * t * t) : ((t - 0.13793103) / 7.787);
+fn ctf_yy(r, g, b) = 0.2126729 * ctf_lin(r) + 0.7151522 * ctf_lin(g) + 0.0721750 * ctf_lin(b);
+fn ctl_L(r, g, b) = 116.0 * ctf_f(ctf_yy(r, g, b)) - 16.0;
+fn ctl_A(r, g, b) = 500.0 * (ctf_f((0.4124564 * ctf_lin(r) + 0.3575761 * ctf_lin(g) + 0.1804375 * ctf_lin(b)) / 0.95047) - ctf_f(ctf_yy(r, g, b)));
+fn ctl_B(r, g, b) = 200.0 * (ctf_f(ctf_yy(r, g, b)) - ctf_f((0.0193339 * ctf_lin(r) + 0.1191920 * ctf_lin(g) + 0.9503041 * ctf_lin(b)) / 1.08883));
+fn ctl_r(L, a, b) = ctf_gam(3.2404542 * 0.95047 * ctf_fi((L + 16.0) / 116.0 + a / 500.0) - 1.5371385 * ctf_fi((L + 16.0) / 116.0) - 0.4985314 * 1.08883 * ctf_fi((L + 16.0) / 116.0 - b / 200.0));
+fn ctl_g(L, a, b) = ctf_gam(-0.9692660 * 0.95047 * ctf_fi((L + 16.0) / 116.0 + a / 500.0) + 1.8760108 * ctf_fi((L + 16.0) / 116.0) + 0.0415560 * 1.08883 * ctf_fi((L + 16.0) / 116.0 - b / 200.0));
+fn ctl_b(L, a, b) = ctf_gam(0.0556434 * 0.95047 * ctf_fi((L + 16.0) / 116.0 + a / 500.0) - 0.2040259 * ctf_fi((L + 16.0) / 116.0) + 1.0572252 * 1.08883 * ctf_fi((L + 16.0) / 116.0 - b / 200.0));
+
+shader {
+  // Style
+  let ct_style = param_enum("chroma_style");
+  let ct_fmode = param_enum("falloff");
+  let ct_gamma = clamp(param("falloff_gamma"), 0.0, 100.0) / 50.0;
+  let ct_comp = clamp(param("completeness"), 0.0, 100.0) / 100.0;
+  let ct_cen = clamp(param("completeness_center"), -100.0, 100.0) / 100.0;
+  let ct_capped = param_bool("completeness_capped");
+  let ct_ctint = clamp(param("chroma_tint"), -100.0, 100.0);
+  let ct_norm = clamp(param("color_normalization"), 0.0, 100.0) / 100.0;
+  let ct_swp = param_bool("swap_start_end");
+  let ct_lab = param_enum_is("color_interp", "LAB");
+  let ct_wrap = 0.0;
+  if (param_bool("repeat_edges")) { ct_wrap = 1.0; }
+  let ct_linear = param_bool("linear_gamma");
+  let ct_compmode = param_enum("composite_original");
+  let ct_draw = param_bool("draw_overlay");
+  let ct_steps = clamp(round(4.0 + clamp(param("quality"), 0.0, 100.0) * 0.1), 4.0, 12.0);
+
+  // Trajectory window t in [t0, t1] (uncapped windows extrapolate beyond Start/End).
+  let ct_t0 = ct_cen;
+  let ct_t1 = ct_cen + ct_comp;
+  if (ct_capped) {
+    ct_t0 = clamp(ct_t0, 0.0, 1.0);
+    ct_t1 = clamp(ct_t1, 0.0, 1.0);
+  }
+  if (ct_t1 < ct_t0) {
+    let ct_tswap = ct_t1;
+    ct_t1 = ct_t0;
+    ct_t0 = ct_tswap;
+  }
+
+  // Start / End transforms (pixel offsets from control points).
+  let ct_s_px = param_x("start_position");
+  let ct_s_py = param_y("start_position");
+  let ct_e_px = param_x("end_position");
+  let ct_e_py = param_y("end_position");
+  let ct_s_uni = param_bool("uniform_start_scale");
+  let ct_e_uni = param_bool("uniform_end_scale");
+  let ct_s_sx = ct_s_uni ? clamp(param("start_scale"), 1.0, 500.0) : clamp(param("start_scale_x"), 1.0, 500.0);
+  let ct_s_sy = ct_s_uni ? clamp(param("start_scale"), 1.0, 500.0) : clamp(param("start_scale_y"), 1.0, 500.0);
+  let ct_e_sx = ct_e_uni ? clamp(param("end_scale"), 1.0, 500.0) : clamp(param("end_scale_x"), 1.0, 500.0);
+  let ct_e_sy = ct_e_uni ? clamp(param("end_scale"), 1.0, 500.0) : clamp(param("end_scale_y"), 1.0, 500.0);
+  let ct_s_rot = clamp(param("start_rotation"), -360.0, 360.0);
+  let ct_e_rot = clamp(param("end_rotation"), -360.0, 360.0);
+  let ct_s_len = clamp(param("start_lens_distortion"), -100.0, 100.0) / 100.0;
+  let ct_e_len = clamp(param("end_lens_distortion"), -100.0, 100.0) / 100.0;
+  let ct_s_blur = clamp(param("start_blur"), 0.0, 100.0);
+  let ct_e_blur = clamp(param("end_blur"), 0.0, 100.0);
+
+  // Start / End colors, optionally swapped, with Color Amount saturation.
+  let ct_sc_r = ct_swp ? clamp(param_r("end_color"), 0.0, 1.0) : clamp(param_r("start_color"), 0.0, 1.0);
+  let ct_sc_g = ct_swp ? clamp(param_g("end_color"), 0.0, 1.0) : clamp(param_g("start_color"), 0.0, 1.0);
+  let ct_sc_b = ct_swp ? clamp(param_b("end_color"), 0.0, 1.0) : clamp(param_b("start_color"), 0.0, 1.0);
+  let ct_ec_r = ct_swp ? clamp(param_r("start_color"), 0.0, 1.0) : clamp(param_r("end_color"), 0.0, 1.0);
+  let ct_ec_g = ct_swp ? clamp(param_g("start_color"), 0.0, 1.0) : clamp(param_g("end_color"), 0.0, 1.0);
+  let ct_ec_b = ct_swp ? clamp(param_b("start_color"), 0.0, 1.0) : clamp(param_b("end_color"), 0.0, 1.0);
+  let ct_samt = clamp(param("start_color_amount"), 0.0, 100.0) / 100.0;
+  let ct_eamt = clamp(param("end_color_amount"), 0.0, 100.0) / 100.0;
+  let ct_sl = 0.2126 * ct_sc_r + 0.7152 * ct_sc_g + 0.0722 * ct_sc_b;
+  let ct_el = 0.2126 * ct_ec_r + 0.7152 * ct_ec_g + 0.0722 * ct_ec_b;
+  let ct_csr = mix(ct_sl, ct_sc_r, ct_samt);
+  let ct_csg = mix(ct_sl, ct_sc_g, ct_samt);
+  let ct_csb = mix(ct_sl, ct_sc_b, ct_samt);
+  let ct_cer = mix(ct_el, ct_ec_r, ct_eamt);
+  let ct_ceg = mix(ct_el, ct_ec_g, ct_eamt);
+  let ct_ceb = mix(ct_el, ct_ec_b, ct_eamt);
+  let ct_sL = ctl_L(ct_csr, ct_csg, ct_csb);
+  let ct_sA = ctl_A(ct_csr, ct_csg, ct_csb);
+  let ct_sB = ctl_B(ct_csr, ct_csg, ct_csb);
+  let ct_eL = ctl_L(ct_cer, ct_ceg, ct_ceb);
+  let ct_eA = ctl_A(ct_cer, ct_ceg, ct_ceb);
+  let ct_eB = ctl_B(ct_cer, ct_ceg, ct_ceb);
+
+  // Accumulate weighted straight color and alpha coverage along the trajectory.
+  let ct_accr = 0.0;
+  let ct_accg = 0.0;
+  let ct_accb = 0.0;
+  let ct_acca = 0.0;
+  let ct_wsum = 0.0;
+  for (let ct_k = 0.0; ct_k < ct_steps; ct_k += 1.0) {
+    let ct_ft = (ct_k + 0.5) / ct_steps;
+    let ct_t = mix(ct_t0, ct_t1, ct_ft);
+    let ct_tc = clamp(ct_t, 0.0, 1.0);
+
+    // Falloff weight along the trajectory.
+    let ct_w = 1.0;
+    if (ct_fmode > 0.5) {
+      let ct_u = smoothstep(0.0, 1.0, ct_tc);
+      if (ct_fmode < 1.5) {
+        ct_w = ct_u;
+      } else if (ct_fmode < 2.5) {
+        ct_w = 1.0 - ct_u;
+      } else {
+        ct_w = 4.0 * ct_u * (1.0 - ct_u);
+      }
+      ct_w = pow(max(ct_w, 0.000001), ct_gamma);
+    }
+
+    // Interpolated transform between Start and End.
+    let ct_cxp = mix(ct_s_px, ct_e_px, ct_t) * width;
+    let ct_cyp = mix(ct_s_py, ct_e_py, ct_t) * height;
+    let ct_sclx = max(mix(ct_s_sx, ct_e_sx, ct_t), 1.0) / 100.0;
+    let ct_scly = max(mix(ct_s_sy, ct_e_sy, ct_t), 1.0) / 100.0;
+    let ct_rot = radians(mix(ct_s_rot, ct_e_rot, ct_t));
+    let ct_len = mix(ct_s_len, ct_e_len, ct_t);
+    let ct_blur = mix(ct_s_blur, ct_e_blur, ct_t) * 0.12;
+    let ct_ox = x + 0.5 - ct_cxp;
+    let ct_oy = y + 0.5 - ct_cyp;
+    let ct_nx = ct_ox / max(width * 0.5, 1.0);
+    let ct_ny = ct_oy / max(height * 0.5, 1.0);
+    let ct_rad2 = ct_nx * ct_nx + ct_ny * ct_ny;
+    let ct_lf = clamp(1.0 - ct_len * 0.35 * ct_rad2, 0.1, 4.0);
+    let ct_dx = ct_ox * ct_lf;
+    let ct_dy = ct_oy * ct_lf;
+    let ct_cosr = cos(ct_rot);
+    let ct_sinr = sin(ct_rot);
+    let ct_rx = (ct_dx * ct_cosr + ct_dy * ct_sinr) / ct_sclx;
+    let ct_ry = (-ct_dx * ct_sinr + ct_dy * ct_cosr) / ct_scly;
+    let ct_bl = (ct_ft - 0.5) * ct_blur;
+    let ct_rl = max(hypot(ct_dx, ct_dy), 0.0001);
+    let ct_smpX = (width - 1.0) * 0.5 + ct_rx + (ct_dx / ct_rl * ct_bl) / ct_sclx;
+    let ct_smpY = (height - 1.0) * 0.5 + ct_ry + (ct_dy / ct_rl * ct_bl) / ct_scly;
+
+    let ct_pa = clamp(input_a("source", ct_smpX, ct_smpY, 1.0, ct_wrap), 0.0, 1.0);
+    if (ct_pa > 0.0001) {
+      let ct_inv = 1.0 / ct_pa;
+      let ct_xr = clamp(input_r("source", ct_smpX, ct_smpY, 1.0, ct_wrap) * ct_inv, 0.0, 1.0);
+      let ct_xg = clamp(input_g("source", ct_smpX, ct_smpY, 1.0, ct_wrap) * ct_inv, 0.0, 1.0);
+      let ct_xb = clamp(input_b("source", ct_smpX, ct_smpY, 1.0, ct_wrap) * ct_inv, 0.0, 1.0);
+      if (ct_linear) {
+        ct_xr = pow(ct_xr, 2.2);
+        ct_xg = pow(ct_xg, 2.2);
+        ct_xb = pow(ct_xb, 2.2);
+      }
+      let ct_lum = 0.2126 * ct_xr + 0.7152 * ct_xg + 0.0722 * ct_xb;
+
+      let ct_or = ct_xr;
+      let ct_og = ct_xg;
+      let ct_ob = ct_xb;
+      if (ct_style < 0.5) {
+        // Chromatic Spectrum: hue runs along the trajectory; Chroma Tint skews saturation from start to end.
+        let ct_hue = fract(ct_t * 0.92 + 0.02);
+        let ct_sat = clamp(1.0 + (ct_ctint / 100.0) * (1.0 - 2.0 * ct_tc), 0.0, 1.0);
+        let ct_spr = cth_r(ct_hue, 1.0, 1.0);
+        let ct_spg = cth_g(ct_hue, 1.0, 1.0);
+        let ct_spb = cth_b(ct_hue, 1.0, 1.0);
+        ct_or = ct_xr * mix(1.0, ct_spr, ct_sat);
+        ct_og = ct_xg * mix(1.0, ct_spg, ct_sat);
+        ct_ob = ct_xb * mix(1.0, ct_spb, ct_sat);
+      } else {
+        // Start/End gradient color (RGB or CIELAB interpolation).
+        let ct_gr = ct_csr;
+        let ct_gg = ct_csg;
+        let ct_gb = ct_csb;
+        if (ct_lab) {
+          let ct_ll = mix(ct_sL, ct_eL, ct_tc);
+          let ct_la = mix(ct_sA, ct_eA, ct_tc);
+          let ct_lb = mix(ct_sB, ct_eB, ct_tc);
+          ct_gr = clamp(ctl_r(ct_ll, ct_la, ct_lb), 0.0, 1.0);
+          ct_gg = clamp(ctl_g(ct_ll, ct_la, ct_lb), 0.0, 1.0);
+          ct_gb = clamp(ctl_b(ct_ll, ct_la, ct_lb), 0.0, 1.0);
+        } else {
+          ct_gr = mix(ct_csr, ct_cer, ct_tc);
+          ct_gg = mix(ct_csg, ct_ceg, ct_tc);
+          ct_gb = mix(ct_csb, ct_ceb, ct_tc);
+        }
+        if (ct_style < 1.5) {
+          // Start/End Colorize: tint/multiply the source by the gradient color.
+          ct_or = ct_xr * ct_gr;
+          ct_og = ct_xg * ct_gg;
+          ct_ob = ct_xb * ct_gb;
+        } else {
+          // Start/End Fill: solid gradient color modulated by source luminance.
+          let ct_fk = 0.15 + 0.85 * ct_lum;
+          ct_or = ct_gr * ct_fk;
+          ct_og = ct_gg * ct_fk;
+          ct_ob = ct_gb * ct_fk;
+        }
+        // Color Normalization: converge on the image's original sample color.
+        if (ct_norm > 0.0001) {
+          ct_or = mix(ct_or, ct_xr, ct_norm);
+          ct_og = mix(ct_og, ct_xg, ct_norm);
+          ct_ob = mix(ct_ob, ct_xb, ct_norm);
+        }
+      }
+      ct_accr = ct_accr + ct_or * ct_pa * ct_w;
+      ct_accg = ct_accg + ct_og * ct_pa * ct_w;
+      ct_accb = ct_accb + ct_ob * ct_pa * ct_w;
+      ct_acca = ct_acca + ct_pa * ct_w;
+    }
+    ct_wsum = ct_wsum + ct_w;
+  }
+
+  // Resolve accumulated straight color + coverage.
+  let ct_er = 0.0;
+  let ct_eg = 0.0;
+  let ct_eb = 0.0;
+  if (ct_acca > 0.0001) {
+    let ct_ainv = 1.0 / ct_acca;
+    ct_er = ct_accr * ct_ainv;
+    ct_eg = ct_accg * ct_ainv;
+    ct_eb = ct_accb * ct_ainv;
+  }
+  let ct_cover = ct_acca / max(ct_wsum, 0.0001);
+  let ct_cf = clamp(param("colorfulness"), 0.0, 300.0) / 100.0;
+  if (abs(ct_cf - 1.0) > 0.0001) {
+    let ct_cl = 0.2126 * ct_er + 0.7152 * ct_eg + 0.0722 * ct_eb;
+    ct_er = mix(ct_cl, ct_er, ct_cf);
+    ct_eg = mix(ct_cl, ct_eg, ct_cf);
+    ct_eb = mix(ct_cl, ct_eb, ct_cf);
+  }
+  if (ct_linear) {
+    ct_er = pow(clamp(ct_er, 0.0, 1.0), 0.45454545);
+    ct_eg = pow(clamp(ct_eg, 0.0, 1.0), 0.45454545);
+    ct_eb = pow(clamp(ct_eb, 0.0, 1.0), 0.45454545);
+  }
+  ct_er = clamp(ct_er, 0.0, 1.0);
+  ct_eg = clamp(ct_eg, 0.0, 1.0);
+  ct_eb = clamp(ct_eb, 0.0, 1.0);
+
+  // Effect layer (premultiplied) with Alpha parameter.
+  let ct_alp = clamp(param("alpha"), 0.0, 100.0) / 100.0;
+  let ct_ea2 = clamp(ct_cover * ct_alp, 0.0, 1.0);
+  let ct_fr = ct_er * ct_ea2;
+  let ct_fg = ct_eg * ct_ea2;
+  let ct_fb = ct_eb * ct_ea2;
+
+  // Composite Original: 0 None, 1 Screen, 2 Add, 3 Behind, 4 In Front.
+  let ct_outr = 0.0;
+  let ct_outg = 0.0;
+  let ct_outb = 0.0;
+  let ct_outa = 0.0;
+  let ct_srcr = clamp(r, 0.0, 1.0);
+  let ct_srcg = clamp(g, 0.0, 1.0);
+  let ct_srcb = clamp(b, 0.0, 1.0);
+  let ct_srca = clamp(a, 0.0, 1.0);
+  if (ct_compmode < 0.5) {
+    ct_outr = ct_fr;
+    ct_outg = ct_fg;
+    ct_outb = ct_fb;
+    ct_outa = ct_ea2;
+  } else if (ct_compmode < 1.5) {
+    ct_outr = ct_fr + ct_srcr - ct_fr * ct_srcr;
+    ct_outg = ct_fg + ct_srcg - ct_fg * ct_srcg;
+    ct_outb = ct_fb + ct_srcb - ct_fb * ct_srcb;
+    ct_outa = clamp(ct_ea2 + ct_srca - ct_ea2 * ct_srca, 0.0, 1.0);
+  } else if (ct_compmode < 2.5) {
+    ct_outr = clamp(ct_fr + ct_srcr, 0.0, 1.0);
+    ct_outg = clamp(ct_fg + ct_srcg, 0.0, 1.0);
+    ct_outb = clamp(ct_fb + ct_srcb, 0.0, 1.0);
+    ct_outa = clamp(ct_ea2 + ct_srca, 0.0, 1.0);
+  } else if (ct_compmode < 3.5) {
+    ct_outr = ct_fr * (1.0 - ct_srca) + ct_srcr;
+    ct_outg = ct_fg * (1.0 - ct_srca) + ct_srcg;
+    ct_outb = ct_fb * (1.0 - ct_srca) + ct_srcb;
+    ct_outa = clamp(ct_ea2 * (1.0 - ct_srca) + ct_srca, 0.0, 1.0);
+  } else {
+    ct_outr = ct_fr + ct_srcr * (1.0 - ct_ea2);
+    ct_outg = ct_fg + ct_srcg * (1.0 - ct_ea2);
+    ct_outb = ct_fb + ct_srcb * (1.0 - ct_ea2);
+    ct_outa = clamp(ct_ea2 + ct_srca * (1.0 - ct_ea2), 0.0, 1.0);
+  }
+
+  // Draw Overlay: Start and End guides (ring + crosshair + center dot) in their colors.
+  if (ct_draw) {
+    let ct_mrad = max(8.0, min(width, height) * 0.025);
+    let ct_sdx = (x + 0.5) - ct_s_px * width;
+    let ct_sdy = (y + 0.5) - ct_s_py * height;
+    let ct_sdd = hypot(ct_sdx, ct_sdy);
+    let ct_sm = step(abs(ct_sdd - ct_mrad), 1.5) + step(ct_sdd, 2.5) + step(abs(ct_sdy), 1.2) * step(abs(ct_sdx), ct_mrad * 1.5) + step(abs(ct_sdx), 1.2) * step(abs(ct_sdy), ct_mrad * 1.5);
+    ct_sm = clamp(ct_sm, 0.0, 1.0);
+    let ct_edx = (x + 0.5) - ct_e_px * width;
+    let ct_edy = (y + 0.5) - ct_e_py * height;
+    let ct_edd = hypot(ct_edx, ct_edy);
+    let ct_em = step(abs(ct_edd - ct_mrad), 1.5) + step(ct_edd, 2.5) + step(abs(ct_edy), 1.2) * step(abs(ct_edx), ct_mrad * 1.5) + step(abs(ct_edx), 1.2) * step(abs(ct_edy), ct_mrad * 1.5);
+    ct_em = clamp(ct_em, 0.0, 1.0);
+    // End guide then Start guide over the composite.
+    ct_outr = ct_cer * ct_em + ct_outr * (1.0 - ct_em);
+    ct_outg = ct_ceg * ct_em + ct_outg * (1.0 - ct_em);
+    ct_outb = ct_ceb * ct_em + ct_outb * (1.0 - ct_em);
+    ct_outa = clamp(ct_em + ct_outa * (1.0 - ct_em), 0.0, 1.0);
+    ct_outr = ct_csr * ct_sm + ct_outr * (1.0 - ct_sm);
+    ct_outg = ct_csg * ct_sm + ct_outg * (1.0 - ct_sm);
+    ct_outb = ct_csb * ct_sm + ct_outb * (1.0 - ct_sm);
+    ct_outa = clamp(ct_sm + ct_outa * (1.0 - ct_sm), 0.0, 1.0);
+  }
+
+  let ct_oa = clamp(ct_outa, 0.0, 1.0);
+  r = clamp(ct_outr, 0.0, ct_oa);
+  g = clamp(ct_outg, 0.0, ct_oa);
+  b = clamp(ct_outb, 0.0, ct_oa);
+  a = ct_oa;
+}

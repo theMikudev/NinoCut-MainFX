@@ -1,0 +1,242 @@
+// DissolveGlintRainbow - NinoCut MainFX (v3)
+// Clean-room remake of the documented Boris FX Sapphire 2027 DissolveGlintRainbow transition.
+// Pass hi_from/hi_to extract thresholded highlights from each clip; the final shader accumulates a bounded 4-axis,
+// 3-tap, per-channel-shifted rainbow glint plus centre glow over the base dissolve. Nearest pass lookups only.
+output rgba8;
+
+fn gr_speed_p(p, speed) = clamp((p - 0.5) * speed + 0.5, 0.0, 1.0);
+fn gr_valid(px, py, ww, hh, expf) =
+  (expf < 0.5) ? 1.0 : (((px >= 0.0) && (px <= ww - 1.0) && (py >= 0.0) && (py <= hh - 1.0)) ? 1.0 : 0.0);
+
+// ----- Pass 1: highlight buffer from the source / From clip -----
+pass hi_from : rgba32f {
+  r = 0.0; g = 0.0; b = 0.0; a = 0.0;
+  let gr_hf_raw = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let gr_hf_tot = duration * fps;
+    gr_hf_raw = (gr_hf_tot > 1.000001) ? clamp(frame / (gr_hf_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let gr_hf_p = gr_hf_raw;
+  if (param_enum_is("transition_dir", "Dissolve On from Bg")) { gr_hf_p = 1.0 - gr_hf_p; }
+  if (gr_hf_p > 0.0 && gr_hf_p < 1.0 && param("glint_brightness") > 0.00001 && param("glint_size") > 0.00001) {
+    let gr_hf_pd = gr_speed_p(gr_hf_p, clamp(param("dissolve_speed"), 1.0, 10.0));
+    let gr_hf_fw = 1.0 - gr_hf_pd;
+    if (gr_hf_fw > 0.00001) {
+      let gr_hf_sa = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+      let gr_hf_su = (gr_hf_sa > 0.00001) ? (1.0 / gr_hf_sa) : 0.0;
+      let gr_hf_sr = clamp(sample_r(0.0, 0.0) * gr_hf_su, 0.0, 1.0);
+      let gr_hf_sg = clamp(sample_g(0.0, 0.0) * gr_hf_su, 0.0, 1.0);
+      let gr_hf_sb = clamp(sample_b(0.0, 0.0) * gr_hf_su, 0.0, 1.0);
+      let gr_hf_lu = 0.2126 * gr_hf_sr + 0.7152 * gr_hf_sg + 0.0722 * gr_hf_sb;
+      let gr_hf_thr = max(param("glint_threshold") + param("from_offset_threshold"), 0.0);
+      let gr_hf_soft = clamp(param("glint_threshold_blur"), 0.0, 1.0);
+      let gr_hf_den = max(1.0 - gr_hf_thr, 0.05) + gr_hf_soft * 2.0;
+      let gr_hf_w = clamp((gr_hf_lu - gr_hf_thr - gr_hf_soft * 0.5) / gr_hf_den, 0.0, 1.0);
+      gr_hf_w *= clamp(param("rel_from_brightness"), 0.0, 8.0) * gr_hf_fw;
+      let gr_hf_cr = param_r("rel_from_color");
+      let gr_hf_cg = param_g("rel_from_color");
+      let gr_hf_cb = param_b("rel_from_color");
+      r = max(gr_hf_sr * gr_hf_w * gr_hf_cr, 0.0);
+      g = max(gr_hf_sg * gr_hf_w * gr_hf_cg, 0.0);
+      b = max(gr_hf_sb * gr_hf_w * gr_hf_cb, 0.0);
+      a = max(r, max(g, b));
+    }
+  }
+}
+
+// ----- Pass 2: highlight buffer from the to / incoming clip -----
+pass hi_to : rgba32f {
+  r = 0.0; g = 0.0; b = 0.0; a = 0.0;
+  let gr_ht_raw = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let gr_ht_tot = duration * fps;
+    gr_ht_raw = (gr_ht_tot > 1.000001) ? clamp(frame / (gr_ht_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let gr_ht_p = gr_ht_raw;
+  if (param_enum_is("transition_dir", "Dissolve On from Bg")) { gr_ht_p = 1.0 - gr_ht_p; }
+  if (gr_ht_p > 0.0 && gr_ht_p < 1.0 && param("glint_brightness") > 0.00001 && param("glint_size") > 0.00001) {
+    let gr_ht_pd = gr_speed_p(gr_ht_p, clamp(param("dissolve_speed"), 1.0, 10.0));
+    if (gr_ht_pd > 0.00001) {
+      let gr_ht_ta = clamp(input_a("to", x, y, 0.0, 0.0), 0.0, 1.0);
+      let gr_ht_tu = (gr_ht_ta > 0.00001) ? (1.0 / gr_ht_ta) : 0.0;
+      let gr_ht_tr = clamp(input_r("to", x, y, 0.0, 0.0) * gr_ht_tu, 0.0, 1.0);
+      let gr_ht_tg = clamp(input_g("to", x, y, 0.0, 0.0) * gr_ht_tu, 0.0, 1.0);
+      let gr_ht_tb = clamp(input_b("to", x, y, 0.0, 0.0) * gr_ht_tu, 0.0, 1.0);
+      let gr_ht_lu = 0.2126 * gr_ht_tr + 0.7152 * gr_ht_tg + 0.0722 * gr_ht_tb;
+      let gr_ht_thr = max(param("glint_threshold") + param("to_offset_threshold"), 0.0);
+      let gr_ht_soft = clamp(param("glint_threshold_blur"), 0.0, 1.0);
+      let gr_ht_den = max(1.0 - gr_ht_thr, 0.05) + gr_ht_soft * 2.0;
+      let gr_ht_w = clamp((gr_ht_lu - gr_ht_thr - gr_ht_soft * 0.5) / gr_ht_den, 0.0, 1.0);
+      gr_ht_w *= clamp(param("rel_to_brightness"), 0.0, 8.0) * gr_ht_pd;
+      let gr_ht_cr = param_r("rel_to_color");
+      let gr_ht_cg = param_g("rel_to_color");
+      let gr_ht_cb = param_b("rel_to_color");
+      r = max(gr_ht_tr * gr_ht_w * gr_ht_cr, 0.0);
+      g = max(gr_ht_tg * gr_ht_w * gr_ht_cg, 0.0);
+      b = max(gr_ht_tb * gr_ht_w * gr_ht_cb, 0.0);
+      a = max(r, max(g, b));
+    }
+  }
+}
+
+// ----- Final: base dissolve + bounded rainbow glint accumulation -----
+shader {
+  let gr_raw = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let gr_tot = duration * fps;
+    gr_raw = (gr_tot > 1.000001) ? clamp(frame / (gr_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let gr_p = gr_raw;
+  if (param_enum_is("transition_dir", "Dissolve On from Bg")) { gr_p = 1.0 - gr_p; }
+
+  if (gr_p <= 0.0) {
+    r = r;
+    g = g;
+    b = b;
+    a = a;
+  } else if (gr_p >= 1.0) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    let gr_pd = gr_speed_p(gr_p, clamp(param("dissolve_speed"), 1.0, 10.0));
+    let gr_all = param_enum_is("opacity", "All Opaque");
+    let gr_pre = param_enum_is("opacity", "As Premult");
+
+    // Base dissolve in the selected opacity workspace.
+    let gr_sa0 = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+    let gr_ta0 = clamp(input_a("to", x, y, 0.0, 0.0), 0.0, 1.0);
+    let gr_ca = clamp(mix(gr_sa0, gr_ta0, gr_pd), 0.0, 1.0);
+    let gr_cr = mix(sample_r(0.0, 0.0), input_r("to", x, y, 0.0, 0.0), gr_pd);
+    let gr_cg = mix(sample_g(0.0, 0.0), input_g("to", x, y, 0.0, 0.0), gr_pd);
+    let gr_cb = mix(sample_b(0.0, 0.0), input_b("to", x, y, 0.0, 0.0), gr_pd);
+    if (!gr_pre) {
+      let gr_su = (gr_sa0 > 0.00001) ? (1.0 / gr_sa0) : 0.0;
+      let gr_tu = (gr_ta0 > 0.00001) ? (1.0 / gr_ta0) : 0.0;
+      let gr_bsr = clamp(sample_r(0.0, 0.0) * gr_su, 0.0, 1.0);
+      let gr_bsg = clamp(sample_g(0.0, 0.0) * gr_su, 0.0, 1.0);
+      let gr_bsb = clamp(sample_b(0.0, 0.0) * gr_su, 0.0, 1.0);
+      let gr_btr = clamp(input_r("to", x, y, 0.0, 0.0) * gr_tu, 0.0, 1.0);
+      let gr_btg = clamp(input_g("to", x, y, 0.0, 0.0) * gr_tu, 0.0, 1.0);
+      let gr_btb = clamp(input_b("to", x, y, 0.0, 0.0) * gr_tu, 0.0, 1.0);
+      gr_cr = mix(gr_bsr, gr_btr, gr_pd);
+      gr_cg = mix(gr_bsg, gr_btg, gr_pd);
+      gr_cb = mix(gr_bsb, gr_btb, gr_pd);
+      if (gr_all) { gr_ca = 1.0; }
+    }
+
+    // Rainbow glint: 4 axes x 2 sides x 3 radial taps per channel, separately for From and To buffers.
+    let gr_conf = clamp(param("glint_brightness"), 0.0, 16.0);
+    let gr_gsize = clamp(param("glint_size"), 0.0, 8.0);
+    let gr_glr = 0.0; let gr_glg = 0.0; let gr_glb = 0.0;
+    let gr_env = clamp(sin(3.14159265359 * gr_p), 0.0, 1.0);
+    if (gr_conf > 0.00001 && gr_gsize > 0.00001 && gr_env > 0.0001) {
+      let gr_shrink = clamp(param("glint_shrink"), 0.0, 1.0);
+      let gr_grow = (1.0 - gr_shrink) + gr_shrink * gr_env;
+      let gr_baseL = gr_gsize * 0.035 * max(min(width, height), 1.0) * gr_grow;
+      let gr_Lf = gr_baseL * clamp(param("rel_from_size"), 0.0, 8.0);
+      let gr_Lt = gr_baseL * clamp(param("rel_to_size"), 0.0, 8.0);
+      let gr_exp = param_bool("expand_borders") ? 1.0 : 0.0;
+      let gr_swap = param_bool("swap_diagonals") ? -1.0 : 1.0;
+      let gr_sx = clamp(param("size_x"), 0.0, 4.0);
+      let gr_sy = clamp(param("size_y"), 0.0, 4.0);
+      let gr_sd1 = clamp(param("size_diag1"), 0.0, 4.0);
+      let gr_sd2 = clamp(param("size_diag2"), 0.0, 4.0);
+      let gr_bx = clamp(param("brightness_x"), 0.0, 8.0);
+      let gr_by = clamp(param("brightness_y"), 0.0, 8.0);
+      let gr_bd1 = clamp(param("brightness_diag1"), 0.0, 8.0);
+      let gr_bd2 = clamp(param("brightness_diag2"), 0.0, 8.0);
+      let gr_shout = clamp(param("shift_out"), -4.0, 4.0);
+      let gr_shr = clamp(param("shift_red"), -4.0, 4.0);
+      let gr_shb = clamp(param("shift_blue"), -4.0, 4.0);
+      let gr_shg = 0.5 * (gr_shr + gr_shb);
+      let gr_cfr = gr_shout * max(1.0 + gr_shr * 0.35, 0.05);
+      let gr_cfg = gr_shout * max(1.0 + gr_shg * 0.35, 0.05);
+      let gr_cfb = gr_shout * max(1.0 + gr_shb * 0.35, 0.05);
+
+      // Soft centre glow from both highlight buffers.
+      gr_glr = pass_r("hi_from", 0.0, 0.0, 0.0, 0.0) * 0.9 + pass_r("hi_to", 0.0, 0.0, 0.0, 0.0) * 0.9;
+      gr_glg = pass_g("hi_from", 0.0, 0.0, 0.0, 0.0) * 0.9 + pass_g("hi_to", 0.0, 0.0, 0.0, 0.0) * 0.9;
+      gr_glb = pass_b("hi_from", 0.0, 0.0, 0.0, 0.0) * 0.9 + pass_b("hi_to", 0.0, 0.0, 0.0, 0.0) * 0.9;
+
+      for (let gr_k = 0.0; gr_k <= 3.0; gr_k += 1.0) {
+        let gr_ux = 0.0; let gr_uy = 0.0; let gr_asz = 1.0; let gr_abr = 1.0;
+        if (gr_k < 0.5) {
+          gr_ux = 1.0; gr_uy = 0.0; gr_asz = gr_sx; gr_abr = gr_bx;
+        } else if (gr_k < 1.5) {
+          gr_ux = 0.0; gr_uy = 1.0; gr_asz = gr_sy; gr_abr = gr_by;
+        } else if (gr_k < 2.5) {
+          gr_ux = 0.70710678; gr_uy = 0.70710678 * gr_swap; gr_asz = gr_sd1; gr_abr = gr_bd1;
+        } else {
+          gr_ux = 0.70710678; gr_uy = -0.70710678 * gr_swap; gr_asz = gr_sd2; gr_abr = gr_bd2;
+        }
+        let gr_lenf = gr_Lf * gr_asz;
+        let gr_lent = gr_Lt * gr_asz;
+        for (let gr_s = 0.0; gr_s <= 1.0; gr_s += 1.0) {
+          let gr_sgn = (gr_s < 0.5) ? -1.0 : 1.0;
+          for (let gr_j = 0.0; gr_j <= 2.0; gr_j += 1.0) {
+            let gr_u = (gr_j < 0.5) ? 0.28 : ((gr_j < 1.5) ? 0.62 : 0.96);
+            let gr_tw = (gr_j < 0.5) ? 0.82 : ((gr_j < 1.5) ? 0.52 : 0.28);
+            let gr_w = gr_tw * gr_abr;
+
+            // From highlight buffer.
+            let gr_frx = gr_ux * gr_sgn * gr_u * gr_lenf * gr_cfr;
+            let gr_fry = gr_uy * gr_sgn * gr_u * gr_lenf * gr_cfr;
+            let gr_fgx = gr_ux * gr_sgn * gr_u * gr_lenf * gr_cfg;
+            let gr_fgy = gr_uy * gr_sgn * gr_u * gr_lenf * gr_cfg;
+            let gr_fbx = gr_ux * gr_sgn * gr_u * gr_lenf * gr_cfb;
+            let gr_fby = gr_uy * gr_sgn * gr_u * gr_lenf * gr_cfb;
+            let gr_mfr = gr_valid(x + gr_frx, y + gr_fry, width, height, gr_exp);
+            let gr_mfg = gr_valid(x + gr_fgx, y + gr_fgy, width, height, gr_exp);
+            let gr_mfb = gr_valid(x + gr_fbx, y + gr_fby, width, height, gr_exp);
+            gr_glr += pass_r("hi_from", gr_frx, gr_fry, 0.0, 0.0) * gr_w * gr_mfr;
+            gr_glg += pass_g("hi_from", gr_fgx, gr_fgy, 0.0, 0.0) * gr_w * gr_mfg;
+            gr_glb += pass_b("hi_from", gr_fbx, gr_fby, 0.0, 0.0) * gr_w * gr_mfb;
+
+            // To highlight buffer.
+            let gr_trx = gr_ux * gr_sgn * gr_u * gr_lent * gr_cfr;
+            let gr_try = gr_uy * gr_sgn * gr_u * gr_lent * gr_cfr;
+            let gr_tgx = gr_ux * gr_sgn * gr_u * gr_lent * gr_cfg;
+            let gr_tgy = gr_uy * gr_sgn * gr_u * gr_lent * gr_cfg;
+            let gr_tbx = gr_ux * gr_sgn * gr_u * gr_lent * gr_cfb;
+            let gr_tby = gr_uy * gr_sgn * gr_u * gr_lent * gr_cfb;
+            let gr_mtr = gr_valid(x + gr_trx, y + gr_try, width, height, gr_exp);
+            let gr_mtg = gr_valid(x + gr_tgx, y + gr_tgy, width, height, gr_exp);
+            let gr_mtb = gr_valid(x + gr_tbx, y + gr_tby, width, height, gr_exp);
+            gr_glr += pass_r("hi_to", gr_trx, gr_try, 0.0, 0.0) * gr_w * gr_mtr;
+            gr_glg += pass_g("hi_to", gr_tgx, gr_tgy, 0.0, 0.0) * gr_w * gr_mtg;
+            gr_glb += pass_b("hi_to", gr_tbx, gr_tby, 0.0, 0.0) * gr_w * gr_mtb;
+          }
+        }
+      }
+
+      let gr_gs = gr_env * gr_conf * 0.13;
+      gr_glr = max(gr_glr * gr_gs * param_r("glint_scale_colors"), 0.0);
+      gr_glg = max(gr_glg * gr_gs * param_g("glint_scale_colors"), 0.0);
+      gr_glb = max(gr_glb * gr_gs * param_b("glint_scale_colors"), 0.0);
+    }
+
+    // Combine additive rainbow glint with the base dissolve.
+    let gr_gmax = max(gr_glr, max(gr_glg, gr_glb));
+    let gr_ra = clamp(gr_gmax * clamp(param("affect_alpha"), 0.0, 4.0), 0.0, 1.0);
+    if (gr_all) {
+      r = clamp(gr_cr + gr_glr, 0.0, 1.0);
+      g = clamp(gr_cg + gr_glg, 0.0, 1.0);
+      b = clamp(gr_cb + gr_glb, 0.0, 1.0);
+      a = 1.0;
+    } else if (gr_pre) {
+      let gr_ao = clamp(gr_ca + gr_ra, 0.0, 1.0);
+      r = clamp(gr_cr + gr_glr, 0.0, gr_ao);
+      g = clamp(gr_cg + gr_glg, 0.0, gr_ao);
+      b = clamp(gr_cb + gr_glb, 0.0, gr_ao);
+      a = gr_ao;
+    } else {
+      let gr_ao = clamp(gr_ca + gr_ra, 0.0, 1.0);
+      r = clamp((gr_cr + gr_glr) * gr_ao, 0.0, gr_ao);
+      g = clamp((gr_cg + gr_glg) * gr_ao, 0.0, gr_ao);
+      b = clamp((gr_cb + gr_glb) * gr_ao, 0.0, gr_ao);
+      a = gr_ao;
+    }
+  }
+}

@@ -1,0 +1,120 @@
+// BCC Chroma Bands - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 control documentation.
+// Single-pass polar diffraction: concentric rainbow cycles * cosine ray fan,
+// soft edges, radial spread, HSV chroma, tint, noise, Screen/Add/... blend or Element view.
+output rgba8;
+
+// Full-saturation rainbow channel (offset 1.0 = R, 2/3 = G, 1/3 = B).
+fn cb_chan(h, o) = clamp(abs(fract(h + o) * 6.0 - 3.0) - 1.0, 0.0, 1.0);
+
+// Blend modes: 0 Add, 1 Screen, 2 Lighten, 3 Overlay, 4 Soft Light, 5 Normal.
+fn cb_blend(base, light, cov, m) =
+  (m < 0.5) ? clamp(base + light, 0.0, 1.0) :
+  (m < 1.5) ? clamp(1.0 - (1.0 - base) * (1.0 - light), 0.0, 1.0) :
+  (m < 2.5) ? max(base, light) :
+  (m < 3.5) ? clamp((base < 0.5) ? (2.0 * base * light) : (1.0 - 2.0 * (1.0 - base) * (1.0 - light)), 0.0, 1.0) :
+  (m < 4.5) ? clamp((1.0 - 2.0 * light) * base * base + 2.0 * light * base, 0.0, 1.0) :
+  clamp(mix(base, light, cov), 0.0, 1.0);
+
+shader {
+  let cb_cx = param_x("center") * width;
+  let cb_cy = param_y("center") * height;
+  let cb_ang = radians(clamp(param("angle"), -180.0, 180.0));
+  let cb_cos = cos(cb_ang);
+  let cb_sin = sin(cb_ang);
+  let cb_dx = x - cb_cx;
+  let cb_dy = y - cb_cy;
+  let cb_asp = max(clamp(param("aspect"), 0.25, 4.0), 0.05);
+  let cb_rx = (cb_dx * cb_cos + cb_dy * cb_sin) / cb_asp;
+  let cb_ry = -cb_dx * cb_sin + cb_dy * cb_cos;
+  let cb_dist = hypot(cb_rx, cb_ry);
+  let cb_base = max(min(width, height) * 0.5 * clamp(param("scale"), 10.0, 500.0) / 100.0, 1.0);
+  let cb_rn = cb_dist / cb_base - clamp(param("offset"), 0.0, 150.0) / 100.0;
+
+  let cb_er = 0.0;
+  let cb_eg = 0.0;
+  let cb_eb = 0.0;
+  let cb_ea = 0.0;
+  let cb_bright = clamp(param("brightness"), 0.0, 500.0) / 100.0;
+
+  if (cb_rn > 0.0 && cb_bright > 0.0001) {
+    let cb_cyc = clamp(round(param("cycles")), 1.0, 16.0);
+    let cb_phase = cb_rn * cb_cyc;
+    let cb_p = fract(cb_phase);
+    let cb_soft = clamp(param("softness"), 0.0, 100.0) / 100.0;
+    let cb_edge = mix(0.012, 0.48, cb_soft);
+    let cb_band = smoothstep(0.0, cb_edge, cb_p) * smoothstep(0.0, cb_edge, 1.0 - cb_p);
+
+    let cb_dens = clamp(round(param("density")), 1.0, 48.0);
+    let cb_theta = atan2(cb_ry, cb_rx);
+    let cb_spread = clamp(param("spread"), 0.0, 100.0) / 100.0;
+    let cb_taper = clamp(param("taper"), 0.0, 100.0) / 100.0;
+    let cb_twist = cb_spread * 1.35 * sin(cb_phase * 3.14159265);
+    let cb_rw = 0.5 + 0.5 * cos(cb_theta * cb_dens + cb_twist);
+    let cb_re = max(mix(0.55, 7.0, cb_taper) * (1.0 - 0.65 * cb_soft), 0.15);
+    let cb_ray = pow(max(cb_rw, 0.0), cb_re);
+
+    let cb_inner = smoothstep(0.0, 0.06 + 0.24 * cb_soft, cb_rn);
+    let cb_fall = exp(-cb_rn * mix(2.5, 0.5, cb_spread));
+    let cb_int = cb_band * cb_ray * cb_inner * cb_fall;
+
+    let cb_noise = clamp(param("noise"), 0.0, 100.0) / 100.0;
+    if (cb_noise > 0.0001) {
+      let cb_nz = noise2(x * 0.014 + 3.7, y * 0.014 + 1.3, 41.0);
+      cb_int = cb_int * (1.0 - cb_noise * 0.7 * (1.0 - cb_nz));
+    }
+
+    let cb_hue = cb_p;
+    let cb_chroma = clamp(param("chroma"), 0.0, 100.0) / 100.0;
+    let cb_sr = mix(1.0, cb_chan(cb_hue, 1.0), cb_chroma);
+    let cb_sg = mix(1.0, cb_chan(cb_hue, 0.6666667), cb_chroma);
+    let cb_sb = mix(1.0, cb_chan(cb_hue, 0.3333333), cb_chroma);
+
+    let cb_ta = clamp(param_a("color"), 0.0, 1.0);
+    let cb_tr = clamp(param_r("color"), 0.0, 1.0) * cb_ta;
+    let cb_tg = clamp(param_g("color"), 0.0, 1.0) * cb_ta;
+    let cb_tb = clamp(param_b("color"), 0.0, 1.0) * cb_ta;
+
+    let cb_k = cb_int * cb_bright;
+    cb_er = cb_sr * cb_tr * cb_k;
+    cb_eg = cb_sg * cb_tg * cb_k;
+    cb_eb = cb_sb * cb_tb * cb_k;
+    cb_ea = clamp(max(cb_er, max(cb_eg, cb_eb)), 0.0, 1.0);
+  }
+
+  if (param_enum_is("view", "Element")) {
+    // Element view: premultiplied rainbow element on transparent alpha.
+    let cb_vr = clamp(cb_er, 0.0, 1.0);
+    let cb_vg = clamp(cb_eg, 0.0, 1.0);
+    let cb_vb = clamp(cb_eb, 0.0, 1.0);
+    let cb_va = clamp(max(cb_vr, max(cb_vg, cb_vb)), 0.0, 1.0);
+    r = cb_vr;
+    g = cb_vg;
+    b = cb_vb;
+    a = cb_va;
+  } else {
+    let cb_sa = clamp(a, 0.0, 1.0);
+    let cb_inv = (cb_sa > 0.00001) ? (1.0 / cb_sa) : 0.0;
+    let cb_s0r = clamp(r * cb_inv, 0.0, 1.0);
+    let cb_s0g = clamp(g * cb_inv, 0.0, 1.0);
+    let cb_s0b = clamp(b * cb_inv, 0.0, 1.0);
+
+    let cb_mode = param_enum("blend_mode");
+    let cb_lr = clamp(cb_er, 0.0, 1.0);
+    let cb_lg = clamp(cb_eg, 0.0, 1.0);
+    let cb_lb = clamp(cb_eb, 0.0, 1.0);
+    let cb_br = cb_blend(cb_s0r, cb_lr, cb_ea, cb_mode);
+    let cb_bg = cb_blend(cb_s0g, cb_lg, cb_ea, cb_mode);
+    let cb_bb = cb_blend(cb_s0b, cb_lb, cb_ea, cb_mode);
+
+    let cb_mx = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+    let cb_or = mix(cb_br, cb_s0r, cb_mx);
+    let cb_og = mix(cb_bg, cb_s0g, cb_mx);
+    let cb_ob = mix(cb_bb, cb_s0b, cb_mx);
+    let cb_oa = clamp(cb_sa + cb_ea * (1.0 - cb_sa) * (1.0 - cb_mx), 0.0, 1.0);
+    r = clamp(cb_or, 0.0, 1.0) * cb_oa;
+    g = clamp(cb_og, 0.0, 1.0) * cb_oa;
+    b = clamp(cb_ob, 0.0, 1.0) * cb_oa;
+    a = cb_oa;
+  }
+}

@@ -1,0 +1,285 @@
+// BCC+ Film Grunge - NinoCut MainFX (v3), clean-room
+// Single-pass procedural film damage: stains (two-layer value noise), splotches and dirt
+// (aspect-correct cellular fields), looping hair strands, wobbling eroding scratches,
+// gate weave, exposure flicker, response-masked grain and a colored superellipse vignette.
+// Diagnostic Views expose each procedural layer as a matte/field. No Boris assets used.
+output rgba8;
+
+fn fg_dot(dx, dy, rad, seed) =
+  1.0 - smoothstep(0.55, 1.08, hypot(dx, dy) * (0.86 + 0.14 * sin(atan2(dy, dx) * 3.0 + seed * 6.2831853)) / max(rad, 0.0001));
+
+fn fg_blob(dx, dy, rad, seed) =
+  1.0 - smoothstep(0.72, 1.06, hypot(dx, dy) / max(rad, 0.0001) + 0.26 * (noise2(dx * 4.2 + seed * 7.0, dy * 4.2 - seed * 3.0, seed + 2.0) - 0.5));
+
+shader {
+  let fg_view = param_enum("view");
+  let fg_mix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+
+  // Neutral early-out: Output view with Mix with Original at 100%.
+  if (fg_view < 0.5 && fg_mix >= 0.9999) {
+    r = clamp(sample_r(0.0, 0.0), 0.0, 1.0);
+    g = clamp(sample_g(0.0, 0.0), 0.0, 1.0);
+    b = clamp(sample_b(0.0, 0.0), 0.0, 1.0);
+    a = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+  } else {
+    let fg_asp = max(width, 1.0) / max(height, 1.0);
+    let fg_minwh = min(width, height);
+    let fg_u = (x + 0.5) / max(width, 1.0);
+    let fg_v = (y + 0.5) / max(height, 1.0);
+    let fg_uu = fg_u * fg_asp;
+
+    // ---- Gate Weave Group: two-octave sinusoidal frame displacement, repeat-wrapped sampling ----
+    let fg_weave = clamp(param("weave_amount"), 0.0, 100.0) / 100.0;
+    let fg_wspd = clamp(param("weave_speed"), 0.0, 100.0);
+    let fg_wdx = fg_weave * fg_minwh * (0.012 * sin(time * (1.0 + fg_wspd * 0.18) + 1.3) + 0.005 * sin(time * (2.3 + fg_wspd * 0.31) + 4.1));
+    let fg_wdy = fg_weave * fg_minwh * (0.010 * cos(time * (1.4 + fg_wspd * 0.15) + 0.7) + 0.004 * sin(time * (2.7 + fg_wspd * 0.27) + 2.9));
+    let fg_sr = clamp(input_r("source", x + fg_wdx, y + fg_wdy, 1.0, 1.0), 0.0, 1.0);
+    let fg_sg = clamp(input_g("source", x + fg_wdx, y + fg_wdy, 1.0, 1.0), 0.0, 1.0);
+    let fg_sb = clamp(input_b("source", x + fg_wdx, y + fg_wdy, 1.0, 1.0), 0.0, 1.0);
+    let fg_ia = clamp(input_a("source", x + fg_wdx, y + fg_wdy, 1.0, 1.0), 0.0, 1.0);
+    let fg_inv = (fg_ia > 0.00001) ? (1.0 / fg_ia) : 0.0;
+    let fg_ir = clamp(fg_sr * fg_inv, 0.0, 1.0);
+    let fg_ig = clamp(fg_sg * fg_inv, 0.0, 1.0);
+    let fg_ib = clamp(fg_sb * fg_inv, 0.0, 1.0);
+
+    // ---- Flicker Group: per-frame hashed exposure wobble plus a slow sine component ----
+    let fg_t = floor(frame);
+    let fg_s = clamp(param("randomize"), 0.0, 100.0) * 1.137 + 3.71;
+    let fg_flk_amt = clamp(param("flicker_amount"), 0.0, 100.0) / 100.0;
+    let fg_flk_spd = clamp(param("flicker_speed"), 0.0, 100.0);
+    let fg_flk_step = floor(frame * (0.25 + fg_flk_spd * 0.09) + 0.5) + 1.0;
+    let fg_flk_rnd = hash1(fg_flk_step * 1.731 + fg_s * 0.37 + 0.5) * 2.0 - 1.0;
+    let fg_flk_sin = sin(time * (2.0 + fg_flk_spd * 0.22) + 0.9);
+    let fg_flk = 1.0 + fg_flk_amt * 0.14 * fg_flk_rnd + fg_flk_amt * 0.06 * fg_flk_sin;
+    let fg_c0r = clamp(fg_ir * fg_flk, 0.0, 1.0);
+    let fg_c0g = clamp(fg_ig * fg_flk, 0.0, 1.0);
+    let fg_c0b = clamp(fg_ib * fg_flk, 0.0, 1.0);
+
+    // ---- Stains Group: two-octave smooth value-noise cloud, thresholded by amount ----
+    let fg_st_amt = clamp(param("stains_amount"), 0.0, 100.0) / 100.0;
+    let fg_st_size = clamp(param("stains_size"), 0.0, 100.0) / 100.0;
+    let fg_st_op = clamp(param("stains_opacity"), 0.0, 100.0) / 100.0;
+    let fg_st_freq = 1.6 + 2.8 * fg_st_size;
+    let fg_st_s = fg_s + 2.3;
+    let fg_st_f1 = noise2(fg_uu * fg_st_freq + fg_st_s * 1.7, fg_v * fg_st_freq + fg_st_s * 0.9, fg_st_s + 4.2);
+    let fg_st_f2 = noise2(fg_uu * fg_st_freq * 2.4 - fg_st_s, fg_v * fg_st_freq * 2.4 + fg_st_s * 0.7, fg_st_s + 8.6);
+    let fg_st_n = 0.68 * fg_st_f1 + 0.32 * fg_st_f2;
+    let fg_st_thr = 0.96 - 0.62 * fg_st_amt;
+    let fg_st_gate = clamp(fg_st_amt * 80.0, 0.0, 1.0);
+    let fg_st_mask = smoothstep(fg_st_thr, fg_st_thr + 0.13, fg_st_n) * fg_st_gate;
+    let fg_st_cov = fg_st_mask * fg_st_op;
+    let fg_st_col = param_enum_is("stains_type", "Negative") ? 1.0 : 0.0;
+    let fg_c1r = mix(fg_c0r, fg_st_col, fg_st_cov);
+    let fg_c1g = mix(fg_c0g, fg_st_col, fg_st_cov);
+    let fg_c1b = mix(fg_c0b, fg_st_col, fg_st_cov);
+
+    // ---- Splotches Group: one lumpy blob per cell on a 7-unit aspect-correct grid ----
+    let fg_sp_amt = clamp(param("splotches_amount"), 0.0, 100.0) / 100.0;
+    let fg_sp_size = clamp(param("splotches_size"), 0.0, 100.0) / 100.0;
+    let fg_sp_op = clamp(param("splotches_opacity"), 0.0, 100.0) / 100.0;
+    let fg_sp_s = fg_s + 7.1;
+    let fg_sp_gx = fg_u * 7.0;
+    let fg_sp_gy = fg_v * 7.0 / fg_asp;
+    let fg_sp_ix = floor(fg_sp_gx);
+    let fg_sp_iy = floor(fg_sp_gy);
+    let fg_sp_h0 = hash3(fg_sp_ix + fg_sp_s * 13.0, fg_sp_iy + fg_sp_s * 3.0, fg_sp_s * 7.0 + 1.0);
+    let fg_sp_cx = (hash3(fg_sp_ix + 4.3, fg_sp_iy + 2.9, fg_sp_s + 5.5) - 0.5) * 0.40;
+    let fg_sp_cy = (hash3(fg_sp_ix + 1.7, fg_sp_iy + 8.1, fg_sp_s + 9.9) - 0.5) * 0.40;
+    let fg_sp_rad = (0.16 + 0.36 * fg_sp_size) * (0.60 + 0.70 * hash3(fg_sp_ix + 6.6, fg_sp_iy + 3.3, fg_sp_s + 2.2));
+    let fg_sp_mask = (fg_sp_h0 < fg_sp_amt) ? fg_blob(fract(fg_sp_gx) - 0.5 - fg_sp_cx, fract(fg_sp_gy) - 0.5 - fg_sp_cy, fg_sp_rad, fg_sp_h0) : 0.0;
+    let fg_sp_cov = fg_sp_mask * fg_sp_op;
+    let fg_sp_col = param_enum_is("splotches_type", "Negative") ? 1.0 : 0.0;
+    let fg_c2r = mix(fg_c1r, fg_sp_col, fg_sp_cov);
+    let fg_c2g = mix(fg_c1g, fg_sp_col, fg_sp_cov);
+    let fg_c2b = mix(fg_c1b, fg_sp_col, fg_sp_cov);
+
+    // ---- Dirt Group: small angular specks on a 48-unit aspect-correct grid, re-rolled each frame ----
+    let fg_dt_amt = clamp(param("dirt_amount"), 0.0, 100.0) / 100.0;
+    let fg_dt_size = clamp(param("dirt_size"), 0.0, 100.0) / 100.0;
+    let fg_dt_op = clamp(param("dirt_opacity"), 0.0, 100.0) / 100.0;
+    let fg_dt_s = fg_s + 0.31 + fg_t * 1.37;
+    let fg_dt_gx = fg_u * 48.0;
+    let fg_dt_gy = fg_v * 48.0 / fg_asp;
+    let fg_dt_ix = floor(fg_dt_gx);
+    let fg_dt_iy = floor(fg_dt_gy);
+    let fg_dt_h0 = hash3(fg_dt_ix + fg_dt_s * 11.0, fg_dt_iy + fg_dt_s * 5.0, fg_dt_s * 9.0 + 3.0);
+    let fg_dt_cx = (hash3(fg_dt_ix + 5.3, fg_dt_iy + 1.7, fg_dt_s + 9.1) - 0.5) * 0.46;
+    let fg_dt_cy = (hash3(fg_dt_ix + 2.1, fg_dt_iy + 7.9, fg_dt_s + 4.4) - 0.5) * 0.46;
+    let fg_dt_rad = (0.05 + 0.26 * fg_dt_size) * (0.45 + 0.95 * hash3(fg_dt_ix + 8.8, fg_dt_iy + 3.1, fg_dt_s + 6.2));
+    let fg_dt_mask = (fg_dt_h0 < fg_dt_amt) ? fg_dot(fract(fg_dt_gx) - 0.5 - fg_dt_cx, fract(fg_dt_gy) - 0.5 - fg_dt_cy, fg_dt_rad, fg_dt_h0) : 0.0;
+    let fg_dt_cov = fg_dt_mask * fg_dt_op;
+    let fg_dt_col = param_enum_is("dirt_type", "Negative") ? 1.0 : 0.0;
+    let fg_c3r = mix(fg_c2r, fg_dt_col, fg_dt_cov);
+    let fg_c3g = mix(fg_c2g, fg_dt_col, fg_dt_cov);
+    let fg_c3b = mix(fg_c2b, fg_dt_col, fg_dt_cov);
+
+    // ---- Hair Group: up to 3 tapered, double-sinusoid looping strands in height-normalized space ----
+    let fg_hair_amt = clamp(param("hair_amount"), 0.0, 100.0) / 100.0;
+    let fg_hair_size = clamp(param("hair_size"), 0.0, 100.0) / 100.0;
+    let fg_hair_op = clamp(param("hair_opacity"), 0.0, 100.0) / 100.0;
+    let fg_hair_slots = fg_hair_amt * 3.0;
+    let fg_hair_mask = 0.0;
+    for (let fg_hk = 0.0; fg_hk < 3.0; fg_hk = fg_hk + 1.0) {
+      let fg_hfrac = clamp(fg_hair_slots - fg_hk, 0.0, 1.0);
+      if (fg_hfrac > 0.0001) {
+        let fg_hs = fg_s * 17.3 + fg_hk * 9.17 + 2.0;
+        let fg_hx = hash1(fg_hs + 1.1) * fg_asp;
+        let fg_hy0 = hash1(fg_hs + 2.2) * 0.72;
+        let fg_hlen = 0.12 + 0.30 * hash1(fg_hs + 3.3);
+        let fg_hamp = (0.025 + 0.11 * hash1(fg_hs + 4.4)) * (0.5 + 0.5 * fg_asp);
+        let fg_hfreq = 6.0 + 9.0 * hash1(fg_hs + 5.5);
+        let fg_hph = hash1(fg_hs + 6.6) * 6.2831853 + time * (0.4 + 0.8 * hash1(fg_hs + 8.8));
+        let fg_hcurl = (0.03 + 0.10 * hash1(fg_hs + 7.7)) * (0.5 + 0.5 * fg_asp);
+        let fg_hu = fg_u * fg_asp;
+        let fg_hrel = (fg_v - fg_hy0) / fg_hlen;
+        let fg_hin = (fg_hrel >= 0.0 && fg_hrel <= 1.0) ? 1.0 : 0.0;
+        let fg_hcl = clamp(fg_hrel, 0.0, 1.0);
+        let fg_hcurve = fg_hx + fg_hamp * sin(fg_hcl * fg_hfreq + fg_hph) + fg_hcurl * sin(fg_hcl * fg_hfreq * 1.9 + fg_hph * 1.7);
+        let fg_hw = 0.0006 + 0.0028 * fg_hair_size;
+        let fg_hdist = abs(fg_hu - fg_hcurve);
+        let fg_hline = 1.0 - smoothstep(fg_hw * 0.35, fg_hw * 1.35, fg_hdist);
+        let fg_htaper = sin(fg_hcl * 3.14159265);
+        let fg_hone = fg_hline * fg_hin * (0.35 + 0.65 * fg_htaper) * fg_hfrac;
+        fg_hair_mask = max(fg_hair_mask, fg_hone);
+      }
+    }
+    let fg_hair_cov = fg_hair_mask * fg_hair_op;
+    let fg_hair_col = param_enum_is("hair_type", "Negative") ? 1.0 : 0.0;
+    let fg_c4r = mix(fg_c3r, fg_hair_col, fg_hair_cov);
+    let fg_c4g = mix(fg_c3g, fg_hair_col, fg_hair_cov);
+    let fg_c4b = mix(fg_c3b, fg_hair_col, fg_hair_cov);
+
+    // ---- Scratches Group: up to 4 vertical lines with wobble, length gate and roughness erosion ----
+    let fg_scr_amt = clamp(param("scratches_amount"), 0.0, 100.0) / 100.0;
+    let fg_scr_op = clamp(param("scratches_opacity"), 0.0, 100.0) / 100.0;
+    let fg_scr_width = clamp(param("scratches_width"), 0.0, 100.0) / 100.0;
+    let fg_scr_len = clamp(param("scratches_length"), 0.0, 100.0) / 100.0;
+    let fg_scr_var = clamp(param("scratches_variance"), 0.0, 100.0) / 100.0;
+    let fg_scr_rough = clamp(param("scratches_roughness"), 0.0, 100.0) / 100.0;
+    let fg_scr_slots = fg_scr_amt * 4.0;
+    let fg_scr_mask = 0.0;
+    for (let fg_sk = 0.0; fg_sk < 4.0; fg_sk = fg_sk + 1.0) {
+      let fg_skfrac = clamp(fg_scr_slots - fg_sk, 0.0, 1.0);
+      if (fg_skfrac > 0.0001) {
+        let fg_skseed = fg_s * 11.3 + fg_sk * 7.13 + 1.0;
+        let fg_skx = (0.08 + 0.84 * hash1(fg_skseed + 0.37)) * width;
+        let fg_skamp = fg_scr_var * 10.0;
+        let fg_skwob = fg_skamp * sin(y * (0.015 + 0.006 * fg_sk) + time * (1.5 + 3.0 * fg_scr_var) + fg_skseed * 0.7) + fg_skamp * 0.35 * (hash1(fg_t * 2.17 + fg_skseed * 1.9) - 0.5);
+        let fg_skdx = abs((x + 0.5) - (fg_skx + fg_skwob));
+        let fg_skhw = 0.30 + fg_scr_width * 2.8;
+        let fg_skline = 1.0 - smoothstep(fg_skhw * 0.35, fg_skhw * 1.35, fg_skdx);
+        let fg_sklen = clamp(0.12 + 0.88 * fg_scr_len, 0.08, 1.0);
+        let fg_skstart = hash1(fg_skseed + 2.3) * (1.0 - fg_sklen);
+        let fg_skv = y / max(height, 1.0);
+        let fg_skrel = (fg_skv - fg_skstart) / fg_sklen;
+        let fg_skband = (fg_skrel >= 0.0 && fg_skrel <= 1.0) ? (smoothstep(0.0, 0.05, fg_skrel) * (1.0 - smoothstep(0.95, 1.0, fg_skrel))) : 0.0;
+        let fg_skn = noise1(fg_skv * 28.0 + fg_skseed * 3.1, fg_skseed + fg_t * 0.61 + 5.0);
+        let fg_skthr = 1.0 - fg_scr_rough * 0.58;
+        let fg_sker = 1.0 - smoothstep(fg_skthr, fg_skthr + 0.06, fg_skn);
+        let fg_skone = fg_skline * fg_skband * fg_sker * fg_skfrac;
+        fg_scr_mask = max(fg_scr_mask, fg_skone);
+      }
+    }
+    let fg_scr_cov = fg_scr_mask * fg_scr_op;
+    let fg_scr_col = param_enum_is("scratches_type", "Negative") ? 1.0 : 0.0;
+    let fg_c5r = mix(fg_c4r, fg_scr_col, fg_scr_cov);
+    let fg_c5g = mix(fg_c4g, fg_scr_col, fg_scr_cov);
+    let fg_c5b = mix(fg_c4b, fg_scr_col, fg_scr_cov);
+
+    // ---- Grain Group: hard cell hash softened by smooth value noise, tonal response, mono/RGB ----
+    let fg_gr_en = param_bool("grain_enable");
+    let fg_gr_mono = param_bool("grain_monochrome");
+    let fg_gr_size = clamp(param("grain_size"), 0.0, 100.0) / 100.0;
+    let fg_gr_soft = clamp(param("grain_softness"), 0.0, 100.0) / 100.0;
+    let fg_gr_ar0 = clamp(param("grain_red_amount"), 0.0, 100.0) / 100.0;
+    let fg_gr_ag0 = clamp(param("grain_green_amount"), 0.0, 100.0) / 100.0;
+    let fg_gr_ab0 = clamp(param("grain_blue_amount"), 0.0, 100.0) / 100.0;
+    let fg_gr_pos = clamp(param("grain_response_position"), 0.0, 100.0) / 100.0;
+    let fg_gr_rng = clamp(param("grain_response_range"), 0.0, 100.0) / 100.0;
+    let fg_gr_min = clamp(param("grain_response_minimum"), 0.0, 100.0) / 100.0;
+    let fg_gr_anim = param_bool("grain_animate");
+    let fg_gr_seed = clamp(param("grain_random_seed"), 0.0, 100.0) * 0.37 + fg_s * 0.19 + (fg_gr_anim ? (fg_t * 1.6180339 + 2.71) : 0.0);
+    let fg_gr_cell = 1.0 + fg_gr_size * 4.0;
+    let fg_gr_x = x / fg_gr_cell;
+    let fg_gr_y = y / fg_gr_cell;
+    let fg_gr_hr = hash3(floor(fg_gr_x), floor(fg_gr_y), fg_gr_seed);
+    let fg_gr_hg = hash3(floor(fg_gr_x) + 17.0, floor(fg_gr_y) + 5.0, fg_gr_seed + 3.3);
+    let fg_gr_hb = hash3(floor(fg_gr_x) + 3.0, floor(fg_gr_y) + 31.0, fg_gr_seed + 7.7);
+    let fg_gr_nr0 = noise2(fg_gr_x, fg_gr_y, fg_gr_seed + 11.0);
+    let fg_gr_ng0 = noise2(fg_gr_x + 9.0, fg_gr_y + 4.0, fg_gr_seed + 13.0);
+    let fg_gr_nb0 = noise2(fg_gr_x + 2.0, fg_gr_y + 7.0, fg_gr_seed + 17.0);
+    let fg_gr_nr = mix(fg_gr_hr, fg_gr_nr0, fg_gr_soft) - 0.5;
+    let fg_gr_ng = mix(fg_gr_hg, fg_gr_ng0, fg_gr_soft) - 0.5;
+    let fg_gr_nb = mix(fg_gr_hb, fg_gr_nb0, fg_gr_soft) - 0.5;
+    let fg_gr_luma = 0.2126 * fg_c5r + 0.7152 * fg_c5g + 0.0722 * fg_c5b;
+    let fg_gr_width = 0.08 + 0.62 * fg_gr_rng;
+    let fg_gr_w = clamp(1.0 - abs(fg_gr_luma - fg_gr_pos) / fg_gr_width, 0.0, 1.0);
+    let fg_gr_resp = fg_gr_min + (1.0 - fg_gr_min) * fg_gr_w;
+    let fg_gr_gr = fg_gr_en ? (fg_gr_nr * 2.0 * fg_gr_ar0 * fg_gr_resp * 0.16) : 0.0;
+    let fg_gr_gg = fg_gr_en ? ((fg_gr_mono ? fg_gr_nr : fg_gr_ng) * 2.0 * (fg_gr_mono ? fg_gr_ar0 : fg_gr_ag0) * fg_gr_resp * 0.16) : 0.0;
+    let fg_gr_gb = fg_gr_en ? ((fg_gr_mono ? fg_gr_nr : fg_gr_nb) * 2.0 * (fg_gr_mono ? fg_gr_ar0 : fg_gr_ab0) * fg_gr_resp * 0.16) : 0.0;
+    let fg_c6r = clamp(fg_c5r + fg_gr_gr, 0.0, 1.0);
+    let fg_c6g = clamp(fg_c5g + fg_gr_gg, 0.0, 1.0);
+    let fg_c6b = clamp(fg_c5b + fg_gr_gb, 0.0, 1.0);
+
+    // ---- Vignette Group: superellipse falloff, roundness 0 = square, 100 = circle ----
+    let fg_vg_op = clamp(param("vignette_opacity"), 0.0, 100.0) / 100.0;
+    let fg_vg_size = clamp(param("vignette_size"), 0.0, 100.0) / 100.0;
+    let fg_vg_rnd = clamp(param("vignette_roundness"), 0.0, 100.0) / 100.0;
+    let fg_vg_soft = clamp(param("vignette_softness"), 0.0, 100.0) / 100.0;
+    let fg_vg_cr = clamp(param_r("vignette_color"), 0.0, 1.0);
+    let fg_vg_cg = clamp(param_g("vignette_color"), 0.0, 1.0);
+    let fg_vg_cb = clamp(param_b("vignette_color"), 0.0, 1.0);
+    let fg_vg_u = (x + 0.5) / max(width, 1.0) * 2.0 - 1.0;
+    let fg_vg_v = (y + 0.5) / max(height, 1.0) * 2.0 - 1.0;
+    let fg_vg_p = mix(8.0, 2.0, fg_vg_rnd);
+    let fg_vg_d = pow(pow(abs(fg_vg_u), fg_vg_p) + pow(abs(fg_vg_v), fg_vg_p), 1.0 / fg_vg_p);
+    let fg_vg_hole = 0.20 + 1.00 * fg_vg_size;
+    let fg_vg_w = 0.04 + 0.55 * fg_vg_soft;
+    let fg_vg_mask = smoothstep(fg_vg_hole, fg_vg_hole + fg_vg_w, fg_vg_d);
+    let fg_vg_cov = fg_vg_mask * fg_vg_op;
+    let fg_c7r = mix(fg_c6r, fg_vg_cr, fg_vg_cov);
+    let fg_c7g = mix(fg_c6g, fg_vg_cg, fg_vg_cov);
+    let fg_c7b = mix(fg_c6b, fg_vg_cb, fg_vg_cov);
+
+    // ---- Final output / diagnostic Views ----
+    let fg_our = clamp(mix(fg_c7r, fg_ir, fg_mix), 0.0, 1.0);
+    let fg_oug = clamp(mix(fg_c7g, fg_ig, fg_mix), 0.0, 1.0);
+    let fg_oub = clamp(mix(fg_c7b, fg_ib, fg_mix), 0.0, 1.0);
+    if (fg_view > 0.5) {
+      if (fg_view < 1.5) {
+        fg_our = fg_dt_cov;
+        fg_oug = fg_dt_cov;
+        fg_oub = fg_dt_cov;
+      } else if (fg_view < 2.5) {
+        fg_our = clamp(0.5 + fg_gr_gr, 0.0, 1.0);
+        fg_oug = clamp(0.5 + fg_gr_gg, 0.0, 1.0);
+        fg_oub = clamp(0.5 + fg_gr_gb, 0.0, 1.0);
+      } else if (fg_view < 3.5) {
+        fg_our = fg_hair_cov;
+        fg_oug = fg_hair_cov;
+        fg_oub = fg_hair_cov;
+      } else if (fg_view < 4.5) {
+        fg_our = fg_scr_cov;
+        fg_oug = fg_scr_cov;
+        fg_oub = fg_scr_cov;
+      } else if (fg_view < 5.5) {
+        fg_our = fg_sp_cov;
+        fg_oug = fg_sp_cov;
+        fg_oub = fg_sp_cov;
+      } else if (fg_view < 6.5) {
+        fg_our = fg_st_cov;
+        fg_oug = fg_st_cov;
+        fg_oub = fg_st_cov;
+      } else {
+        fg_our = fg_vg_cov;
+        fg_oug = fg_vg_cov;
+        fg_oub = fg_vg_cov;
+      }
+    }
+    r = clamp(fg_our, 0.0, 1.0) * fg_ia;
+    g = clamp(fg_oug, 0.0, 1.0) * fg_ia;
+    b = clamp(fg_oub, 0.0, 1.0) * fg_ia;
+    a = fg_ia;
+  }
+}

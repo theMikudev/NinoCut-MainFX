@@ -1,0 +1,268 @@
+// Compound Blur - NinoCut MainFX (v3)
+// Clean-room remake of Universe | Blurs and Glows | Compound Blur (catalog fx-rg-universe-compound-blur).
+// Blur driven by the luminance of an optional map input ("blur_map", fallback: source luminance).
+// Two separable 5-tap passes (H then V), per-pixel driver, channel selection incl. HSL, mask controls, blend modes.
+output rgba8;
+
+fn cb_lum(pr, pg, pb) = 0.2126 * pr + 0.7152 * pg + 0.0722 * pb;
+fn cb_max3(pr, pg, pb) = max(pr, max(pg, pb));
+fn cb_min3(pr, pg, pb) = min(pr, min(pg, pb));
+fn cb_light(pr, pg, pb) = 0.5 * (max(pr, max(pg, pb)) + min(pr, min(pg, pb)));
+fn cb_sat(pr, pg, pb) = (max(pr, max(pg, pb)) - min(pr, min(pg, pb))) / max(1.0 - abs(max(pr, max(pg, pb)) + min(pr, min(pg, pb)) - 1.0), 0.00001);
+fn cb_hue(pr, pg, pb) =
+  (cb_max3(pr, pg, pb) - cb_min3(pr, pg, pb) < 0.00001) ? 0.0 :
+  ((cb_max3(pr, pg, pb) == pr) ? mod((pg - pb) / (cb_max3(pr, pg, pb) - cb_min3(pr, pg, pb)), 6.0) / 6.0 :
+  ((cb_max3(pr, pg, pb) == pg) ? (((pb - pr) / (cb_max3(pr, pg, pb) - cb_min3(pr, pg, pb))) + 2.0) / 6.0 :
+  (((pr - pg) / (cb_max3(pr, pg, pb) - cb_min3(pr, pg, pb))) + 4.0) / 6.0));
+fn cb_hq(pl, ps) = (pl < 0.5) ? (pl * (1.0 + ps)) : (pl + ps - pl * ps);
+fn cb_hcl(pp, pq, pt) =
+  (pt < 0.1666667) ? (pp + (pq - pp) * 6.0 * pt) :
+  ((pt < 0.5) ? pq : ((pt < 0.6666667) ? (pp + (pq - pp) * (0.6666667 - pt) * 6.0) : pp));
+fn cb_blend(pa, pb, pm) =
+  (pm < 0.5) ? pb :
+  (pm < 1.5) ? min(pa + pb, 1.0) :
+  (pm < 2.5) ? (pa + pb - pa * pb) :
+  (pm < 3.5) ? (pa * pb) :
+  (pm < 4.5) ? ((pa < 0.5) ? 2.0 * pa * pb : 1.0 - 2.0 * (1.0 - pa) * (1.0 - pb)) :
+  (pm < 5.5) ? ((1.0 - 2.0 * pb) * pa * pa + 2.0 * pb * pa) :
+  (pm < 6.5) ? max(pa, pb) : min(pa, pb);
+
+pass cb_prep : rgba32f {
+  let q_a = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+  let q_inv = (q_a > 0.00001) ? 1.0 / q_a : 0.0;
+  let q_r = clamp(sample_r(0.0, 0.0) * q_inv, 0.0, 1.0);
+  let q_g = clamp(sample_g(0.0, 0.0) * q_inv, 0.0, 1.0);
+  let q_b = clamp(sample_b(0.0, 0.0) * q_inv, 0.0, 1.0);
+  if (param_bool("apply_linear")) {
+    q_r = (q_r < 0.081) ? q_r / 4.5 : pow((q_r + 0.099) / 1.099, 2.2222222222);
+    q_g = (q_g < 0.081) ? q_g / 4.5 : pow((q_g + 0.099) / 1.099, 2.2222222222);
+    q_b = (q_b < 0.081) ? q_b / 4.5 : pow((q_b + 0.099) / 1.099, 2.2222222222);
+  }
+  r = q_r * q_a;
+  g = q_g * q_a;
+  b = q_b * q_a;
+  a = q_a;
+}
+
+pass cb_blur_h : rgba32f {
+  let h_has = input_available("blur_map");
+  let h_mw = h_has ? input_width("blur_map") : width;
+  let h_mh = h_has ? input_height("blur_map") : height;
+  let h_mx = ((x + 0.5) / width) * h_mw - 0.5;
+  let h_my = ((y + 0.5) / height) * h_mh - 0.5;
+  let h_drv = 0.0;
+  if (h_has) {
+    let h_mr = input_r("blur_map", h_mx, h_my, 1.0, 0.0);
+    let h_mg = input_g("blur_map", h_mx, h_my, 1.0, 0.0);
+    let h_mb = input_b("blur_map", h_mx, h_my, 1.0, 0.0);
+    h_drv = clamp(cb_lum(h_mr, h_mg, h_mb), 0.0, 1.0);
+  } else {
+    h_drv = clamp(cb_lum(sample_r(0.0, 0.0), sample_g(0.0, 0.0), sample_b(0.0, 0.0)), 0.0, 1.0);
+  }
+  let h_q = clamp(param("quality"), 1.0, 10.0);
+  let h_shape = 1.0 - pow(1.0 - h_drv, 1.0 + 0.15 * (h_q - 1.0));
+  let h_step = clamp(param("maximum_blur_size"), 0.0, 500.0) * h_shape * 0.25;
+  r = 0.0;
+  g = 0.0;
+  b = 0.0;
+  a = 0.0;
+  if (h_step < 0.01) {
+    r = pass_r("cb_prep", 0.0, 0.0, 0.0, 0.0);
+    g = pass_g("cb_prep", 0.0, 0.0, 0.0, 0.0);
+    b = pass_b("cb_prep", 0.0, 0.0, 0.0, 0.0);
+    a = pass_a("cb_prep", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    for (let h_k = -2.0; h_k <= 2.0; h_k += 1.0) {
+      let h_w = 0.06;
+      if (abs(h_k) < 0.5) { h_w = 0.40; }
+      else if (abs(h_k) < 1.5) { h_w = 0.24; }
+      let h_o = h_k * h_step;
+      r += h_w * pass_r("cb_prep", h_o, 0.0, 1.0, 0.0);
+      g += h_w * pass_g("cb_prep", h_o, 0.0, 1.0, 0.0);
+      b += h_w * pass_b("cb_prep", h_o, 0.0, 1.0, 0.0);
+      a += h_w * pass_a("cb_prep", h_o, 0.0, 1.0, 0.0);
+    }
+  }
+}
+
+pass cb_blur_v : rgba32f {
+  let v_has = input_available("blur_map");
+  let v_mw = v_has ? input_width("blur_map") : width;
+  let v_mh = v_has ? input_height("blur_map") : height;
+  let v_mx = ((x + 0.5) / width) * v_mw - 0.5;
+  let v_my = ((y + 0.5) / height) * v_mh - 0.5;
+  let v_drv = 0.0;
+  if (v_has) {
+    let v_mr = input_r("blur_map", v_mx, v_my, 1.0, 0.0);
+    let v_mg = input_g("blur_map", v_mx, v_my, 1.0, 0.0);
+    let v_mb = input_b("blur_map", v_mx, v_my, 1.0, 0.0);
+    v_drv = clamp(cb_lum(v_mr, v_mg, v_mb), 0.0, 1.0);
+  } else {
+    v_drv = clamp(cb_lum(sample_r(0.0, 0.0), sample_g(0.0, 0.0), sample_b(0.0, 0.0)), 0.0, 1.0);
+  }
+  let v_q = clamp(param("quality"), 1.0, 10.0);
+  let v_shape = 1.0 - pow(1.0 - v_drv, 1.0 + 0.15 * (v_q - 1.0));
+  let v_step = clamp(param("maximum_blur_size"), 0.0, 500.0) * v_shape * 0.25;
+  r = 0.0;
+  g = 0.0;
+  b = 0.0;
+  a = 0.0;
+  if (v_step < 0.01) {
+    r = pass_r("cb_blur_h", 0.0, 0.0, 0.0, 0.0);
+    g = pass_g("cb_blur_h", 0.0, 0.0, 0.0, 0.0);
+    b = pass_b("cb_blur_h", 0.0, 0.0, 0.0, 0.0);
+    a = pass_a("cb_blur_h", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    for (let v_k = -2.0; v_k <= 2.0; v_k += 1.0) {
+      let v_w = 0.06;
+      if (abs(v_k) < 0.5) { v_w = 0.40; }
+      else if (abs(v_k) < 1.5) { v_w = 0.24; }
+      let v_o = v_k * v_step;
+      r += v_w * pass_r("cb_blur_h", 0.0, v_o, 1.0, 0.0);
+      g += v_w * pass_g("cb_blur_h", 0.0, v_o, 1.0, 0.0);
+      b += v_w * pass_b("cb_blur_h", 0.0, v_o, 1.0, 0.0);
+      a += v_w * pass_a("cb_blur_h", 0.0, v_o, 1.0, 0.0);
+    }
+  }
+}
+
+shader {
+  let s_hasm = input_available("blur_map");
+  let s_mw = s_hasm ? input_width("blur_map") : width;
+  let s_mh = s_hasm ? input_height("blur_map") : height;
+
+  // Original pixels (straight, optionally linearized) and blurred pass result (straight).
+  let s_oa = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+  let s_inv = (s_oa > 0.00001) ? 1.0 / s_oa : 0.0;
+  let s_or = clamp(sample_r(0.0, 0.0) * s_inv, 0.0, 1.0);
+  let s_og = clamp(sample_g(0.0, 0.0) * s_inv, 0.0, 1.0);
+  let s_ob = clamp(sample_b(0.0, 0.0) * s_inv, 0.0, 1.0);
+  if (param_bool("apply_linear")) {
+    s_or = (s_or < 0.081) ? s_or / 4.5 : pow((s_or + 0.099) / 1.099, 2.2222222222);
+    s_og = (s_og < 0.081) ? s_og / 4.5 : pow((s_og + 0.099) / 1.099, 2.2222222222);
+    s_ob = (s_ob < 0.081) ? s_ob / 4.5 : pow((s_ob + 0.099) / 1.099, 2.2222222222);
+  }
+  let s_ba = clamp(pass_a("cb_blur_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+  let s_binv = (s_ba > 0.00001) ? 1.0 / s_ba : 0.0;
+  let s_bstr = clamp(pass_r("cb_blur_v", 0.0, 0.0, 0.0, 0.0) * s_binv, 0.0, 1.0);
+  let s_bstg = clamp(pass_g("cb_blur_v", 0.0, 0.0, 0.0, 0.0) * s_binv, 0.0, 1.0);
+  let s_bstb = clamp(pass_b("cb_blur_v", 0.0, 0.0, 0.0, 0.0) * s_binv, 0.0, 1.0);
+
+  // Blur Channel(s): 0 RGB, 1 Red, 2 Green, 3 Blue, 4 Alpha, 5 HSL, 6 Hue, 7 Saturation, 8 Lightness.
+  let s_ch = param_enum("blur_channels");
+  let s_rr = s_or;
+  let s_rg = s_og;
+  let s_rb = s_ob;
+  let s_ra = s_oa;
+  if (s_ch < 0.5) {
+    s_rr = s_bstr; s_rg = s_bstg; s_rb = s_bstb;
+  } else if (s_ch < 1.5) {
+    s_rr = s_bstr;
+  } else if (s_ch < 2.5) {
+    s_rg = s_bstg;
+  } else if (s_ch < 3.5) {
+    s_rb = s_bstb;
+  } else if (s_ch < 4.5) {
+    s_ra = s_ba;
+  } else {
+    let s_oh = cb_hue(s_or, s_og, s_ob);
+    let s_os = clamp(cb_sat(s_or, s_og, s_ob), 0.0, 1.0);
+    let s_ol = cb_light(s_or, s_og, s_ob);
+    let s_bh = cb_hue(s_bstr, s_bstg, s_bstb);
+    let s_bs = clamp(cb_sat(s_bstr, s_bstg, s_bstb), 0.0, 1.0);
+    let s_bl = cb_light(s_bstr, s_bstg, s_bstb);
+    let s_nh = s_oh;
+    let s_ns = s_os;
+    let s_nl = s_ol;
+    if (s_ch < 5.5) { s_nh = s_bh; s_ns = s_bs; s_nl = s_bl; }
+    else if (s_ch < 6.5) { s_nh = s_bh; }
+    else if (s_ch < 7.5) { s_ns = s_bs; }
+    else { s_nl = s_bl; }
+    let s_nq = cb_hq(s_nl, s_ns);
+    let s_np = 2.0 * s_nl - s_nq;
+    s_rr = clamp(cb_hcl(s_np, s_nq, mod(s_nh + 0.3333333, 1.0)), 0.0, 1.0);
+    s_rg = clamp(cb_hcl(s_np, s_nq, mod(s_nh, 1.0)), 0.0, 1.0);
+    s_rb = clamp(cb_hcl(s_np, s_nq, mod(s_nh + 0.6666667, 1.0)), 0.0, 1.0);
+  }
+
+  // Mask Controls: chosen layer channel, scale, position, soften, invert.
+  let s_msc = max(clamp(param("mask_scale"), 0.0, 800.0) / 100.0, 0.0001);
+  let s_mu = ((x + 0.5) / width - param_x("mask_position")) / s_msc + 0.5;
+  let s_mv = ((y + 0.5) / height - param_y("mask_position")) / s_msc + 0.5;
+  let s_mmx = s_mu * s_mw - 0.5;
+  let s_mmy = s_mv * s_mh - 0.5;
+  let s_soft = clamp(param("soften_mask"), 0.0, 100.0);
+  let s_mc = param_enum("mask_channel");
+  let s_mask = 0.0;
+  if (s_soft > 0.05) {
+    let s_rad = s_soft * s_mw / width;
+    let s_acc = 0.0;
+    for (let s_k = -2.0; s_k <= 2.0; s_k += 1.0) {
+      let s_ox = 0.0;
+      let s_oy = 0.0;
+      if (s_k == -2.0) { s_ox = -s_rad; }
+      else if (s_k == -1.0) { s_oy = -s_rad; }
+      else if (s_k == 1.0) { s_oy = s_rad; }
+      else if (s_k == 2.0) { s_ox = s_rad; }
+      let s_tr = 0.0;
+      let s_tg = 0.0;
+      let s_tb = 0.0;
+      let s_ta = 0.0;
+      if (s_hasm) {
+        s_tr = input_r("blur_map", s_mmx + s_ox, s_mmy + s_oy, 1.0, 0.0);
+        s_tg = input_g("blur_map", s_mmx + s_ox, s_mmy + s_oy, 1.0, 0.0);
+        s_tb = input_b("blur_map", s_mmx + s_ox, s_mmy + s_oy, 1.0, 0.0);
+        s_ta = input_a("blur_map", s_mmx + s_ox, s_mmy + s_oy, 1.0, 0.0);
+      } else {
+        s_tr = input_r("source", s_mmx + s_ox, s_mmy + s_oy, 1.0, 0.0);
+        s_tg = input_g("source", s_mmx + s_ox, s_mmy + s_oy, 1.0, 0.0);
+        s_tb = input_b("source", s_mmx + s_ox, s_mmy + s_oy, 1.0, 0.0);
+        s_ta = input_a("source", s_mmx + s_ox, s_mmy + s_oy, 1.0, 0.0);
+      }
+      let s_tv = (s_mc < 0.5) ? cb_lum(s_tr, s_tg, s_tb) : ((s_mc < 1.5) ? s_tr : ((s_mc < 2.5) ? s_tg : ((s_mc < 3.5) ? s_tb : s_ta)));
+      let s_tw = (s_k == 0.0) ? 0.36 : 0.16;
+      s_acc = s_acc + s_tw * s_tv;
+    }
+    s_mask = clamp(s_acc, 0.0, 1.0);
+  } else {
+    let s_tr = 0.0;
+    let s_tg = 0.0;
+    let s_tb = 0.0;
+    let s_ta = 0.0;
+    if (s_hasm) {
+      s_tr = input_r("blur_map", s_mmx, s_mmy, 1.0, 0.0);
+      s_tg = input_g("blur_map", s_mmx, s_mmy, 1.0, 0.0);
+      s_tb = input_b("blur_map", s_mmx, s_mmy, 1.0, 0.0);
+      s_ta = input_a("blur_map", s_mmx, s_mmy, 1.0, 0.0);
+    } else {
+      s_tr = input_r("source", s_mmx, s_mmy, 1.0, 0.0);
+      s_tg = input_g("source", s_mmx, s_mmy, 1.0, 0.0);
+      s_tb = input_b("source", s_mmx, s_mmy, 1.0, 0.0);
+      s_ta = input_a("source", s_mmx, s_mmy, 1.0, 0.0);
+    }
+    s_mask = clamp((s_mc < 0.5) ? cb_lum(s_tr, s_tg, s_tb) : ((s_mc < 1.5) ? s_tr : ((s_mc < 2.5) ? s_tg : ((s_mc < 3.5) ? s_tb : s_ta))), 0.0, 1.0);
+  }
+  if (param_bool("invert_mask")) { s_mask = 1.0 - s_mask; }
+
+  if (param_bool("show_mask")) {
+    r = s_mask;
+    g = s_mask;
+    b = s_mask;
+    a = 1.0;
+  } else {
+    let s_bm = param_enum("blend_mode");
+    let s_fr = cb_blend(s_or, s_rr, s_bm);
+    let s_fg = cb_blend(s_og, s_rg, s_bm);
+    let s_fb = cb_blend(s_ob, s_rb, s_bm);
+    let s_fa = cb_blend(s_oa, s_ra, s_bm);
+    let s_op = clamp(param("opacity"), 0.0, 100.0) / 100.0 * s_mask;
+    let s_oalpha = clamp(mix(s_oa, s_fa, s_op), 0.0, 1.0);
+    let s_or2 = mix(s_or, s_fr, s_op);
+    let s_og2 = mix(s_og, s_fg, s_op);
+    let s_ob2 = mix(s_ob, s_fb, s_op);
+    r = clamp(s_or2 * s_oalpha, 0.0, 1.0);
+    g = clamp(s_og2 * s_oalpha, 0.0, 1.0);
+    b = clamp(s_ob2 * s_oalpha, 0.0, 1.0);
+    a = s_oalpha;
+  }
+}

@@ -1,0 +1,231 @@
+// Glitch - Universe (NinoCut MainFX clean-room v3 remake, fx-rg-universe-glitch)
+// gl_comp: block compression/detail removal; shader: deterministic hash glitch layers (wide colour + difference bands, small glitch blocks), compression-last, legacy texture, unmult.
+output rgba8;
+
+fn gl_luma(rr, gg, bb) = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
+fn gl_blend(s, c, m, sl, cl) = (m < 0.5) ? clamp(abs(s - c), 0.0, 1.0) : ((m < 1.5) ? clamp(c, 0.0, 1.0) : ((m < 2.5) ? clamp(s + c - 2.0 * s * c, 0.0, 1.0) : ((m < 3.5) ? clamp(1.0 - (1.0 - s) * (1.0 - c), 0.0, 1.0) : ((m < 4.5) ? clamp(s + c, 0.0, 1.0) : ((m < 5.5) ? clamp(s * c, 0.0, 1.0) : ((m < 6.5) ? clamp(sl + (c - cl), 0.0, 1.0) : ((m < 7.5) ? max(s, c) : (min(s, c)))))))));
+fn gl_quant(c, lv) = floor(clamp(c, 0.0, 1.0) * lv + 0.5) / lv;
+
+pass gl_comp : rgba32f {
+  let glc_c = clamp(param("compression"), 0.0, 100.0) / 100.0;
+  if (glc_c < 0.005) {
+    r = sample_r(0.0, 0.0);
+    g = sample_g(0.0, 0.0);
+    b = sample_b(0.0, 0.0);
+    a = sample_a(0.0, 0.0);
+  } else {
+    let glc_bs = 2.0 + floor(glc_c * 22.0);
+    let glc_cx = (floor(x / glc_bs) + 0.5) * glc_bs;
+    let glc_cy = (floor(y / glc_bs) + 0.5) * glc_bs;
+    let glc_dx = glc_cx - x;
+    let glc_dy = glc_cy - y;
+    let glc_pr = sample_r(glc_dx, glc_dy);
+    let glc_pg = sample_g(glc_dx, glc_dy);
+    let glc_pb = sample_b(glc_dx, glc_dy);
+    let glc_pa = sample_a(glc_dx, glc_dy);
+    let glc_l = gl_luma(glc_pr, glc_pg, glc_pb);
+    let glc_keep = 1.0 - 0.85 * glc_c;
+    let glc_qr = mix(glc_l, glc_pr, glc_keep);
+    let glc_qg = mix(glc_l, glc_pg, glc_keep);
+    let glc_qb = mix(glc_l, glc_pb, glc_keep);
+    let glc_lv = max(64.0 * pow(1.0 - glc_c, 2.0) + 2.0, 2.0);
+    glc_qr = gl_quant(glc_qr * glc_pa, glc_lv);
+    glc_qg = gl_quant(glc_qg * glc_pa, glc_lv);
+    glc_qb = gl_quant(glc_qb * glc_pa, glc_lv);
+    r = glc_qr;
+    g = glc_qg;
+    b = glc_qb;
+    a = glc_pa;
+  }
+}
+
+shader {
+  let gls_seed = param("random_seed");
+  let gls_c = clamp(param("compression"), 0.0, 100.0) / 100.0;
+  let gls_c_last = param_bool("compression_last");
+  let gls_freq = clamp(param("glitch_frequency"), 0.0, 100.0) / 100.0;
+  let gls_speed = clamp(param("glitch_speed"), 0.0, 60.0);
+  let gls_srand = clamp(param("glitch_speed_random"), 0.0, 100.0) / 100.0;
+  let gls_t = floor(time * max(gls_speed, 0.01));
+  let gls_gate = hash2(floor(frame) * 1.91 + 11.3, gls_seed * 0.37 + 2.3);
+  let gls_active = 0.0;
+  if (gls_freq > 0.0 && gls_gate < gls_freq) { gls_active = 1.0; }
+  let gls_fs = gls_t * 13.37 + gls_seed * 5.11 + gls_srand * gls_gate * 41.0;
+  let gls_ox = 0.0;
+  let gls_oy = 0.0;
+  let gls_wact = 0.0;
+  let gls_dact = 0.0;
+  let gls_sact = 0.0;
+  let gls_wr = 0.0;
+  let gls_wg = 0.0;
+  let gls_wb = 0.0;
+  let gls_dr = 0.0;
+  let gls_dg = 0.0;
+  let gls_db = 0.0;
+  let gls_sr = 0.0;
+  let gls_sg = 0.0;
+  let gls_sb = 0.0;
+  if (gls_active > 0.5) {
+    // Wide glitches (colour band + optional difference band)
+    let gls_wgp = clamp(param("wide_glitches"), 0.0, 100.0) / 100.0;
+    if (gls_wgp > 0.0) {
+      let gls_wh = max(param("wg_height"), 5.0);
+      let gls_band = floor(y / gls_wh);
+      let gls_ps = max(param("wg_pattern_size"), 1.0);
+      let gls_stripe = floor(y / gls_ps);
+      let gls_bh = hash2(gls_band * 1.73 + gls_fs, gls_seed + 19.0);
+      if (gls_bh < gls_wgp * 0.55) {
+        gls_wact = 1.0;
+        let gls_h1 = hash2(gls_stripe * 1.11 + gls_fs * 0.7, gls_seed + 71.0);
+        let gls_h2 = hash2(gls_stripe * 2.37 + gls_fs * 0.9, gls_seed + 97.0);
+        let gls_h3 = hash2(gls_stripe * 3.71 + gls_fs * 0.5, gls_seed + 113.0);
+        let gls_hl = gl_luma(gls_h1, gls_h2, gls_h3);
+        let gls_sat = clamp(param("wg_saturation"), 0.0, 30.0);
+        gls_wr = clamp(mix(gls_hl, gls_h1, gls_sat), 0.0, 1.0);
+        gls_wg = clamp(mix(gls_hl, gls_h2, gls_sat), 0.0, 1.0);
+        gls_wb = clamp(mix(gls_hl, gls_h3, gls_sat), 0.0, 1.0);
+        if (param_bool("wg_color_displacement")) {
+          gls_ox += (gls_h1 - 0.5) * 2.0 * clamp(param("wg_displacement_x"), -200.0, 200.0);
+          gls_oy += (gls_h2 - 0.5) * 2.0 * clamp(param("wg_displacement_y"), -200.0, 200.0);
+        }
+      }
+      if (param_bool("wg_difference_glitches")) {
+        let gls_dbnd = floor((y + gls_wh * 0.5) / gls_wh);
+        let gls_dh = hash2(gls_dbnd * 2.39 + gls_fs * 1.1, gls_seed + 59.0);
+        if (gls_dh < gls_wgp * 0.30) {
+          gls_dact = 1.0;
+          let gls_dst = floor((y + gls_wh * 0.5) / gls_ps);
+          let gls_e1 = hash2(gls_dst * 1.31 + gls_fs * 0.6, gls_seed + 137.0);
+          let gls_e2 = hash2(gls_dst * 2.71 + gls_fs * 0.8, gls_seed + 157.0);
+          let gls_e3 = hash2(gls_dst * 3.91 + gls_fs * 0.4, gls_seed + 173.0);
+          let gls_el = gl_luma(gls_e1, gls_e2, gls_e3);
+          let gls_dsat = clamp(param("wg_saturation"), 0.0, 30.0);
+          gls_dr = clamp(mix(gls_el, gls_e1, gls_dsat), 0.0, 1.0);
+          gls_dg = clamp(mix(gls_el, gls_e2, gls_dsat), 0.0, 1.0);
+          gls_db = clamp(mix(gls_el, gls_e3, gls_dsat), 0.0, 1.0);
+          if (param_bool("wg_difference_displacement")) {
+            gls_ox += (gls_e1 - 0.5) * 2.0 * clamp(param("wg_displacement_x"), -200.0, 200.0) * 0.6;
+            gls_oy += (gls_e2 - 0.5) * 2.0 * clamp(param("wg_displacement_y"), -200.0, 200.0) * 0.6;
+          }
+        }
+      }
+    }
+    // Small glitches: sub-divided blocks with per-pattern colour and displacement
+    let gls_dens = clamp(param("small_glitches"), 0.0, 100.0) / 100.0;
+    if (gls_dens > 0.0) {
+      let gls_ch = max(clamp(param("sg_size"), 0.0, 200.0), 2.0);
+      let gls_cw = max(gls_ch * clamp(param("sg_aspect"), 0.05, 8.0), 1.0);
+      let gls_sub = max(floor(clamp(param("sg_complexity"), 1.0, 6.0) + 0.0001), 1.0);
+      let gls_scw = max(gls_cw / gls_sub, 1.0);
+      let gls_sch = max(gls_ch / gls_sub, 1.0);
+      let gls_cx = floor(x / gls_scw);
+      let gls_cy = floor(y / gls_sch);
+      let gls_on = hash2(gls_cx * 1.31 + gls_fs, gls_cy * 1.97 + gls_seed * 0.53 + 13.0);
+      if (gls_on < gls_dens * 0.42) {
+        let gls_psz = max(clamp(param("sg_pattern_size"), 1.0, 200.0), 1.0);
+        let gls_pa = clamp(param("sg_pattern_aspect"), 0.05, 8.0);
+        let gls_px = floor(x / gls_psz);
+        let gls_py = floor(y / (gls_psz * gls_pa));
+        let gls_p1 = hash2(gls_px * 1.17 + gls_cx * 0.61 + gls_fs * 0.8, gls_py * 1.43 + gls_cy * 0.37 + gls_seed + 23.0);
+        let gls_p2 = hash2(gls_px * 2.03 + gls_cx * 0.47 + gls_fs * 0.6, gls_py * 1.79 + gls_cy * 0.53 + gls_seed + 53.0);
+        let gls_p3 = hash2(gls_px * 3.07 + gls_cx * 0.71 + gls_fs * 0.4, gls_py * 2.29 + gls_cy * 0.43 + gls_seed + 83.0);
+        let gls_p4 = hash2(gls_px * 4.11 + gls_cx * 0.29 + gls_fs * 0.5, gls_py * 2.77 + gls_cy * 0.67 + gls_seed + 131.0);
+        if (gls_p4 < 0.85) {
+          gls_sact = 1.0;
+          let gls_sl = gl_luma(gls_p1, gls_p2, gls_p3);
+          let gls_ssat = clamp(param("sg_saturation"), 0.0, 30.0);
+          gls_sr = clamp(mix(gls_sl, gls_p1, gls_ssat), 0.0, 1.0);
+          gls_sg = clamp(mix(gls_sl, gls_p2, gls_ssat), 0.0, 1.0);
+          gls_sb = clamp(mix(gls_sl, gls_p3, gls_ssat), 0.0, 1.0);
+          gls_ox += (gls_p1 - 0.5) * 2.0 * clamp(param("sg_displacement_x"), -200.0, 200.0);
+          gls_oy += (gls_p2 - 0.5) * 2.0 * clamp(param("sg_displacement_y"), -200.0, 200.0);
+        }
+      }
+    }
+  }
+  // Base fetch: compressed first (pass gl_comp) or original (when Compression Last is on)
+  let gls_br = 0.0;
+  let gls_bg = 0.0;
+  let gls_bb = 0.0;
+  let gls_ba = 1.0;
+  if (gls_c_last) {
+    gls_br = sample_r(gls_ox, gls_oy);
+    gls_bg = sample_g(gls_ox, gls_oy);
+    gls_bb = sample_b(gls_ox, gls_oy);
+    gls_ba = sample_a(gls_ox, gls_oy);
+  } else {
+    gls_br = pass_r("gl_comp", gls_ox, gls_oy, 0.0, 0.0);
+    gls_bg = pass_g("gl_comp", gls_ox, gls_oy, 0.0, 0.0);
+    gls_bb = pass_b("gl_comp", gls_ox, gls_oy, 0.0, 0.0);
+    gls_ba = pass_a("gl_comp", gls_ox, gls_oy, 0.0, 0.0);
+  }
+  gls_br = clamp(gls_br, 0.0, 1.0);
+  gls_bg = clamp(gls_bg, 0.0, 1.0);
+  gls_bb = clamp(gls_bb, 0.0, 1.0);
+  gls_ba = clamp(gls_ba, 0.0, 1.0);
+  let gls_wmode = param_enum("wg_blend_mode");
+  if (gls_wact > 0.5) {
+    let gls_bl = gl_luma(gls_br, gls_bg, gls_bb);
+    let gls_cl = gl_luma(gls_wr, gls_wg, gls_wb);
+    gls_br = gl_blend(gls_br, gls_wr, gls_wmode, gls_bl, gls_cl);
+    gls_bg = gl_blend(gls_bg, gls_wg, gls_wmode, gls_bl, gls_cl);
+    gls_bb = gl_blend(gls_bb, gls_wb, gls_wmode, gls_bl, gls_cl);
+  }
+  if (gls_dact > 0.5) {
+    let gls_dl0 = gl_luma(gls_br, gls_bg, gls_bb);
+    let gls_dl1 = gl_luma(gls_dr, gls_dg, gls_db);
+    gls_br = gl_blend(gls_br, gls_dr, 0.0, gls_dl0, gls_dl1);
+    gls_bg = gl_blend(gls_bg, gls_dg, 0.0, gls_dl0, gls_dl1);
+    gls_bb = gl_blend(gls_bb, gls_db, 0.0, gls_dl0, gls_dl1);
+  }
+  let gls_smode = param_enum("sg_blend_mode");
+  if (gls_sact > 0.5) {
+    let gls_sl0 = gl_luma(gls_br, gls_bg, gls_bb);
+    let gls_sl1 = gl_luma(gls_sr, gls_sg, gls_sb);
+    gls_br = gl_blend(gls_br, gls_sr, gls_smode, gls_sl0, gls_sl1);
+    gls_bg = gl_blend(gls_bg, gls_sg, gls_smode, gls_sl0, gls_sl1);
+    gls_bb = gl_blend(gls_bb, gls_sb, gls_smode, gls_sl0, gls_sl1);
+  }
+  // Legacy Mode: deterministic blocky tape texture map
+  if (param_bool("legacy_mode")) {
+    let gls_tx = hash2(floor(x / 4.0) * 1.7 + gls_fs, floor(y / 4.0) * 2.3 + gls_seed + 211.0);
+    let gls_tk = 0.86 + 0.28 * gls_tx;
+    gls_br *= gls_tk;
+    gls_bg *= gls_tk;
+    gls_bb *= gls_tk;
+  }
+  // Compression Last: colour-level compression on the glitched result (chroma drain + posterize)
+  if (gls_c_last && gls_c > 0.005) {
+    let gls_ql = gl_luma(gls_br, gls_bg, gls_bb);
+    let gls_keep = 1.0 - 0.85 * gls_c;
+    let gls_lv = max(64.0 * pow(1.0 - gls_c, 2.0) + 2.0, 2.0);
+    gls_br = gl_quant(mix(gls_ql, gls_br, gls_keep), gls_lv);
+    gls_bg = gl_quant(mix(gls_ql, gls_bg, gls_keep), gls_lv);
+    gls_bb = gl_quant(mix(gls_ql, gls_bb, gls_keep), gls_lv);
+  }
+  // Unmult: keys a black background to alpha
+  if (param_bool("unmult")) {
+    let gls_ia = (gls_ba > 0.00001) ? 1.0 / gls_ba : 0.0;
+    let gls_tr = clamp(gls_br * gls_ia, 0.0, 1.0);
+    let gls_tg = clamp(gls_bg * gls_ia, 0.0, 1.0);
+    let gls_tb = clamp(gls_bb * gls_ia, 0.0, 1.0);
+    let gls_d = max(gls_tr, max(gls_tg, gls_tb));
+    let gls_na = clamp(gls_ba * gls_d, 0.0, 1.0);
+    if (gls_d > 0.00001) {
+      let gls_f = gls_na / gls_d;
+      r = clamp(gls_tr * gls_f, 0.0, 1.0);
+      g = clamp(gls_tg * gls_f, 0.0, 1.0);
+      b = clamp(gls_tb * gls_f, 0.0, 1.0);
+    } else {
+      r = 0.0;
+      g = 0.0;
+      b = 0.0;
+    }
+    a = gls_na;
+  } else {
+    r = clamp(gls_br, 0.0, 1.0);
+    g = clamp(gls_bg, 0.0, 1.0);
+    b = clamp(gls_bb, 0.0, 1.0);
+    a = gls_ba;
+  }
+}

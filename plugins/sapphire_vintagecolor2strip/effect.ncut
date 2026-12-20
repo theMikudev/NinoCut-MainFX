@@ -1,0 +1,207 @@
+// VintageColor2Strip - NinoCut MainFX (v3)
+// Clean-room implementation of the Boris FX Sapphire 2027 VintageColor2Strip documented controls.
+// Two-strip model: source is exposed through a red filter and a blue-green filter (two monochrome
+// records), each record is dyed (red dye / cyan dye) and the dyed strips are recombined additively,
+// followed by Amount, Brightness, Saturation, Offset Darks, optional grain and mask blending.
+output rgba8;
+
+fn vc2_luma(rr, gg, bb) = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
+fn vc2_fd(t) = t * t * (3.0 - 2.0 * t);
+fn vc2_vn(ux, uy, ox, oy) =
+  mix(
+    mix(hash2(floor(ux) + ox, floor(uy) + oy), hash2(floor(ux) + 1.0 + ox, floor(uy) + oy), vc2_fd(fract(ux))),
+    mix(hash2(floor(ux) + ox, floor(uy) + 1.0 + oy), hash2(floor(ux) + 1.0 + ox, floor(uy) + 1.0 + oy), vc2_fd(fract(ux))),
+    vc2_fd(fract(uy)));
+
+// Pass 1: optional mask input -> monochrome matte (Luma of straight RGB, or Alpha). Outputs 1 when inactive.
+pass vc2_mask_prep : rgba32f {
+  let vc2mp_m = 1.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    let vc2mp_ma = clamp(input_a("mask", x, y, 0.0, 0.0), 0.0, 1.0);
+    if (param_enum_is("mask_use", "Alpha")) {
+      vc2mp_m = vc2mp_ma;
+    } else {
+      let vc2mp_inv = (vc2mp_ma > 0.00001) ? 1.0 / vc2mp_ma : 0.0;
+      let vc2mp_r = clamp(input_r("mask", x, y, 0.0, 0.0) * vc2mp_inv, 0.0, 1.0);
+      let vc2mp_g = clamp(input_g("mask", x, y, 0.0, 0.0) * vc2mp_inv, 0.0, 1.0);
+      let vc2mp_b = clamp(input_b("mask", x, y, 0.0, 0.0) * vc2mp_inv, 0.0, 1.0);
+      vc2mp_m = clamp(0.2126 * vc2mp_r + 0.7152 * vc2mp_g + 0.0722 * vc2mp_b, 0.0, 1.0);
+    }
+    if (param_bool("invert_mask")) {
+      vc2mp_m = 1.0 - vc2mp_m;
+    }
+  }
+  r = vc2mp_m;
+  g = vc2mp_m;
+  b = vc2mp_m;
+  a = 1.0;
+}
+
+// Pass 2: horizontal 5-tap Gaussian mask blur (sigma = Blur Mask pixels, capped at 100).
+pass vc2_mask_blur_h : rgba32f {
+  let vc2mh_acc = 1.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    let vc2mh_sig = clamp(param("blur_mask"), 0.0, 100.0);
+    if (vc2mh_sig < 0.0001) {
+      vc2mh_acc = pass_r("vc2_mask_prep", 0.0, 0.0, 1.0, 0.0);
+    } else {
+      let vc2mh_sum = 0.0;
+      let vc2mh_ws = 0.0;
+      for (let vc2mh_i = -2.0; vc2mh_i <= 2.0; vc2mh_i = vc2mh_i + 1.0) {
+        let vc2mh_w = exp(-0.5 * vc2mh_i * vc2mh_i);
+        vc2mh_ws = vc2mh_ws + vc2mh_w;
+        vc2mh_sum = vc2mh_sum + vc2mh_w * pass_r("vc2_mask_prep", vc2mh_i * vc2mh_sig, 0.0, 1.0, 0.0);
+      }
+      vc2mh_acc = vc2mh_sum / vc2mh_ws;
+    }
+  }
+  r = vc2mh_acc;
+  g = vc2mh_acc;
+  b = vc2mh_acc;
+  a = 1.0;
+}
+
+// Pass 3: vertical 5-tap Gaussian mask blur.
+pass vc2_mask_blur_v : rgba32f {
+  let vc2mv_acc = 1.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    let vc2mv_sig = clamp(param("blur_mask"), 0.0, 100.0);
+    if (vc2mv_sig < 0.0001) {
+      vc2mv_acc = pass_r("vc2_mask_blur_h", 0.0, 0.0, 1.0, 0.0);
+    } else {
+      let vc2mv_sum = 0.0;
+      let vc2mv_ws = 0.0;
+      for (let vc2mv_i = -2.0; vc2mv_i <= 2.0; vc2mv_i = vc2mv_i + 1.0) {
+        let vc2mv_w = exp(-0.5 * vc2mv_i * vc2mv_i);
+        vc2mv_ws = vc2mv_ws + vc2mv_w;
+        vc2mv_sum = vc2mv_sum + vc2mv_w * pass_r("vc2_mask_blur_h", 0.0, vc2mv_i * vc2mv_sig, 1.0, 0.0);
+      }
+      vc2mv_acc = vc2mv_sum / vc2mv_ws;
+    }
+  }
+  r = vc2mv_acc;
+  g = vc2mv_acc;
+  b = vc2mv_acc;
+  a = 1.0;
+}
+
+shader {
+  let vc2_sa = clamp(a, 0.0, 1.0);
+  let vc2_inv = (vc2_sa > 0.00001) ? 1.0 / vc2_sa : 0.0;
+  let vc2_sr = clamp(r * vc2_inv, 0.0, 1.0);
+  let vc2_sg = clamp(g * vc2_inv, 0.0, 1.0);
+  let vc2_sb = clamp(b * vc2_inv, 0.0, 1.0);
+
+  // Filter colours (clamped 0..1 transmittance).
+  let vc2_frr = clamp(param_r("red_filter"), 0.0, 1.0);
+  let vc2_frg = clamp(param_g("red_filter"), 0.0, 1.0);
+  let vc2_frb = clamp(param_b("red_filter"), 0.0, 1.0);
+  let vc2_fbr = clamp(param_r("bluegreen_filter"), 0.0, 1.0);
+  let vc2_fbg = clamp(param_g("bluegreen_filter"), 0.0, 1.0);
+  let vc2_fbb = clamp(param_b("bluegreen_filter"), 0.0, 1.0);
+
+  // Monochrome strip records (as they would be on real film).
+  let vc2_rrec = clamp(vc2_sr * vc2_frr + vc2_sg * vc2_frg + vc2_sb * vc2_frb, 0.0, 1.0);
+  let vc2_brec = clamp(vc2_sr * vc2_fbr + vc2_sg * vc2_fbg + vc2_sb * vc2_fbb, 0.0, 1.0);
+
+  // Dye colours.
+  let vc2_drr = clamp(param_r("red_dye"), 0.0, 2.0);
+  let vc2_drg = clamp(param_g("red_dye"), 0.0, 2.0);
+  let vc2_drb = clamp(param_b("red_dye"), 0.0, 2.0);
+  let vc2_cyr = clamp(param_r("cyan_dye"), 0.0, 2.0);
+  let vc2_cyg = clamp(param_g("cyan_dye"), 0.0, 2.0);
+  let vc2_cyb = clamp(param_b("cyan_dye"), 0.0, 2.0);
+
+  // Dyed strips.
+  let vc2_rr = clamp(vc2_rrec * vc2_drr, 0.0, 1.0);
+  let vc2_rg = clamp(vc2_rrec * vc2_drg, 0.0, 1.0);
+  let vc2_rb = clamp(vc2_rrec * vc2_drb, 0.0, 1.0);
+  let vc2_cr = clamp(vc2_brec * vc2_cyr, 0.0, 1.0);
+  let vc2_cg = clamp(vc2_brec * vc2_cyg, 0.0, 1.0);
+  let vc2_cb = clamp(vc2_brec * vc2_cyb, 0.0, 1.0);
+
+  if (param_enum_is("show", "Red Strip")) {
+    r = vc2_rrec;
+    g = vc2_rrec;
+    b = vc2_rrec;
+    a = 1.0;
+  } else if (param_enum_is("show", "BlueGreen Strip")) {
+    r = vc2_brec;
+    g = vc2_brec;
+    b = vc2_brec;
+    a = 1.0;
+  } else if (param_enum_is("show", "Red Dye")) {
+    r = vc2_rr;
+    g = vc2_rg;
+    b = vc2_rb;
+    a = 1.0;
+  } else if (param_enum_is("show", "Cyan Dye")) {
+    r = vc2_cr;
+    g = vc2_cg;
+    b = vc2_cb;
+    a = 1.0;
+  } else {
+    // Additive recombine of the red-dyed and cyan-dyed strips, mixed with the source by Amount.
+    let vc2_pr = clamp(vc2_rr + vc2_cr, 0.0, 2.0);
+    let vc2_pg = clamp(vc2_rg + vc2_cg, 0.0, 2.0);
+    let vc2_pb = clamp(vc2_rb + vc2_cb, 0.0, 2.0);
+    let vc2_am = max(param("amount"), 0.0);
+    let vc2_or = mix(vc2_sr, vc2_pr, vc2_am);
+    let vc2_og = mix(vc2_sg, vc2_pg, vc2_am);
+    let vc2_ob = mix(vc2_sb, vc2_pb, vc2_am);
+
+    // Brightness.
+    let vc2_bri = max(param("brightness"), 0.0);
+    vc2_or = vc2_or * vc2_bri;
+    vc2_og = vc2_og * vc2_bri;
+    vc2_ob = vc2_ob * vc2_bri;
+
+    // Saturation around Rec.709 luma.
+    let vc2_l = vc2_luma(vc2_or, vc2_og, vc2_ob);
+    let vc2_sat = clamp(param("saturation"), -2.0, 10.0);
+    vc2_or = vc2_l + (vc2_or - vc2_l) * vc2_sat;
+    vc2_og = vc2_l + (vc2_og - vc2_l) * vc2_sat;
+    vc2_ob = vc2_l + (vc2_ob - vc2_l) * vc2_sat;
+
+    // Offset Darks: adds gray to the darker regions, weighted by (1 - luma)^2.
+    let vc2_od = clamp(param("offset_darks"), -8.0, 2.0);
+    if (abs(vc2_od) > 0.00001) {
+      let vc2_l2 = clamp(vc2_luma(vc2_or, vc2_og, vc2_ob), 0.0, 1.0);
+      let vc2_dw = (1.0 - vc2_l2) * (1.0 - vc2_l2);
+      vc2_or = vc2_or + vc2_od * vc2_dw;
+      vc2_og = vc2_og + vc2_od * vc2_dw;
+      vc2_ob = vc2_ob + vc2_od * vc2_dw;
+    }
+
+    // Film grain (animated per frame; Grain Blur mixes fine/coarse fields).
+    let vc2_ga = max(param("grain_amp"), 0.0);
+    if (vc2_ga > 0.00001) {
+      let vc2_gb = clamp(param("grain_blur"), 0.0, 1.0);
+      let vc2_min = min(max(width, 1.0), max(height, 1.0));
+      let vc2_cell = max(0.35, 1.4 * vc2_min / 540.0);
+      let vc2_cellb = vc2_cell * (1.0 + 4.0 * vc2_gb);
+      let vc2_fk = frame * 31.7;
+      let vc2_nf = vc2_vn(x / vc2_cell + 5.1, y / vc2_cell + 9.3, 3.7 + vc2_fk, 11.3 + vc2_fk * 0.7);
+      let vc2_nc = vc2_vn(x / vc2_cellb + 5.1, y / vc2_cellb + 9.3, 7.9 + vc2_fk, 13.1 + vc2_fk * 0.3);
+      let vc2_nr = mix(vc2_nf, vc2_nc, vc2_gb * 0.85);
+      let vc2_nf2 = vc2_vn(x / vc2_cell + 23.4, y / vc2_cell + 41.7, 19.1 + vc2_fk, 5.9 + vc2_fk * 0.6);
+      let vc2_nc2 = vc2_vn(x / vc2_cellb + 23.4, y / vc2_cellb + 41.7, 23.3 + vc2_fk, 7.1 + vc2_fk * 0.4);
+      let vc2_ng = mix(vc2_nf2, vc2_nc2, vc2_gb * 0.85);
+      let vc2_nf3 = vc2_vn(x / vc2_cell + 57.8, y / vc2_cell + 13.6, 31.7 + vc2_fk, 2.3 + vc2_fk * 0.8);
+      let vc2_nc3 = vc2_vn(x / vc2_cellb + 57.8, y / vc2_cellb + 13.6, 37.9 + vc2_fk, 3.9 + vc2_fk * 0.2);
+      let vc2_nb = mix(vc2_nf3, vc2_nc3, vc2_gb * 0.85);
+      vc2_or = vc2_or + (vc2_nr * 2.0 - 1.0) * vc2_ga * 0.06;
+      vc2_og = vc2_og + (vc2_ng * 2.0 - 1.0) * vc2_ga * 0.06;
+      vc2_ob = vc2_ob + (vc2_nb * 2.0 - 1.0) * vc2_ga * 0.06;
+    }
+
+    let vc2_m = 1.0;
+    if (param_bool("use_mask") && input_available("mask")) {
+      vc2_m = clamp(pass_r("vc2_mask_blur_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    }
+    r = clamp(mix(vc2_sr, clamp(vc2_or, 0.0, 1.0), vc2_m) * vc2_sa, 0.0, vc2_sa);
+    g = clamp(mix(vc2_sg, clamp(vc2_og, 0.0, 1.0), vc2_m) * vc2_sa, 0.0, vc2_sa);
+    b = clamp(mix(vc2_sb, clamp(vc2_ob, 0.0, 1.0), vc2_m) * vc2_sa, 0.0, vc2_sa);
+    a = vc2_sa;
+  }
+}

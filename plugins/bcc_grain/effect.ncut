@@ -1,0 +1,81 @@
+// BCC+ Grain - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 control descriptions.
+// Single-pass procedural film grain: 4-tap value-noise lattice per active channel with hard/soft
+// blending (Softness), per-channel Size and Amount, luminance Response curve, optional
+// monochrome mode, per-frame animation, seed and Mix with Original.
+output rgba8;
+
+
+fn gr_s(t) = t * t * (3.0 - 2.0 * t);
+fn gr_h(ix, iy, sl, sd, off) = hash3(ix * 0.731 + off + 1.37, iy * 0.911 + off * 0.31 + 4.71, sl * 7.31 + sd + off * 0.13) * 2.0 - 1.0;
+fn gr_hard(px, py, sz, sl, sd, off) = gr_h(floor(px / sz), floor(py / sz), sl, sd, off);
+fn gr_soft(px, py, sz, sl, sd, off) =
+  mix(
+    mix(gr_h(floor(px / sz), floor(py / sz), sl, sd, off), gr_h(floor(px / sz) + 1.0, floor(py / sz), sl, sd, off), gr_s(fract(px / sz))),
+    mix(gr_h(floor(px / sz), floor(py / sz) + 1.0, sl, sd, off), gr_h(floor(px / sz) + 1.0, floor(py / sz) + 1.0, sl, sd, off), gr_s(fract(px / sz))),
+    gr_s(fract(py / sz)));
+fn gr_noise(px, py, sz, sl, sd, sf, off) =
+  mix(gr_hard(px, py, sz, sl, sd, off), gr_soft(px, py, sz, sl, sd, off) * 1.35, sf);
+
+shader {
+  let bgr_sa = clamp(a, 0.0, 1.0);
+  let bgr_mix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  let bgr_mono = param_bool("monochrome");
+  let bgr_ra = clamp(param("red_amount"), 0.0, 200.0) / 100.0;
+  let bgr_ga = bgr_mono ? 0.0 : clamp(param("green_amount"), 0.0, 200.0) / 100.0;
+  let bgr_ba = bgr_mono ? 0.0 : clamp(param("blue_amount"), 0.0, 200.0) / 100.0;
+  if ((bgr_mix >= 0.9999) || ((bgr_ra <= 0.0001) && (bgr_ga <= 0.0001) && (bgr_ba <= 0.0001))) {
+    // Neutral early-out: no grain amount or fully mixed back to the source.
+    r = clamp(sample_r(0.0, 0.0), 0.0, 1.0);
+    g = clamp(sample_g(0.0, 0.0), 0.0, 1.0);
+    b = clamp(sample_b(0.0, 0.0), 0.0, 1.0);
+    a = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+  } else {
+    let bgr_inva = (bgr_sa > 0.0) ? 1.0 / bgr_sa : 0.0;
+    let bgr_sr = clamp(r * bgr_inva, 0.0, 1.0);
+    let bgr_sg = clamp(g * bgr_inva, 0.0, 1.0);
+    let bgr_sb = clamp(b * bgr_inva, 0.0, 1.0);
+    let bgr_lum = 0.2126 * bgr_sr + 0.7152 * bgr_sg + 0.0722 * bgr_sb;
+
+    // Luminance response curve: triangular window around Response Position with smooth edges.
+    let bgr_pos = clamp(param("response_position"), 0.0, 100.0) / 100.0;
+    let bgr_rng = clamp(param("response_range"), 0.0, 100.0) / 200.0 + 0.002;
+    let bgr_min = clamp(param("response_minimum"), 0.0, 100.0) / 100.0;
+    let bgr_peak = clamp(1.0 - abs(bgr_lum - bgr_pos) / bgr_rng, 0.0, 1.0);
+    let bgr_curve = bgr_peak * bgr_peak * (3.0 - 2.0 * bgr_peak);
+    let bgr_resp = mix(bgr_curve, 1.0, bgr_min);
+
+    let bgr_sz = max(clamp(param("size"), 0.25, 8.0), 0.25);
+    let bgr_sf = clamp(param("softness"), 0.0, 1.0);
+    let bgr_sd = clamp(param("random_seed"), 0.0, 10000.0) * 1.37 + 2.0;
+    let bgr_sl = 0.0;
+    if (param_bool("animate")) {
+      bgr_sl = frame;
+    }
+    let bgr_rn = 0.0;
+    let bgr_gn = 0.0;
+    let bgr_bn = 0.0;
+    if (bgr_mono) {
+      // Monochrome: one noise value from the Red Size lattice drives all three channels.
+      let bgr_msz = bgr_sz * clamp(param("red_size"), 0.25, 4.0);
+      let bgr_mn = gr_noise(x + 0.5 + 13.0, y + 0.5 + 7.0, bgr_msz, bgr_sl, bgr_sd, bgr_sf, 1.0);
+      bgr_rn = bgr_mn;
+      bgr_gn = bgr_mn;
+      bgr_bn = bgr_mn;
+      bgr_ga = bgr_ra;
+      bgr_ba = bgr_ra;
+    } else {
+      bgr_rn = gr_noise(x + 0.5 + 13.0, y + 0.5 + 7.0, bgr_sz * clamp(param("red_size"), 0.25, 4.0), bgr_sl, bgr_sd, bgr_sf, 1.0);
+      bgr_gn = gr_noise(x + 0.5 + 29.0, y + 0.5 + 17.0, bgr_sz * clamp(param("green_size"), 0.25, 4.0), bgr_sl, bgr_sd, bgr_sf, 2.0);
+      bgr_bn = gr_noise(x + 0.5 + 43.0, y + 0.5 + 31.0, bgr_sz * clamp(param("blue_size"), 0.25, 4.0), bgr_sl, bgr_sd, bgr_sf, 3.0);
+    }
+    let bgr_amp = 0.36 * bgr_resp * bgr_sa;
+    let bgr_or = clamp(bgr_sr + bgr_rn * bgr_ra * bgr_amp, 0.0, 1.0);
+    let bgr_og = clamp(bgr_sg + bgr_gn * bgr_ga * bgr_amp, 0.0, 1.0);
+    let bgr_ob = clamp(bgr_sb + bgr_bn * bgr_ba * bgr_amp, 0.0, 1.0);
+    r = clamp(mix(bgr_or, bgr_sr, bgr_mix) * bgr_sa, 0.0, 1.0);
+    g = clamp(mix(bgr_og, bgr_sg, bgr_mix) * bgr_sa, 0.0, 1.0);
+    b = clamp(mix(bgr_ob, bgr_sb, bgr_mix) * bgr_sa, 0.0, 1.0);
+    a = bgr_sa;
+  }
+}

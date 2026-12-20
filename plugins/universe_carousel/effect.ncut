@@ -1,0 +1,160 @@
+// Universe Carousel - NinoCut MainFX clean-room v3 remake (catalog fx-rg-universe-carousel)
+// Vintage color cross-processing, film fading, aspect frame + vignette and flickering light leaks.
+// Nearest sampling only; output is source-sized premultiplied RGBA8.
+output rgba8;
+
+shader {
+  let ca_off = clamp(param("image_offset"), -100.0, 100.0) / 100.0;
+  let ca_vig = clamp(param("vignette_amount"), 0.0, 100.0) / 100.0;
+  let ca_fad = clamp(param("fading"), 0.0, 100.0) / 100.0;
+  let ca_con = clamp(param("contrast"), -100.0, 100.0);
+  let ca_lo = clamp(param("light_opacity"), 0.0, 100.0) / 100.0;
+  let ca_fs = clamp(param("flicker_strength"), 0.0, 100.0) / 100.0;
+  let ca_fspd = clamp(param("flicker_speed"), 0.0, 20.0);
+  let ca_lr = clamp(param_r("light_color"), 0.0, 1.0);
+  let ca_lg = clamp(param_g("light_color"), 0.0, 1.0);
+  let ca_lb = clamp(param_b("light_color"), 0.0, 1.0);
+  let ca_style = param_enum("frame_style");
+  let ca_li = param_enum("light_style");
+
+  // Image Offset: positive moves the picture right (sample at x - offset*width), nearest, black outside.
+  let ca_sx = round(x - ca_off * width);
+  let ca_sr = 0.0;
+  let ca_sg = 0.0;
+  let ca_sb = 0.0;
+  let ca_sa = 0.0;
+  if (ca_sx >= 0.0 && ca_sx <= width - 1.0) {
+    ca_sa = clamp(input_a("source", ca_sx, y, 0.0, 0.0), 0.0, 1.0);
+    if (ca_sa > 0.0001) {
+      let ca_inv = 1.0 / ca_sa;
+      ca_sr = clamp(input_r("source", ca_sx, y, 0.0, 0.0) * ca_inv, 0.0, 1.0);
+      ca_sg = clamp(input_g("source", ca_sx, y, 0.0, 0.0) * ca_inv, 0.0, 1.0);
+      ca_sb = clamp(input_b("source", ca_sx, y, 0.0, 0.0) * ca_inv, 0.0, 1.0);
+    }
+  }
+
+  if (ca_sa <= 0.0001) {
+    r = 0.0;
+    g = 0.0;
+    b = 0.0;
+    a = 0.0;
+  } else {
+    // Color Process: channel loads from the process swatch scaled by Red/Green/Blue mix, neutral at 50.
+    let ca_pr = clamp(param_r("color_process"), 0.0, 1.0) * clamp(param("red"), 0.0, 100.0) / 50.0;
+    let ca_pg = clamp(param_g("color_process"), 0.0, 1.0) * clamp(param("green"), 0.0, 100.0) / 50.0;
+    let ca_pb = clamp(param_b("color_process"), 0.0, 1.0) * clamp(param("blue"), 0.0, 100.0) / 50.0;
+    ca_sr = clamp(ca_sr * (1.0 + 0.8 * (ca_pr - 0.5)) + 0.12 * (0.5 - ca_pr), 0.0, 1.0);
+    ca_sg = clamp(ca_sg * (1.0 + 0.8 * (ca_pg - 0.5)) + 0.12 * (0.5 - ca_pg), 0.0, 1.0);
+    ca_sb = clamp(ca_sb * (1.0 + 0.8 * (ca_pb - 0.5)) + 0.12 * (0.5 - ca_pb), 0.0, 1.0);
+
+    // Fading: flattens contrast by compressing toward a lifted 0.11..0.89 range.
+    if (ca_fad > 0.0001) {
+      ca_sr = mix(ca_sr, 0.11 + ca_sr * 0.78, ca_fad);
+      ca_sg = mix(ca_sg, 0.11 + ca_sg * 0.78, ca_fad);
+      ca_sb = mix(ca_sb, 0.11 + ca_sb * 0.78, ca_fad);
+    }
+
+    // Contrast: 2^(contrast/100) around mid-gray.
+    if (abs(ca_con) > 0.0001) {
+      let ca_cf = exp2(ca_con / 100.0);
+      ca_sr = clamp((ca_sr - 0.5) * ca_cf + 0.5, 0.0, 1.0);
+      ca_sg = clamp((ca_sg - 0.5) * ca_cf + 0.5, 0.0, 1.0);
+      ca_sb = clamp((ca_sb - 0.5) * ca_cf + 0.5, 0.0, 1.0);
+    }
+
+    // Vignette: radial darkening toward the frame corners.
+    let ca_u = (x + 0.5) / width * 2.0 - 1.0;
+    let ca_v = (y + 0.5) / height * 2.0 - 1.0;
+    if (ca_vig > 0.0001) {
+      let ca_d = hypot(ca_u, ca_v) * 0.70710678;
+      let ca_vm = 1.0 - ca_vig * smoothstep(0.35, 1.0, ca_d);
+      ca_sr = ca_sr * ca_vm;
+      ca_sg = ca_sg * ca_vm;
+      ca_sb = ca_sb * ca_vm;
+    }
+
+    // Light Leaks: procedural oriented leak band + bright core, screen-blended and optionally strobing.
+    if (ca_li > 0.5 && ca_lo > 0.0001) {
+      let ca_uu = (x + 0.5) / width;
+      let ca_vv = (y + 0.5) / height;
+      if (param_bool("flip_light_leak")) {
+        ca_uu = 1.0 - ca_uu;
+        ca_vv = 1.0 - ca_vv;
+      }
+      let ca_dc = 0.0;
+      let ca_cen = 0.12;
+      let ca_sig = 0.30;
+      if (ca_li < 1.5) {
+        ca_dc = ca_uu * 0.85 + (1.0 - ca_vv) * 0.5;
+      } else if (ca_li < 2.5) {
+        ca_dc = (1.0 - ca_uu) * 0.85 + (1.0 - ca_vv) * 0.5;
+      } else if (ca_li < 3.5) {
+        ca_dc = ca_vv;
+        ca_cen = 0.0;
+        ca_sig = 0.32;
+      } else if (ca_li < 4.5) {
+        ca_dc = 1.0 - ca_vv;
+        ca_cen = 0.0;
+        ca_sig = 0.32;
+      } else {
+        ca_dc = hypot(ca_uu, ca_vv) * 0.70710678;
+        ca_cen = 0.0;
+        ca_sig = 0.42;
+      }
+      let ca_q = (ca_dc - ca_cen) / ca_sig;
+      let ca_band = exp(-ca_q * ca_q);
+      let ca_q2 = ca_q * 3.125;
+      let ca_core = exp(-ca_q2 * ca_q2);
+      let ca_field = clamp(ca_band * 0.75 + ca_core * 0.45, 0.0, 1.0);
+      let ca_flick = 1.0;
+      if (ca_fs > 0.0001) {
+        let ca_tick = floor(time * ca_fspd * 6.0 + 0.31);
+        let ca_h = hash1(ca_tick * 0.713 + 2.7);
+        let ca_wave = 0.5 + 0.5 * sin(time * ca_fspd * 6.28318 + 1.3);
+        ca_flick = clamp(1.0 - ca_fs * (0.65 * ca_h + 0.35 * ca_wave), 0.0, 1.0);
+      }
+      let ca_amt = ca_field * ca_lo * ca_flick;
+      let ca_wh = clamp(ca_core * 0.35, 0.0, 1.0);
+      let ca_hr = mix(ca_lr, 1.0, ca_wh) * ca_amt;
+      let ca_hg = mix(ca_lg, 1.0, ca_wh) * ca_amt;
+      let ca_hb = mix(ca_lb, 1.0, ca_wh) * ca_amt;
+      ca_sr = 1.0 - (1.0 - ca_sr) * (1.0 - ca_hr);
+      ca_sg = 1.0 - (1.0 - ca_sg) * (1.0 - ca_hg);
+      ca_sb = 1.0 - (1.0 - ca_sb) * (1.0 - ca_hb);
+    }
+
+    // Frame Style: 16x9 or Square gate, hard or soft edged; outside the gate becomes transparent black.
+    let ca_mask = 1.0;
+    if (ca_style > 0.5) {
+      let ca_fw = width * 0.5;
+      let ca_fh = height * 0.5;
+      let ca_ar = width / max(height, 1.0);
+      let ca_target = 1.77777778;
+      if (abs(ca_style - 2.0) < 0.6 || abs(ca_style - 4.0) < 0.6) {
+        ca_target = 1.0;
+      }
+      if (ca_ar >= ca_target) {
+        ca_fh = height * 0.5;
+        ca_fw = ca_fh * ca_target;
+      } else {
+        ca_fw = width * 0.5;
+        ca_fh = ca_fw / ca_target;
+      }
+      let ca_fx = x + 0.5 - width * 0.5;
+      let ca_fy = y + 0.5 - height * 0.5;
+      let ca_dd = min(ca_fw - abs(ca_fx), ca_fh - abs(ca_fy));
+      if (ca_style > 2.5) {
+        let ca_feather = max(1.0, min(ca_fw, ca_fh) * 0.08);
+        ca_mask = smoothstep(0.0, ca_feather, ca_dd);
+      } else {
+        ca_mask = step(0.0, ca_dd);
+      }
+    }
+
+    let ca_oa = clamp(ca_sa * ca_mask, 0.0, 1.0);
+    r = clamp(ca_sr * ca_oa, 0.0, 1.0);
+    g = clamp(ca_sg * ca_oa, 0.0, 1.0);
+    b = clamp(ca_sb * ca_oa, 0.0, 1.0);
+    a = ca_oa;
+  }
+}

@@ -1,0 +1,178 @@
+// BrushOil - NinoCut MainFX (v3)
+// Clean-room remake of Boris FX Sapphire 2027 BrushOil (S_Brush:Oil) from public documentation.
+// Single shader: 2 shared nearest luminance taps for the contour tangent + 1 colour tap per layer
+// (max 5 layers = 7 taps, default 3 layers = 5 taps). Colour taps are nearest unless Smooth Colors > 0.
+output rgba8;
+
+// Shape coverage in normalized dab coordinates (u along stroke, v across; radius = 1).
+// Shape index: 1 Felt Tip, 2 Splat, 3 Water Color, 4 Stipple, 5 Pencil, 6 Pastel,
+// 7 Sponge, 8 Splodge, 9 Round, 10 Cubes.
+fn bo_covf(si, u, v, px, py) =
+  (si == 1.0) ? ((u >= -1.0) ? clamp((0.4 * (1.0 - u) - abs(v)) * 6.0, 0.0, 1.0) : 0.0) :
+  (si == 2.0) ? (clamp((1.0 - hypot(u / 1.2, v)) * 4.0, 0.0, 1.0) * step(0.45, hash2(floor(px * 0.9) + 1.7, floor(py * 0.9) + 4.1))) :
+  (si == 3.0) ? (1.0 - smoothstep(0.55, 1.05, hypot(u, v) + (hash2(floor(px * 0.35) + 2.3, floor(py * 0.35) + 6.9) - 0.5) * 0.9)) :
+  (si == 4.0) ? ((1.0 - smoothstep(0.7, 1.0, max(abs(u), abs(v)))) * step(0.42, hash2(floor(px * 0.8) + 3.1, floor(py * 0.8) + 8.3))) :
+  (si == 5.0) ? (1.0 - smoothstep(0.75, 1.0, max(abs(u) / 1.6, abs(v) / 0.22))) :
+  (si == 6.0) ? ((abs(u) <= 1.4) ? clamp((0.75 - 0.25 * (u + 1.4) - abs(v)) * 4.0, 0.0, 1.0) : 0.0) :
+  (si == 7.0) ? ((1.0 - smoothstep(0.75, 1.0, max(abs(u), abs(v)))) * clamp((hash2(floor(px * 0.6) + 5.7, floor(py * 0.6) + 1.3) - 0.2) * 2.5, 0.0, 1.0)) :
+  (si == 8.0) ? (1.0 - smoothstep(0.35, 1.05, max(abs(u), abs(v)))) :
+  ((si == 10.0) ? (1.0 - smoothstep(0.85, 0.98, max(abs(u), abs(v)))) : (1.0 - smoothstep(0.45, 1.0, hypot(u / 1.25, v / 0.85))));
+
+shader {
+  let bo_bg = clamp(param("bg_opacity"), 0.0, 1.0);
+  let bo_ms = clamp(param("max_size"), 0.0, 10.0);
+  let bo_usc = clamp(param("use_source_color"), 0.0, 1.0);
+  if (bo_ms <= 0.000001) {
+    // No brushes: background only (early-out).
+    r = r * bo_bg;
+    g = g * bo_bg;
+    b = b * bo_bg;
+    a = a * bo_bg;
+  } else if (a <= 0.000001 && bo_bg <= 0.000001 && bo_usc >= 0.999999) {
+    // Transparent source, transparent background and source-only brush colour: stays transparent.
+    r = 0.0;
+    g = 0.0;
+    b = 0.0;
+    a = 0.0;
+  } else {
+    let bo_minwh = max(min(width, height), 1.0);
+    let bo_px = clamp(bo_ms * 0.02 * bo_minwh, 0.5, 256.0);
+    let bo_sr = clamp(param("size_range"), 0.0, 1.0);
+    let bo_ang = radians(clamp(param("angle"), 0.0, 360.0));
+    let bo_va = radians(clamp(param("vary_angle"), 0.0, 360.0));
+    let bo_cal = clamp(param("contour_alignment"), 0.0, 1.0);
+    let bo_nl = clamp(floor(param("layers") + 0.5), 1.0, 5.0);
+    let bo_den = clamp(param("density"), 1.0, 100.0) / 100.0;
+    let bo_rx = clamp(param("rel_x_density"), 0.05, 4.0);
+    let bo_ry = clamp(param("rel_y_density"), 0.05, 4.0);
+    let bo_vp = clamp(param("vary_position"), 0.0, 10.0);
+    let bo_ct = clamp(param("contrast"), 0.0, 10.0);
+    let bo_rough = clamp(param("roughness"), 0.0, 10.0);
+    let bo_int = clamp(param("intensity"), 0.0, 10.0);
+    let bo_det = clamp(param("deterioration"), 0.0, 10.0);
+    let bo_sm = clamp(param("smooth_colors"), 0.0, 1.0);
+    let bo_filt = (bo_sm > 0.0005) ? 1.0 : 0.0;
+    let bo_pr = clamp(param_r("paint_color"), 0.0, 1.0);
+    let bo_pg = clamp(param_g("paint_color"), 0.0, 1.0);
+    let bo_pb = clamp(param_b("paint_color"), 0.0, 1.0);
+    let bo_seed = clamp(param("seed"), 0.0, 9999.0);
+
+    // Optional matte: per-channel scales for source brush colours (Luma = straight RGB scales, Alpha = alpha).
+    let bo_kmr = 1.0;
+    let bo_kmg = 1.0;
+    let bo_kmb = 1.0;
+    if (param_bool("use_matte") && input_available("matte")) {
+      if (param_enum_is("matte_use", "Alpha")) {
+        let bo_ma = clamp(input_a("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        bo_kmr = bo_ma;
+        bo_kmg = bo_ma;
+        bo_kmb = bo_ma;
+      } else {
+        let bo_ma = clamp(input_a("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        let bo_mi = (bo_ma > 0.00001) ? (1.0 / bo_ma) : 0.0;
+        bo_kmr = clamp(input_r("matte", x, y, 0.0, 0.0) * bo_mi, 0.0, 1.0);
+        bo_kmg = clamp(input_g("matte", x, y, 0.0, 0.0) * bo_mi, 0.0, 1.0);
+        bo_kmb = clamp(input_b("matte", x, y, 0.0, 0.0) * bo_mi, 0.0, 1.0);
+      }
+      if (param_bool("matte_invert")) {
+        bo_kmr = 1.0 - bo_kmr;
+        bo_kmg = 1.0 - bo_kmg;
+        bo_kmb = 1.0 - bo_kmb;
+      }
+    }
+
+    // Contour tangent from a forward luminance gradient (2 shared nearest taps).
+    let bo_ca = clamp(a, 0.0, 1.0);
+    let bo_ci = (bo_ca > 0.00001) ? (1.0 / bo_ca) : 0.0;
+    let bo_l0 = 0.2126 * r * bo_ci + 0.7152 * g * bo_ci + 0.0722 * b * bo_ci;
+    let bo_xa = clamp(input_a("source", x + 1.0, y, 0.0, 0.0), 0.0, 1.0);
+    let bo_xi = (bo_xa > 0.00001) ? (1.0 / bo_xa) : 0.0;
+    let bo_lx = 0.2126 * input_r("source", x + 1.0, y, 0.0, 0.0) * bo_xi + 0.7152 * input_g("source", x + 1.0, y, 0.0, 0.0) * bo_xi + 0.0722 * input_b("source", x + 1.0, y, 0.0, 0.0) * bo_xi;
+    let bo_ya = clamp(input_a("source", x, y + 1.0, 0.0, 0.0), 0.0, 1.0);
+    let bo_yi = (bo_ya > 0.00001) ? (1.0 / bo_ya) : 0.0;
+    let bo_ly = 0.2126 * input_r("source", x, y + 1.0, 0.0, 0.0) * bo_yi + 0.7152 * input_g("source", x, y + 1.0, 0.0, 0.0) * bo_yi + 0.0722 * input_b("source", x, y + 1.0, 0.0, 0.0) * bo_yi;
+    let bo_gx = bo_lx - bo_l0;
+    let bo_gy = bo_ly - bo_l0;
+    let bo_gl = max(hypot(bo_gx, bo_gy), 0.0001);
+    let bo_tx = -bo_gy / bo_gl;
+    let bo_ty = bo_gx / bo_gl;
+    let bo_bx0 = mix(cos(bo_ang), bo_tx, bo_cal);
+    let bo_by0 = mix(sin(bo_ang), bo_ty, bo_cal);
+    let bo_bl0 = max(hypot(bo_bx0, bo_by0), 0.0001);
+    let bo_bx = bo_bx0 / bo_bl0;
+    let bo_by = bo_by0 / bo_bl0;
+
+    // Shape 0 (Match To Style) -> Round (9) for Oil; 1..10 passthrough.
+    let bo_sraw = clamp(param("shape"), 0.0, 10.0);
+    let bo_si = (bo_sraw < 0.5) ? 9.0 : bo_sraw;
+
+    // Background.
+    let bo_ar = r * bo_bg;
+    let bo_ag = g * bo_bg;
+    let bo_ab = b * bo_bg;
+    let bo_aa = bo_ca * bo_bg;
+    // Intensity grows the dab perimeter (up to +40% radius at Intensity 10).
+    let bo_igrow = 1.0 + 0.04 * bo_int;
+    // Deterioration crack threshold (0 disables cracks entirely).
+    let bo_crklim = clamp(bo_det * 0.12, 0.0, 0.85);
+
+    // Layered oil dabs (1 bilinear/nearest colour tap per layer).
+    for (let bo_l = 0.0; bo_l < bo_nl; bo_l += 1.0) {
+      let bo_lt = bo_l / bo_nl;
+      let bo_spx = max(bo_px * (1.25 - 0.6 * bo_den) / bo_rx, 0.75);
+      let bo_spy = max(bo_px * (1.25 - 0.6 * bo_den) / bo_ry, 0.75);
+      let bo_c0 = floor(x / bo_spx + bo_l * 1.37);
+      let bo_c1 = floor(y / bo_spy + bo_l * 2.11);
+      let bo_sd = bo_seed + bo_l * 7.3;
+      let bo_h1 = hash3(bo_c0 + 1.3, bo_c1 + 4.7, bo_sd + 0.37);
+      let bo_h2 = hash3(bo_c0 + 7.9, bo_c1 + 2.1, bo_sd + 3.91);
+      let bo_h3 = hash3(bo_c0 + 3.3, bo_c1 + 8.4, bo_sd + 7.13);
+      let bo_h4 = hash3(bo_c0 + 5.1, bo_c1 + 6.2, bo_sd + 9.57);
+      let bo_px0 = (bo_c0 + 0.5 + (bo_h1 - 0.5) * min(bo_vp, 2.0)) * bo_spx;
+      let bo_py0 = (bo_c1 + 0.5 + (bo_h2 - 0.5) * min(bo_vp, 2.0)) * bo_spy;
+      let bo_rad = max(bo_px * (1.0 - bo_sr * bo_lt) * (0.85 + 0.3 * bo_h3) * bo_igrow, 0.35);
+      // Vary Angle rotates the interpolated direction by +/- Vary Angle / 2.
+      let bo_ra = bo_va * (bo_h4 - 0.5);
+      let bo_dx = bo_bx * cos(bo_ra) - bo_by * sin(bo_ra);
+      let bo_dy = bo_bx * sin(bo_ra) + bo_by * cos(bo_ra);
+      let bo_rx0 = x - bo_px0;
+      let bo_ry0 = y - bo_py0;
+      let bo_u = (bo_dx * bo_rx0 + bo_dy * bo_ry0) / bo_rad;
+      let bo_v = (-bo_dy * bo_rx0 + bo_dx * bo_ry0) / bo_rad;
+      let bo_cv = bo_covf(bo_si, bo_u, bo_v, x + bo_l * 17.0, y + bo_l * 29.0);
+      // Per-pixel paint grain drives highlights (Roughness) and cracks (Deterioration).
+      let bo_grain = hash2(floor(x * 0.85) + 13.0 + bo_l * 5.3, floor(y * 0.85) + 7.0 + bo_l * 3.1);
+      let bo_hl = pow(clamp(1.0 - hypot(bo_u, bo_v) * 0.75, 0.0, 1.0), 2.0) * bo_rough * 0.12 * (bo_grain - 0.3);
+      let bo_crk = 0.0;
+      if (bo_det > 0.0001) {
+        bo_crk = step(hash2(floor(x * 0.45) + 5.1, floor(y * 0.45) + 9.7), bo_crklim);
+      }
+      let bo_cvf = bo_cv * (1.0 - 0.6 * bo_crk);
+      // Colour tap at the dab centre.
+      let bo_tr = input_r("source", bo_px0, bo_py0, bo_filt, 0.0);
+      let bo_tg = input_g("source", bo_px0, bo_py0, bo_filt, 0.0);
+      let bo_tb = input_b("source", bo_px0, bo_py0, bo_filt, 0.0);
+      let bo_ta = clamp(input_a("source", bo_px0, bo_py0, bo_filt, 0.0), 0.0, 1.0);
+      let bo_ti = (bo_ta > 0.00001) ? (1.0 / bo_ta) : 0.0;
+      let bo_cr = mix(bo_pr, clamp(bo_tr * bo_ti, 0.0, 1.0) * bo_kmr, bo_usc);
+      let bo_cg = mix(bo_pg, clamp(bo_tg * bo_ti, 0.0, 1.0) * bo_kmg, bo_usc);
+      let bo_cb = mix(bo_pb, clamp(bo_tb * bo_ti, 0.0, 1.0) * bo_kmb, bo_usc);
+      // Contrast around mid-grey, then roughness highlight and deterioration shadow.
+      let bo_c2r = clamp(clamp((bo_cr - 0.5) * (1.0 + bo_ct) + 0.5, 0.0, 1.0) * (1.0 - 0.45 * bo_crk) + bo_hl, 0.0, 1.0);
+      let bo_c2g = clamp(clamp((bo_cg - 0.5) * (1.0 + bo_ct) + 0.5, 0.0, 1.0) * (1.0 - 0.45 * bo_crk) + bo_hl * 0.96, 0.0, 1.0);
+      let bo_c2b = clamp(clamp((bo_cb - 0.5) * (1.0 + bo_ct) + 0.5, 0.0, 1.0) * (1.0 - 0.45 * bo_crk) + bo_hl * 0.86, 0.0, 1.0);
+      // Intensity scales brush opacity; source colour scales with sampled source alpha.
+      let bo_la = clamp(0.45 + 0.25 * bo_int + 0.3 * bo_h3, 0.0, 1.0);
+      let bo_ba = clamp(bo_cvf * bo_la * mix(1.0, bo_ta, bo_usc), 0.0, 1.0);
+      // Premultiplied "over" composite.
+      bo_ar = bo_c2r * bo_ba + bo_ar * (1.0 - bo_ba);
+      bo_ag = bo_c2g * bo_ba + bo_ag * (1.0 - bo_ba);
+      bo_ab = bo_c2b * bo_ba + bo_ab * (1.0 - bo_ba);
+      bo_aa = bo_ba + bo_aa * (1.0 - bo_ba);
+    }
+    r = clamp(bo_ar, 0.0, 1.0);
+    g = clamp(bo_ag, 0.0, 1.0);
+    b = clamp(bo_ab, 0.0, 1.0);
+    a = clamp(bo_aa, 0.0, 1.0);
+  }
+}

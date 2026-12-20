@@ -1,0 +1,193 @@
+// Cartoon - NinoCut MainFX (v3)
+// Clean-room remake of Boris FX Sapphire 2027 Cartoon (S_Cartoon) from public documentation.
+// Passes (<= 8): ct_mask (mask), ct_smooth (5-tap cross), ct_edge (4-tap gradient),
+// ct_ewide (5-tap edge dilation), ct_fill (posterize + colour correct), shader (combine).
+output rgba8;
+
+fn ct_luma(cr, cg, cb) = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
+
+// Single-channel soft posterize (clean-room): levels = mix(24, 3, amount); returns c unchanged for pa <= 0.0001.
+fn ct_q(c, pa, ps, pp) =
+  (pa > 0.0001) ?
+    ((floor(c * (mix(24.0, 3.0, pa) - 1.0) + pp) + mix(smoothstep(0.5 - mix(0.03, 0.5, ps), 0.5 + mix(0.03, 0.5, ps), fract(c * (mix(24.0, 3.0, pa) - 1.0) + pp)), fract(c * (mix(24.0, 3.0, pa) - 1.0) + pp), ps) - pp) / (mix(24.0, 3.0, pa) - 1.0)) :
+    c;
+
+// Mask pass: optional mask input -> monochrome matte. Off or missing input -> matte 1 (effect everywhere).
+pass ct_mask : rgba32f {
+  let ctm_m = 1.0;
+  if (param_bool("use_mask")) {
+    if (input_available("mask")) {
+      let ctm_sig = clamp(param("blur_mask"), 0.0, 100.0);
+      let ctm_off = (ctm_sig >= 0.0001) ? ctm_sig : 0.0;
+      let ctm_acc = 0.0;
+      for (let ctm_k = 0.0; ctm_k < 5.0; ctm_k += 1.0) {
+        let ctm_ox = 0.0;
+        let ctm_oy = 0.0;
+        let ctm_w = 0.4;
+        if (ctm_k == 1.0) { ctm_ox = ctm_off; ctm_w = 0.15; }
+        if (ctm_k == 2.0) { ctm_ox = -ctm_off; ctm_w = 0.15; }
+        if (ctm_k == 3.0) { ctm_oy = ctm_off; ctm_w = 0.15; }
+        if (ctm_k == 4.0) { ctm_oy = -ctm_off; ctm_w = 0.15; }
+        let ctm_v = 0.0;
+        if (param_enum_is("mask_use", "Alpha")) {
+          ctm_v = clamp(input_a("mask", x + ctm_ox, y + ctm_oy, 1.0, 0.0), 0.0, 1.0);
+        } else {
+          let ctm_a = clamp(input_a("mask", x + ctm_ox, y + ctm_oy, 1.0, 0.0), 0.0, 1.0);
+          let ctm_i = (ctm_a > 0.00001) ? (1.0 / ctm_a) : 0.0;
+          ctm_v = ct_luma(clamp(input_r("mask", x + ctm_ox, y + ctm_oy, 1.0, 0.0) * ctm_i, 0.0, 1.0), clamp(input_g("mask", x + ctm_ox, y + ctm_oy, 1.0, 0.0) * ctm_i, 0.0, 1.0), clamp(input_b("mask", x + ctm_ox, y + ctm_oy, 1.0, 0.0) * ctm_i, 0.0, 1.0));
+        }
+        ctm_acc += ctm_w * ctm_v;
+      }
+      ctm_m = ctm_acc;
+    }
+  }
+  if (param_bool("invert_mask")) { ctm_m = 1.0 - ctm_m; }
+  let ctm_o = clamp(ctm_m, 0.0, 1.0);
+  r = ctm_o;
+  g = ctm_o;
+  b = ctm_o;
+  a = 1.0;
+}
+
+// Smooth: 5-tap cross blur over premultiplied source (centre 0.4, four neighbours 0.15 each).
+pass ct_smooth : rgba32f {
+  let cts_d = clamp(param("smooth"), 0.0, 5.0) * 0.01 * min(width, height);
+  if (cts_d < 0.02) {
+    r = r;
+    g = g;
+    b = b;
+    a = a;
+  } else {
+    let cts_f = (cts_d >= 0.5) ? 1.0 : 0.0;
+    r = 0.4 * r + 0.15 * (input_r("source", x + cts_d, y, cts_f, 0.0) + input_r("source", x - cts_d, y, cts_f, 0.0) + input_r("source", x, y + cts_d, cts_f, 0.0) + input_r("source", x, y - cts_d, cts_f, 0.0));
+    g = 0.4 * g + 0.15 * (input_g("source", x + cts_d, y, cts_f, 0.0) + input_g("source", x - cts_d, y, cts_f, 0.0) + input_g("source", x, y + cts_d, cts_f, 0.0) + input_g("source", x, y - cts_d, cts_f, 0.0));
+    b = 0.4 * b + 0.15 * (input_b("source", x + cts_d, y, cts_f, 0.0) + input_b("source", x - cts_d, y, cts_f, 0.0) + input_b("source", x, y + cts_d, cts_f, 0.0) + input_b("source", x, y - cts_d, cts_f, 0.0));
+    a = 0.4 * a + 0.15 * (input_a("source", x + cts_d, y, cts_f, 0.0) + input_a("source", x - cts_d, y, cts_f, 0.0) + input_a("source", x, y + cts_d, cts_f, 0.0) + input_a("source", x, y - cts_d, cts_f, 0.0));
+  }
+}
+
+// Edge image: 4-tap central gradient on smoothed luminance, noise gate (Suppress Small Edges),
+// strength, threshold subtraction and Edge Sharpen power curve.
+pass ct_edge : rgba32f {
+  let cte_ll = ct_luma(pass_r("ct_smooth", -1.0, 0.0, 1.0, 0.0), pass_g("ct_smooth", -1.0, 0.0, 1.0, 0.0), pass_b("ct_smooth", -1.0, 0.0, 1.0, 0.0));
+  let cte_lr = ct_luma(pass_r("ct_smooth", 1.0, 0.0, 1.0, 0.0), pass_g("ct_smooth", 1.0, 0.0, 1.0, 0.0), pass_b("ct_smooth", 1.0, 0.0, 1.0, 0.0));
+  let cte_lu = ct_luma(pass_r("ct_smooth", 0.0, -1.0, 1.0, 0.0), pass_g("ct_smooth", 0.0, -1.0, 1.0, 0.0), pass_b("ct_smooth", 0.0, -1.0, 1.0, 0.0));
+  let cte_ld = ct_luma(pass_r("ct_smooth", 0.0, 1.0, 1.0, 0.0), pass_g("ct_smooth", 0.0, 1.0, 1.0, 0.0), pass_b("ct_smooth", 0.0, 1.0, 1.0, 0.0));
+  let cte_gx = 0.5 * (cte_lr - cte_ll);
+  let cte_gy = 0.5 * (cte_ld - cte_lu);
+  let cte_mag = hypot(cte_gx, cte_gy);
+  let cte_sup = clamp(param("suppress_small_edges"), 0.0, 5.0);
+  let cte_gate = smoothstep(0.0, 0.004 + 0.06 * cte_sup, cte_mag);
+  let cte_str = clamp(param("edge_strength"), 0.0, 10.0);
+  let cte_thr = clamp(param("edge_threshold"), 0.0, 2.0);
+  let cte_e = clamp(cte_gate * (cte_mag * 2.0 * cte_str - cte_thr), 0.0, 1.0);
+  let cte_sh = clamp(param("edge_sharpen"), 0.0, 10.0);
+  let cte_out = 0.0;
+  if (cte_e > 0.000001) {
+    cte_out = clamp(pow(cte_e, 1.0 + cte_sh * 0.5), 0.0, 1.0);
+  }
+  r = cte_out;
+  g = cte_out;
+  b = cte_out;
+  a = 1.0;
+}
+
+// Edge Width dilation: 5-tap cross maximum over ct_edge at offset edge_width * min(width,height) px.
+pass ct_ewide : rgba32f {
+  let ctw_w = clamp(param("edge_width"), 0.0, 0.5) * min(width, height);
+  let ctw_e = pass_r("ct_edge", 0.0, 0.0, 0.0, 0.0);
+  if (ctw_w >= 0.25) {
+    let ctw_f = (ctw_w >= 0.5) ? 1.0 : 0.0;
+    let ctw_e1 = pass_r("ct_edge", ctw_w, 0.0, ctw_f, 0.0);
+    let ctw_e2 = pass_r("ct_edge", -ctw_w, 0.0, ctw_f, 0.0);
+    let ctw_e3 = pass_r("ct_edge", 0.0, ctw_w, ctw_f, 0.0);
+    let ctw_e4 = pass_r("ct_edge", 0.0, -ctw_w, ctw_f, 0.0);
+    ctw_e = max(ctw_e, max(max(ctw_e1, ctw_e2), max(ctw_e3, ctw_e4)));
+  }
+  r = ctw_e;
+  g = ctw_e;
+  b = ctw_e;
+  a = 1.0;
+}
+
+// Fill: smoothed colours -> saturation -> posterize -> scale lights, tint lights, tint darks, offset darks.
+pass ct_fill : rgba32f {
+  let ctf_a = clamp(pass_a("ct_smooth", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+  if (ctf_a <= 0.000001) {
+    r = 0.0;
+    g = 0.0;
+    b = 0.0;
+    a = 0.0;
+  } else {
+    let ctf_i = 1.0 / ctf_a;
+    let ctf_sr = clamp(pass_r("ct_smooth", 0.0, 0.0, 0.0, 0.0) * ctf_i, 0.0, 1.0);
+    let ctf_sg = clamp(pass_g("ct_smooth", 0.0, 0.0, 0.0, 0.0) * ctf_i, 0.0, 1.0);
+    let ctf_sb = clamp(pass_b("ct_smooth", 0.0, 0.0, 0.0, 0.0) * ctf_i, 0.0, 1.0);
+    let ctf_l = ct_luma(ctf_sr, ctf_sg, ctf_sb);
+    let ctf_sat = clamp(param("saturation"), 0.0, 3.0);
+    let ctf_cr = clamp(mix(ctf_l, ctf_sr, ctf_sat), 0.0, 1.0);
+    let ctf_cg = clamp(mix(ctf_l, ctf_sg, ctf_sat), 0.0, 1.0);
+    let ctf_cb = clamp(mix(ctf_l, ctf_sb, ctf_sat), 0.0, 1.0);
+    let ctf_pa = clamp(param("posterize_amount"), 0.0, 1.0);
+    let ctf_ps = clamp(param("posterize_smooth"), 0.0, 1.0);
+    let ctf_pp = clamp(param("posterize_phase"), 0.0, 1.0);
+    let ctf_qr = clamp(ct_q(ctf_cr, ctf_pa, ctf_ps, ctf_pp), 0.0, 1.0);
+    let ctf_qg = clamp(ct_q(ctf_cg, ctf_pa, ctf_ps, ctf_pp), 0.0, 1.0);
+    let ctf_qb = clamp(ct_q(ctf_cb, ctf_pa, ctf_ps, ctf_pp), 0.0, 1.0);
+    let ctf_l2 = clamp(ct_luma(ctf_qr, ctf_qg, ctf_qb), 0.0, 1.0);
+    let ctf_lw = sqrt(ctf_l2);
+    let ctf_dw = 1.0 - ctf_l2;
+    let ctf_od = clamp(param("offset_darks"), -1.0, 1.0);
+    let ctf_sl = clamp(param("scale_lights"), 0.0, 4.0);
+    let ctf_fr = clamp((ctf_qr * mix(1.0, clamp(param_r("tint_lights"), 0.0, 1.0), ctf_lw) + clamp(param_r("tint_darks"), 0.0, 1.0) * ctf_dw + ctf_od * ctf_dw) * ctf_sl, 0.0, 1.0);
+    let ctf_fg = clamp((ctf_qg * mix(1.0, clamp(param_g("tint_lights"), 0.0, 1.0), ctf_lw) + clamp(param_g("tint_darks"), 0.0, 1.0) * ctf_dw + ctf_od * ctf_dw) * ctf_sl, 0.0, 1.0);
+    let ctf_fb = clamp((ctf_qb * mix(1.0, clamp(param_b("tint_lights"), 0.0, 1.0), ctf_lw) + clamp(param_b("tint_darks"), 0.0, 1.0) * ctf_dw + ctf_od * ctf_dw) * ctf_sl, 0.0, 1.0);
+    r = ctf_fr * ctf_a;
+    g = ctf_fg * ctf_a;
+    b = ctf_fb * ctf_a;
+    a = ctf_a;
+  }
+}
+
+shader {
+  let csz_mixs = clamp(param("mix_with_source"), 0.0, 1.0);
+  if (csz_mixs >= 0.999999) {
+    // 100% Mix With Source: identity early-out.
+    r = r;
+    g = g;
+    b = b;
+    a = a;
+  } else if (a <= 0.000001) {
+    // Transparent pixels stay transparent.
+    r = 0.0;
+    g = 0.0;
+    b = 0.0;
+    a = 0.0;
+  } else {
+    let csz_sa = clamp(a, 0.0, 1.0);
+    let csz_fa = clamp(pass_a("ct_fill", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    let csz_fi = (csz_fa > 0.00001) ? (1.0 / csz_fa) : 0.0;
+    let csz_fr = clamp(pass_r("ct_fill", 0.0, 0.0, 0.0, 0.0) * csz_fi, 0.0, 1.0);
+    let csz_fg = clamp(pass_g("ct_fill", 0.0, 0.0, 0.0, 0.0) * csz_fi, 0.0, 1.0);
+    let csz_fb = clamp(pass_b("ct_fill", 0.0, 0.0, 0.0, 0.0) * csz_fi, 0.0, 1.0);
+    let csz_e = clamp(pass_r("ct_ewide", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    let csz_st = smoothstep(0.12, 0.62, csz_e);
+    let csz_er = clamp(param_r("edge_color"), 0.0, 1.0);
+    let csz_eg = clamp(param_g("edge_color"), 0.0, 1.0);
+    let csz_eb = clamp(param_b("edge_color"), 0.0, 1.0);
+    let csz_or = mix(csz_fr, csz_er, csz_st);
+    let csz_og = mix(csz_fg, csz_eg, csz_st);
+    let csz_ob = mix(csz_fb, csz_eb, csz_st);
+    let csz_m = pass_r("ct_mask", 0.0, 0.0, 0.0, 0.0);
+    let csz_ear = csz_or * csz_sa;
+    let csz_eag = csz_og * csz_sa;
+    let csz_eab = csz_ob * csz_sa;
+    let csz_mr = mix(r, csz_ear, csz_m);
+    let csz_mg = mix(g, csz_eag, csz_m);
+    let csz_mb = mix(b, csz_eab, csz_m);
+    r = clamp(mix(csz_mr, r, csz_mixs), 0.0, 1.0);
+    g = clamp(mix(csz_mg, g, csz_mixs), 0.0, 1.0);
+    b = clamp(mix(csz_mb, b, csz_mixs), 0.0, 1.0);
+    a = csz_sa;
+  }
+}

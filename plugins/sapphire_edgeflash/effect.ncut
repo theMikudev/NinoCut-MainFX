@@ -1,0 +1,360 @@
+// EdgeFlash - NinoCut MainFX (v3)
+// Clean-room remake from public Boris FX Sapphire 2027 documentation (EdgeFlash, Composite).
+// Pipeline: 5-tap separable Gaussian blurs (passes) of adjusted premultiplied Front and Back layers,
+// bidirectional flash (Original additive / LightWrap coverage-normalized Screen) and Front-over-Back comp.
+// Output is premultiplied RGBA8 with same dimensions.
+output rgba8;
+
+fn ef_luma(cr, cg, cb) = cr * 0.2126 + cg * 0.7152 + cb * 0.0722;
+
+// Gaussian 5-tap weight for tap k in -2..2 (normalized by the accumulated weight sum).
+fn ef_gw(k) = exp(-0.5 * k * k);
+
+// Saturation around Rec.709 luma -> Lights scale -> Darks offset (c1 + darks * (1 - c1)).
+fn ef_adj(c, l, lights, darks, sat) =
+  ((l + (c - l) * sat) * lights) + darks * max(1.0 - ((l + (c - l) * sat) * lights), 0.0);
+
+fn ef_screen(a, b) = clamp(a + b - a * b, 0.0, 1.0);
+
+// Pass 1: horizontal 5-tap Gaussian of the Front layer (straight RGB after adjustments, premultiplied by Front opacity; A = Front opacity).
+pass ef_fgh : rgba32f {
+  let efh_sig = max(param("flash_width"), 0.0) * min(width, height);
+  if (!param_bool("subpixel_widths")) {
+    efh_sig = round(efh_sig);
+  }
+  let efh_allop = param_enum_is("opacity", "All Opaque");
+  let efh_prem = param_enum_is("opacity", "As Premult");
+  let efh_hasm = input_available("matte");
+  let efh_mua = param_enum_is("matte_use", "Alpha");
+  let efh_cpm = param_bool("comp_premult");
+  let efh_inv = param_bool("invert_matte");
+  let efh_lgt = clamp(param("fg_lights"), -8.0, 8.0);
+  let efh_drk = clamp(param("fg_darks"), -8.0, 8.0);
+  let efh_satv = clamp(param("fg_saturation"), 0.0, 8.0);
+  let efh_r = 0.0;
+  let efh_g = 0.0;
+  let efh_b = 0.0;
+  let efh_a = 0.0;
+  let efh_ks = 0.0;
+  for (let efh_k = -2.0; efh_k <= 2.0; efh_k = efh_k + 1.0) {
+    let efh_w = ef_gw(efh_k);
+    let efh_sx = x + efh_k * efh_sig;
+    let efh_sr = input_r("source", efh_sx, y, 1.0, 0.0);
+    let efh_sg = input_g("source", efh_sx, y, 1.0, 0.0);
+    let efh_sb = input_b("source", efh_sx, y, 1.0, 0.0);
+    let efh_sa = clamp(input_a("source", efh_sx, y, 1.0, 0.0), 0.0, 1.0);
+    let efh_af = efh_sa;
+    if (efh_allop) {
+      efh_af = 1.0;
+    } else if (efh_hasm) {
+      let efh_mv = efh_mua
+        ? clamp(input_a("matte", efh_sx, y, 1.0, 0.0), 0.0, 1.0)
+        : clamp(ef_luma(input_r("matte", efh_sx, y, 1.0, 0.0), input_g("matte", efh_sx, y, 1.0, 0.0), input_b("matte", efh_sx, y, 1.0, 0.0)), 0.0, 1.0);
+      efh_af = efh_inv ? (1.0 - efh_mv) : efh_mv;
+    } else if (efh_inv) {
+      efh_af = 1.0 - efh_sa;
+    }
+    let efh_cr = efh_sr;
+    let efh_cg = efh_sg;
+    let efh_cb = efh_sb;
+    if (!efh_allop && !efh_prem) {
+      let efh_den = efh_sa;
+      if (efh_hasm) {
+        efh_den = efh_cpm ? efh_af : 1.0;
+      }
+      if (efh_den > 0.00001) {
+        efh_cr = efh_sr / efh_den;
+        efh_cg = efh_sg / efh_den;
+        efh_cb = efh_sb / efh_den;
+      } else {
+        efh_cr = 0.0;
+        efh_cg = 0.0;
+        efh_cb = 0.0;
+      }
+    }
+    let efh_l = ef_luma(efh_cr, efh_cg, efh_cb);
+    let efh_mul = efh_prem ? 1.0 : efh_af;
+    let efh_pr = clamp(ef_adj(efh_cr, efh_l, efh_lgt, efh_drk, efh_satv), 0.0, 1.0) * efh_mul;
+    let efh_pg = clamp(ef_adj(efh_cg, efh_l, efh_lgt, efh_drk, efh_satv), 0.0, 1.0) * efh_mul;
+    let efh_pb = clamp(ef_adj(efh_cb, efh_l, efh_lgt, efh_drk, efh_satv), 0.0, 1.0) * efh_mul;
+    efh_r += efh_pr * efh_w;
+    efh_g += efh_pg * efh_w;
+    efh_b += efh_pb * efh_w;
+    efh_a += efh_af * efh_w;
+    efh_ks += efh_w;
+  }
+  r = efh_r / efh_ks;
+  g = efh_g / efh_ks;
+  b = efh_b / efh_ks;
+  a = efh_a / efh_ks;
+}
+
+// Pass 2: vertical 5-tap Gaussian of pass ef_fgh.
+pass ef_fgv : rgba32f {
+  let efv_sig = max(param("flash_width"), 0.0) * min(width, height);
+  if (!param_bool("subpixel_widths")) {
+    efv_sig = round(efv_sig);
+  }
+  let efv_r = 0.0;
+  let efv_g = 0.0;
+  let efv_b = 0.0;
+  let efv_a = 0.0;
+  let efv_ks = 0.0;
+  for (let efv_k = -2.0; efv_k <= 2.0; efv_k = efv_k + 1.0) {
+    let efv_w = ef_gw(efv_k);
+    let efv_oy = efv_k * efv_sig;
+    efv_r += pass_r("ef_fgh", 0.0, efv_oy, 1.0, 0.0) * efv_w;
+    efv_g += pass_g("ef_fgh", 0.0, efv_oy, 1.0, 0.0) * efv_w;
+    efv_b += pass_b("ef_fgh", 0.0, efv_oy, 1.0, 0.0) * efv_w;
+    efv_a += pass_a("ef_fgh", 0.0, efv_oy, 1.0, 0.0) * efv_w;
+    efv_ks += efv_w;
+  }
+  r = efv_r / efv_ks;
+  g = efv_g / efv_ks;
+  b = efv_b / efv_ks;
+  a = efv_a / efv_ks;
+}
+
+// Pass 3: horizontal 5-tap Gaussian of the Back layer (premultiplied adjusted RGB; A = Back alpha). Early-out when Background is absent.
+pass ef_bgh : rgba32f {
+  let ebh_sig = max(param("flash_width"), 0.0) * min(width, height);
+  if (!param_bool("subpixel_widths")) {
+    ebh_sig = round(ebh_sig);
+  }
+  let ebh_hasb = input_available("background");
+  let ebh_allop = param_enum_is("opacity", "All Opaque");
+  let ebh_prem = param_enum_is("opacity", "As Premult");
+  let ebh_lgt = clamp(param("bg_lights"), -8.0, 8.0);
+  let ebh_drk = clamp(param("bg_darks"), -8.0, 8.0);
+  let ebh_satv = clamp(param("bg_saturation"), 0.0, 8.0);
+  let ebh_r = 0.0;
+  let ebh_g = 0.0;
+  let ebh_b = 0.0;
+  let ebh_a = 0.0;
+  let ebh_ks = 0.0;
+  if (ebh_hasb) {
+    for (let ebh_k = -2.0; ebh_k <= 2.0; ebh_k = ebh_k + 1.0) {
+      let ebh_w = ef_gw(ebh_k);
+      let ebh_sx = x + ebh_k * ebh_sig;
+      let ebh_sr = input_r("background", ebh_sx, y, 1.0, 0.0);
+      let ebh_sg = input_g("background", ebh_sx, y, 1.0, 0.0);
+      let ebh_sb = input_b("background", ebh_sx, y, 1.0, 0.0);
+      let ebh_sa = clamp(input_a("background", ebh_sx, y, 1.0, 0.0), 0.0, 1.0);
+      let ebh_ab = ebh_allop ? 1.0 : ebh_sa;
+      let ebh_cr = ebh_sr;
+      let ebh_cg = ebh_sg;
+      let ebh_cb = ebh_sb;
+      if (!ebh_allop && !ebh_prem) {
+        if (ebh_sa > 0.00001) {
+          ebh_cr = ebh_sr / ebh_sa;
+          ebh_cg = ebh_sg / ebh_sa;
+          ebh_cb = ebh_sb / ebh_sa;
+        } else {
+          ebh_cr = 0.0;
+          ebh_cg = 0.0;
+          ebh_cb = 0.0;
+        }
+      }
+      let ebh_l = ef_luma(ebh_cr, ebh_cg, ebh_cb);
+      let ebh_mul = ebh_prem ? 1.0 : ebh_ab;
+      let ebh_pr = clamp(ef_adj(ebh_cr, ebh_l, ebh_lgt, ebh_drk, ebh_satv), 0.0, 1.0) * ebh_mul;
+      let ebh_pg = clamp(ef_adj(ebh_cg, ebh_l, ebh_lgt, ebh_drk, ebh_satv), 0.0, 1.0) * ebh_mul;
+      let ebh_pb = clamp(ef_adj(ebh_cb, ebh_l, ebh_lgt, ebh_drk, ebh_satv), 0.0, 1.0) * ebh_mul;
+      ebh_r += ebh_pr * ebh_w;
+      ebh_g += ebh_pg * ebh_w;
+      ebh_b += ebh_pb * ebh_w;
+      ebh_a += ebh_ab * ebh_w;
+      ebh_ks += ebh_w;
+    }
+  }
+  if (ebh_hasb) {
+    r = ebh_r / ebh_ks;
+    g = ebh_g / ebh_ks;
+    b = ebh_b / ebh_ks;
+    a = ebh_a / ebh_ks;
+  } else {
+    r = 0.0;
+    g = 0.0;
+    b = 0.0;
+    a = 0.0;
+  }
+}
+
+// Pass 4: vertical 5-tap Gaussian of pass ef_bgh.
+pass ef_bgv : rgba32f {
+  let ebv_sig = max(param("flash_width"), 0.0) * min(width, height);
+  if (!param_bool("subpixel_widths")) {
+    ebv_sig = round(ebv_sig);
+  }
+  let ebv_r = 0.0;
+  let ebv_g = 0.0;
+  let ebv_b = 0.0;
+  let ebv_a = 0.0;
+  let ebv_ks = 0.0;
+  for (let ebv_k = -2.0; ebv_k <= 2.0; ebv_k = ebv_k + 1.0) {
+    let ebv_w = ef_gw(ebv_k);
+    let ebv_oy = ebv_k * ebv_sig;
+    ebv_r += pass_r("ef_bgh", 0.0, ebv_oy, 1.0, 0.0) * ebv_w;
+    ebv_g += pass_g("ef_bgh", 0.0, ebv_oy, 1.0, 0.0) * ebv_w;
+    ebv_b += pass_b("ef_bgh", 0.0, ebv_oy, 1.0, 0.0) * ebv_w;
+    ebv_a += pass_a("ef_bgh", 0.0, ebv_oy, 1.0, 0.0) * ebv_w;
+    ebv_ks += ebv_w;
+  }
+  r = ebv_r / ebv_ks;
+  g = ebv_g / ebv_ks;
+  b = ebv_b / ebv_ks;
+  a = ebv_a / ebv_ks;
+}
+
+shader {
+  // Opacity / matte configuration.
+  let ef_allop = param_enum_is("opacity", "All Opaque");
+  let ef_prem = param_enum_is("opacity", "As Premult");
+  let ef_hasm = input_available("matte");
+  let ef_hasb = input_available("background");
+  let ef_mua = param_enum_is("matte_use", "Alpha");
+  let ef_cpm = param_bool("comp_premult");
+  let ef_inv = param_bool("invert_matte");
+
+  // Front (source) layer at the current pixel.
+  let ef_sr = clamp(r, 0.0, 1.0);
+  let ef_sg = clamp(g, 0.0, 1.0);
+  let ef_sb = clamp(b, 0.0, 1.0);
+  let ef_sa = clamp(a, 0.0, 1.0);
+  let ef_af = ef_sa;
+  if (ef_allop) {
+    ef_af = 1.0;
+  } else if (ef_hasm) {
+    let ef_mv = ef_mua
+      ? clamp(input_a("matte", x, y, 1.0, 0.0), 0.0, 1.0)
+      : clamp(ef_luma(input_r("matte", x, y, 1.0, 0.0), input_g("matte", x, y, 1.0, 0.0), input_b("matte", x, y, 1.0, 0.0)), 0.0, 1.0);
+    ef_af = ef_inv ? (1.0 - ef_mv) : ef_mv;
+  } else if (ef_inv) {
+    ef_af = 1.0 - ef_sa;
+  }
+  let ef_fcr = ef_sr;
+  let ef_fcg = ef_sg;
+  let ef_fcb = ef_sb;
+  if (!ef_allop && !ef_prem) {
+    let ef_fden = ef_sa;
+    if (ef_hasm) {
+      ef_fden = ef_cpm ? ef_af : 1.0;
+    }
+    if (ef_fden > 0.00001) {
+      ef_fcr = ef_sr / ef_fden;
+      ef_fcg = ef_sg / ef_fden;
+      ef_fcb = ef_sb / ef_fden;
+    } else {
+      ef_fcr = 0.0;
+      ef_fcg = 0.0;
+      ef_fcb = 0.0;
+    }
+  }
+  let ef_fl = ef_luma(ef_fcr, ef_fcg, ef_fcb);
+  let ef_fmul = ef_prem ? 1.0 : ef_af;
+  let ef_fpr = clamp(ef_adj(ef_fcr, ef_fl, clamp(param("fg_lights"), -8.0, 8.0), clamp(param("fg_darks"), -8.0, 8.0), clamp(param("fg_saturation"), 0.0, 8.0)), 0.0, 1.0) * ef_fmul;
+  let ef_fpg = clamp(ef_adj(ef_fcg, ef_fl, clamp(param("fg_lights"), -8.0, 8.0), clamp(param("fg_darks"), -8.0, 8.0), clamp(param("fg_saturation"), 0.0, 8.0)), 0.0, 1.0) * ef_fmul;
+  let ef_fpb = clamp(ef_adj(ef_fcb, ef_fl, clamp(param("fg_lights"), -8.0, 8.0), clamp(param("fg_darks"), -8.0, 8.0), clamp(param("fg_saturation"), 0.0, 8.0)), 0.0, 1.0) * ef_fmul;
+
+  // Back (background input) layer at the current pixel; zero when absent.
+  let ef_bpr = 0.0;
+  let ef_bpg = 0.0;
+  let ef_bpb = 0.0;
+  let ef_ab = 0.0;
+  if (ef_hasb) {
+    let ef_br = input_r("background", x, y, 1.0, 0.0);
+    let ef_bg = input_g("background", x, y, 1.0, 0.0);
+    let ef_bb = input_b("background", x, y, 1.0, 0.0);
+    let ef_ba = clamp(input_a("background", x, y, 1.0, 0.0), 0.0, 1.0);
+    ef_ab = ef_allop ? 1.0 : ef_ba;
+    let ef_bcr = ef_br;
+    let ef_bcg = ef_bg;
+    let ef_bcb = ef_bb;
+    if (!ef_allop && !ef_prem) {
+      if (ef_ba > 0.00001) {
+        ef_bcr = ef_br / ef_ba;
+        ef_bcg = ef_bg / ef_ba;
+        ef_bcb = ef_bb / ef_ba;
+      } else {
+        ef_bcr = 0.0;
+        ef_bcg = 0.0;
+        ef_bcb = 0.0;
+      }
+    }
+    let ef_bl = ef_luma(ef_bcr, ef_bcg, ef_bcb);
+    let ef_bmul = ef_prem ? 1.0 : ef_ab;
+    ef_bpr = clamp(ef_adj(ef_bcr, ef_bl, clamp(param("bg_lights"), -8.0, 8.0), clamp(param("bg_darks"), -8.0, 8.0), clamp(param("bg_saturation"), 0.0, 8.0)), 0.0, 1.0) * ef_bmul;
+    ef_bpg = clamp(ef_adj(ef_bcg, ef_bl, clamp(param("bg_lights"), -8.0, 8.0), clamp(param("bg_darks"), -8.0, 8.0), clamp(param("bg_saturation"), 0.0, 8.0)), 0.0, 1.0) * ef_bmul;
+    ef_bpb = clamp(ef_adj(ef_bcb, ef_bl, clamp(param("bg_lights"), -8.0, 8.0), clamp(param("bg_darks"), -8.0, 8.0), clamp(param("bg_saturation"), 0.0, 8.0)), 0.0, 1.0) * ef_bmul;
+  }
+
+  // Blurred glows: ef_fgv = blur(Front), ef_bgv = blur(Back); alpha = blurred coverage.
+  let ef_gr = pass_r("ef_fgv", 0.0, 0.0, 0.0, 0.0);
+  let ef_gg = pass_g("ef_fgv", 0.0, 0.0, 0.0, 0.0);
+  let ef_gb = pass_b("ef_fgv", 0.0, 0.0, 0.0, 0.0);
+  let ef_ga = pass_a("ef_fgv", 0.0, 0.0, 0.0, 0.0);
+  let ef_hr = pass_r("ef_bgv", 0.0, 0.0, 0.0, 0.0);
+  let ef_hg = pass_g("ef_bgv", 0.0, 0.0, 0.0, 0.0);
+  let ef_hb = pass_b("ef_bgv", 0.0, 0.0, 0.0, 0.0);
+  let ef_ha = pass_a("ef_bgv", 0.0, 0.0, 0.0, 0.0);
+
+  let ef_famp = clamp(param("fg_flash_amp"), 0.0, 4.0);
+  let ef_bamp = clamp(param("bg_flash_amp"), 0.0, 4.0);
+
+  // Flashed Front / Back premultiplied RGB.
+  let ef_ffr = 0.0;
+  let ef_ffg = 0.0;
+  let ef_ffb = 0.0;
+  let ef_bfr = 0.0;
+  let ef_bfg = 0.0;
+  let ef_bfb = 0.0;
+  if (param_enum_is("mode", "LightWrap")) {
+    // LightWrap: coverage-normalized wrap colors, Screen blended, Front wrap only outside opaque Front coverage.
+    let ef_nf = max(ef_ga, 0.05);
+    let ef_nb = max(ef_ha, 0.05);
+    let ef_fw = (1.0 - ef_af) * ef_famp * ef_ab;
+    let ef_bw = clamp(1.0 - (1.0 - ef_ga) * (1.0 - ef_ga), 0.0, 1.0) * ef_af * ef_bamp;
+    ef_bfr = ef_screen(ef_bpr, clamp((ef_gr / ef_nf) * ef_fw, 0.0, 1.0));
+    ef_bfg = ef_screen(ef_bpg, clamp((ef_gg / ef_nf) * ef_fw, 0.0, 1.0));
+    ef_bfb = ef_screen(ef_bpb, clamp((ef_gb / ef_nf) * ef_fw, 0.0, 1.0));
+    ef_ffr = ef_screen(ef_fpr, clamp((ef_hr / ef_nb) * ef_bw, 0.0, 1.0));
+    ef_ffg = ef_screen(ef_fpg, clamp((ef_hg / ef_nb) * ef_bw, 0.0, 1.0));
+    ef_ffb = ef_screen(ef_fpb, clamp((ef_hb / ef_nb) * ef_bw, 0.0, 1.0));
+  } else {
+    // Original: additive raw glows; Back glow onto Front weighted by Front opacity, Front glow onto Back weighted by Back alpha.
+    ef_bfr = clamp(ef_bpr + ef_gr * ef_famp * ef_ab, 0.0, 1.0);
+    ef_bfg = clamp(ef_bpg + ef_gg * ef_famp * ef_ab, 0.0, 1.0);
+    ef_bfb = clamp(ef_bpb + ef_gb * ef_famp * ef_ab, 0.0, 1.0);
+    ef_ffr = clamp(ef_fpr + ef_hr * ef_bamp * ef_af, 0.0, 1.0);
+    ef_ffg = clamp(ef_fpg + ef_hg * ef_bamp * ef_af, 0.0, 1.0);
+    ef_ffb = clamp(ef_fpb + ef_hb * ef_bamp * ef_af, 0.0, 1.0);
+  }
+
+  // Output selection.
+  let ef_or = 0.0;
+  let ef_og = 0.0;
+  let ef_ob = 0.0;
+  let ef_oa = 1.0;
+  if (param_enum_is("output", "Foreground")) {
+    ef_or = ef_ffr;
+    ef_og = ef_ffg;
+    ef_ob = ef_ffb;
+    ef_oa = ef_af;
+  } else if (param_enum_is("output", "Background")) {
+    ef_or = ef_bfr;
+    ef_og = ef_bfg;
+    ef_ob = ef_bfb;
+    ef_oa = ef_ab;
+  } else {
+    // Comp: flashed Front over flashed Back.
+    ef_or = clamp(ef_ffr + ef_bfr * (1.0 - ef_af), 0.0, 1.0);
+    ef_og = clamp(ef_ffg + ef_bfg * (1.0 - ef_af), 0.0, 1.0);
+    ef_ob = clamp(ef_ffb + ef_bfb * (1.0 - ef_af), 0.0, 1.0);
+    ef_oa = clamp(ef_af + ef_ab * (1.0 - ef_af), 0.0, 1.0);
+  }
+
+  r = clamp(ef_or, 0.0, 1.0);
+  g = clamp(ef_og, 0.0, 1.0);
+  b = clamp(ef_ob, 0.0, 1.0);
+  a = clamp(ef_oa, 0.0, 1.0);
+}

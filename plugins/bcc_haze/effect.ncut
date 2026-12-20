@@ -1,0 +1,56 @@
+// BCC+ Haze - NinoCut MainFX clean-room remake (v3)
+// UV/blue haze removal from public Boris FX Continuum 2027 documentation.
+output rgba8;
+
+fn hz_lum(ir, ig, ib) = 0.2126 * ir + 0.7152 * ig + 0.0722 * ib;
+
+shader {
+  let hz_amt = clamp(param("haze"), 0.0, 100.0) / 100.0;
+  let hz_tmp = clamp(param("temperature"), -100.0, 100.0) / 100.0;
+  let hz_mix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+
+  // Neutral early-out: no haze, no temperature shift, or Mix 100 leaves input untouched.
+  if ((hz_amt > 0.000001 || abs(hz_tmp) > 0.000001) && hz_mix < 0.999999) {
+    let hz_sa = clamp(a, 0.0, 1.0);
+    let hz_inva = (hz_sa > 0.000001) ? 1.0 / hz_sa : 0.0;
+    let hz_sr = clamp(r * hz_inva, 0.0, 1.0);
+    let hz_sg = clamp(g * hz_inva, 0.0, 1.0);
+    let hz_sb = clamp(b * hz_inva, 0.0, 1.0);
+
+    let hz_cr = hz_sr;
+    let hz_cg = hz_sg;
+    let hz_cb = hz_sb;
+
+    if (hz_amt > 0.000001) {
+      // Atmospheric veil model: darker pixels carry proportionally more haze;
+      // veil is capped at 0.6 so the inversion stays stable.
+      let hz_l = clamp(hz_lum(hz_cr, hz_cg, hz_cb), 0.0, 1.0);
+      let hz_veil = min(0.6, 0.55 * hz_amt * (1.0 - 0.5 * hz_l));
+      let hz_invt = 1.0 / (1.0 - hz_veil);
+      let hz_ar = hz_veil * 0.84;
+      let hz_ag = hz_veil * 0.92;
+      let hz_ab = hz_veil * 1.00;
+      hz_cr = clamp((hz_cr - hz_ar) * hz_invt, 0.0, 1.0);
+      hz_cg = clamp((hz_cg - hz_ag) * hz_invt, 0.0, 1.0);
+      hz_cb = clamp((hz_cb - hz_ab) * hz_invt, 0.0, 1.0);
+
+      // UV-style absorption: trim excessive blue, strongest in bright blue-dominant pixels.
+      let hz_bdom = clamp((hz_cb - 0.5 * (hz_cr + hz_cg)) / max(hz_cb, 0.000001), 0.0, 1.0);
+      let hz_uv = hz_amt * (0.25 + 0.50 * smoothstep(0.2, 0.9, hz_cb) * (0.5 + 0.5 * hz_bdom));
+      hz_cb = hz_cb * (1.0 - 0.35 * hz_uv);
+    }
+
+    // Temperature: positive cools/blues (right), negative warms/reddens (left).
+    let hz_tr = clamp(hz_cr * (1.0 - 0.25 * hz_tmp), 0.0, 1.0);
+    let hz_tg = clamp(hz_cg * (1.0 + 0.04 * hz_tmp), 0.0, 1.0);
+    let hz_tb = clamp(hz_cb * (1.0 + 0.25 * hz_tmp), 0.0, 1.0);
+
+    // Mix with Original in straight RGB, clamp, re-premultiply by untouched alpha.
+    let hz_or = clamp(mix(hz_tr, hz_sr, hz_mix), 0.0, 1.0);
+    let hz_og = clamp(mix(hz_tg, hz_sg, hz_mix), 0.0, 1.0);
+    let hz_ob = clamp(mix(hz_tb, hz_sb, hz_mix), 0.0, 1.0);
+    r = hz_or * hz_sa;
+    g = hz_og * hz_sa;
+    b = hz_ob * hz_sa;
+  }
+}

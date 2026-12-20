@@ -1,0 +1,145 @@
+// BCC+ Develop - NinoCut MainFX clean-room remake (v3)
+// Global photo-develop pipeline from public Boris FX Continuum 2027 documentation.
+output rgba8;
+
+fn dv_lum(ir, ig, ib) = 0.2126 * ir + 0.7152 * ig + 0.0722 * ib;
+
+shader {
+  let dv_temp = clamp(param("temperature"), -100.0, 100.0);
+  let dv_tint = clamp(param("tint"), -100.0, 100.0);
+  let dv_exp = clamp(param("exposure"), -5.0, 5.0);
+  let dv_rec = clamp(param("recovery"), 0.0, 100.0);
+  let dv_fill = clamp(param("fill_light"), 0.0, 100.0);
+  let dv_blk = clamp(param("blacks"), 0.0, 100.0);
+  let dv_bri = clamp(param("brightness"), -100.0, 100.0);
+  let dv_con = clamp(param("contrast"), -100.0, 100.0);
+  let dv_vib = clamp(param("vibrance"), -100.0, 100.0);
+  let dv_sat = clamp(param("saturation"), -100.0, 100.0);
+  let dv_mix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  let dv_active = (abs(dv_temp) + abs(dv_tint) + abs(dv_exp) + dv_rec + dv_fill + dv_blk + abs(dv_bri) + abs(dv_con) + abs(dv_vib) + abs(dv_sat)) > 0.000001;
+
+  // Neutral early-out: all controls at 0 or Mix 100 passes the source through.
+  if (dv_active && dv_mix < 0.999999) {
+    let dv_sa = clamp(a, 0.0, 1.0);
+    let dv_inva = (dv_sa > 0.000001) ? 1.0 / dv_sa : 0.0;
+    let dv_sr = clamp(r * dv_inva, 0.0, 1.0);
+    let dv_sg = clamp(g * dv_inva, 0.0, 1.0);
+    let dv_sb = clamp(b * dv_inva, 0.0, 1.0);
+
+    // Stage 1 (linear light): decode sRGB-like 2.2 gamma.
+    let dv_lr = pow(dv_sr, 2.2);
+    let dv_lg = pow(dv_sg, 2.2);
+    let dv_lb = pow(dv_sb, 2.2);
+
+    // White balance: luma-normalized linear gains.
+    let dv_t = dv_temp / 100.0;
+    let dv_m = dv_tint / 100.0;
+    let dv_wgr = 1.0 - 0.25 * dv_t + 0.08 * dv_m;
+    let dv_wgg = 1.0 + 0.04 * dv_t - 0.20 * dv_m;
+    let dv_wgb = 1.0 + 0.25 * dv_t + 0.08 * dv_m;
+    let dv_y0 = dv_lum(dv_lr, dv_lg, dv_lb);
+    let dv_wr0 = dv_lr * dv_wgr;
+    let dv_wg0 = dv_lg * dv_wgg;
+    let dv_wb0 = dv_lb * dv_wgb;
+    let dv_y1 = dv_lum(dv_wr0, dv_wg0, dv_wb0);
+    let dv_wn = (dv_y1 > 0.0000001) ? dv_y0 / dv_y1 : 1.0;
+    dv_lr = dv_wr0 * dv_wn;
+    dv_lg = dv_wg0 * dv_wn;
+    dv_lb = dv_wb0 * dv_wn;
+
+    // Exposure in f-stops (linear gain).
+    let dv_eg = exp2(dv_exp);
+    dv_lr = dv_lr * dv_eg;
+    dv_lg = dv_lg * dv_eg;
+    dv_lb = dv_lb * dv_eg;
+
+    // Recovery: smooth highlight rolloff above linear knee 0.5.
+    let dv_rc = dv_rec / 100.0;
+    if (dv_rc > 0.000001) {
+      let dv_knee = 0.5;
+      let dv_rk = 1.5 * dv_rc;
+      if (dv_lr > dv_knee) { dv_lr = dv_knee + (dv_lr - dv_knee) / (1.0 + dv_rk * (dv_lr - dv_knee)); }
+      if (dv_lg > dv_knee) { dv_lg = dv_knee + (dv_lg - dv_knee) / (1.0 + dv_rk * (dv_lg - dv_knee)); }
+      if (dv_lb > dv_knee) { dv_lb = dv_knee + (dv_lb - dv_knee) / (1.0 + dv_rk * (dv_lb - dv_knee)); }
+    }
+
+    // Fill Light: multiplicative shadow lift under linear 0.35; black stays black.
+    let dv_fc = dv_fill / 100.0;
+    if (dv_fc > 0.000001) {
+      dv_lr = dv_lr * (1.0 + 2.5 * dv_fc * (1.0 - smoothstep(0.0, 0.35, dv_lr)));
+      dv_lg = dv_lg * (1.0 + 2.5 * dv_fc * (1.0 - smoothstep(0.0, 0.35, dv_lg)));
+      dv_lb = dv_lb * (1.0 + 2.5 * dv_fc * (1.0 - smoothstep(0.0, 0.35, dv_lb)));
+    }
+
+    // Stage 2 (display-referred): encode back to 0..1 with gamma 1/2.2.
+    let dv_dr = pow(clamp(dv_lr, 0.0, 1.0), 0.4545454545);
+    let dv_dg = pow(clamp(dv_lg, 0.0, 1.0), 0.4545454545);
+    let dv_db = pow(clamp(dv_lb, 0.0, 1.0), 0.4545454545);
+
+    // Blacks: black point 0.95*blacks/100, rescaled so white stays 1.
+    let dv_bc = dv_blk / 100.0;
+    if (dv_bc > 0.000001) {
+      let dv_bp = 0.95 * dv_bc;
+      let dv_bi = 1.0 / (1.0 - dv_bp);
+      dv_dr = clamp((dv_dr - dv_bp) * dv_bi, 0.0, 1.0);
+      dv_dg = clamp((dv_dg - dv_bp) * dv_bi, 0.0, 1.0);
+      dv_db = clamp((dv_db - dv_bp) * dv_bi, 0.0, 1.0);
+    }
+
+    // Brightness: midtone-weighted additive shift, endpoints move less than midtones.
+    let dv_ba = dv_bri / 100.0;
+    if (abs(dv_ba) > 0.000001) {
+      let dv_brw = 0.25 + 3.0 * dv_dr * (1.0 - dv_dr);
+      let dv_bgw = 0.25 + 3.0 * dv_dg * (1.0 - dv_dg);
+      let dv_bbw = 0.25 + 3.0 * dv_db * (1.0 - dv_db);
+      dv_dr = clamp(dv_dr + 0.5 * dv_ba * dv_brw, 0.0, 1.0);
+      dv_dg = clamp(dv_dg + 0.5 * dv_ba * dv_bgw, 0.0, 1.0);
+      dv_db = clamp(dv_db + 0.5 * dv_ba * dv_bbw, 0.0, 1.0);
+    }
+
+    // Contrast: gain 2^(contrast/100) around 0.5.
+    let dv_ca = dv_con / 100.0;
+    if (abs(dv_ca) > 0.000001) {
+      let dv_cgain = exp2(dv_ca);
+      dv_dr = clamp(0.5 + (dv_dr - 0.5) * dv_cgain, 0.0, 1.0);
+      dv_dg = clamp(0.5 + (dv_dg - 0.5) * dv_cgain, 0.0, 1.0);
+      dv_db = clamp(0.5 + (dv_db - 0.5) * dv_cgain, 0.0, 1.0);
+    }
+
+    // Vibrance and Saturation: shared Rec.709 luma, saturation-weighted vibrance with skin-hue protection.
+    let dv_va = dv_vib / 100.0;
+    let dv_sa2 = dv_sat / 100.0;
+    if (abs(dv_va) > 0.000001 || abs(dv_sa2) > 0.000001) {
+      let dv_dl = dv_lum(dv_dr, dv_dg, dv_db);
+      let dv_mx = max(dv_dr, max(dv_dg, dv_db));
+      let dv_mn = min(dv_dr, min(dv_dg, dv_db));
+      let dv_ch = dv_mx - dv_mn;
+      let dv_st = (dv_mx > 0.000001) ? clamp(dv_ch / dv_mx, 0.0, 1.0) : 0.0;
+      let dv_hu = 0.0;
+      if (dv_ch > 0.000001) {
+        if (dv_mx == dv_dr) { dv_hu = mod(60.0 * ((dv_dg - dv_db) / dv_ch), 360.0); }
+        else if (dv_mx == dv_dg) { dv_hu = 60.0 * ((dv_db - dv_dr) / dv_ch) + 120.0; }
+        else { dv_hu = 60.0 * ((dv_dr - dv_dg) / dv_ch) + 240.0; }
+        dv_hu = mod(dv_hu, 360.0);
+      }
+      // Skin-hue protection: orange hues roughly 10..55 degrees with moderate saturation.
+      let dv_sk1 = smoothstep(8.0, 22.0, dv_hu) * (1.0 - smoothstep(42.0, 58.0, dv_hu));
+      let dv_sk2 = smoothstep(0.08, 0.30, dv_st);
+      let dv_skin = dv_sk1 * dv_sk2;
+      let dv_vfac = 1.0 + 0.8 * dv_va * (1.0 - dv_st) * (1.0 - 0.55 * dv_skin);
+      let dv_sfac = max(0.0, 1.0 + dv_sa2);
+      let dv_cfac = dv_vfac * dv_sfac;
+      dv_dr = clamp(dv_dl + (dv_dr - dv_dl) * dv_cfac, 0.0, 1.0);
+      dv_dg = clamp(dv_dl + (dv_dg - dv_dl) * dv_cfac, 0.0, 1.0);
+      dv_db = clamp(dv_dl + (dv_db - dv_dl) * dv_cfac, 0.0, 1.0);
+    }
+
+    // Mix with Original in straight RGB, then re-premultiply by untouched alpha.
+    let dv_or = clamp(mix(dv_dr, dv_sr, dv_mix), 0.0, 1.0);
+    let dv_og = clamp(mix(dv_dg, dv_sg, dv_mix), 0.0, 1.0);
+    let dv_ob = clamp(mix(dv_db, dv_sb, dv_mix), 0.0, 1.0);
+    r = dv_or * dv_sa;
+    g = dv_og * dv_sa;
+    b = dv_ob * dv_sa;
+  }
+}

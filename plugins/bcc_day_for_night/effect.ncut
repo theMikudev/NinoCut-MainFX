@@ -1,0 +1,134 @@
+// BCC+ Day For Night - NinoCut MainFX (v3), clean-room
+// Pass 1/2: 3-tap separable Gaussian diffusion of premultiplied RGBA.
+// Final shader: unpremultiply -> diffusion mix -> moonlight multiply -> preserve highlights
+// -> exposure compensation -> YIQ hue/saturation -> brightness/contrast/gamma/temperature/CM/RGB
+// -> Mix with Original. No Boris code, LUTs or presets used.
+output rgba8;
+
+pass dfn_blur_h : rgba32f {
+  let bh_b = clamp(param("blur"), 0.0, 100.0) / 100.0;
+  let bh_o = 24.0 * bh_b * (0.3 + 0.7 * bh_b);
+  let bh_r = 0.25 * sample_r(-bh_o, 0.0) + 0.50 * sample_r(0.0, 0.0) + 0.25 * sample_r(bh_o, 0.0);
+  let bh_g = 0.25 * sample_g(-bh_o, 0.0) + 0.50 * sample_g(0.0, 0.0) + 0.25 * sample_g(bh_o, 0.0);
+  let bh_bch = 0.25 * sample_b(-bh_o, 0.0) + 0.50 * sample_b(0.0, 0.0) + 0.25 * sample_b(bh_o, 0.0);
+  let bh_a = 0.25 * sample_a(-bh_o, 0.0) + 0.50 * sample_a(0.0, 0.0) + 0.25 * sample_a(bh_o, 0.0);
+  r = bh_r;
+  g = bh_g;
+  b = bh_bch;
+  a = bh_a;
+}
+
+pass dfn_blur_v : rgba32f {
+  let bv_b = clamp(param("blur"), 0.0, 100.0) / 100.0;
+  let bv_o = 24.0 * bv_b * (0.3 + 0.7 * bv_b);
+  let bv_r = 0.25 * pass_r("dfn_blur_h", 0.0, -bv_o, 1.0, 0.0) + 0.50 * pass_r("dfn_blur_h", 0.0, 0.0, 1.0, 0.0) + 0.25 * pass_r("dfn_blur_h", 0.0, bv_o, 1.0, 0.0);
+  let bv_g = 0.25 * pass_g("dfn_blur_h", 0.0, -bv_o, 1.0, 0.0) + 0.50 * pass_g("dfn_blur_h", 0.0, 0.0, 1.0, 0.0) + 0.25 * pass_g("dfn_blur_h", 0.0, bv_o, 1.0, 0.0);
+  let bv_bch = 0.25 * pass_b("dfn_blur_h", 0.0, -bv_o, 1.0, 0.0) + 0.50 * pass_b("dfn_blur_h", 0.0, 0.0, 1.0, 0.0) + 0.25 * pass_b("dfn_blur_h", 0.0, bv_o, 1.0, 0.0);
+  let bv_a = 0.25 * pass_a("dfn_blur_h", 0.0, -bv_o, 1.0, 0.0) + 0.50 * pass_a("dfn_blur_h", 0.0, 0.0, 1.0, 0.0) + 0.25 * pass_a("dfn_blur_h", 0.0, bv_o, 1.0, 0.0);
+  r = bv_r;
+  g = bv_g;
+  b = bv_bch;
+  a = bv_a;
+}
+
+shader {
+  let dfn_sa = clamp(a, 0.0, 1.0);
+  let dfn_inv = (dfn_sa > 0.00001) ? (1.0 / dfn_sa) : 0.0;
+  let dfn_sr = clamp(r * dfn_inv, 0.0, 1.0);
+  let dfn_sg = clamp(g * dfn_inv, 0.0, 1.0);
+  let dfn_sb = clamp(b * dfn_inv, 0.0, 1.0);
+  let dfn_mix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+
+  if (dfn_mix >= 0.9999) {
+    r = clamp(sample_r(0.0, 0.0), 0.0, 1.0);
+    g = clamp(sample_g(0.0, 0.0), 0.0, 1.0);
+    b = clamp(sample_b(0.0, 0.0), 0.0, 1.0);
+    a = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+  } else {
+    // ---- Diffusion Group: blend blurred (straight) RGB into the source ----
+    let dfn_ba = pass_a("dfn_blur_v", 0.0, 0.0, 1.0, 0.0);
+    let dfn_binv = (dfn_ba > 0.00001) ? (1.0 / dfn_ba) : 0.0;
+    let dfn_br = (dfn_binv > 0.0) ? clamp(pass_r("dfn_blur_v", 0.0, 0.0, 1.0, 0.0) * dfn_binv, 0.0, 1.0) : dfn_sr;
+    let dfn_bg = (dfn_binv > 0.0) ? clamp(pass_g("dfn_blur_v", 0.0, 0.0, 1.0, 0.0) * dfn_binv, 0.0, 1.0) : dfn_sg;
+    let dfn_bb = (dfn_binv > 0.0) ? clamp(pass_b("dfn_blur_v", 0.0, 0.0, 1.0, 0.0) * dfn_binv, 0.0, 1.0) : dfn_sb;
+    let dfn_dop = clamp(param("diffusion_opacity"), 0.0, 100.0) / 100.0;
+    let dfn_dr = mix(dfn_sr, dfn_br, dfn_dop);
+    let dfn_dg = mix(dfn_sg, dfn_bg, dfn_dop);
+    let dfn_db = mix(dfn_sb, dfn_bb, dfn_dop);
+
+    // ---- Moonlight Group: multiply color, preserve highlights, exposure compensation ----
+    let dfn_mr = clamp(param_r("moonlight_color"), 0.0, 1.0);
+    let dfn_mg = clamp(param_g("moonlight_color"), 0.0, 1.0);
+    let dfn_mb = clamp(param_b("moonlight_color"), 0.0, 1.0);
+    let dfn_mop = clamp(param("moonlight_opacity"), 0.0, 100.0) / 100.0;
+    let dfn_mulr = mix(dfn_dr, dfn_dr * dfn_mr, dfn_mop);
+    let dfn_mulg = mix(dfn_dg, dfn_dg * dfn_mg, dfn_mop);
+    let dfn_mulb = mix(dfn_db, dfn_db * dfn_mb, dfn_mop);
+
+    let dfn_luma = 0.2126 * dfn_dr + 0.7152 * dfn_dg + 0.0722 * dfn_db;
+    let dfn_ph = clamp(param("preserve_highlights"), 0.0, 100.0) / 100.0;
+    let dfn_hmask = smoothstep(0.50, 1.0, dfn_luma) * dfn_ph;
+    let dfn_pr = clamp(mix(dfn_mulr, dfn_dr, dfn_hmask), 0.0, 1.0);
+    let dfn_pg = clamp(mix(dfn_mulg, dfn_dg, dfn_hmask), 0.0, 1.0);
+    let dfn_pb = clamp(mix(dfn_mulb, dfn_db, dfn_hmask), 0.0, 1.0);
+
+    let dfn_ev = clamp(param("exposure_compensation"), -3.0, 3.0);
+    let dfn_egain = exp2(dfn_ev);
+    let dfn_xr = clamp(dfn_pr * dfn_egain, 0.0, 1.0);
+    let dfn_xg = clamp(dfn_pg * dfn_egain, 0.0, 1.0);
+    let dfn_xb = clamp(dfn_pb * dfn_egain, 0.0, 1.0);
+
+    // ---- Color Correct Group: Hue + Saturation via YIQ chroma rotation ----
+    let dfn_y = 0.299 * dfn_xr + 0.587 * dfn_xg + 0.114 * dfn_xb;
+    let dfn_i = 0.596 * dfn_xr - 0.274 * dfn_xg - 0.322 * dfn_xb;
+    let dfn_q = 0.211 * dfn_xr - 0.523 * dfn_xg + 0.312 * dfn_xb;
+    let dfn_ang = radians(clamp(param("hue"), -180.0, 180.0));
+    let dfn_hc = cos(dfn_ang);
+    let dfn_hs = sin(dfn_ang);
+    let dfn_sat = 1.0 + clamp(param("saturation"), -100.0, 100.0) / 100.0;
+    let dfn_ir = (dfn_i * dfn_hc - dfn_q * dfn_hs) * dfn_sat;
+    let dfn_qr = (dfn_i * dfn_hs + dfn_q * dfn_hc) * dfn_sat;
+    let dfn_hr = clamp(dfn_y + 0.956 * dfn_ir + 0.621 * dfn_qr, 0.0, 1.0);
+    let dfn_hg = clamp(dfn_y - 0.272 * dfn_ir - 0.647 * dfn_qr, 0.0, 1.0);
+    let dfn_hb = clamp(dfn_y - 1.106 * dfn_ir + 1.703 * dfn_qr, 0.0, 1.0);
+
+    // Brightness (additive), Contrast (gain around 0.5), Gamma (midtones).
+    let dfn_bri = clamp(param("brightness"), -100.0, 100.0) / 100.0 * 0.35;
+    let dfn_br2 = clamp(dfn_hr + dfn_bri, 0.0, 1.0);
+    let dfn_bg2 = clamp(dfn_hg + dfn_bri, 0.0, 1.0);
+    let dfn_bb2 = clamp(dfn_hb + dfn_bri, 0.0, 1.0);
+    let dfn_con = clamp(param("contrast"), -100.0, 100.0) / 100.0;
+    let dfn_cg = (dfn_con >= 0.0) ? (1.0 + dfn_con) : (1.0 / (1.0 - 0.8 * dfn_con));
+    let dfn_cr = clamp((dfn_br2 - 0.5) * dfn_cg + 0.5, 0.0, 1.0);
+    let dfn_cgch = clamp((dfn_bg2 - 0.5) * dfn_cg + 0.5, 0.0, 1.0);
+    let dfn_cb = clamp((dfn_bb2 - 0.5) * dfn_cg + 0.5, 0.0, 1.0);
+    let dfn_gam = exp2(-clamp(param("gamma"), -100.0, 100.0) / 100.0 * 1.5);
+    let dfn_gr = pow(dfn_cr, dfn_gam);
+    let dfn_gg = pow(dfn_cgch, dfn_gam);
+    let dfn_gb = pow(dfn_cb, dfn_gam);
+
+    // Temperature: positive = cooler/bluer, negative = warmer/redder.
+    let dfn_t = clamp(param("temperature"), -100.0, 100.0) / 100.0;
+    let dfn_tr = dfn_gr * (1.0 - 0.18 * dfn_t);
+    let dfn_tg = dfn_gg * (1.0 - 0.04 * dfn_t);
+    let dfn_tb = dfn_gb * (1.0 + 0.18 * dfn_t);
+
+    // Cyan/Magenta, then additive Red / Green / Blue.
+    let dfn_cm = clamp(param("cyan_magenta"), -100.0, 100.0) / 100.0;
+    let dfn_cmr = dfn_tr + 0.12 * dfn_cm;
+    let dfn_cmg = dfn_tg - 0.12 * dfn_cm;
+    let dfn_cmb = dfn_tb + 0.12 * dfn_cm;
+    let dfn_ar = dfn_cmr + clamp(param("red"), -100.0, 100.0) / 100.0 * 0.25;
+    let dfn_ag = dfn_cmg + clamp(param("green"), -100.0, 100.0) / 100.0 * 0.25;
+    let dfn_ab = dfn_cmb + clamp(param("blue"), -100.0, 100.0) / 100.0 * 0.25;
+
+    // Mix with Original and premultiply.
+    let dfn_fr = clamp(mix(clamp(dfn_ar, 0.0, 1.0), dfn_sr, dfn_mix), 0.0, 1.0);
+    let dfn_fg = clamp(mix(clamp(dfn_ag, 0.0, 1.0), dfn_sg, dfn_mix), 0.0, 1.0);
+    let dfn_fb = clamp(mix(clamp(dfn_ab, 0.0, 1.0), dfn_sb, dfn_mix), 0.0, 1.0);
+    r = dfn_fr * dfn_sa;
+    g = dfn_fg * dfn_sa;
+    b = dfn_fb * dfn_sa;
+    a = dfn_sa;
+  }
+}

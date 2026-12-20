@@ -1,0 +1,116 @@
+// BCC Eye Light - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 control documentation.
+// Four-corner quad frame -> rotated/scaled oval -> super-Gaussian catchlight -> gel/color/brightness
+// -> Add/Screen over shadow-adjusted source, or isolated Light view.
+output rgba8;
+
+// Clean-room lighting gel multipliers: 0 None, 1 CTB, 2 CTO, 3 Plus Green, 4 Minus Green,
+// 5 Red, 6 Amber, 7 Blue, 8 Magenta, 9 Cyan.
+fn el_gr(g) = (g < 0.5) ? 1.0 : (g < 1.5) ? 0.55 : (g < 2.5) ? 1.28 : (g < 3.5) ? 0.62 : (g < 4.5) ? 1.18 : (g < 5.5) ? 1.32 : (g < 6.5) ? 1.28 : (g < 7.5) ? 0.40 : (g < 8.5) ? 1.22 : 0.40;
+fn el_gg(g) = (g < 0.5) ? 1.0 : (g < 1.5) ? 0.78 : (g < 2.5) ? 0.82 : (g < 3.5) ? 1.18 : (g < 4.5) ? 0.80 : (g < 5.5) ? 0.34 : (g < 6.5) ? 0.96 : (g < 7.5) ? 0.55 : (g < 8.5) ? 0.42 : 1.12;
+fn el_gb(g) = (g < 0.5) ? 1.0 : (g < 1.5) ? 1.28 : (g < 2.5) ? 0.52 : (g < 3.5) ? 0.62 : (g < 4.5) ? 1.18 : (g < 5.5) ? 0.30 : (g < 6.5) ? 0.44 : (g < 7.5) ? 1.38 : (g < 8.5) ? 1.10 : 1.22;
+
+shader {
+  let el_sa = clamp(a, 0.0, 1.0);
+  let el_inv = (el_sa > 0.00001) ? (1.0 / el_sa) : 0.0;
+  let el_sr = clamp(r * el_inv, 0.0, 1.0);
+  let el_sg = clamp(g * el_inv, 0.0, 1.0);
+  let el_sb = clamp(b * el_inv, 0.0, 1.0);
+
+  // Pixel offset from Position.
+  let el_px = x - param_x("position") * width;
+  let el_py = y - param_y("position") * height;
+
+  // Four-corner quad -> averaged edge vectors in pixels -> orientation and base half extents.
+  let el_ulx = param_x("upper_left") * width;
+  let el_uly = param_y("upper_left") * height;
+  let el_urx = param_x("upper_right") * width;
+  let el_ury = param_y("upper_right") * height;
+  let el_lrx = param_x("lower_right") * width;
+  let el_lry = param_y("lower_right") * height;
+  let el_llx = param_x("lower_left") * width;
+  let el_lly = param_y("lower_left") * height;
+  let el_hx = 0.5 * ((el_urx - el_ulx) + (el_lrx - el_llx));
+  let el_hy = 0.5 * ((el_ury - el_uly) + (el_lry - el_lly));
+  let el_vx = 0.5 * ((el_llx - el_ulx) + (el_lrx - el_urx));
+  let el_vy = 0.5 * ((el_lly - el_uly) + (el_lry - el_ury));
+  let el_hw = max(0.5 * hypot(el_hx, el_hy), 0.5);
+  let el_hh = max(0.5 * hypot(el_vx, el_vy), 0.5);
+  let el_ang = atan2(el_hy, el_hx) + radians(clamp(param("rotate"), -180.0, 180.0));
+  let el_cos = cos(el_ang);
+  let el_sin = sin(el_ang);
+  let el_lx = el_px * el_cos + el_py * el_sin;
+  let el_ly = -el_px * el_sin + el_py * el_cos;
+
+  // Scale X/Y with Gang Scale; Blur X/Y with Blur Gang widens the super-Gaussian sigma.
+  let el_sx = clamp(param("scale_x"), 10.0, 400.0) / 100.0;
+  let el_sy = el_sx;
+  if (!param_bool("gang_scale")) {
+    el_sy = clamp(param("scale_y"), 10.0, 400.0) / 100.0;
+  }
+  let el_rx = max(el_hw * el_sx, 0.5);
+  let el_ry = max(el_hh * el_sy, 0.5);
+  let el_bx = clamp(param("blur_x"), 0.0, 200.0);
+  let el_by = el_bx;
+  if (!param_bool("blur_gang")) {
+    el_by = clamp(param("blur_y"), 0.0, 200.0);
+  }
+  let el_sigx = el_rx + el_bx;
+  let el_sigy = el_ry + el_by;
+  let el_q2 = (el_lx / el_sigx) * (el_lx / el_sigx) + (el_ly / el_sigy) * (el_ly / el_sigy);
+  let el_prof = exp(-0.5 * pow(el_q2, 1.5));
+
+  // Gels * Color * Brightness.
+  let el_gel = param_enum("gels");
+  let el_ca = clamp(param_a("color"), 0.0, 1.0);
+  let el_cr = clamp(param_r("color"), 0.0, 1.0) * el_ca * el_gr(el_gel);
+  let el_cg = clamp(param_g("color"), 0.0, 1.0) * el_ca * el_gg(el_gel);
+  let el_cb = clamp(param_b("color"), 0.0, 1.0) * el_ca * el_gb(el_gel);
+  let el_bright = clamp(param("brightness"), 0.0, 400.0) / 100.0;
+  let el_lr = el_cr * el_bright * el_prof;
+  let el_lg = el_cg * el_bright * el_prof;
+  let el_lb = el_cb * el_bright * el_prof;
+
+  if (param_enum_is("view", "Light")) {
+    // Isolated premultiplied light: alpha = strongest channel.
+    let el_xr = clamp(el_lr, 0.0, 1.0);
+    let el_xg = clamp(el_lg, 0.0, 1.0);
+    let el_xb = clamp(el_lb, 0.0, 1.0);
+    let el_xa = clamp(max(el_xr, max(el_xg, el_xb)), 0.0, 1.0);
+    r = el_xr;
+    g = el_xg;
+    b = el_xb;
+    a = el_xa;
+  } else {
+    // Shadow Group Brightness: 100 = neutral; <100 deepens unlit surroundings; >100 fills them.
+    let el_sh = clamp(param("shadow_brightness"), 0.0, 200.0) / 100.0;
+    let el_cov = clamp(max(el_lr, max(el_lg, el_lb)), 0.0, 1.0);
+    let el_base_r = clamp(el_sr * mix(el_sh, 1.0, el_cov), 0.0, 1.0);
+    let el_base_g = clamp(el_sg * mix(el_sh, 1.0, el_cov), 0.0, 1.0);
+    let el_base_b = clamp(el_sb * mix(el_sh, 1.0, el_cov), 0.0, 1.0);
+
+    let el_lr1 = clamp(el_lr, 0.0, 1.0);
+    let el_lg1 = clamp(el_lg, 0.0, 1.0);
+    let el_lb1 = clamp(el_lb, 0.0, 1.0);
+    let el_br = 0.0;
+    let el_bg = 0.0;
+    let el_bb = 0.0;
+    if (param_enum_is("blend_mode", "Screen")) {
+      el_br = 1.0 - (1.0 - el_base_r) * (1.0 - el_lr1);
+      el_bg = 1.0 - (1.0 - el_base_g) * (1.0 - el_lg1);
+      el_bb = 1.0 - (1.0 - el_base_b) * (1.0 - el_lb1);
+    } else {
+      el_br = clamp(el_base_r + el_lr1, 0.0, 1.0);
+      el_bg = clamp(el_base_g + el_lg1, 0.0, 1.0);
+      el_bb = clamp(el_base_b + el_lb1, 0.0, 1.0);
+    }
+    let el_mx = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+    let el_or = clamp(mix(el_br, el_sr, el_mx), 0.0, 1.0);
+    let el_og = clamp(mix(el_bg, el_sg, el_mx), 0.0, 1.0);
+    let el_ob = clamp(mix(el_bb, el_sb, el_mx), 0.0, 1.0);
+    r = el_or * el_sa;
+    g = el_og * el_sa;
+    b = el_ob * el_sa;
+    a = el_sa;
+  }
+}

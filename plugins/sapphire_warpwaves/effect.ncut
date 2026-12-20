@@ -1,0 +1,124 @@
+// WarpWaves - NinoCut MainFX (v3) - clean-room Sapphire 2027 S_WarpWaves
+// Single shader: one travelling plane-wave set (Z Dist + sinusoidal displacement), one nearest source tap per pixel.
+output rgba8;
+
+fn wv_wrap(v, x0, span, mode) =
+  (mode < 0.5) ? clamp(v, x0, x0 + span - 1.0) :
+  ((mode < 1.5) ? clamp(x0 + mod(v - x0 + 0.5, span) - 0.5, x0, x0 + span - 1.0) :
+  clamp(x0 + ((mod(v - x0 + 0.5, 2.0 * span) < span) ? mod(v - x0 + 0.5, 2.0 * span) : 2.0 * span - mod(v - x0 + 0.5, 2.0 * span)) - 0.5, x0, x0 + span - 1.0));
+
+fn wv_luma(cr, cg, cb) = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
+
+shader {
+  // Crop box: sampling and wrapping use the cropped rectangle; outside it is transparent when Wrap is No.
+  let wv_cl = clamp(param("crop_left"), 0.0, 4096.0);
+  let wv_cr = clamp(param("crop_right"), 0.0, 4096.0);
+  let wv_ct = clamp(param("crop_top"), 0.0, 4096.0);
+  let wv_cb = clamp(param("crop_bottom"), 0.0, 4096.0);
+  let wv_bx0 = min(wv_cl, max(width - 1.0, 0.0));
+  let wv_bx1 = max(width - 1.0 - wv_cr, wv_bx0);
+  let wv_bwx = max(wv_bx1 - wv_bx0 + 1.0, 1.0);
+  let wv_by0 = min(wv_ct, max(height - 1.0, 0.0));
+  let wv_by1 = max(height - 1.0 - wv_cb, wv_by0);
+  let wv_bwy = max(wv_by1 - wv_by0 + 1.0, 1.0);
+  let wv_wx = param("wrap_x");
+  let wv_wy = param("wrap_y");
+
+  // Optional gated matte: gray value scales warp amplitude (coordinate interpolation).
+  let wv_use_m = param_bool("use_mask");
+  let wv_mask = 1.0;
+  if (wv_use_m) {
+    let wv_am = param_enum_is("mask_use", "Alpha");
+    let wv_sig = clamp(param("blur_mask"), 0.0, 8.0) * 0.5 * min(width, height);
+    if (wv_sig < 0.001) {
+      if (wv_am) {
+        wv_mask = clamp(input_a("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+      } else {
+        let wv_mlr = clamp(input_r("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        let wv_mlg = clamp(input_g("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        let wv_mlb = clamp(input_b("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        wv_mask = wv_luma(wv_mlr, wv_mlg, wv_mlb);
+      }
+    } else {
+      let wv_mw1 = exp(-0.5);
+      let wv_msum = 0.0;
+      let wv_mwsum = 0.0;
+      for (let wv_mi = 0.0; wv_mi < 5.0; wv_mi += 1.0) {
+        let wv_mox = 0.0;
+        let wv_moy = 0.0;
+        if (wv_mi == 1.0) { wv_mox = wv_sig; }
+        else if (wv_mi == 2.0) { wv_mox = -wv_sig; }
+        else if (wv_mi == 3.0) { wv_moy = wv_sig; }
+        else if (wv_mi == 4.0) { wv_moy = -wv_sig; }
+        let wv_mw = (wv_mi == 0.0) ? 1.0 : wv_mw1;
+        let wv_mv = 0.0;
+        if (wv_am) {
+          wv_mv = clamp(input_a("matte", x + wv_mox, y + wv_moy, 0.0, 0.0), 0.0, 1.0);
+        } else {
+          let wv_mr = clamp(input_r("matte", x + wv_mox, y + wv_moy, 0.0, 0.0), 0.0, 1.0);
+          let wv_mg = clamp(input_g("matte", x + wv_mox, y + wv_moy, 0.0, 0.0), 0.0, 1.0);
+          let wv_mb = clamp(input_b("matte", x + wv_mox, y + wv_moy, 0.0, 0.0), 0.0, 1.0);
+          wv_mv = wv_luma(wv_mr, wv_mg, wv_mb);
+        }
+        wv_msum += wv_mv * wv_mw;
+        wv_mwsum += wv_mw;
+      }
+      wv_mask = wv_msum / wv_mwsum;
+    }
+    if (param_bool("invert_mask")) { wv_mask = 1.0 - wv_mask; }
+    wv_mask = clamp(wv_mask, 0.0, 1.0);
+  }
+
+  let wv_fcx = (width - 1.0) * 0.5;
+  let wv_fcy = (height - 1.0) * 0.5;
+  let wv_rad = max(0.5 * min(width, height), 0.001);
+  let wv_zd = clamp(param("z_dist"), 0.001, 64.0);
+  let wv_fx = wv_fcx + (x - wv_fcx) * wv_zd;
+  let wv_fy = wv_fcy + (y - wv_fcy) * wv_zd;
+  let wv_amp = clamp(param("amplitude"), -8.0, 8.0);
+  let wv_qx = wv_fx;
+  let wv_qy = wv_fy;
+
+  // Early-out: zero amplitude or zero matte skips all sinusoidal wave math (Z Dist/crop/wrap still apply).
+  if ((abs(wv_amp) > 0.000001) && (wv_mask > 0.00001)) {
+    let wv_fr = clamp(param("frequency"), 0.01, 128.0);
+    let wv_ang = radians(clamp(param("angle"), -3600.0, 3600.0));
+    let wv_da = radians(clamp(param("displace_angle"), -3600.0, 3600.0));
+    let wv_nx = (wv_fx - wv_fcx) / wv_rad;
+    let wv_ny = (wv_fy - wv_fcy) / wv_rad;
+    let wv_s = wv_nx * cos(wv_ang) + wv_ny * sin(wv_ang);
+    let wv_ps = clamp(param("phase_start"), -1000.0, 1000.0);
+    let wv_pv = clamp(param("phase_speed"), -1000.0, 1000.0);
+    let wv_ph = 6.283185307179586 * (wv_fr * wv_s - wv_ps - wv_pv * time);
+    let wv_dsp = wv_amp * 0.25 * wv_rad * sin(wv_ph);
+    let wv_dir = wv_ang + wv_da;
+    wv_qx = wv_fx + cos(wv_dir) * wv_dsp;
+    wv_qy = wv_fy + sin(wv_dir) * wv_dsp;
+  }
+
+  // Matte scales warp amplitude: interpolate between untouched pixel and fully warped coordinate.
+  let wv_mx = x + (wv_qx - x) * wv_mask;
+  let wv_my = y + (wv_qy - y) * wv_mask;
+
+  let wv_oob = (0.0 > 1.0);
+  if (wv_wx < 0.5) {
+    if ((wv_mx < wv_bx0 - 0.5) || (wv_mx > wv_bx0 + wv_bwx - 0.5)) { wv_oob = (1.0 > 0.0); }
+  }
+  if (wv_wy < 0.5) {
+    if ((wv_my < wv_by0 - 0.5) || (wv_my > wv_by0 + wv_bwy - 0.5)) { wv_oob = (1.0 > 0.0); }
+  }
+  if (wv_oob) {
+    r = 0.0;
+    g = 0.0;
+    b = 0.0;
+    a = 0.0;
+  } else {
+    let wv_sx = wv_wrap(wv_mx, wv_bx0, wv_bwx, wv_wx);
+    let wv_sy = wv_wrap(wv_my, wv_by0, wv_bwy, wv_wy);
+    r = clamp(input_r("source", wv_sx, wv_sy, 0.0, 0.0), 0.0, 1.0);
+    g = clamp(input_g("source", wv_sx, wv_sy, 0.0, 0.0), 0.0, 1.0);
+    b = clamp(input_b("source", wv_sx, wv_sy, 0.0, 0.0), 0.0, 1.0);
+    a = clamp(input_a("source", wv_sx, wv_sy, 0.0, 0.0), 0.0, 1.0);
+  }
+  if (param_enum_is("opacity", "All Opaque")) { a = 1.0; }
+}

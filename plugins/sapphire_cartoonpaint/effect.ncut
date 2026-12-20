@@ -1,0 +1,251 @@
+// CartoonPaint - NinoCut MainFX (v3)
+// Clean-room remake of Boris FX Sapphire 2027 CartoonPaint (S_CartoonPaint) from public documentation.
+// Passes (<= 8): cp_mask, cp_paint (auto-paint fill + sat/posterize/grade), cp_esmooth (5-tap cross),
+// cp_edge (4-tap gradient), cp_ewide (5-tap dilation), shader (combine).
+output rgba8;
+
+fn cp_luma(cr, cg, cb) = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
+
+// Single-channel soft posterize (clean-room): levels = mix(24, 3, amount); unchanged for pa <= 0.0001.
+fn cp_q(c, pa, ps, pp) =
+  (pa > 0.0001) ?
+    ((floor(c * (mix(24.0, 3.0, pa) - 1.0) + pp) + mix(smoothstep(0.5 - mix(0.03, 0.5, ps), 0.5 + mix(0.03, 0.5, ps), fract(c * (mix(24.0, 3.0, pa) - 1.0) + pp)), fract(c * (mix(24.0, 3.0, pa) - 1.0) + pp), ps) - pp) / (mix(24.0, 3.0, pa) - 1.0)) :
+    c;
+
+// Mask pass: optional mask input -> monochrome matte. Off or missing input -> matte 1 (effect everywhere).
+pass cp_mask : rgba32f {
+  let cpm_m = 1.0;
+  if (param_bool("use_mask")) {
+    if (input_available("mask")) {
+      let cpm_sig = clamp(param("blur_mask"), 0.0, 100.0);
+      let cpm_off = (cpm_sig >= 0.0001) ? cpm_sig : 0.0;
+      let cpm_acc = 0.0;
+      for (let cpm_k = 0.0; cpm_k < 5.0; cpm_k += 1.0) {
+        let cpm_ox = 0.0;
+        let cpm_oy = 0.0;
+        let cpm_w = 0.4;
+        if (cpm_k == 1.0) { cpm_ox = cpm_off; cpm_w = 0.15; }
+        if (cpm_k == 2.0) { cpm_ox = -cpm_off; cpm_w = 0.15; }
+        if (cpm_k == 3.0) { cpm_oy = cpm_off; cpm_w = 0.15; }
+        if (cpm_k == 4.0) { cpm_oy = -cpm_off; cpm_w = 0.15; }
+        let cpm_v = 0.0;
+        if (param_enum_is("mask_use", "Alpha")) {
+          cpm_v = clamp(input_a("mask", x + cpm_ox, y + cpm_oy, 1.0, 0.0), 0.0, 1.0);
+        } else {
+          let cpm_a = clamp(input_a("mask", x + cpm_ox, y + cpm_oy, 1.0, 0.0), 0.0, 1.0);
+          let cpm_i = (cpm_a > 0.00001) ? (1.0 / cpm_a) : 0.0;
+          cpm_v = cp_luma(clamp(input_r("mask", x + cpm_ox, y + cpm_oy, 1.0, 0.0) * cpm_i, 0.0, 1.0), clamp(input_g("mask", x + cpm_ox, y + cpm_oy, 1.0, 0.0) * cpm_i, 0.0, 1.0), clamp(input_b("mask", x + cpm_ox, y + cpm_oy, 1.0, 0.0) * cpm_i, 0.0, 1.0));
+        }
+        cpm_acc += cpm_w * cpm_v;
+      }
+      cpm_m = cpm_acc;
+    }
+  }
+  if (param_bool("invert_mask")) { cpm_m = 1.0 - cpm_m; }
+  let cpm_o = clamp(cpm_m, 0.0, 1.0);
+  r = cpm_o;
+  g = cpm_o;
+  b = cpm_o;
+  a = 1.0;
+}
+
+// Painted fill: auto-paint stroke sample (2 forward nearest luminance taps + 1 displaced colour tap),
+// then saturation, per-channel posterize and colour correct. Output is premultiplied painted colour.
+pass cp_paint : rgba32f {
+  let cpp_a = clamp(a, 0.0, 1.0);
+  if (cpp_a <= 0.000001) {
+    r = 0.0;
+    g = 0.0;
+    b = 0.0;
+    a = 0.0;
+  } else {
+    let cpp_freq = clamp(param("frequency"), 0.3, 200.0);
+    let cpp_sl = clamp(param("stroke_length"), -4.0, 4.0);
+    let cpp_align = clamp(param("stroke_align"), 0.0, 1.0) * 0.85;
+    let cpp_sm = clamp(param("smooth_colors"), 0.0, 4.0);
+    let cpp_filt = (cpp_sm > 0.001) ? 1.0 : 0.0;
+    let cpp_jf = max(param("jitter_frames"), 0.0);
+    let cpp_jit = (cpp_jf >= 1.0) ? floor(frame / cpp_jf) : 0.0;
+    let cpp_seed = clamp(param("seed"), 0.0, 9999.0) + cpp_jit * 0.731;
+    let cpp_sp = clamp(min(width, height) * 0.9 / (cpp_freq + 8.0), 1.0, 96.0);
+    let cpp_cx = floor(x / cpp_sp);
+    let cpp_cy = floor(y / cpp_sp);
+    let cpp_r1 = hash3(cpp_cx + 1.3, cpp_cy + 4.7, cpp_seed + 0.37);
+    let cpp_r2 = hash3(cpp_cx + 7.9, cpp_cy + 2.1, cpp_seed + 3.91);
+    let cpp_r3 = hash3(cpp_cx + 3.3, cpp_cy + 8.4, cpp_seed + 7.13);
+
+    // Centre straight colour.
+    let cpp_ci = 1.0 / cpp_a;
+    let cpp_cr = clamp(r * cpp_ci, 0.0, 1.0);
+    let cpp_cg = clamp(g * cpp_ci, 0.0, 1.0);
+    let cpp_cb = clamp(b * cpp_ci, 0.0, 1.0);
+    let cpp_l0 = cp_luma(cpp_cr, cpp_cg, cpp_cb);
+
+    // Forward luminance gradient (2 nearest taps).
+    let cpp_xa = clamp(input_a("source", x + 1.0, y, 0.0, 0.0), 0.0, 1.0);
+    let cpp_xi = (cpp_xa > 0.00001) ? (1.0 / cpp_xa) : 0.0;
+    let cpp_lx = cp_luma(clamp(input_r("source", x + 1.0, y, 0.0, 0.0) * cpp_xi, 0.0, 1.0), clamp(input_g("source", x + 1.0, y, 0.0, 0.0) * cpp_xi, 0.0, 1.0), clamp(input_b("source", x + 1.0, y, 0.0, 0.0) * cpp_xi, 0.0, 1.0));
+    let cpp_ya = clamp(input_a("source", x, y + 1.0, 0.0, 0.0), 0.0, 1.0);
+    let cpp_yi = (cpp_ya > 0.00001) ? (1.0 / cpp_ya) : 0.0;
+    let cpp_ly = cp_luma(clamp(input_r("source", x, y + 1.0, 0.0, 0.0) * cpp_yi, 0.0, 1.0), clamp(input_g("source", x, y + 1.0, 0.0, 0.0) * cpp_yi, 0.0, 1.0), clamp(input_b("source", x, y + 1.0, 0.0, 0.0) * cpp_yi, 0.0, 1.0));
+    let cpp_gx = cpp_lx - cpp_l0;
+    let cpp_gy = cpp_ly - cpp_l0;
+
+    // Stroke direction: positive Stroke Length = Van Gogh tangent, negative = Hairy Paint gradient.
+    let cpp_ra = (cpp_r2 - 0.5) * 1.4;
+    let cpp_rcx = cos(cpp_ra);
+    let cpp_rcy = sin(cpp_ra);
+    let cpp_gl = max(hypot(cpp_gx, cpp_gy), 0.0001);
+    let cpp_ux = cpp_gx / cpp_gl;
+    let cpp_uy = cpp_gy / cpp_gl;
+    let cpp_tx = (cpp_sl < 0.0) ? cpp_ux : (-cpp_uy);
+    let cpp_ty = (cpp_sl < 0.0) ? cpp_uy : cpp_ux;
+    let cpp_mx = mix(cpp_tx, cpp_rcx, cpp_align);
+    let cpp_my = mix(cpp_ty, cpp_rcy, cpp_align);
+    let cpp_ml = max(hypot(cpp_mx, cpp_my), 0.0001);
+    let cpp_dx = cpp_mx / cpp_ml;
+    let cpp_dy = cpp_my / cpp_ml;
+
+    // Stroke anchor inside the brush cell.
+    let cpp_sgn = (cpp_sl < 0.0) ? -1.0 : 1.0;
+    let cpp_alen = abs(cpp_sl) * 0.5 * cpp_sp;
+    let cpp_fl = (cpp_r1 * 2.0 - 1.0) * cpp_alen;
+    let cpp_fp = (cpp_r3 * 2.0 - 1.0) * cpp_sp * 0.3;
+    let cpp_ox = cpp_sgn * (cpp_dx * cpp_fl - cpp_dy * cpp_fp);
+    let cpp_oy = cpp_sgn * (cpp_dy * cpp_fl + cpp_dx * cpp_fp);
+
+    // Displaced stroke colour tap (bilinear only when Smooth Colors > 0).
+    let cpp_tr = input_r("source", x + cpp_ox, y + cpp_oy, cpp_filt, 0.0);
+    let cpp_tg = input_g("source", x + cpp_ox, y + cpp_oy, cpp_filt, 0.0);
+    let cpp_tb = input_b("source", x + cpp_ox, y + cpp_oy, cpp_filt, 0.0);
+    let cpp_ta = clamp(input_a("source", x + cpp_ox, y + cpp_oy, cpp_filt, 0.0), 0.0, 1.0);
+    let cpp_sw = (cpp_sm * 0.25) / (1.0 + cpp_sm * 0.25);
+    let cpp_mr = clamp(mix(cpp_tr, r, cpp_sw), 0.0, 1.0);
+    let cpp_mg = clamp(mix(cpp_tg, g, cpp_sw), 0.0, 1.0);
+    let cpp_mb = clamp(mix(cpp_tb, b, cpp_sw), 0.0, 1.0);
+    let cpp_pa = clamp(mix(cpp_ta, cpp_a, cpp_sw), 0.0, 1.0);
+    if (cpp_pa <= 0.000001) {
+      r = 0.0;
+      g = 0.0;
+      b = 0.0;
+      a = 0.0;
+    } else {
+      let cpp_pi = 1.0 / cpp_pa;
+      let cpp_psr = clamp(cpp_mr * cpp_pi, 0.0, 1.0);
+      let cpp_psg = clamp(cpp_mg * cpp_pi, 0.0, 1.0);
+      let cpp_psb = clamp(cpp_mb * cpp_pi, 0.0, 1.0);
+      // Saturation.
+      let cpp_l = cp_luma(cpp_psr, cpp_psg, cpp_psb);
+      let cpp_sat = clamp(param("saturation"), 0.0, 3.0);
+      let cpp_sr = clamp(mix(cpp_l, cpp_psr, cpp_sat), 0.0, 1.0);
+      let cpp_sg = clamp(mix(cpp_l, cpp_psg, cpp_sat), 0.0, 1.0);
+      let cpp_sb = clamp(mix(cpp_l, cpp_psb, cpp_sat), 0.0, 1.0);
+      // Posterize.
+      let cpp_qpa = clamp(param("posterize_amount"), 0.0, 1.0);
+      let cpp_qps = clamp(param("posterize_smooth"), 0.0, 1.0);
+      let cpp_qpp = clamp(param("posterize_phase"), 0.0, 1.0);
+      let cpp_qr = clamp(cp_q(cpp_sr, cpp_qpa, cpp_qps, cpp_qpp), 0.0, 1.0);
+      let cpp_qg = clamp(cp_q(cpp_sg, cpp_qpa, cpp_qps, cpp_qpp), 0.0, 1.0);
+      let cpp_qb = clamp(cp_q(cpp_sb, cpp_qpa, cpp_qps, cpp_qpp), 0.0, 1.0);
+      // Colour correct: scale lights, tint lights, tint darks, offset darks.
+      let cpp_l2 = clamp(cp_luma(cpp_qr, cpp_qg, cpp_qb), 0.0, 1.0);
+      let cpp_lw = sqrt(cpp_l2);
+      let cpp_dw = 1.0 - cpp_l2;
+      let cpp_od = clamp(param("offset_darks"), -1.0, 1.0);
+      let cpp_scl = clamp(param("scale_lights"), 0.0, 4.0);
+      let cpp_fr = clamp((cpp_qr * mix(1.0, clamp(param_r("tint_lights"), 0.0, 1.0), cpp_lw) + clamp(param_r("tint_darks"), 0.0, 1.0) * cpp_dw + cpp_od * cpp_dw) * cpp_scl, 0.0, 1.0);
+      let cpp_fg = clamp((cpp_qg * mix(1.0, clamp(param_g("tint_lights"), 0.0, 1.0), cpp_lw) + clamp(param_g("tint_darks"), 0.0, 1.0) * cpp_dw + cpp_od * cpp_dw) * cpp_scl, 0.0, 1.0);
+      let cpp_fb = clamp((cpp_qb * mix(1.0, clamp(param_b("tint_lights"), 0.0, 1.0), cpp_lw) + clamp(param_b("tint_darks"), 0.0, 1.0) * cpp_dw + cpp_od * cpp_dw) * cpp_scl, 0.0, 1.0);
+      r = cpp_fr * cpp_pa;
+      g = cpp_fg * cpp_pa;
+      b = cpp_fb * cpp_pa;
+      a = cpp_pa;
+    }
+  }
+}
+
+// Edge pre-smooth: 5-tap cross blur over the painted fill (radius 0.5 + 0.5 * Smooth Colors px).
+pass cp_esmooth : rgba32f {
+  let cpe_d = 0.5 + clamp(param("smooth_colors"), 0.0, 4.0) * 0.5;
+  r = 0.4 * pass_r("cp_paint", 0.0, 0.0, 0.0, 0.0) + 0.15 * (pass_r("cp_paint", cpe_d, 0.0, 1.0, 0.0) + pass_r("cp_paint", -cpe_d, 0.0, 1.0, 0.0) + pass_r("cp_paint", 0.0, cpe_d, 1.0, 0.0) + pass_r("cp_paint", 0.0, -cpe_d, 1.0, 0.0));
+  g = 0.4 * pass_g("cp_paint", 0.0, 0.0, 0.0, 0.0) + 0.15 * (pass_g("cp_paint", cpe_d, 0.0, 1.0, 0.0) + pass_g("cp_paint", -cpe_d, 0.0, 1.0, 0.0) + pass_g("cp_paint", 0.0, cpe_d, 1.0, 0.0) + pass_g("cp_paint", 0.0, -cpe_d, 1.0, 0.0));
+  b = 0.4 * pass_b("cp_paint", 0.0, 0.0, 0.0, 0.0) + 0.15 * (pass_b("cp_paint", cpe_d, 0.0, 1.0, 0.0) + pass_b("cp_paint", -cpe_d, 0.0, 1.0, 0.0) + pass_b("cp_paint", 0.0, cpe_d, 1.0, 0.0) + pass_b("cp_paint", 0.0, -cpe_d, 1.0, 0.0));
+  a = 0.4 * pass_a("cp_paint", 0.0, 0.0, 0.0, 0.0) + 0.15 * (pass_a("cp_paint", cpe_d, 0.0, 1.0, 0.0) + pass_a("cp_paint", -cpe_d, 0.0, 1.0, 0.0) + pass_a("cp_paint", 0.0, cpe_d, 1.0, 0.0) + pass_a("cp_paint", 0.0, -cpe_d, 1.0, 0.0));
+}
+
+// Outline image from the painted fill: 4-tap central gradient on smoothed luminance,
+// noise gate (Suppress Small Edges), Edge Strength, Edge Threshold and Edge Sharpen power curve.
+pass cp_edge : rgba32f {
+  let cpe_ll = cp_luma(pass_r("cp_esmooth", -1.0, 0.0, 1.0, 0.0), pass_g("cp_esmooth", -1.0, 0.0, 1.0, 0.0), pass_b("cp_esmooth", -1.0, 0.0, 1.0, 0.0));
+  let cpe_lr = cp_luma(pass_r("cp_esmooth", 1.0, 0.0, 1.0, 0.0), pass_g("cp_esmooth", 1.0, 0.0, 1.0, 0.0), pass_b("cp_esmooth", 1.0, 0.0, 1.0, 0.0));
+  let cpe_lu = cp_luma(pass_r("cp_esmooth", 0.0, -1.0, 1.0, 0.0), pass_g("cp_esmooth", 0.0, -1.0, 1.0, 0.0), pass_b("cp_esmooth", 0.0, -1.0, 1.0, 0.0));
+  let cpe_ld = cp_luma(pass_r("cp_esmooth", 0.0, 1.0, 1.0, 0.0), pass_g("cp_esmooth", 0.0, 1.0, 1.0, 0.0), pass_b("cp_esmooth", 0.0, 1.0, 1.0, 0.0));
+  let cpe_gx = 0.5 * (cpe_lr - cpe_ll);
+  let cpe_gy = 0.5 * (cpe_ld - cpe_lu);
+  let cpe_mag = hypot(cpe_gx, cpe_gy);
+  let cpe_sup = clamp(param("suppress_small_edges"), 0.0, 5.0);
+  let cpe_gate = smoothstep(0.0, 0.004 + 0.06 * cpe_sup, cpe_mag);
+  let cpe_str = clamp(param("edge_strength"), 0.0, 10.0);
+  let cpe_thr = clamp(param("edge_threshold"), 0.0, 2.0);
+  let cpe_e = clamp(cpe_gate * (cpe_mag * 2.0 * cpe_str - cpe_thr), 0.0, 1.0);
+  let cpe_sh = clamp(param("edge_sharpen"), 0.0, 10.0);
+  let cpe_out = 0.0;
+  if (cpe_e > 0.000001) {
+    cpe_out = clamp(pow(cpe_e, 1.0 + cpe_sh * 0.5), 0.0, 1.0);
+  }
+  r = cpe_out;
+  g = cpe_out;
+  b = cpe_out;
+  a = 1.0;
+}
+
+// Edge Width dilation: 5-tap cross maximum over cp_edge at offset edge_width * min(width,height) px.
+pass cp_ewide : rgba32f {
+  let cpw_w = clamp(param("edge_width"), 0.0, 0.5) * min(width, height);
+  let cpw_e = pass_r("cp_edge", 0.0, 0.0, 0.0, 0.0);
+  if (cpw_w >= 0.25) {
+    let cpw_f = (cpw_w >= 0.5) ? 1.0 : 0.0;
+    let cpw_e1 = pass_r("cp_edge", cpw_w, 0.0, cpw_f, 0.0);
+    let cpw_e2 = pass_r("cp_edge", -cpw_w, 0.0, cpw_f, 0.0);
+    let cpw_e3 = pass_r("cp_edge", 0.0, cpw_w, cpw_f, 0.0);
+    let cpw_e4 = pass_r("cp_edge", 0.0, -cpw_w, cpw_f, 0.0);
+    cpw_e = max(cpw_e, max(max(cpw_e1, cpw_e2), max(cpw_e3, cpw_e4)));
+  }
+  r = cpw_e;
+  g = cpw_e;
+  b = cpw_e;
+  a = 1.0;
+}
+
+shader {
+  if (a <= 0.000001) {
+    // Transparent pixels stay transparent.
+    r = 0.0;
+    g = 0.0;
+    b = 0.0;
+    a = 0.0;
+  } else {
+    let csz_sa = clamp(a, 0.0, 1.0);
+    let csz_fa = clamp(pass_a("cp_paint", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    let csz_fi = (csz_fa > 0.00001) ? (1.0 / csz_fa) : 0.0;
+    let csz_fr = clamp(pass_r("cp_paint", 0.0, 0.0, 0.0, 0.0) * csz_fi, 0.0, 1.0);
+    let csz_fg = clamp(pass_g("cp_paint", 0.0, 0.0, 0.0, 0.0) * csz_fi, 0.0, 1.0);
+    let csz_fb = clamp(pass_b("cp_paint", 0.0, 0.0, 0.0, 0.0) * csz_fi, 0.0, 1.0);
+    let csz_e = clamp(pass_r("cp_ewide", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    let csz_st = smoothstep(0.12, 0.62, csz_e);
+    let csz_er = clamp(param_r("edge_color"), 0.0, 1.0);
+    let csz_eg = clamp(param_g("edge_color"), 0.0, 1.0);
+    let csz_eb = clamp(param_b("edge_color"), 0.0, 1.0);
+    let csz_or = mix(csz_fr, csz_er, csz_st);
+    let csz_og = mix(csz_fg, csz_eg, csz_st);
+    let csz_ob = mix(csz_fb, csz_eb, csz_st);
+    let csz_m = pass_r("cp_mask", 0.0, 0.0, 0.0, 0.0);
+    let csz_ear = csz_or * csz_sa;
+    let csz_eag = csz_og * csz_sa;
+    let csz_eab = csz_ob * csz_sa;
+    r = clamp(mix(r, csz_ear, csz_m), 0.0, 1.0);
+    g = clamp(mix(g, csz_eag, csz_m), 0.0, 1.0);
+    b = clamp(mix(b, csz_eab, csz_m), 0.0, 1.0);
+    a = csz_sa;
+  }
+}

@@ -1,0 +1,310 @@
+// CloudsPerspective - NinoCut MainFX (v3)
+// Clean-room implementation of the Boris FX Sapphire 2027 CloudsPerspective documented controls.
+// Lens ray is inverse-rotated (roll, latitude, swing) and intersected with a tilted texture plane at Z Dist;
+// optional mask scales the projective warp amplitude (0 = flat clouds, 1 = full perspective).
+output rgba8;
+
+fn cps_luma(cr, cg, cb) = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
+
+// Pass 1: optional mask input -> monochrome matte (Luma of straight RGB, or Alpha).
+pass cps_mask_prep : rgba32f {
+  let cps_cmp_ma = clamp(input_a("mask", x, y, 0.0, 0.0), 0.0, 1.0);
+  let cps_cmp_m = 0.0;
+  if (param_enum_is("mask_use", "Alpha")) {
+    cps_cmp_m = cps_cmp_ma;
+  } else {
+    let cps_cmp_inv = (cps_cmp_ma > 0.00001) ? 1.0 / cps_cmp_ma : 0.0;
+    let cps_cmp_pr = input_r("mask", x, y, 0.0, 0.0);
+    let cps_cmp_pg = input_g("mask", x, y, 0.0, 0.0);
+    let cps_cmp_pb = input_b("mask", x, y, 0.0, 0.0);
+    let cps_cmp_r = clamp(cps_cmp_pr * cps_cmp_inv, 0.0, 1.0);
+    let cps_cmp_g = clamp(cps_cmp_pg * cps_cmp_inv, 0.0, 1.0);
+    let cps_cmp_b = clamp(cps_cmp_pb * cps_cmp_inv, 0.0, 1.0);
+    cps_cmp_m = clamp(0.2126 * cps_cmp_r + 0.7152 * cps_cmp_g + 0.0722 * cps_cmp_b, 0.0, 1.0);
+  }
+  r = cps_cmp_m;
+  g = cps_cmp_m;
+  b = cps_cmp_m;
+  a = 1.0;
+}
+
+// Pass 2: horizontal 5-tap Gaussian mask blur (sigma = Blur Mask pixels).
+pass cps_mask_blur_h : rgba32f {
+  let cps_cmh_sig = clamp(param("blur_mask"), 0.0, 100.0);
+  let cps_cmh_acc = 0.0;
+  if (cps_cmh_sig < 0.0001) {
+    cps_cmh_acc = pass_r("cps_mask_prep", 0.0, 0.0, 1.0, 0.0);
+  } else {
+    let cps_cmh_ws = 0.0;
+    for (let cps_cmh_i = -2.0; cps_cmh_i <= 2.0; cps_cmh_i = cps_cmh_i + 1.0) {
+      let cps_cmh_w = exp(-0.5 * cps_cmh_i * cps_cmh_i);
+      cps_cmh_ws = cps_cmh_ws + cps_cmh_w;
+      cps_cmh_acc = cps_cmh_acc + cps_cmh_w * pass_r("cps_mask_prep", cps_cmh_i * cps_cmh_sig, 0.0, 1.0, 0.0);
+    }
+    cps_cmh_acc = cps_cmh_acc / cps_cmh_ws;
+  }
+  r = cps_cmh_acc;
+  g = cps_cmh_acc;
+  b = cps_cmh_acc;
+  a = 1.0;
+}
+
+// Pass 3: vertical 5-tap Gaussian mask blur.
+pass cps_mask_blur_v : rgba32f {
+  let cps_cmv_sig = clamp(param("blur_mask"), 0.0, 100.0);
+  let cps_cmv_acc = 0.0;
+  if (cps_cmv_sig < 0.0001) {
+    cps_cmv_acc = pass_r("cps_mask_blur_h", 0.0, 0.0, 1.0, 0.0);
+  } else {
+    let cps_cmv_ws = 0.0;
+    for (let cps_cmv_i = -2.0; cps_cmv_i <= 2.0; cps_cmv_i = cps_cmv_i + 1.0) {
+      let cps_cmv_w = exp(-0.5 * cps_cmv_i * cps_cmv_i);
+      cps_cmv_ws = cps_cmv_ws + cps_cmv_w;
+      cps_cmv_acc = cps_cmv_acc + cps_cmv_w * pass_r("cps_mask_blur_h", 0.0, cps_cmv_i * cps_cmv_sig, 1.0, 0.0);
+    }
+    cps_cmv_acc = cps_cmv_acc / cps_cmv_ws;
+  }
+  r = cps_cmv_acc;
+  g = cps_cmv_acc;
+  b = cps_cmv_acc;
+  a = 1.0;
+}
+
+shader {
+  let cps_sr = r;
+  let cps_sg = g;
+  let cps_sb = b;
+  let cps_sa = clamp(a, 0.0, 1.0);
+  let cps_w = max(width, 1.0);
+  let cps_h = max(height, 1.0);
+  let cps_min = min(cps_w, cps_h);
+  let cps_u = (x - (cps_w - 1.0) * 0.5) / cps_min;
+  let cps_v = (y - (cps_h - 1.0) * 0.5) / cps_min;
+
+  let cps_oct = clamp(floor(param("octaves") + 0.5), 1.0, 8.0);
+  let cps_relx = clamp(param("frequency_rel_x"), 0.01, 100.0);
+  let cps_fbase = clamp(param("frequency"), 0.01, 64.0);
+  let cps_seed = clamp(param("seed"), 0.0, 10000.0) * 53.0 + 3.0;
+  let cps_sx = param_x("shift_start") + param_x("shift_speed") * time;
+  let cps_sy = param_y("shift_start") + param_y("shift_speed") * time;
+
+  // Ray / plane geometry: camera at origin, pixel ray d = (u, v, Tele), plane at Z Dist rotated by Roll*Latitude*Swing.
+  let cps_zd = clamp(param("z_dist"), 0.001, 100.0);
+  let cps_tele = clamp(param("tele_lens_width"), 0.2, 3.0);
+  let cps_lat = radians(clamp(param("latitude"), -80.0, 80.0));
+  let cps_sw = radians(clamp(param("swing"), -1080.0, 1080.0));
+  let cps_roll = radians(clamp(param("roll"), -1080.0, 1080.0));
+  let cps_cr0 = cos(cps_roll);
+  let cps_sr0 = sin(cps_roll);
+  let cps_clat = cos(cps_lat);
+  let cps_slat = sin(cps_lat);
+  let cps_csw = cos(cps_sw);
+  let cps_ssw = sin(cps_sw);
+
+  // R^T * d = Ry(-swing) * Rx(-latitude) * Rz(-roll) * d.
+  let cps_x1 = cps_u * cps_cr0 + cps_v * cps_sr0;
+  let cps_y1 = -cps_u * cps_sr0 + cps_v * cps_cr0;
+  let cps_z1 = cps_tele;
+  let cps_x2 = cps_x1;
+  let cps_y2 = cps_y1 * cps_clat + cps_z1 * cps_slat;
+  let cps_z2 = -cps_y1 * cps_slat + cps_z1 * cps_clat;
+  let cps_x3 = cps_x2 * cps_csw - cps_z2 * cps_ssw;
+  let cps_y3 = cps_y2;
+  let cps_z3 = cps_x2 * cps_ssw + cps_z2 * cps_csw;
+  // Horizon guard: denominator floored so grazing rays never divide by zero.
+  let cps_s = cps_zd / max(cps_z3, 0.06);
+  let cps_wx = cps_x3 * cps_s;
+  let cps_wy = cps_y3 * cps_s;
+  // Flat (unwarped) zoom coordinates and mask-scaled warp amplitude.
+  let cps_fx = cps_u * cps_zd / cps_tele;
+  let cps_fy = cps_v * cps_zd / cps_tele;
+  let cps_mact = param_bool("use_mask") && input_available("mask");
+  let cps_mv = cps_mact ? clamp(pass_r("cps_mask_blur_v", 0.0, 0.0, 1.0, 0.0), 0.0, 1.0) : 1.0;
+  let cps_m = cps_mact ? (param_bool("invert_mask") ? (1.0 - cps_mv) : cps_mv) : 1.0;
+  let cps_px = mix(cps_fx, cps_wx, cps_m);
+  let cps_py = mix(cps_fy, cps_wy, cps_m);
+
+  let cps_boil = param_bool("boiling_mode");
+  let cps_bdet = clamp(param("boil_details"), 0.0, 1.0);
+  let cps_bspd = clamp(param("boil_speed"), -8.0, 8.0);
+  let cps_bt = time * cps_bspd;
+  let cps_den = max(cps_oct - 1.0, 1.0);
+
+  let cps_acc = 0.0;
+  let cps_amps = 0.0;
+  let cps_amp = 1.0;
+  let cps_frq = cps_fbase;
+  for (let cps_i = 0.0; cps_i < cps_oct; cps_i += 1.0) {
+    let cps_qx = (cps_px + cps_sx) * cps_frq * cps_relx;
+    let cps_qy = (cps_py + cps_sy) * cps_frq;
+    let cps_sd = cps_seed + cps_i * 17.31;
+    let cps_nv = 0.0;
+    if (cps_boil) {
+      let cps_z = cps_bt * (0.35 + 1.3 * cps_bdet * (cps_i / cps_den)) + cps_i * 7.3;
+      cps_nv = noise3(cps_qx, cps_qy, cps_z, cps_sd);
+    } else {
+      cps_nv = noise2(cps_qx, cps_qy, cps_sd);
+    }
+    cps_acc = cps_acc + cps_amp * cps_nv;
+    cps_amps = cps_amps + cps_amp;
+    cps_amp = cps_amp * 0.5;
+    cps_frq = cps_frq * 2.0;
+  }
+  let cps_norm = cps_acc / max(cps_amps, 0.0001);
+  // Pre Scale Lights then Pre Offset Darks (adds to darker regions of the noise pattern).
+  let cps_ps = clamp(param("pre_scale_lights"), 0.0, 8.0);
+  let cps_po = clamp(param("pre_offset_darks"), -8.0, 8.0);
+  let cps_n0 = clamp((cps_norm - 0.5) * 1.9 + 0.5, 0.0, 1.0) * cps_ps;
+  let cps_n1 = cps_n0 + cps_po * (1.0 - clamp(cps_n0, 0.0, 1.0));
+  let cps_t = clamp(cps_n1, 0.0, 1.0);
+
+  // Colour ramp stops: Color0 (0) -> Mid Color3 (0.25) -> Mid Color2 (0.5) -> Mid Color1 (0.75) -> Color1 (1).
+  let cps_off0 = clamp(param("offset0"), -4.0, 4.0);
+  let cps_b1 = clamp(param("brightness1"), 0.0, 8.0);
+  let cps_c0r = clamp(param_r("color0") + cps_off0, 0.0, 1.0);
+  let cps_c0g = clamp(param_g("color0") + cps_off0, 0.0, 1.0);
+  let cps_c0b = clamp(param_b("color0") + cps_off0, 0.0, 1.0);
+  let cps_c1r = clamp(param_r("color1") * cps_b1, 0.0, 1.0);
+  let cps_c1g = clamp(param_g("color1") * cps_b1, 0.0, 1.0);
+  let cps_c1b = clamp(param_b("color1") * cps_b1, 0.0, 1.0);
+  let cps_m3r = clamp(param_r("mid_color3"), 0.0, 1.0);
+  let cps_m3g = clamp(param_g("mid_color3"), 0.0, 1.0);
+  let cps_m3b = clamp(param_b("mid_color3"), 0.0, 1.0);
+  let cps_m2r = clamp(param_r("mid_color2"), 0.0, 1.0);
+  let cps_m2g = clamp(param_g("mid_color2"), 0.0, 1.0);
+  let cps_m2b = clamp(param_b("mid_color2"), 0.0, 1.0);
+  let cps_m1r = clamp(param_r("mid_color1"), 0.0, 1.0);
+  let cps_m1g = clamp(param_g("mid_color1"), 0.0, 1.0);
+  let cps_m1b = clamp(param_b("mid_color1"), 0.0, 1.0);
+  let cps_e3 = param_bool("mid_color3_enable");
+  let cps_e2 = param_bool("mid_color2_enable");
+  let cps_e1 = param_bool("mid_color1_enable");
+
+  let cps_cr = cps_c0r;
+  let cps_cg = cps_c0g;
+  let cps_cb = cps_c0b;
+  let cps_pos = 0.0;
+  if (cps_e3) {
+    let cps_k3 = clamp((cps_t - cps_pos) / max(0.25 - cps_pos, 0.0001), 0.0, 1.0);
+    cps_cr = mix(cps_cr, cps_m3r, cps_k3);
+    cps_cg = mix(cps_cg, cps_m3g, cps_k3);
+    cps_cb = mix(cps_cb, cps_m3b, cps_k3);
+    cps_pos = 0.25;
+  }
+  if (cps_e2) {
+    let cps_k2 = clamp((cps_t - cps_pos) / max(0.5 - cps_pos, 0.0001), 0.0, 1.0);
+    cps_cr = mix(cps_cr, cps_m2r, cps_k2);
+    cps_cg = mix(cps_cg, cps_m2g, cps_k2);
+    cps_cb = mix(cps_cb, cps_m2b, cps_k2);
+    cps_pos = 0.5;
+  }
+  if (cps_e1) {
+    let cps_k1 = clamp((cps_t - cps_pos) / max(0.75 - cps_pos, 0.0001), 0.0, 1.0);
+    cps_cr = mix(cps_cr, cps_m1r, cps_k1);
+    cps_cg = mix(cps_cg, cps_m1g, cps_k1);
+    cps_cb = mix(cps_cb, cps_m1b, cps_k1);
+    cps_pos = 0.75;
+  }
+  let cps_kf = clamp((cps_t - cps_pos) / max(1.0 - cps_pos, 0.0001), 0.0, 1.0);
+  cps_cr = clamp(mix(cps_cr, cps_c1r, cps_kf), 0.0, 1.0);
+  cps_cg = clamp(mix(cps_cg, cps_c1g, cps_kf), 0.0, 1.0);
+  cps_cb = clamp(mix(cps_cb, cps_c1b, cps_kf), 0.0, 1.0);
+
+  // Scale Lights, then Offset Darks (gray value added to darker regions of the result).
+  let cps_scl = clamp(param("scale_lights"), 0.0, 8.0);
+  cps_cr = cps_cr * cps_scl;
+  cps_cg = cps_cg * cps_scl;
+  cps_cb = cps_cb * cps_scl;
+  let cps_od = clamp(param("offset_darks"), -8.0, 2.0) * (1.0 - clamp(cps_luma(cps_cr, cps_cg, cps_cb), 0.0, 1.0));
+  cps_cr = cps_cr + cps_od;
+  cps_cg = cps_cg + cps_od;
+  cps_cb = cps_cb + cps_od;
+
+  // Hue Shift: rotate RGB around the neutral (1,1,1) axis, hue_shift in revolutions.
+  let cps_hue = clamp(param("hue_shift"), -8.0, 8.0);
+  if (abs(cps_hue) > 0.00001) {
+    let cps_ang = cps_hue * 6.28318530718;
+    let cps_ca = cos(cps_ang);
+    let cps_sn = sin(cps_ang);
+    let cps_q = 0.57735026919 * cps_sn;
+    let cps_ax = (1.0 + 2.0 * cps_ca) / 3.0;
+    let cps_b0 = (1.0 - cps_ca) / 3.0;
+    let cps_hm = cps_b0 - cps_q;
+    let cps_hp = cps_b0 + cps_q;
+    let cps_hr = cps_ax * cps_cr + cps_hm * cps_cg + cps_hp * cps_cb;
+    let cps_hg = cps_hp * cps_cr + cps_ax * cps_cg + cps_hm * cps_cb;
+    let cps_hb = cps_hm * cps_cr + cps_hp * cps_cg + cps_ax * cps_cb;
+    cps_cr = cps_hr;
+    cps_cg = cps_hg;
+    cps_cb = cps_hb;
+  }
+  // Saturation around Rec.709 luma (-2..8).
+  let cps_sat = clamp(param("saturation"), -2.0, 8.0);
+  if (abs(cps_sat - 1.0) > 0.00001) {
+    let cps_yl = cps_luma(cps_cr, cps_cg, cps_cb);
+    cps_cr = clamp(cps_yl + (cps_cr - cps_yl) * cps_sat, 0.0, 1.0);
+    cps_cg = clamp(cps_yl + (cps_cg - cps_yl) * cps_sat, 0.0, 1.0);
+    cps_cb = clamp(cps_yl + (cps_cb - cps_yl) * cps_sat, 0.0, 1.0);
+  } else {
+    cps_cr = clamp(cps_cr, 0.0, 1.0);
+    cps_cg = clamp(cps_cg, 0.0, 1.0);
+    cps_cb = clamp(cps_cb, 0.0, 1.0);
+  }
+
+
+  // Background layer: optional background input overrides the implicit source.
+  let cps_bgon = input_available("background");
+  let cps_br0 = cps_bgon ? input_r("background", x, y, 0.0, 0.0) : cps_sr;
+  let cps_bg0 = cps_bgon ? input_g("background", x, y, 0.0, 0.0) : cps_sg;
+  let cps_bb0 = cps_bgon ? input_b("background", x, y, 0.0, 0.0) : cps_sb;
+  let cps_ba0 = cps_bgon ? clamp(input_a("background", x, y, 0.0, 0.0), 0.0, 1.0) : cps_sa;
+  let cps_in_all = param_enum_is("input_opacity", "All Opaque");
+  let cps_in_pre = param_enum_is("input_opacity", "As Premult");
+  let cps_bi = (cps_ba0 > 0.00001) ? 1.0 / cps_ba0 : 0.0;
+  let cps_bgr0 = cps_in_all ? clamp(cps_br0, 0.0, 1.0) : (cps_in_pre ? clamp(cps_br0, 0.0, 1.0) : clamp(cps_br0 * cps_bi, 0.0, 1.0));
+  let cps_bgg0 = cps_in_all ? clamp(cps_bg0, 0.0, 1.0) : (cps_in_pre ? clamp(cps_bg0, 0.0, 1.0) : clamp(cps_bg0 * cps_bi, 0.0, 1.0));
+  let cps_bgb0 = cps_in_all ? clamp(cps_bb0, 0.0, 1.0) : (cps_in_pre ? clamp(cps_bb0, 0.0, 1.0) : clamp(cps_bb0 * cps_bi, 0.0, 1.0));
+  let cps_bgb = clamp(param("bg_brightness"), 0.0, 8.0);
+  let cps_bkr = clamp(cps_bgr0 * cps_bgb, 0.0, 1.0);
+  let cps_bkg = clamp(cps_bgg0 * cps_bgb, 0.0, 1.0);
+  let cps_bkb = clamp(cps_bgb0 * cps_bgb, 0.0, 1.0);
+
+  // Combine the texture with the Background (straight channels).
+  let cps_mode = param_enum("combine");
+  let cps_or = cps_cr;
+  let cps_og = cps_cg;
+  let cps_ob = cps_cb;
+  if (cps_mode == 1.0) {
+    cps_or = cps_cr * cps_bkr;
+    cps_og = cps_cg * cps_bkg;
+    cps_ob = cps_cb * cps_bkb;
+  } else if (cps_mode == 2.0) {
+    cps_or = cps_cr + cps_bkr;
+    cps_og = cps_cg + cps_bkg;
+    cps_ob = cps_cb + cps_bkb;
+  } else if (cps_mode == 3.0) {
+    cps_or = cps_cr + cps_bkr - cps_cr * cps_bkr;
+    cps_og = cps_cg + cps_bkg - cps_cg * cps_bkg;
+    cps_ob = cps_cb + cps_bkb - cps_cb * cps_bkb;
+  } else if (cps_mode == 4.0) {
+    cps_or = abs(cps_cr - cps_bkr);
+    cps_og = abs(cps_cg - cps_bkg);
+    cps_ob = abs(cps_cb - cps_bkb);
+  } else if (cps_mode == 5.0) {
+    cps_or = (cps_bkr < 0.5) ? (2.0 * cps_bkr * cps_cr) : (1.0 - 2.0 * (1.0 - cps_bkr) * (1.0 - cps_cr));
+    cps_og = (cps_bkg < 0.5) ? (2.0 * cps_bkg * cps_cg) : (1.0 - 2.0 * (1.0 - cps_bkg) * (1.0 - cps_cg));
+    cps_ob = (cps_bkb < 0.5) ? (2.0 * cps_bkb * cps_cb) : (1.0 - 2.0 * (1.0 - cps_bkb) * (1.0 - cps_cb));
+  }
+  cps_or = clamp(cps_or, 0.0, 1.0);
+  cps_og = clamp(cps_og, 0.0, 1.0);
+  cps_ob = clamp(cps_ob, 0.0, 1.0);
+
+  // Output opacity: All Opaque forces alpha 1; Copy From Input copies source alpha.
+  let cps_out_all = param_enum_is("output_opacity", "All Opaque");
+  let cps_oa = (cps_out_all || cps_in_all) ? 1.0 : cps_sa;
+
+  r = clamp(cps_or * cps_oa, 0.0, 1.0);
+  g = clamp(cps_og * cps_oa, 0.0, 1.0);
+  b = clamp(cps_ob * cps_oa, 0.0, 1.0);
+  a = cps_oa;
+}

@@ -1,0 +1,252 @@
+// Universe AV Club - NinoCut MainFX clean-room v3 remake (catalog fx-rg-universe-av-club)
+// Retro "old commercial / badly-keyed footage" look for text and alpha sources.
+// Clean-room model (nearest sampling only): jittered/blocky/fuzzy source sampling, optional unmult,
+// edge detection with Edge Color + hue/luma noise + Edge Freakout halo, tint flicker, Quantize Color,
+// luma unsharp, separation, post noise, optional 45-degree drop shadow with wiggle, blink/color blink,
+// and Blend Original.
+output rgba8;
+
+shader {
+  let av_orgr = clamp(r, 0.0, 1.0);
+  let av_orgg = clamp(g, 0.0, 1.0);
+  let av_orgb = clamp(b, 0.0, 1.0);
+  let av_orga = clamp(a, 0.0, 1.0);
+  let av_fi = floor(frame);
+
+  // Parameters
+  let av_fuzzy = clamp(param("source_fuzzy"), 0.0, 100.0);
+  let av_block = clamp(param("source_block"), 0.0, 100.0);
+  let av_unmult = param_bool("unmult");
+  let av_tint_r = clamp(param_r("tint"), 0.0, 1.0);
+  let av_tint_g = clamp(param_g("tint"), 0.0, 1.0);
+  let av_tint_b = clamp(param_b("tint"), 0.0, 1.0);
+  let av_tstr = clamp(param("tint_strength"), 0.0, 100.0) / 100.0;
+  let av_freak = clamp(param("edge_freakout"), 0.0, 100.0) / 100.0;
+  let av_ecr0 = clamp(param_r("edge_color"), 0.0, 1.0);
+  let av_ecg0 = clamp(param_g("edge_color"), 0.0, 1.0);
+  let av_ecb0 = clamp(param_b("edge_color"), 0.0, 1.0);
+  let av_ehue = clamp(param("edge_hue_noise"), 0.0, 100.0) / 100.0;
+  let av_eluma = clamp(param("edge_luma_noise"), 0.0, 100.0) / 100.0;
+  let av_quant = clamp(param("quantize_color"), 0.0, 100.0);
+  let av_sharp = clamp(param("sharpen"), 0.0, 100.0) / 100.0;
+  let av_sep = clamp(param("separation"), 0.0, 64.0);
+  let av_post = clamp(param("post_noise"), 0.0, 100.0) / 100.0;
+  let av_jit = clamp(param("jitter"), 0.0, 100.0);
+  let av_bspd = clamp(param("blink_speed"), 0.0, 30.0);
+  let av_cblink = param_bool("color_blink");
+  let av_blend = clamp(param("blend_original"), 0.0, 100.0) / 100.0;
+  let av_sh_on = param_bool("shadow_enable");
+  let av_sh_wig = clamp(param("shadow_wiggle"), 0.0, 100.0);
+  let av_sh_off = clamp(param("shadow_offset"), 0.0, 100.0);
+  let av_sh_r = clamp(param_r("shadow_color"), 0.0, 1.0);
+  let av_sh_g = clamp(param_g("shadow_color"), 0.0, 1.0);
+  let av_sh_b = clamp(param_b("shadow_color"), 0.0, 1.0);
+
+  // Blink square wave (0 = off, 1 = on); Blink Speed 0 disables blinking.
+  let av_bs = 1.0;
+  if (av_bspd > 0.0001) {
+    av_bs = step(0.38, fract(time * av_bspd * 0.5 + 0.11));
+  }
+
+  // Jitter: per-cell, per-frame deterministic nearest offset.
+  let av_jx = 0.0;
+  let av_jy = 0.0;
+  if (av_jit > 0.0001) {
+    let av_jcx = floor((x - av_sep) / 24.0);
+    let av_jcy = floor(y / 24.0);
+    av_jx = (hash3(av_jcx + 2.3, av_jcy + 5.1, av_fi * 0.71 + 1.9) - 0.5) * av_jit * 0.45;
+    av_jy = (hash3(av_jcx + 9.7, av_jcy + 3.3, av_fi * 0.57 + 7.1) - 0.5) * av_jit * 0.45;
+  }
+
+  // Source Block pixelation grid + Separation offset + Jitter.
+  let av_sx = x - av_sep + av_jx;
+  let av_sy = y + av_jy;
+  if (av_block > 0.0001) {
+    let av_bsz = 1.0 + floor(av_block * 0.3);
+    av_sx = floor(av_sx / av_bsz) * av_bsz + av_bsz * 0.5;
+    av_sy = floor(av_sy / av_bsz) * av_bsz + av_bsz * 0.5;
+  }
+  let av_pr = clamp(input_r("source", av_sx, av_sy, 0.0, 0.0), 0.0, 1.0);
+  let av_pg = clamp(input_g("source", av_sx, av_sy, 0.0, 0.0), 0.0, 1.0);
+  let av_pb = clamp(input_b("source", av_sx, av_sy, 0.0, 0.0), 0.0, 1.0);
+  let av_pa = clamp(input_a("source", av_sx, av_sy, 0.0, 0.0), 0.0, 1.0);
+
+  // Source Fuzzy: 4-tap nearest feather blend in premultiplied space.
+  if (av_fuzzy > 0.0001) {
+    let av_brad = 1.0 + av_fuzzy * 0.12;
+    let av_bw = av_fuzzy / 100.0 * 0.5;
+    let av_cw = 1.0 - av_bw;
+    let av_br = input_r("source", av_sx - av_brad, av_sy, 0.0, 0.0) + input_r("source", av_sx + av_brad, av_sy, 0.0, 0.0) + input_r("source", av_sx, av_sy - av_brad, 0.0, 0.0) + input_r("source", av_sx, av_sy + av_brad, 0.0, 0.0);
+    let av_bg = input_g("source", av_sx - av_brad, av_sy, 0.0, 0.0) + input_g("source", av_sx + av_brad, av_sy, 0.0, 0.0) + input_g("source", av_sx, av_sy - av_brad, 0.0, 0.0) + input_g("source", av_sx, av_sy + av_brad, 0.0, 0.0);
+    let av_bb = input_b("source", av_sx - av_brad, av_sy, 0.0, 0.0) + input_b("source", av_sx + av_brad, av_sy, 0.0, 0.0) + input_b("source", av_sx, av_sy - av_brad, 0.0, 0.0) + input_b("source", av_sx, av_sy + av_brad, 0.0, 0.0);
+    let av_ba = input_a("source", av_sx - av_brad, av_sy, 0.0, 0.0) + input_a("source", av_sx + av_brad, av_sy, 0.0, 0.0) + input_a("source", av_sx, av_sy - av_brad, 0.0, 0.0) + input_a("source", av_sx, av_sy + av_brad, 0.0, 0.0);
+    av_pr = clamp(av_cw * av_pr + av_bw * 0.25 * av_br, 0.0, 1.0);
+    av_pg = clamp(av_cw * av_pg + av_bw * 0.25 * av_bg, 0.0, 1.0);
+    av_pb = clamp(av_cw * av_pb + av_bw * 0.25 * av_bb, 0.0, 1.0);
+    av_pa = clamp(av_cw * av_pa + av_bw * 0.25 * av_ba, 0.0, 1.0);
+  }
+
+  // Premultiplied -> straight.
+  let av_sa = av_pa;
+  let av_sr = 0.0;
+  let av_sg = 0.0;
+  let av_sb = 0.0;
+  if (av_sa > 0.0001) {
+    let av_inv = 1.0 / av_sa;
+    av_sr = clamp(av_pr * av_inv, 0.0, 1.0);
+    av_sg = clamp(av_pg * av_inv, 0.0, 1.0);
+    av_sb = clamp(av_pb * av_inv, 0.0, 1.0);
+  }
+
+  // Optional Unmult: treat source brightness as alpha and remove black.
+  if (av_unmult) {
+    let av_mx = max(av_sr, max(av_sg, av_sb));
+    if (av_mx > 0.0001) {
+      av_sr = clamp(av_sr / av_mx, 0.0, 1.0);
+      av_sg = clamp(av_sg / av_mx, 0.0, 1.0);
+      av_sb = clamp(av_sb / av_mx, 0.0, 1.0);
+      av_sa = clamp(av_sa * av_mx, 0.0, 1.0);
+    } else {
+      av_sa = 0.0;
+      av_sr = 0.0;
+      av_sg = 0.0;
+      av_sb = 0.0;
+    }
+  }
+
+  // Edge mask from original source (premultiplied luma proxy + alpha gradients).
+  let av_cl = r + g + b;
+  let av_nl = sample_r(-1.0, 0.0) + sample_g(-1.0, 0.0) + sample_b(-1.0, 0.0);
+  let av_nr = sample_r(1.0, 0.0) + sample_g(1.0, 0.0) + sample_b(1.0, 0.0);
+  let av_nu = sample_r(0.0, -1.0) + sample_g(0.0, -1.0) + sample_b(0.0, -1.0);
+  let av_nd = sample_r(0.0, 1.0) + sample_g(0.0, 1.0) + sample_b(0.0, 1.0);
+  let av_na = sample_a(-1.0, 0.0);
+  let av_nb = sample_a(1.0, 0.0);
+  let av_nc = sample_a(0.0, -1.0);
+  let av_ne = sample_a(0.0, 1.0);
+  let av_ed = clamp((abs(av_cl - av_nl) + abs(av_cl - av_nr) + abs(av_cl - av_nu) + abs(av_cl - av_nd)) * 0.6 + (abs(a - av_na) + abs(a - av_nb) + abs(a - av_nc) + abs(a - av_ne)) * 0.9, 0.0, 1.0);
+
+  // Early-out: transparent pixel with no edge and no shadow needs no effect math.
+  if (av_sa <= 0.0001 && av_ed <= 0.0001 && !av_sh_on) {
+    r = 0.0;
+    g = 0.0;
+    b = 0.0;
+    a = 0.0;
+  } else {
+    // Edge noise fields (per pixel, per frame).
+    let av_en1 = hash3(x * 0.713 + 5.0, y * 0.537 + 9.0, av_fi * 0.37 + 2.0);
+    let av_en2 = hash3(x * 0.431 + 1.0, y * 0.911 + 4.0, av_fi * 0.29 + 6.0);
+    let av_ecr = av_ecr0;
+    let av_ecg = av_ecg0;
+    let av_ecb = av_ecb0;
+    if (av_ehue > 0.0001) {
+      av_ecr = clamp(av_ecr + (av_en1 - 0.5) * av_ehue * 1.2, 0.0, 1.0);
+      av_ecg = clamp(av_ecg + (av_en2 - 0.5) * av_ehue * 1.2, 0.0, 1.0);
+      av_ecb = clamp(av_ecb + ((av_en1 + av_en2) * 0.5 - 0.5) * av_ehue * 1.2, 0.0, 1.0);
+    }
+    if (av_eluma > 0.0001) {
+      let av_eln = (av_en2 - 0.5) * av_eluma * 0.9;
+      av_ecr = clamp(av_ecr + av_eln, 0.0, 1.0);
+      av_ecg = clamp(av_ecg + av_eln, 0.0, 1.0);
+      av_ecb = clamp(av_ecb + av_eln, 0.0, 1.0);
+    }
+
+    // Tint overlay (flickers with the blink wave).
+    let av_tr2 = av_sr;
+    let av_tg2 = av_sg;
+    let av_tb2 = av_sb;
+    let av_tw = av_tstr * (0.25 + 0.75 * av_bs);
+    if (av_tw > 0.0001 && av_sa > 0.0001) {
+      av_tr2 = clamp(av_tr2 * mix(1.0, av_tint_r, av_tw) + av_tint_r * av_tw * 0.18, 0.0, 1.0);
+      av_tg2 = clamp(av_tg2 * mix(1.0, av_tint_g, av_tw) + av_tint_g * av_tw * 0.18, 0.0, 1.0);
+      av_tb2 = clamp(av_tb2 * mix(1.0, av_tint_b, av_tw) + av_tint_b * av_tw * 0.18, 0.0, 1.0);
+    }
+
+    // Quantize Color: 0 = full reduction (1 level), 100 = no reduction (bypassed).
+    if (av_quant < 99.5 && av_sa > 0.0001) {
+      let av_lv = max(1.0, round(av_quant / 100.0 * 15.0));
+      av_tr2 = clamp(floor(av_tr2 * av_lv + 0.5) / av_lv, 0.0, 1.0);
+      av_tg2 = clamp(floor(av_tg2 * av_lv + 0.5) / av_lv, 0.0, 1.0);
+      av_tb2 = clamp(floor(av_tb2 * av_lv + 0.5) / av_lv, 0.0, 1.0);
+    }
+
+    // Sharpen: luma unsharp mask against the 4-neighbour original luma.
+    if (av_sharp > 0.0001 && av_sa > 0.0001) {
+      let av_avg = (av_nl + av_nr + av_nu + av_nd) * 0.25;
+      let av_dl = clamp((av_cl - av_avg) * av_sharp * 0.9 / max(av_sa, 0.15), -0.6, 0.6) * 0.6;
+      av_tr2 = clamp(av_tr2 + av_dl, 0.0, 1.0);
+      av_tg2 = clamp(av_tg2 + av_dl, 0.0, 1.0);
+      av_tb2 = clamp(av_tb2 + av_dl, 0.0, 1.0);
+    }
+
+    // Edge Color overlay + Edge Freakout halo alpha.
+    let av_emix = clamp(av_ed * (0.25 + av_freak * 0.9), 0.0, 1.0);
+    let av_mr = mix(av_tr2, av_ecr, av_emix);
+    let av_mg = mix(av_tg2, av_ecg, av_emix);
+    let av_mb = mix(av_tb2, av_ecb, av_emix);
+    let av_ehalo = clamp(av_ed * (0.35 + av_freak * 1.1) * (0.45 + 0.55 * av_bs), 0.0, 1.0);
+    let av_ea = clamp(av_sa + av_ehalo * (1.0 - av_sa), 0.0, 1.0);
+
+    // Post Noise.
+    if (av_post > 0.0001) {
+      let av_pn1 = hash3(x * 0.173 + 3.3, y * 0.291 + 8.1, av_fi * 0.83 + 5.0) - 0.5;
+      let av_pn2 = hash3(x * 0.377 + 7.7, y * 0.113 + 2.2, av_fi * 0.67 + 1.0) - 0.5;
+      let av_pn3 = hash3(x * 0.271 + 1.1, y * 0.419 + 6.6, av_fi * 0.47 + 9.0) - 0.5;
+      av_mr = clamp(av_mr + av_pn1 * av_post * 0.55, 0.0, 1.0);
+      av_mg = clamp(av_mg + av_pn2 * av_post * 0.55, 0.0, 1.0);
+      av_mb = clamp(av_mb + av_pn3 * av_post * 0.55, 0.0, 1.0);
+    }
+
+    // Color Blink: desaturate color only; otherwise blink gates the whole effect.
+    let av_cr = av_mr;
+    let av_cg = av_mg;
+    let av_cb = av_mb;
+    let av_oa = av_ea;
+    if (av_cblink) {
+      if (av_bs < 1.0) {
+        let av_gl = 0.2126 * av_cr + 0.7152 * av_cg + 0.0722 * av_cb;
+        av_cr = mix(av_gl, av_cr, av_bs);
+        av_cg = mix(av_gl, av_cg, av_bs);
+        av_cb = mix(av_gl, av_cb, av_bs);
+      }
+    } else {
+      av_oa = clamp(av_ea * av_bs, 0.0, 1.0);
+    }
+    let av_er = clamp(av_cr * av_oa, 0.0, 1.0);
+    let av_eg = clamp(av_cg * av_oa, 0.0, 1.0);
+    let av_eb = clamp(av_cb * av_oa, 0.0, 1.0);
+
+    // Optional 45-degree drop shadow with horizontal wiggle.
+    let av_sa2 = 0.0;
+    let av_sh_rr = 0.0;
+    let av_sh_gg = 0.0;
+    let av_sh_bb = 0.0;
+    if (av_sh_on && av_sh_off > 0.0001) {
+      let av_wig = 0.0;
+      if (av_sh_wig > 0.0001) {
+        av_wig = sin(time * 2.7 + av_fi * 1.9 + hash1(av_fi * 0.37 + 3.1) * 6.28318) * av_sh_wig * 0.12;
+      }
+      let av_dg = av_sh_off * 0.70710678;
+      let av_ssx = x - (av_dg + av_wig);
+      let av_ssy = y - av_dg;
+      av_sa2 = clamp(input_a("source", av_ssx, av_ssy, 0.0, 0.0), 0.0, 1.0) * 0.85 * av_bs;
+      av_sh_rr = av_sh_r * av_sa2;
+      av_sh_gg = av_sh_g * av_sa2;
+      av_sh_bb = av_sh_b * av_sa2;
+    }
+    let av_ar = av_er + av_sh_rr * (1.0 - av_oa);
+    let av_ag = av_eg + av_sh_gg * (1.0 - av_oa);
+    let av_ab = av_eb + av_sh_bb * (1.0 - av_oa);
+    let av_aa = clamp(av_oa + av_sa2 * (1.0 - av_oa), 0.0, 1.0);
+
+    // Blend Original: original source opacity over the effect stack.
+    let av_ir = av_orgr * av_blend + av_ar * (1.0 - av_blend);
+    let av_ig = av_orgg * av_blend + av_ag * (1.0 - av_blend);
+    let av_ib = av_orgb * av_blend + av_ab * (1.0 - av_blend);
+    let av_ia = clamp(av_orga * av_blend + av_aa * (1.0 - av_blend), 0.0, 1.0);
+    r = clamp(av_ir, 0.0, av_ia);
+    g = clamp(av_ig, 0.0, av_ia);
+    b = clamp(av_ib, 0.0, av_ia);
+    a = av_ia;
+  }
+}

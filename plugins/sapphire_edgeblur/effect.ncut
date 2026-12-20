@@ -1,0 +1,217 @@
+// EdgeBlur - NinoCut MainFX (v3)
+// Clean-room remake of Boris FX Sapphire 2027 "EdgeBlur" (S_EdgeBlur) from public docs.
+// Fuel-aware: 5-pass pipeline (edge gradient, 2 soft max-tent dilation passes, 2 Gaussian blur passes)
+// with bounded 5-tap kernels, nearest edge-band taps and rounded whole-pixel blur taps when Subpixel is off.
+output rgba8;
+
+fn eb_lum(rr, gg, bb) = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
+
+fn eb_fall(k) = 1.0 - 0.25 * abs(k);
+
+// Rec.709 luma of the optional Edge Source at absolute pixel (px, py), else of the main source.
+fn eb_es(px, py) =
+  input_available("edge_source") ?
+    eb_lum(input_r("edge_source", px, py, 0.0, 0.0), input_g("edge_source", px, py, 0.0, 0.0), input_b("edge_source", px, py, 0.0, 0.0)) :
+    eb_lum(input_r("source", px, py, 0.0, 0.0), input_g("source", px, py, 0.0, 0.0), input_b("source", px, py, 0.0, 0.0));
+
+// Pass 1: central-difference gradient edge map (R = edge amount 0..1).
+pass edge_p : rgba32f {
+  let ep_thr = max(param("edge_threshold"), 0.0);
+  let ep_gx = (eb_es(x + 1.0, y) - eb_es(x - 1.0, y)) * 0.5;
+  let ep_gy = (eb_es(x, y + 1.0) - eb_es(x, y - 1.0)) * 0.5;
+  let ep_g = hypot(ep_gx, ep_gy);
+  let ep_e = clamp((ep_g - ep_thr) * 4.0, 0.0, 1.0);
+  r = ep_e;
+  g = ep_e;
+  b = ep_e;
+  a = 1.0;
+}
+
+// Pass 2: horizontal soft max-tent dilation of the edge map by Edge Width.
+pass edge_h : rgba32f {
+  let eh_h = 0.5 * clamp(param("edge_width"), 0.0, 4.0) * width;
+  let eh_v = pass_r("edge_p", 0.0, 0.0, 0.0, 0.0);
+  if (eh_h >= 0.5) {
+    let eh_m = eh_v;
+    for (let eh_k = -2.0; eh_k <= 2.0; eh_k = eh_k + 1.0) {
+      let eh_off = round((eh_k * 0.5) * eh_h);
+      let eh_s = pass_r("edge_p", eh_off, 0.0, 0.0, 0.0) * eb_fall(eh_k);
+      eh_m = max(eh_m, eh_s);
+    }
+    eh_v = eh_m;
+  }
+  r = eh_v;
+  g = eh_v;
+  b = eh_v;
+  a = 1.0;
+}
+
+// Pass 3: vertical soft max-tent dilation of the edge map by Edge Width.
+pass edge_v : rgba32f {
+  let ev_h = 0.5 * clamp(param("edge_width"), 0.0, 4.0) * height;
+  let ev_v = pass_r("edge_h", 0.0, 0.0, 0.0, 0.0);
+  if (ev_h >= 0.5) {
+    let ev_m = ev_v;
+    for (let ev_k = -2.0; ev_k <= 2.0; ev_k = ev_k + 1.0) {
+      let ev_off = round((ev_k * 0.5) * ev_h);
+      let ev_s = pass_r("edge_h", 0.0, ev_off, 0.0, 0.0) * eb_fall(ev_k);
+      ev_m = max(ev_m, ev_s);
+    }
+    ev_v = ev_m;
+  }
+  r = ev_v;
+  g = ev_v;
+  b = ev_v;
+  a = 1.0;
+}
+
+// Pass 4: horizontal 5-tap Gaussian blur of the working-domain source (Blur Width).
+pass blur_h : rgba32f {
+  let bh_w = 0.5 * clamp(param("blur_width"), 0.0, 4.0) * width;
+  let bh_sub = param_bool("subpixel");
+  let bh_f = bh_sub ? 1.0 : 0.0;
+  let bh_allop = param_enum_is("opacity", "All Opaque");
+  let bh_pre = param_enum_is("opacity", "As Premult");
+  let bh_norm = !bh_allop && !bh_pre;
+  if (bh_w > 0.0001) {
+    let bh_r = 0.0;
+    let bh_g = 0.0;
+    let bh_b = 0.0;
+    let bh_a = 0.0;
+    let bh_ws = 0.0;
+    for (let bh_k = -2.0; bh_k <= 2.0; bh_k = bh_k + 1.0) {
+      let bh_off = (bh_k * 0.5) * bh_w;
+      if (!bh_sub) {
+        bh_off = round(bh_off);
+      }
+      let bh_qx = x + bh_off;
+      let bh_wt = exp(-0.5 * bh_k * bh_k);
+      let bh_pa = input_a("source", bh_qx, y, bh_f, 0.0);
+      let bh_pr = input_r("source", bh_qx, y, bh_f, 0.0);
+      let bh_pg = input_g("source", bh_qx, y, bh_f, 0.0);
+      let bh_pb = input_b("source", bh_qx, y, bh_f, 0.0);
+      let bh_inv = (bh_norm && bh_pa > 0.0001) ? (1.0 / bh_pa) : 1.0;
+      bh_r = bh_r + bh_wt * (bh_pr * bh_inv);
+      bh_g = bh_g + bh_wt * (bh_pg * bh_inv);
+      bh_b = bh_b + bh_wt * (bh_pb * bh_inv);
+      bh_a = bh_a + bh_wt * (bh_allop ? 1.0 : bh_pa);
+      bh_ws = bh_ws + bh_wt;
+    }
+    r = bh_r / bh_ws;
+    g = bh_g / bh_ws;
+    b = bh_b / bh_ws;
+    a = bh_a / bh_ws;
+  } else {
+    let zh_pa = input_a("source", x, y, 0.0, 0.0);
+    let zh_pr = input_r("source", x, y, 0.0, 0.0);
+    let zh_pg = input_g("source", x, y, 0.0, 0.0);
+    let zh_pb = input_b("source", x, y, 0.0, 0.0);
+    let zh_inv = (bh_norm && zh_pa > 0.0001) ? (1.0 / zh_pa) : 1.0;
+    r = zh_pr * zh_inv;
+    g = zh_pg * zh_inv;
+    b = zh_pb * zh_inv;
+    a = bh_allop ? 1.0 : zh_pa;
+  }
+}
+
+// Pass 5: vertical 5-tap Gaussian blur of the horizontal pass.
+pass blur_v : rgba32f {
+  let bv_w = 0.5 * clamp(param("blur_width"), 0.0, 4.0) * height;
+  let bv_sub = param_bool("subpixel");
+  let bv_f = bv_sub ? 1.0 : 0.0;
+  if (bv_w > 0.0001) {
+    let bv_r = 0.0;
+    let bv_g = 0.0;
+    let bv_b = 0.0;
+    let bv_a = 0.0;
+    let bv_ws = 0.0;
+    for (let bv_k = -2.0; bv_k <= 2.0; bv_k = bv_k + 1.0) {
+      let bv_off = (bv_k * 0.5) * bv_w;
+      if (!bv_sub) {
+        bv_off = round(bv_off);
+      }
+      let bv_wt = exp(-0.5 * bv_k * bv_k);
+      bv_r = bv_r + bv_wt * pass_r("blur_h", 0.0, bv_off, bv_f, 0.0);
+      bv_g = bv_g + bv_wt * pass_g("blur_h", 0.0, bv_off, bv_f, 0.0);
+      bv_b = bv_b + bv_wt * pass_b("blur_h", 0.0, bv_off, bv_f, 0.0);
+      bv_a = bv_a + bv_wt * pass_a("blur_h", 0.0, bv_off, bv_f, 0.0);
+      bv_ws = bv_ws + bv_wt;
+    }
+    r = bv_r / bv_ws;
+    g = bv_g / bv_ws;
+    b = bv_b / bv_ws;
+    a = bv_a / bv_ws;
+  } else {
+    r = pass_r("blur_h", 0.0, 0.0, 0.0, 0.0);
+    g = pass_g("blur_h", 0.0, 0.0, 0.0, 0.0);
+    b = pass_b("blur_h", 0.0, 0.0, 0.0, 0.0);
+    a = pass_a("blur_h", 0.0, 0.0, 0.0, 0.0);
+  }
+}
+
+shader {
+  let eb_grown = clamp(pass_r("edge_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+
+  if (param_enum_is("show", "Edges")) {
+    // Preview mode: grown edge map as grayscale, opaque.
+    r = eb_grown;
+    g = eb_grown;
+    b = eb_grown;
+    a = 1.0;
+  } else {
+    let e_allop = param_enum_is("opacity", "All Opaque");
+    let e_pre = param_enum_is("opacity", "As Premult");
+    let e_norm = !e_allop && !e_pre;
+
+    // Replacement amount at this pixel.
+    let e_amt = clamp(eb_grown * max(param("edge_strength"), 0.0) * 2.0, 0.0, 1.0);
+
+    // Blurred working values.
+    let e_br = pass_r("blur_v", 0.0, 0.0, 0.0, 0.0);
+    let e_bg = pass_g("blur_v", 0.0, 0.0, 0.0, 0.0);
+    let e_bb = pass_b("blur_v", 0.0, 0.0, 0.0, 0.0);
+    let e_ba = clamp(pass_a("blur_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+
+    // Source working values (straight for Normal, stored for All Opaque / As Premult).
+    let e_sa = e_allop ? 1.0 : clamp(a, 0.0, 1.0);
+    let e_inv = (e_norm && a > 0.0001) ? (1.0 / a) : 1.0;
+    let e_sr = e_norm ? (r * e_inv) : r;
+    let e_sg = e_norm ? (g * e_inv) : g;
+    let e_sb = e_norm ? (b * e_inv) : b;
+
+    // Mix working source with blurred working source at edges.
+    let e_mr = mix(e_sr, e_br, e_amt);
+    let e_mg = mix(e_sg, e_bg, e_amt);
+    let e_mb = mix(e_sb, e_bb, e_amt);
+    let e_ma = mix(e_sa, e_ba, e_amt);
+
+    // Opacity output model -> premultiplied stored values.
+    let e_outr = e_norm ? (clamp(e_mr, 0.0, 1.0) * e_ma) : clamp(e_mr, 0.0, 1.0);
+    let e_outg = e_norm ? (clamp(e_mg, 0.0, 1.0) * e_ma) : clamp(e_mg, 0.0, 1.0);
+    let e_outb = e_norm ? (clamp(e_mb, 0.0, 1.0) * e_ma) : clamp(e_mb, 0.0, 1.0);
+    let e_outa = e_allop ? 1.0 : e_ma;
+
+    // Optional matte restriction (converted to stored premultiplied result).
+    let e_matte = 1.0;
+    if (input_available("matte")) {
+      let e_ma_use = param_enum("matte_use");
+      e_matte = clamp((e_ma_use > 0.5) ? input_a("matte", x, y, 0.0, 0.0)
+        : (0.2126 * input_r("matte", x, y, 0.0, 0.0) + 0.7152 * input_g("matte", x, y, 0.0, 0.0) + 0.0722 * input_b("matte", x, y, 0.0, 0.0)), 0.0, 1.0);
+    }
+    if (e_matte < 0.9999) {
+      let e_sr0 = clamp(r, 0.0, 1.0);
+      let e_sg0 = clamp(g, 0.0, 1.0);
+      let e_sb0 = clamp(b, 0.0, 1.0);
+      let e_sa0 = clamp(a, 0.0, 1.0);
+      r = clamp(mix(e_sr0, e_outr, e_matte), 0.0, e_allop ? 1.0 : max(mix(e_sa0, e_outa, e_matte), 0.0));
+      g = clamp(mix(e_sg0, e_outg, e_matte), 0.0, e_allop ? 1.0 : max(mix(e_sa0, e_outa, e_matte), 0.0));
+      b = clamp(mix(e_sb0, e_outb, e_matte), 0.0, e_allop ? 1.0 : max(mix(e_sa0, e_outa, e_matte), 0.0));
+      a = clamp(mix(e_sa0, e_outa, e_matte), 0.0, 1.0);
+    } else {
+      r = clamp(e_outr, 0.0, e_allop ? 1.0 : max(e_outa, 0.0));
+      g = clamp(e_outg, 0.0, e_allop ? 1.0 : max(e_outa, 0.0));
+      b = clamp(e_outb, 0.0, e_allop ? 1.0 : max(e_outa, 0.0));
+      a = clamp(e_outa, 0.0, 1.0);
+    }
+  }
+}

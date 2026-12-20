@@ -1,0 +1,186 @@
+// BCC Glow Edges - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 control documentation.
+// Compact single-channel edge-matte blur passes + RGBA glow blur passes, then
+// tinted Add/Screen composite with Glow From Alpha, Glow Under Source, Edge view and Mix with Original.
+output rgba8;
+
+fn ge_lum(rr, gg, bb) = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
+
+// Blend modes: 0 Add, 1 Screen.
+fn ge_blend(base, light, m) =
+  (m < 0.5) ? clamp(base + light, 0.0, 1.0) :
+  clamp(1.0 - (1.0 - base) * (1.0 - light), 0.0, 1.0);
+
+// Pass 1: edge detection on premultiplied Rec.709 luma (4 neighbour samples).
+// Single-channel edge matte stored in r/g/b.
+pass ge_edge : rgba32f {
+  let gee_px1 = ge_lum(sample_r(1.0, 0.0), sample_g(1.0, 0.0), sample_b(1.0, 0.0));
+  let gee_px0 = ge_lum(sample_r(-1.0, 0.0), sample_g(-1.0, 0.0), sample_b(-1.0, 0.0));
+  let gee_py1 = ge_lum(sample_r(0.0, 1.0), sample_g(0.0, 1.0), sample_b(0.0, 1.0));
+  let gee_py0 = ge_lum(sample_r(0.0, -1.0), sample_g(0.0, -1.0), sample_b(0.0, -1.0));
+  let gee_gx = 0.5 * (gee_px1 - gee_px0);
+  let gee_gy = 0.5 * (gee_py1 - gee_py0);
+  let gee_mag = hypot(gee_gx, gee_gy);
+  let gee_gain = clamp(param("edge_brightness"), 0.0, 500.0) / 100.0;
+  let gee_m = clamp((gee_mag * 3.2 - 0.004) * gee_gain, 0.0, 1.0);
+  r = gee_m;
+  g = gee_m;
+  b = gee_m;
+  a = 1.0;
+}
+
+// Pass 2: horizontal 3-tap nearest Gaussian blur of the scalar edge matte.
+pass ge_eb_h : rgba32f {
+  let geh_sig = clamp(param("edge_blur"), 0.0, 100.0) * 0.5;
+  let geh_m = 0.0;
+  if (geh_sig > 0.25) {
+    let geh_o = geh_sig * 1.41421356;
+    geh_m = 0.25 * pass_r("ge_edge", -geh_o, 0.0, 0.0, 0.0) + 0.5 * pass_r("ge_edge", 0.0, 0.0, 0.0, 0.0) + 0.25 * pass_r("ge_edge", geh_o, 0.0, 0.0, 0.0);
+  } else {
+    geh_m = pass_r("ge_edge", 0.0, 0.0, 0.0, 0.0);
+  }
+  r = geh_m;
+  g = geh_m;
+  b = geh_m;
+  a = 1.0;
+}
+
+// Pass 3: vertical 3-tap nearest Gaussian blur of the scalar edge matte.
+pass ge_eb_v : rgba32f {
+  let gev_sig = clamp(param("edge_blur"), 0.0, 100.0) * 0.5;
+  let gev_m = 0.0;
+  if (gev_sig > 0.25) {
+    let gev_o = gev_sig * 1.41421356;
+    gev_m = 0.25 * pass_r("ge_eb_h", 0.0, -gev_o, 0.0, 0.0) + 0.5 * pass_r("ge_eb_h", 0.0, 0.0, 0.0, 0.0) + 0.25 * pass_r("ge_eb_h", 0.0, gev_o, 0.0, 0.0);
+  } else {
+    gev_m = pass_r("ge_eb_h", 0.0, 0.0, 0.0, 0.0);
+  }
+  r = gev_m;
+  g = gev_m;
+  b = gev_m;
+  a = 1.0;
+}
+
+// Pass 4: horizontal glow blur of the blurred edge matte (3 nearest taps) and
+// emission color construction: source straight RGB (or alpha via Glow From Alpha),
+// with white fallback on transparent pixels so the glow stays visible outside alpha cut-outs.
+pass ge_glow_h : rgba32f {
+  let ggh_sa = clamp(a, 0.0, 1.0);
+  let ggh_inv = (ggh_sa > 0.00001) ? (1.0 / ggh_sa) : 0.0;
+  let ggh_sr = clamp(r * ggh_inv, 0.0, 1.0);
+  let ggh_sg = clamp(g * ggh_inv, 0.0, 1.0);
+  let ggh_sb = clamp(b * ggh_inv, 0.0, 1.0);
+  let ggh_gfa = clamp(param("glow_from_alpha"), 0.0, 100.0) / 100.0;
+  let ggh_er0 = mix(ggh_sr, ggh_sa, ggh_gfa);
+  let ggh_eg0 = mix(ggh_sg, ggh_sa, ggh_gfa);
+  let ggh_eb0 = mix(ggh_sb, ggh_sa, ggh_gfa);
+  // Transparent surroundings fall back to white, tinted later by the Glow Color parameter.
+  let ggh_er = mix(ggh_er0, 1.0, 1.0 - ggh_sa);
+  let ggh_eg = mix(ggh_eg0, 1.0, 1.0 - ggh_sa);
+  let ggh_eb = mix(ggh_eb0, 1.0, 1.0 - ggh_sa);
+  let ggh_sig = clamp(param("blur_x"), 0.0, 200.0) * 0.5;
+  let ggh_m = 0.0;
+  if (ggh_sig > 0.25) {
+    let ggh_o = ggh_sig * 1.41421356;
+    ggh_m = 0.25 * pass_r("ge_eb_v", -ggh_o, 0.0, 0.0, 0.0) + 0.5 * pass_r("ge_eb_v", 0.0, 0.0, 0.0, 0.0) + 0.25 * pass_r("ge_eb_v", ggh_o, 0.0, 0.0, 0.0);
+  } else {
+    ggh_m = pass_r("ge_eb_v", 0.0, 0.0, 0.0, 0.0);
+  }
+  r = ggh_er * ggh_m;
+  g = ggh_eg * ggh_m;
+  b = ggh_eb * ggh_m;
+  a = ggh_m;
+}
+
+// Pass 5: vertical RGBA 3-tap nearest Gaussian glow blur (Blur Y, or Blur X with Blur Gang).
+pass ge_glow_v : rgba32f {
+  let ggv_bx = clamp(param("blur_x"), 0.0, 200.0);
+  let ggv_by = param_bool("blur_gang") ? ggv_bx : clamp(param("blur_y"), 0.0, 200.0);
+  let ggv_sig = ggv_by * 0.5;
+  if (ggv_sig > 0.25) {
+    let ggv_o = ggv_sig * 1.41421356;
+    let ggv_r = 0.25 * pass_r("ge_glow_h", 0.0, -ggv_o, 0.0, 0.0) + 0.5 * pass_r("ge_glow_h", 0.0, 0.0, 0.0, 0.0) + 0.25 * pass_r("ge_glow_h", 0.0, ggv_o, 0.0, 0.0);
+    let ggv_g = 0.25 * pass_g("ge_glow_h", 0.0, -ggv_o, 0.0, 0.0) + 0.5 * pass_g("ge_glow_h", 0.0, 0.0, 0.0, 0.0) + 0.25 * pass_g("ge_glow_h", 0.0, ggv_o, 0.0, 0.0);
+    let ggv_b = 0.25 * pass_b("ge_glow_h", 0.0, -ggv_o, 0.0, 0.0) + 0.5 * pass_b("ge_glow_h", 0.0, 0.0, 0.0, 0.0) + 0.25 * pass_b("ge_glow_h", 0.0, ggv_o, 0.0, 0.0);
+    let ggv_a = 0.25 * pass_a("ge_glow_h", 0.0, -ggv_o, 0.0, 0.0) + 0.5 * pass_a("ge_glow_h", 0.0, 0.0, 0.0, 0.0) + 0.25 * pass_a("ge_glow_h", 0.0, ggv_o, 0.0, 0.0);
+    r = ggv_r;
+    g = ggv_g;
+    b = ggv_b;
+    a = ggv_a;
+  } else {
+    r = pass_r("ge_glow_h", 0.0, 0.0, 0.0, 0.0);
+    g = pass_g("ge_glow_h", 0.0, 0.0, 0.0, 0.0);
+    b = pass_b("ge_glow_h", 0.0, 0.0, 0.0, 0.0);
+    a = pass_a("ge_glow_h", 0.0, 0.0, 0.0, 0.0);
+  }
+}
+
+shader {
+  let ges_sa = clamp(a, 0.0, 1.0);
+  let ges_inv = (ges_sa > 0.00001) ? (1.0 / ges_sa) : 0.0;
+  let ges_sr = clamp(r * ges_inv, 0.0, 1.0);
+  let ges_sg = clamp(g * ges_inv, 0.0, 1.0);
+  let ges_sb = clamp(b * ges_inv, 0.0, 1.0);
+
+  if (param_enum_is("view", "Edge")) {
+    // Edge view: blurred edge matte as grayscale premultiplied by source alpha.
+    let ges_em = clamp(pass_r("ge_eb_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    let ges_eg = ges_em * ges_sa;
+    r = ges_eg;
+    g = ges_eg;
+    b = ges_eg;
+    a = ges_sa;
+  } else {
+    // Glow emission = blurred edge color * glow Color * Brightness.
+    let ges_gr = max(pass_r("ge_glow_v", 0.0, 0.0, 0.0, 0.0), 0.0);
+    let ges_gg = max(pass_g("ge_glow_v", 0.0, 0.0, 0.0, 0.0), 0.0);
+    let ges_gb = max(pass_b("ge_glow_v", 0.0, 0.0, 0.0, 0.0), 0.0);
+    let ges_ca = clamp(param_a("color"), 0.0, 1.0);
+    let ges_cr = clamp(param_r("color"), 0.0, 1.0) * ges_ca;
+    let ges_cg = clamp(param_g("color"), 0.0, 1.0) * ges_ca;
+    let ges_cb = clamp(param_b("color"), 0.0, 1.0) * ges_ca;
+    let ges_br = clamp(param("brightness"), 0.0, 500.0) / 100.0;
+    let ges_er = clamp(ges_gr * ges_cr * ges_br, 0.0, 1.0);
+    let ges_eg = clamp(ges_gg * ges_cg * ges_br, 0.0, 1.0);
+    let ges_eb = clamp(ges_gb * ges_cb * ges_br, 0.0, 1.0);
+    let ges_ga = clamp(max(ges_er, max(ges_eg, ges_eb)), 0.0, 1.0);
+
+    // Straight glow color for front blending; zero coverage gives safe zeros.
+    let ges_gs_r = (ges_ga > 0.00001) ? clamp(ges_er / ges_ga, 0.0, 1.0) : 0.0;
+    let ges_gs_g = (ges_ga > 0.00001) ? clamp(ges_eg / ges_ga, 0.0, 1.0) : 0.0;
+    let ges_gs_b = (ges_ga > 0.00001) ? clamp(ges_eb / ges_ga, 0.0, 1.0) : 0.0;
+
+    let ges_mode = param_enum("blend_mode");
+    let ges_fr = ge_blend(ges_sr, ges_gs_r, ges_mode);
+    let ges_fg = ge_blend(ges_sg, ges_gs_g, ges_mode);
+    let ges_fb = ge_blend(ges_sb, ges_gs_b, ges_mode);
+
+    let ges_oa = clamp(ges_sa + ges_ga * (1.0 - ges_sa), 0.0, 1.0);
+    let ges_fpr = ges_fr * ges_oa;
+    let ges_fpg = ges_fg * ges_oa;
+    let ges_fpb = ges_fb * ges_oa;
+
+    // Behind source: source over glow, hidden behind opaque pixels.
+    let ges_bhr = clamp(ges_sr * ges_sa + ges_er * (1.0 - ges_sa), 0.0, ges_oa);
+    let ges_bhg = clamp(ges_sg * ges_sa + ges_eg * (1.0 - ges_sa), 0.0, ges_oa);
+    let ges_bhb = clamp(ges_sb * ges_sa + ges_eb * (1.0 - ges_sa), 0.0, ges_oa);
+
+    let ges_under = clamp(param("glow_under_source"), 0.0, 100.0) / 100.0;
+    let ges_pr = mix(ges_fpr, ges_bhr, ges_under);
+    let ges_pg = mix(ges_fpg, ges_bhg, ges_under);
+    let ges_pb = mix(ges_fpb, ges_bhb, ges_under);
+    let ges_sr2 = (ges_oa > 0.00001) ? clamp(ges_pr / ges_oa, 0.0, 1.0) : 0.0;
+    let ges_sg2 = (ges_oa > 0.00001) ? clamp(ges_pg / ges_oa, 0.0, 1.0) : 0.0;
+    let ges_sb2 = (ges_oa > 0.00001) ? clamp(ges_pb / ges_oa, 0.0, 1.0) : 0.0;
+
+    let ges_mx = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+    let ges_fa = clamp(mix(ges_oa, ges_sa, ges_mx), 0.0, 1.0);
+    let ges_or = clamp(mix(ges_sr2, ges_sr, ges_mx), 0.0, 1.0);
+    let ges_og = clamp(mix(ges_sg2, ges_sg, ges_mx), 0.0, 1.0);
+    let ges_ob = clamp(mix(ges_sb2, ges_sb, ges_mx), 0.0, 1.0);
+    r = ges_or * ges_fa;
+    g = ges_og * ges_fa;
+    b = ges_ob * ges_fa;
+    a = ges_fa;
+  }
+}

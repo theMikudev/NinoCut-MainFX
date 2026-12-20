@@ -1,0 +1,242 @@
+// Glare - NinoCut MainFX (v3)
+// Clean-room implementation of the Boris FX Sapphire 2027 Glare (S_Glare) documented controls.
+// Thresholded highlights -> smoothed highlight buffer -> gathered rainbow halos + core bloom + 4-axis rays.
+output rgba8;
+
+// Pass 1: thresholded glare source (RGB highlights, or grayscale from alpha mixed by glare_from_alpha).
+// Matte input scales source highlight colours (Color) or brightness (Luma / Alpha) before glares are generated.
+pass gl_prep : rgba32f {
+  let gl_all = param_enum_is("opacity", "All Opaque");
+  let gl_pre = param_enum_is("opacity", "As Premult");
+  let gl_araw = clamp(a, 0.0, 1.0);
+  let gl_sa = gl_all ? 1.0 : gl_araw;
+  let gl_inv = (gl_sa > 0.00001) ? (1.0 / gl_sa) : 0.0;
+  let gl_er = (gl_pre || gl_all) ? clamp(r, 0.0, 1.0) : clamp(r * gl_inv, 0.0, 1.0);
+  let gl_eg = (gl_pre || gl_all) ? clamp(g, 0.0, 1.0) : clamp(g * gl_inv, 0.0, 1.0);
+  let gl_eb = (gl_pre || gl_all) ? clamp(b, 0.0, 1.0) : clamp(b * gl_inv, 0.0, 1.0);
+
+  let gl_mr0 = input_r("matte", x, y, 0.0, 0.0);
+  let gl_mg0 = input_g("matte", x, y, 0.0, 0.0);
+  let gl_mb0 = input_b("matte", x, y, 0.0, 0.0);
+  let gl_ma0 = clamp(input_a("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+  let gl_mhas = input_available("matte") && ((gl_ma0 > 0.00001) || ((gl_mr0 + gl_mg0 + gl_mb0) > 0.00001));
+  let gl_minv = param_bool("invert_matte");
+  let gl_mr = gl_mhas ? (gl_minv ? clamp(gl_ma0 - gl_mr0, 0.0, 1.0) : clamp(gl_mr0, 0.0, 1.0)) : 1.0;
+  let gl_mg = gl_mhas ? (gl_minv ? clamp(gl_ma0 - gl_mg0, 0.0, 1.0) : clamp(gl_mg0, 0.0, 1.0)) : 1.0;
+  let gl_mb = gl_mhas ? (gl_minv ? clamp(gl_ma0 - gl_mb0, 0.0, 1.0) : clamp(gl_mb0, 0.0, 1.0)) : 1.0;
+  let gl_mal = gl_mhas ? (gl_minv ? clamp(1.0 - gl_ma0, 0.0, 1.0) : gl_ma0) : 1.0;
+  let gl_ml = clamp(0.2126 * gl_mr + 0.7152 * gl_mg + 0.0722 * gl_mb, 0.0, 1.0);
+  let gl_fr = 1.0;
+  let gl_fg = 1.0;
+  let gl_fb = 1.0;
+  let gl_fl = 1.0;
+  if (gl_mhas) {
+    if (param_enum_is("matte_type", "Color")) {
+      gl_fr = gl_mr;
+      gl_fg = gl_mg;
+      gl_fb = gl_mb;
+      gl_fl = gl_ml;
+    } else if (param_enum_is("matte_type", "Alpha")) {
+      gl_fr = gl_mal;
+      gl_fg = gl_mal;
+      gl_fb = gl_mal;
+      gl_fl = gl_mal;
+    } else {
+      gl_fr = gl_ml;
+      gl_fg = gl_ml;
+      gl_fb = gl_ml;
+      gl_fl = gl_ml;
+    }
+  }
+
+  let gl_thr = max(param("threshold"), 0.0);
+  let gl_tar = max(param_r("threshold_add_color"), 0.0);
+  let gl_tag = max(param_g("threshold_add_color"), 0.0);
+  let gl_tab = max(param_b("threshold_add_color"), 0.0);
+  let gl_extra = max(0.0, gl_er * gl_tar + gl_eg * gl_tag + gl_eb * gl_tab);
+  let gl_te = gl_thr + gl_extra;
+  let gl_bright = max(gl_er, max(gl_eg, gl_eb));
+  let gl_tb = clamp(param("threshold_blur"), 0.0, 1.0);
+  let gl_den = max(1.0 - gl_te + 0.3 * gl_tb, 0.001);
+  let gl_w0 = clamp((gl_bright - gl_te + 0.15 * gl_tb) / gl_den, 0.0, 1.0);
+  let gl_w = mix(gl_w0, gl_w0 * gl_w0 * (3.0 - 2.0 * gl_w0), gl_tb);
+
+  let gl_rgb_r = clamp(r, 0.0, 1.0) * gl_fr * gl_w;
+  let gl_rgb_g = clamp(g, 0.0, 1.0) * gl_fg * gl_w;
+  let gl_rgb_b = clamp(b, 0.0, 1.0) * gl_fb * gl_w;
+
+  let gl_avg = (gl_tar + gl_tag + gl_tab) / 3.0;
+  let gl_tea = gl_thr + max(0.0, gl_sa * gl_avg);
+  let gl_w0a = clamp((gl_sa - gl_tea + 0.15 * gl_tb) / max(1.0 - gl_tea + 0.3 * gl_tb, 0.001), 0.0, 1.0);
+  let gl_wa = mix(gl_w0a, gl_w0a * gl_w0a * (3.0 - 2.0 * gl_w0a), gl_tb);
+  let gl_ag = gl_wa * gl_fl;
+  let gl_gfa = clamp(param("glare_from_alpha"), 0.0, 1.0);
+
+  r = clamp(mix(gl_rgb_r, gl_ag, gl_gfa), 0.0, 2.0);
+  g = clamp(mix(gl_rgb_g, gl_ag, gl_gfa), 0.0, 2.0);
+  b = clamp(mix(gl_rgb_b, gl_ag, gl_gfa), 0.0, 2.0);
+  a = 1.0;
+}
+
+// Pass 2: weighted 5-tap cross smoothing of the thresholded highlights (threshold blur, blur_glare, thickness spread).
+pass gl_soft : rgba32f {
+  let gls_ref = max(min(width, height), 1.0);
+  let gls_s = clamp(0.5 + 9.0 * clamp(param("threshold_blur"), 0.0, 1.0) + 14.0 * clamp(param("blur_glare"), 0.0, 1.0) + max(param("rays_thickness") - 1.0, 0.0) * clamp(param("size"), 0.0, 8.0) * gls_ref * 0.004, 0.5, 32.0);
+  r = 0.36 * pass_r("gl_prep", 0.0, 0.0, 1.0, 0.0) + 0.16 * (pass_r("gl_prep", gls_s, 0.0, 1.0, 0.0) + pass_r("gl_prep", -gls_s, 0.0, 1.0, 0.0) + pass_r("gl_prep", 0.0, gls_s, 1.0, 0.0) + pass_r("gl_prep", 0.0, -gls_s, 1.0, 0.0));
+  g = 0.36 * pass_g("gl_prep", 0.0, 0.0, 1.0, 0.0) + 0.16 * (pass_g("gl_prep", gls_s, 0.0, 1.0, 0.0) + pass_g("gl_prep", -gls_s, 0.0, 1.0, 0.0) + pass_g("gl_prep", 0.0, gls_s, 1.0, 0.0) + pass_g("gl_prep", 0.0, -gls_s, 1.0, 0.0));
+  b = 0.36 * pass_b("gl_prep", 0.0, 0.0, 1.0, 0.0) + 0.16 * (pass_b("gl_prep", gls_s, 0.0, 1.0, 0.0) + pass_b("gl_prep", -gls_s, 0.0, 1.0, 0.0) + pass_b("gl_prep", 0.0, gls_s, 1.0, 0.0) + pass_b("gl_prep", 0.0, -gls_s, 1.0, 0.0));
+  a = 1.0;
+}
+
+// Pass 3: style-driven glare gather. 8 elliptical halo taps + 4 core taps + 4 axes x 2 ray directions.
+pass gl_gather : rgba32f {
+  let gg_br = max(param("brightness"), 0.0);
+  let gg_sz = clamp(param("size"), 0.0, 8.0);
+  let gg_ref = max(min(width, height), 1.0);
+  let gg_rad = gg_ref * (0.02 + 0.07 * gg_sz);
+  let gg_rh = clamp(param("rel_height"), 0.05, 8.0);
+  let gg_rot = radians(clamp(param("rotate"), -360.0, 360.0));
+  let gg_cr = cos(gg_rot);
+  let gg_sr = sin(gg_rot);
+  let gg_st = param_enum("style");
+  let gg_x = 0.0;
+  let gg_y = 0.0;
+  let gg_z = 0.0;
+  if (gg_br > 0.0 && gg_sz > 0.0) {
+    // Styles: 0 Classic Halo, 1 Star Burst, 2 Anamorphic, 3 Cross Flare, 4 Ring Halo, 5 Wide Burst, 6 Soft Chromatic.
+    let gg_halo = (gg_st == 0.0) ? 1.0 : (gg_st == 1.0) ? 0.28 : (gg_st == 2.0) ? 0.24 : (gg_st == 3.0) ? 0.52 : (gg_st == 4.0) ? 1.35 : (gg_st == 5.0) ? 0.58 : 0.95;
+    let gg_hrs = (gg_st == 0.0) ? 1.0 : (gg_st == 1.0) ? 0.55 : (gg_st == 2.0) ? 0.42 : (gg_st == 3.0) ? 0.66 : (gg_st == 4.0) ? 1.35 : (gg_st == 5.0) ? 0.82 : 1.2;
+    let gg_core = (gg_st == 0.0) ? 0.5 : (gg_st == 1.0) ? 0.8 : (gg_st == 2.0) ? 0.6 : (gg_st == 3.0) ? 0.6 : (gg_st == 4.0) ? 0.25 : (gg_st == 5.0) ? 0.7 : 0.72;
+    let gg_rall = (gg_st == 0.0) ? 0.2 : (gg_st == 1.0) ? 1.05 : (gg_st == 2.0) ? 0.3 : (gg_st == 3.0) ? 0.95 : (gg_st == 4.0) ? 0.08 : (gg_st == 5.0) ? 0.9 : 0.38;
+    let gg_axh = (gg_st == 2.0) ? 2.4 : 1.0;
+    let gg_axv = (gg_st == 2.0) ? 0.15 : (gg_st == 3.0) ? 1.1 : 1.0;
+    let gg_axd = (gg_st == 0.0) ? 0.35 : (gg_st == 1.0) ? 1.15 : (gg_st == 2.0) ? 0.06 : (gg_st == 3.0) ? 0.7 : 1.0;
+    let gg_rns = clamp(param("rays_num_scale"), 0.0, 4.0);
+    let gg_axn = (gg_rns < 0.25) ? 1.0 : (gg_rns < 0.75) ? 2.0 : 4.0;
+    let gg_rgain = (gg_rns > 1.0) ? (1.0 + 0.45 * (gg_rns - 1.0)) : 1.0;
+    let gg_rlen = clamp(param("rays_length"), 0.0, 4.0);
+    let gg_rayl = gg_rad * (0.8 + 1.7 * gg_rlen);
+    let gg_chroma = (gg_st == 6.0) ? 0.12 : 0.0;
+    let gg_fr = 1.0 - gg_chroma;
+    let gg_fg = 1.0;
+    let gg_fb = 1.0 + gg_chroma;
+
+    // Halo ring: 8 angles around an ellipse whose vertical axis is scaled by Rel Height.
+    let gg_hr = gg_rad * gg_hrs;
+    for (let gg_k = 0.0; gg_k < 8.0; gg_k += 1.0) {
+      let gg_a = gg_k * 0.7853981634 + 0.3926990817;
+      let gg_dx = cos(gg_a) * gg_hr;
+      let gg_dy = sin(gg_a) * gg_hr * gg_rh;
+      gg_x += (gg_halo / 8.0) * pass_r("gl_soft", gg_dx * gg_fr, gg_dy * gg_fr, 1.0, 0.0);
+      gg_y += (gg_halo / 8.0) * pass_g("gl_soft", gg_dx * gg_fg, gg_dy * gg_fg, 1.0, 0.0);
+      gg_z += (gg_halo / 8.0) * pass_b("gl_soft", gg_dx * gg_fb, gg_dy * gg_fb, 1.0, 0.0);
+    }
+    // Core bloom: 4 near taps.
+    let gg_cr2 = gg_rad * 0.2;
+    for (let gg_c = 0.0; gg_c < 4.0; gg_c += 1.0) {
+      let gg_ca = gg_c * 1.5707963268 + 0.7853981634;
+      let gg_cx = cos(gg_ca) * gg_cr2;
+      let gg_cy = sin(gg_ca) * gg_cr2 * gg_rh;
+      gg_x += (gg_core / 4.0) * pass_r("gl_soft", gg_cx, gg_cy, 1.0, 0.0);
+      gg_y += (gg_core / 4.0) * pass_g("gl_soft", gg_cx, gg_cy, 1.0, 0.0);
+      gg_z += (gg_core / 4.0) * pass_b("gl_soft", gg_cx, gg_cy, 1.0, 0.0);
+    }
+    // Rays: 4 axes (0, 45, 90, 135 degrees) x 2 directions at Ray Length, rotated by Rotate.
+    for (let gg_ax = 0.0; gg_ax < 4.0; gg_ax += 1.0) {
+      let gg_axw = (gg_ax < 0.5) ? gg_axh : ((gg_ax < 1.5) ? gg_axd : ((gg_ax < 2.5) ? gg_axv : gg_axd));
+      let gg_on = (gg_axn >= 4.0) ? 1.0 : ((gg_axn >= 2.0) ? (((gg_ax < 0.5) || ((gg_ax > 1.5) && (gg_ax < 2.5))) ? 1.0 : 0.0) : ((gg_ax < 0.5) ? 1.0 : 0.0));
+      let gg_rw = (gg_rall * gg_axw * gg_on * gg_rgain) / 4.0;
+      let gg_ang = gg_ax * 0.7853981634 + gg_rot;
+      let gg_ac = cos(gg_ang);
+      let gg_as = sin(gg_ang);
+      for (let gg_sg = -1.0; gg_sg <= 1.0; gg_sg += 2.0) {
+        let gg_rdx = gg_sg * gg_ac * gg_rayl;
+        let gg_rdy = gg_sg * gg_as * gg_rayl * gg_rh;
+        let gg_rdx2 = gg_rdx * gg_cr - gg_rdy * gg_sr;
+        let gg_rdy2 = gg_rdx * gg_sr + gg_rdy * gg_cr;
+        gg_x += gg_rw * pass_r("gl_soft", gg_rdx2 * gg_fr, gg_rdy2 * gg_fr, 1.0, 0.0);
+        gg_y += gg_rw * pass_g("gl_soft", gg_rdx2 * gg_fg, gg_rdy2 * gg_fg, 1.0, 0.0);
+        gg_z += gg_rw * pass_b("gl_soft", gg_rdx2 * gg_fb, gg_rdy2 * gg_fb, 1.0, 0.0);
+      }
+    }
+  }
+  r = gg_x;
+  g = gg_y;
+  b = gg_z;
+  a = 1.0;
+}
+
+shader {
+  let gl_so = clamp(param("source_opacity"), 0.0, 1.0);
+  let gl_all = param_enum_is("opacity", "All Opaque");
+  let gl_araw = clamp(a, 0.0, 1.0);
+  let gl_sa = gl_all ? 1.0 : gl_araw;
+  let gl_sa2 = clamp(gl_sa * gl_so, 0.0, 1.0);
+  let gl_lr = clamp(r, 0.0, 1.0) * gl_so;
+  let gl_lg = clamp(g, 0.0, 1.0) * gl_so;
+  let gl_lb = clamp(b, 0.0, 1.0) * gl_so;
+
+  // Gathered light: Scale Colors -> Saturation -> Hue Shift -> Brightness.
+  let gl_qlr = max(pass_r("gl_gather", 0.0, 0.0, 0.0, 0.0), 0.0) * max(param_r("scale_colors"), 0.0);
+  let gl_qlg = max(pass_g("gl_gather", 0.0, 0.0, 0.0, 0.0), 0.0) * max(param_g("scale_colors"), 0.0);
+  let gl_qlb = max(pass_b("gl_gather", 0.0, 0.0, 0.0, 0.0), 0.0) * max(param_b("scale_colors"), 0.0);
+  let gl_lum = 0.2126 * gl_qlr + 0.7152 * gl_qlg + 0.0722 * gl_qlb;
+  let gl_sat = clamp(param("saturation"), -2.0, 8.0);
+  let gl_tr = gl_lum + (gl_qlr - gl_lum) * gl_sat;
+  let gl_tg = gl_lum + (gl_qlg - gl_lum) * gl_sat;
+  let gl_tb = gl_lum + (gl_qlb - gl_lum) * gl_sat;
+  let gl_ang = clamp(param("hue_shift"), -1.0, 1.0) * 6.2831853072;
+  let gl_hc = cos(gl_ang);
+  let gl_hs = sin(gl_ang);
+  let gl_yy = 0.299 * gl_tr + 0.587 * gl_tg + 0.114 * gl_tb;
+  let gl_ii = 0.596 * gl_tr - 0.274 * gl_tg - 0.322 * gl_tb;
+  let gl_qq = 0.211 * gl_tr - 0.523 * gl_tg + 0.312 * gl_tb;
+  let gl_i2 = gl_ii * gl_hc - gl_qq * gl_hs;
+  let gl_q2 = gl_ii * gl_hs + gl_qq * gl_hc;
+  let gl_bri = max(param("brightness"), 0.0);
+  let gl_gr = max(0.0, (gl_yy + 0.956 * gl_i2 + 0.621 * gl_q2) * gl_bri);
+  let gl_gg = max(0.0, (gl_yy - 0.272 * gl_i2 - 0.647 * gl_q2) * gl_bri);
+  let gl_gb = max(0.0, (gl_yy - 1.106 * gl_i2 + 1.703 * gl_q2) * gl_bri);
+
+  // Optional background input, brightened by Bg Brightness; absent/all-zero falls back to transparent.
+  let gl_bgr0 = input_r("background", x, y, 0.0, 0.0);
+  let gl_bgg0 = input_g("background", x, y, 0.0, 0.0);
+  let gl_bgb0 = input_b("background", x, y, 0.0, 0.0);
+  let gl_bga0 = clamp(input_a("background", x, y, 0.0, 0.0), 0.0, 1.0);
+  let gl_hasbg = input_available("background") && ((gl_bga0 > 0.00001) || ((gl_bgr0 + gl_bgg0 + gl_bgb0) > 0.00001));
+  let gl_bbri = max(param("bg_brightness"), 0.0);
+  let gl_bgr = gl_hasbg ? clamp(gl_bgr0, 0.0, 1.0) * gl_bbri : 0.0;
+  let gl_bgg = gl_hasbg ? clamp(gl_bgg0, 0.0, 1.0) * gl_bbri : 0.0;
+  let gl_bgb = gl_hasbg ? clamp(gl_bgb0, 0.0, 1.0) * gl_bbri : 0.0;
+  let gl_ba = gl_hasbg ? (gl_all ? 1.0 : gl_bga0) : 0.0;
+
+  // Base image: source layer over background.
+  let gl_base_r = gl_lr + gl_bgr * (1.0 - gl_sa2);
+  let gl_base_g = gl_lg + gl_bgg * (1.0 - gl_sa2);
+  let gl_base_b = gl_lb + gl_bgb * (1.0 - gl_sa2);
+  let gl_base_a = gl_sa2 + gl_ba * (1.0 - gl_sa2);
+
+  let gl_cv = param_bool("convolve");
+  let gl_ov_r = gl_cv ? (gl_base_r + gl_gr * (1.0 - clamp(gl_base_r, 0.0, 1.0))) : (gl_base_r + gl_gr);
+  let gl_ov_g = gl_cv ? (gl_base_g + gl_gg * (1.0 - clamp(gl_base_g, 0.0, 1.0))) : (gl_base_g + gl_gg);
+  let gl_ov_b = gl_cv ? (gl_base_b + gl_gb * (1.0 - clamp(gl_base_b, 0.0, 1.0))) : (gl_base_b + gl_gb);
+  // glare_under_source = 1: composite the source over (background + light).
+  let gl_un_r = gl_lr + (gl_bgr + gl_gr) * (1.0 - gl_sa2);
+  let gl_un_g = gl_lg + (gl_bgg + gl_gg) * (1.0 - gl_sa2);
+  let gl_un_b = gl_lb + (gl_bgb + gl_gb) * (1.0 - gl_sa2);
+  let gl_gu = clamp(param("glare_under_source"), 0.0, 1.0);
+  let gl_or = mix(gl_ov_r, gl_un_r, gl_gu);
+  let gl_og = mix(gl_ov_g, gl_un_g, gl_gu);
+  let gl_ob = mix(gl_ov_b, gl_un_b, gl_gu);
+
+  let gl_gmax = max(gl_gr, max(gl_gg, gl_gb));
+  let gl_ga = clamp(gl_gmax * max(param("affect_alpha"), 0.0), 0.0, 1.0);
+  let gl_oa = clamp(gl_base_a + gl_ga * (1.0 - gl_base_a), 0.0, 1.0);
+  if (gl_all) {
+    gl_oa = 1.0;
+  }
+  r = clamp(gl_or, 0.0, gl_oa);
+  g = clamp(gl_og, 0.0, gl_oa);
+  b = clamp(gl_ob, 0.0, gl_oa);
+  a = gl_oa;
+}
