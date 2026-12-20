@@ -1,0 +1,139 @@
+// ClampChroma - NinoCut MainFX (v3)
+// Clean-room remake of Boris FX Sapphire 2027 "ClampChroma" (S_ClampChroma) from public docs.
+// Pipeline: optional mask extraction/blur passes -> luminance/chroma clamp shader.
+output rgba8;
+
+// Normalized 5-tap Gaussian weights at k = -2,-1,0,+1,+2 (exp(-0.5*k^2) / 2.4837318858).
+fn cc_gw(k) =
+  (k == 0.0) ? 0.40261995 :
+  (((k == 1.0) || (k == -1.0)) ? 0.24420134 : 0.05448868);
+
+// Pass 1: read the optional mask input and build a monochrome matte (0 when Use Mask Input is off).
+pass mask_prep : rgba32f {
+  let cc_m = 0.0;
+  if (param_bool("use_mask")) {
+    if (param_enum_is("mask_use", "Alpha")) {
+      cc_m = clamp(input_a("mask", x, y, 0.0, 0.0), 0.0, 1.0);
+    } else {
+      let cc_ma = clamp(input_a("mask", x, y, 0.0, 0.0), 0.0, 1.0);
+      let cc_inv = (cc_ma > 0.00001) ? (1.0 / cc_ma) : 0.0;
+      let cc_mr = clamp(input_r("mask", x, y, 0.0, 0.0) * cc_inv, 0.0, 1.0);
+      let cc_mg = clamp(input_g("mask", x, y, 0.0, 0.0) * cc_inv, 0.0, 1.0);
+      let cc_mb = clamp(input_b("mask", x, y, 0.0, 0.0) * cc_inv, 0.0, 1.0);
+      cc_m = clamp(0.2126 * cc_mr + 0.7152 * cc_mg + 0.0722 * cc_mb, 0.0, 1.0);
+    }
+  }
+  r = cc_m;
+  g = cc_m;
+  b = cc_m;
+  a = 1.0;
+}
+
+// Pass 2: horizontal 5-tap Gaussian matte blur (sigma = Blur Mask pixels) or copy.
+pass mask_blur_h : rgba32f {
+  let cc_bh = clamp(param("blur_mask"), 0.0, 100.0);
+  let cc_ah = 0.0;
+  if (!param_bool("use_mask")) {
+    cc_ah = 0.0;
+  } else if (cc_bh < 0.0001) {
+    cc_ah = pass_r("mask_prep", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    for (let cc_kh = -2.0; cc_kh <= 2.0; cc_kh += 1.0) {
+      cc_ah = cc_ah + cc_gw(cc_kh) * pass_r("mask_prep", cc_kh * cc_bh, 0.0, 1.0, 0.0);
+    }
+  }
+  r = cc_ah;
+  g = cc_ah;
+  b = cc_ah;
+  a = 1.0;
+}
+
+// Pass 3: vertical 5-tap Gaussian matte blur (sigma = Blur Mask pixels) or copy.
+pass mask_blur_v : rgba32f {
+  let cc_bv = clamp(param("blur_mask"), 0.0, 100.0);
+  let cc_av = 0.0;
+  if (!param_bool("use_mask")) {
+    cc_av = 0.0;
+  } else if (cc_bv < 0.0001) {
+    cc_av = pass_r("mask_blur_h", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    for (let cc_kv = -2.0; cc_kv <= 2.0; cc_kv += 1.0) {
+      cc_av = cc_av + cc_gw(cc_kv) * pass_r("mask_blur_h", 0.0, cc_kv * cc_bv, 1.0, 0.0);
+    }
+  }
+  r = cc_av;
+  g = cc_av;
+  b = cc_av;
+  a = 1.0;
+}
+
+shader {
+  let cc_sl = clamp(param("scale_luma"), 0.0, 8.0);
+  let cc_sc = clamp(param("scale_chroma"), 0.0, 8.0);
+  let cc_cl = clamp(param("clamp_chroma"), 0.0, 1.0);
+  let cc_clu = clamp(param("clamp_luma"), 0.0, 1.0);
+  let cc_alpha = clamp(a, 0.0, 1.0);
+
+  // Neutral early-out: scales are 1 and both clamps are inactive -> exact identity.
+  let cc_neutral = (abs(cc_sl - 1.0) < 0.00001) && (abs(cc_sc - 1.0) < 0.00001) && (cc_cl > 0.99999) && (cc_clu > 0.99999);
+  if (cc_neutral) {
+    r = clamp(r, 0.0, 1.0);
+    g = clamp(g, 0.0, 1.0);
+    b = clamp(b, 0.0, 1.0);
+    a = cc_alpha;
+  } else {
+    // Premultiplied RGBA8 input -> straight RGB (alpha is copied unchanged).
+    let cc_inv = (cc_alpha > 0.00001) ? (1.0 / cc_alpha) : 0.0;
+    let cc_sr = clamp(r * cc_inv, 0.0, 1.0);
+    let cc_sg = clamp(g * cc_inv, 0.0, 1.0);
+    let cc_sb = clamp(b * cc_inv, 0.0, 1.0);
+
+    // Rec.709 luma + chroma offset; Scale Luma scales Y, Scale Chroma scales (S - Y).
+    let cc_y0 = 0.2126 * cc_sr + 0.7152 * cc_sg + 0.0722 * cc_sb;
+    let cc_ys = cc_y0 * cc_sl;
+    let cc_tr = cc_ys + (cc_sr - cc_y0) * cc_sc;
+    let cc_tg = cc_ys + (cc_sg - cc_y0) * cc_sc;
+    let cc_tb = cc_ys + (cc_sb - cc_y0) * cc_sc;
+
+    // Clamp Chroma: HSV-style chroma C = max(R,G,B) - min(R,G,B), scaled around the pixel luma.
+    let cc_cmax = max(cc_tr, max(cc_tg, cc_tb));
+    let cc_cmin = min(cc_tr, min(cc_tg, cc_tb));
+    let cc_chroma = cc_cmax - cc_cmin;
+    if ((cc_chroma > cc_cl) && (cc_chroma > 0.000001)) {
+      let cc_cf = cc_cl / cc_chroma;
+      cc_tr = cc_ys + (cc_tr - cc_ys) * cc_cf;
+      cc_tg = cc_ys + (cc_tg - cc_ys) * cc_cf;
+      cc_tb = cc_ys + (cc_tb - cc_ys) * cc_cf;
+    }
+
+    // Clamp Luma: scale RGB down when Rec.709 luma exceeds the limit.
+    let cc_y1 = 0.2126 * cc_tr + 0.7152 * cc_tg + 0.0722 * cc_tb;
+    if ((cc_y1 > cc_clu) && (cc_y1 > 0.000001)) {
+      let cc_lf = cc_clu / cc_y1;
+      cc_tr = cc_tr * cc_lf;
+      cc_tg = cc_tg * cc_lf;
+      cc_tb = cc_tb * cc_lf;
+    }
+    cc_tr = clamp(cc_tr, 0.0, 1.0);
+    cc_tg = clamp(cc_tg, 0.0, 1.0);
+    cc_tb = clamp(cc_tb, 0.0, 1.0);
+
+    // Optional mask blend: white = result, black = source.
+    let cc_m = 1.0;
+    if (param_bool("use_mask")) {
+      cc_m = clamp(pass_r("mask_blur_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+      if (param_bool("invert_mask")) {
+        cc_m = 1.0 - cc_m;
+      }
+    }
+    let cc_or = mix(cc_sr, cc_tr, cc_m);
+    let cc_og = mix(cc_sg, cc_tg, cc_m);
+    let cc_ob = mix(cc_sb, cc_tb, cc_m);
+
+    // Re-premultiply by the unchanged source alpha.
+    r = clamp(cc_or * cc_alpha, 0.0, 1.0);
+    g = clamp(cc_og * cc_alpha, 0.0, 1.0);
+    b = clamp(cc_ob * cc_alpha, 0.0, 1.0);
+    a = cc_alpha;
+  }
+}

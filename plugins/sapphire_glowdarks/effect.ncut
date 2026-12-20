@@ -1,0 +1,227 @@
+// GlowDarks - NinoCut MainFX (v3)
+// Clean-room implementation of the Boris FX Sapphire 2027 GlowDarks (S_GlowDarks) documented controls.
+// Dark source regions below Threshold become a blurred, monochrome/colour-tinted smoky darkness glow composited with Source/Background.
+output rgba8;
+
+fn gd_luma(cr, cg, cb) = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
+
+// Pass 1: dark-area emission map. rgb = glow color * darkness weight e, a = e (0..1).
+// e = clamp((Threshold - source luma) / max(Threshold, 0.001), 0, 1): dark pixels below Threshold emit.
+pass gd_prep : rgba32f {
+  let gdp_all = param_enum_is("opacity", "All Opaque");
+  let gdp_pre = param_enum_is("opacity", "As Premult");
+  let gdp_sa = clamp(a, 0.0, 1.0);
+  let gdp_sinv = (gdp_sa > 0.00001) ? (1.0 / gdp_sa) : 0.0;
+  let gdp_sr = gdp_all ? clamp(r, 0.0, 1.0) : (gdp_pre ? clamp(r, 0.0, 1.0) : clamp(r * gdp_sinv, 0.0, 1.0));
+  let gdp_sg = gdp_all ? clamp(g, 0.0, 1.0) : (gdp_pre ? clamp(g, 0.0, 1.0) : clamp(g * gdp_sinv, 0.0, 1.0));
+  let gdp_sb = gdp_all ? clamp(b, 0.0, 1.0) : (gdp_pre ? clamp(b, 0.0, 1.0) : clamp(b * gdp_sinv, 0.0, 1.0));
+  let gdp_ga = gdp_all ? 1.0 : gdp_sa;
+
+  // Optional matte scales glow colors before glow generation (omitted -> identity).
+  let gdp_mr = 1.0;
+  let gdp_mg = 1.0;
+  let gdp_mb = 1.0;
+  if (input_available("matte")) {
+    let gdp_mr0 = clamp(input_r("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+    let gdp_mg0 = clamp(input_g("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+    let gdp_mb0 = clamp(input_b("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+    if (param_bool("invert_matte")) {
+      gdp_mr = 1.0 - gdp_mr0;
+      gdp_mg = 1.0 - gdp_mg0;
+      gdp_mb = 1.0 - gdp_mb0;
+    } else {
+      gdp_mr = gdp_mr0;
+      gdp_mg = gdp_mg0;
+      gdp_mb = gdp_mb0;
+    }
+  }
+
+  // Glow From Alpha: interpolate glow color between source RGB and source alpha.
+  let gdp_gfa = clamp(param("glow_from_alpha"), 0.0, 1.0);
+  let gdp_cr = mix(gdp_sr, gdp_ga, gdp_gfa) * gdp_mr;
+  let gdp_cg = mix(gdp_sg, gdp_ga, gdp_gfa) * gdp_mg;
+  let gdp_cb = mix(gdp_sb, gdp_ga, gdp_gfa) * gdp_mb;
+
+  // Darkness weight from source brightness (dark regions below Threshold).
+  let gdp_v = gd_luma(gdp_sr, gdp_sg, gdp_sb);
+  let gdp_th = clamp(param("threshold"), 0.0, 4.0);
+  let gdp_e = clamp((gdp_th - gdp_v) / max(gdp_th, 0.001), 0.0, 1.0);
+
+  r = clamp(gdp_cr, 0.0, 1.0) * gdp_e;
+  g = clamp(gdp_cg, 0.0, 1.0) * gdp_e;
+  b = clamp(gdp_cb, 0.0, 1.0) * gdp_e;
+  a = gdp_e;
+}
+
+// Pass 2: horizontal anisotropic Gaussian blur (9 taps). Spacing = 0.175 * GlowWidth * WidthX * max(w,h) px.
+pass gd_blur_h : rgba32f {
+  let gdh_sig = clamp(param("glow_width"), 0.0, 4.0) * clamp(param("width_x"), 0.0, 8.0) * 0.175 * max(width, height);
+  let gdh_sub = param_bool("subpixel");
+  let gdh_r = 0.0;
+  let gdh_g = 0.0;
+  let gdh_b = 0.0;
+  let gdh_a = 0.0;
+  let gdh_ws = 0.0;
+  for (let gdh_i = -4.0; gdh_i <= 4.0; gdh_i = gdh_i + 1.0) {
+    let gdh_ox = gdh_i * gdh_sig;
+    if (!gdh_sub) {
+      gdh_ox = round(gdh_ox);
+    }
+    let gdh_w = exp(-0.5 * gdh_i * gdh_i);
+    gdh_ws = gdh_ws + gdh_w;
+    gdh_r = gdh_r + gdh_w * pass_r("gd_prep", gdh_ox, 0.0, 1.0, 0.0);
+    gdh_g = gdh_g + gdh_w * pass_g("gd_prep", gdh_ox, 0.0, 1.0, 0.0);
+    gdh_b = gdh_b + gdh_w * pass_b("gd_prep", gdh_ox, 0.0, 1.0, 0.0);
+    gdh_a = gdh_a + gdh_w * pass_a("gd_prep", gdh_ox, 0.0, 1.0, 0.0);
+  }
+  let gdh_inv = 1.0 / max(gdh_ws, 0.00001);
+  r = gdh_r * gdh_inv;
+  g = gdh_g * gdh_inv;
+  b = gdh_b * gdh_inv;
+  a = gdh_a * gdh_inv;
+}
+
+// Pass 3: vertical anisotropic Gaussian blur (9 taps). Spacing = 0.175 * GlowWidth * WidthY * max(w,h) px.
+pass gd_blur_v : rgba32f {
+  let gdv_sig = clamp(param("glow_width"), 0.0, 4.0) * clamp(param("width_y"), 0.0, 8.0) * 0.175 * max(width, height);
+  let gdv_sub = param_bool("subpixel");
+  let gdv_r = 0.0;
+  let gdv_g = 0.0;
+  let gdv_b = 0.0;
+  let gdv_a = 0.0;
+  let gdv_ws = 0.0;
+  for (let gdv_i = -4.0; gdv_i <= 4.0; gdv_i = gdv_i + 1.0) {
+    let gdv_oy = gdv_i * gdv_sig;
+    if (!gdv_sub) {
+      gdv_oy = round(gdv_oy);
+    }
+    let gdv_w = exp(-0.5 * gdv_i * gdv_i);
+    gdv_ws = gdv_ws + gdv_w;
+    gdv_r = gdv_r + gdv_w * pass_r("gd_blur_h", 0.0, gdv_oy, 1.0, 0.0);
+    gdv_g = gdv_g + gdv_w * pass_g("gd_blur_h", 0.0, gdv_oy, 1.0, 0.0);
+    gdv_b = gdv_b + gdv_w * pass_b("gd_blur_h", 0.0, gdv_oy, 1.0, 0.0);
+    gdv_a = gdv_a + gdv_w * pass_a("gd_blur_h", 0.0, gdv_oy, 1.0, 0.0);
+  }
+  let gdv_inv = 1.0 / max(gdv_ws, 0.00001);
+  r = gdv_r * gdv_inv;
+  g = gdv_g * gdv_inv;
+  b = gdv_b * gdv_inv;
+  a = gdv_a * gdv_inv;
+}
+
+shader {
+  let gd_sr = clamp(r, 0.0, 1.0);
+  let gd_sg = clamp(g, 0.0, 1.0);
+  let gd_sb = clamp(b, 0.0, 1.0);
+  let gd_sa = clamp(a, 0.0, 1.0);
+
+  if (param_enum_is("show", "Threshold")) {
+    // Threshold view: unblurred thresholded emission map.
+    r = clamp(pass_r("gd_prep", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    g = clamp(pass_g("gd_prep", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    b = clamp(pass_b("gd_prep", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    a = 1.0;
+  } else {
+    // Blurred dark-glow field: density D (alpha) and average dark glow color T (rgb / D).
+    let gd_dens = clamp(pass_a("gd_blur_v", 0.0, 0.0, 1.0, 0.0), 0.0, 1.0);
+    let gd_gr = max(pass_r("gd_blur_v", 0.0, 0.0, 1.0, 0.0), 0.0);
+    let gd_gg = max(pass_g("gd_blur_v", 0.0, 0.0, 1.0, 0.0), 0.0);
+    let gd_gb = max(pass_b("gd_blur_v", 0.0, 0.0, 1.0, 0.0), 0.0);
+    let gd_dinv = (gd_dens > 0.00001) ? (1.0 / gd_dens) : 0.0;
+    let gd_tr = clamp(gd_gr * gd_dinv, 0.0, 1.0);
+    let gd_tg = clamp(gd_gg * gd_dinv, 0.0, 1.0);
+    let gd_tb = clamp(gd_gb * gd_dinv, 0.0, 1.0);
+
+    // Glow Saturation around Rec.709 luma (-2..8).
+    let gd_sat = clamp(param("glow_saturation"), -2.0, 8.0);
+    let gd_ty = gd_luma(gd_tr, gd_tg, gd_tb);
+    gd_tr = clamp(gd_ty + (gd_tr - gd_ty) * gd_sat, 0.0, 1.0);
+    gd_tg = clamp(gd_ty + (gd_tg - gd_ty) * gd_sat, 0.0, 1.0);
+    gd_tb = clamp(gd_ty + (gd_tb - gd_ty) * gd_sat, 0.0, 1.0);
+
+    // Darkness magnitude and density -> glow alpha.
+    let gd_dark = clamp(param("darkness"), 0.0, 8.0);
+    let gd_ga = clamp(gd_dens * gd_dark, 0.0, 1.0);
+
+    // Atmosphere: dusty noise modulating the dark glow density.
+    let gd_amp = clamp(param("atmosphere_amp"), 0.0, 8.0);
+    if (gd_amp > 0.0001) {
+      let gd_fr = clamp(param("atmosphere_freq"), 0.1, 20.0);
+      let gd_det = clamp(param("atmosphere_detail"), 0.0, 1.0);
+      let gd_asd = clamp(param("atmosphere_seed"), 0.0, 10000.0) * 71.0 + 5.0;
+      let gd_sp = clamp(param("atmosphere_speed"), -16.0, 16.0) * time;
+      let gd_nx = (x / max(width, 1.0)) * gd_fr * 6.0;
+      let gd_ny = (y / max(height, 1.0)) * gd_fr * 6.0;
+      let gd_n1 = noise2(gd_nx + gd_sp * 0.35, gd_ny, gd_asd);
+      let gd_n2 = noise2(gd_nx * 2.13 - gd_sp * 0.5, gd_ny * 2.13 + 3.7, gd_asd + 19.0);
+      let gd_nm = mix(gd_n1, 0.67 * gd_n1 + 0.33 * gd_n2, gd_det);
+      let gd_mul = max(0.0, 1.0 + gd_amp * (gd_nm - 0.5) * 1.4);
+      gd_ga = clamp(gd_ga * gd_mul, 0.0, 1.0);
+    }
+
+    let gd_glr = gd_tr * gd_ga;
+    let gd_glg = gd_tg * gd_ga;
+    let gd_glb = gd_tb * gd_ga;
+
+    let gd_all = param_enum_is("opacity", "All Opaque");
+    let gd_pre = param_enum_is("opacity", "As Premult");
+
+    // Source layer S = source straight * Source Opacity (premultiplied).
+    let gd_sinv = (gd_sa > 0.00001) ? (1.0 / gd_sa) : 0.0;
+    let gd_sstr_r = gd_all ? gd_sr : (gd_pre ? gd_sr : clamp(gd_sr * gd_sinv, 0.0, 1.0));
+    let gd_sstr_g = gd_all ? gd_sg : (gd_pre ? gd_sg : clamp(gd_sg * gd_sinv, 0.0, 1.0));
+    let gd_sstr_b = gd_all ? gd_sb : (gd_pre ? gd_sb : clamp(gd_sb * gd_sinv, 0.0, 1.0));
+    let gd_sop = clamp(param("source_opacity"), 0.0, 1.0);
+    let gd_s_alpha0 = gd_all ? 1.0 : gd_sa;
+    let gd_s_a = clamp(gd_s_alpha0 * gd_sop, 0.0, 1.0);
+    let gd_spm_r = gd_sstr_r * gd_s_a;
+    let gd_spm_g = gd_sstr_g * gd_s_a;
+    let gd_spm_b = gd_sstr_b * gd_s_a;
+
+    // Background layer: optional background input, else the Source is also the Background.
+    let gd_bgon = input_available("background");
+    let gd_bgr0 = gd_bgon ? clamp(input_r("background", x, y, 0.0, 0.0), 0.0, 1.0) : gd_sr;
+    let gd_bgg0 = gd_bgon ? clamp(input_g("background", x, y, 0.0, 0.0), 0.0, 1.0) : gd_sg;
+    let gd_bgb0 = gd_bgon ? clamp(input_b("background", x, y, 0.0, 0.0), 0.0, 1.0) : gd_sb;
+    let gd_bga0 = gd_bgon ? clamp(input_a("background", x, y, 0.0, 0.0), 0.0, 1.0) : gd_sa;
+    let gd_bga = gd_all ? 1.0 : gd_bga0;
+    let gd_bginv = (gd_bga0 > 0.00001) ? (1.0 / gd_bga0) : 0.0;
+    let gd_bstr_r = gd_all ? gd_bgr0 : (gd_pre ? gd_bgr0 : clamp(gd_bgr0 * gd_bginv, 0.0, 1.0));
+    let gd_bstr_g = gd_all ? gd_bgg0 : (gd_pre ? gd_bgg0 : clamp(gd_bgg0 * gd_bginv, 0.0, 1.0));
+    let gd_bstr_b = gd_all ? gd_bgb0 : (gd_pre ? gd_bgb0 : clamp(gd_bgb0 * gd_bginv, 0.0, 1.0));
+    let gd_bgb = clamp(param("bg_brightness"), 0.0, 8.0);
+    let gd_bpm_r = clamp(gd_bstr_r * gd_bgb, 0.0, 8.0) * gd_bga;
+    let gd_bpm_g = clamp(gd_bstr_g * gd_bgb, 0.0, 8.0) * gd_bga;
+    let gd_bpm_b = clamp(gd_bstr_b * gd_bgb, 0.0, 8.0) * gd_bga;
+
+    // Result A (Glow Under Source = 0): base = Source over Background, then dark glow over base.
+    let gd_abr = gd_spm_r + gd_bpm_r * (1.0 - gd_s_a);
+    let gd_abg = gd_spm_g + gd_bpm_g * (1.0 - gd_s_a);
+    let gd_abb = gd_spm_b + gd_bpm_b * (1.0 - gd_s_a);
+    let gd_aba = gd_s_a + gd_bga * (1.0 - gd_s_a);
+    let gd_aor = gd_glr + gd_abr * (1.0 - gd_ga);
+    let gd_aog = gd_glg + gd_abg * (1.0 - gd_ga);
+    let gd_aob = gd_glb + gd_abb * (1.0 - gd_ga);
+    let gd_aoa = gd_ga + gd_aba * (1.0 - gd_ga);
+
+    // Result B (Glow Under Source = 1): dark glow over Background, then Source composited over it.
+    let gd_ubr = gd_glr + gd_bpm_r * (1.0 - gd_ga);
+    let gd_ubg = gd_glg + gd_bpm_g * (1.0 - gd_ga);
+    let gd_ubb = gd_glb + gd_bpm_b * (1.0 - gd_ga);
+    let gd_uba = gd_ga + gd_bga * (1.0 - gd_ga);
+    let gd_bor = gd_spm_r + gd_ubr * (1.0 - gd_s_a);
+    let gd_bog = gd_spm_g + gd_ubg * (1.0 - gd_s_a);
+    let gd_bob = gd_spm_b + gd_ubb * (1.0 - gd_s_a);
+    let gd_boa = gd_s_a + gd_uba * (1.0 - gd_s_a);
+
+    let gd_gus = clamp(param("glow_under_source"), 0.0, 1.0);
+    let gd_fr2 = mix(gd_aor, gd_bor, gd_gus);
+    let gd_fg2 = mix(gd_aog, gd_bog, gd_gus);
+    let gd_fb2 = mix(gd_aob, gd_bob, gd_gus);
+    let gd_oa = gd_all ? 1.0 : clamp(mix(gd_aoa, gd_boa, gd_gus), 0.0, 1.0);
+    r = clamp(gd_fr2, 0.0, gd_oa);
+    g = clamp(gd_fg2, 0.0, gd_oa);
+    b = clamp(gd_fb2, 0.0, gd_oa);
+    a = gd_oa;
+  }
+}

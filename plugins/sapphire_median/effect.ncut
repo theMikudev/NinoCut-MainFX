@@ -1,0 +1,478 @@
+// Median - NinoCut MainFX (v3)
+// Clean-room remake of Boris FX Sapphire 2027 "Median" (S_Median) from public docs.
+// Bounded neighborhood median: 3x3 (9 taps) or 5x5 (25 taps) per channel; larger radii use a
+// 5x5 grid spread across the window. Per-channel median of straight RGB plus median of alpha.
+output rgba8;
+
+// Channel relative size selector: 0 red, 1 green, 2 blue, 3 alpha.
+fn md_rel(ch, r, g, b, a) =
+  (ch < 0.5) ? r :
+  ((ch < 1.5) ? g :
+  ((ch < 2.5) ? b : a));
+
+// Normalized 5-tap Gaussian weights at k = -2,-1,0,+1,+2 (exp(-0.5*k^2) / 2.4837318858).
+fn md_gw(k) =
+  (k == 0.0) ? 0.40261995 :
+  (((k == 1.0) || (k == -1.0)) ? 0.24420134 : 0.05448868);
+
+// Pass 1: optional mask -> monochrome matte (0 when Use Mask Input is off).
+pass mask_prep : rgba32f {
+  let mp_m = 0.0;
+  if (param_bool("use_mask")) {
+    if (param_enum_is("mask_use", "Alpha")) {
+      mp_m = clamp(input_a("mask", x, y, 0.0, 0.0), 0.0, 1.0);
+    } else {
+      let mp_ma = clamp(input_a("mask", x, y, 0.0, 0.0), 0.0, 1.0);
+      let mp_inv = (mp_ma > 0.00001) ? (1.0 / mp_ma) : 0.0;
+      let mp_mr = clamp(input_r("mask", x, y, 0.0, 0.0) * mp_inv, 0.0, 1.0);
+      let mp_mg = clamp(input_g("mask", x, y, 0.0, 0.0) * mp_inv, 0.0, 1.0);
+      let mp_mb = clamp(input_b("mask", x, y, 0.0, 0.0) * mp_inv, 0.0, 1.0);
+      mp_m = clamp(0.2126 * mp_mr + 0.7152 * mp_mg + 0.0722 * mp_mb, 0.0, 1.0);
+    }
+  }
+  r = mp_m;
+  g = mp_m;
+  b = mp_m;
+  a = 1.0;
+}
+
+// Pass 2: horizontal 5-tap Gaussian mask blur or copy/zero.
+pass mask_blur_h : rgba32f {
+  let mh_bh = clamp(param("blur_mask"), 0.0, 100.0);
+  let mh_ah = 0.0;
+  if (!param_bool("use_mask")) {
+    mh_ah = 0.0;
+  } else if (mh_bh < 0.0001) {
+    mh_ah = pass_r("mask_prep", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    for (let mh_kh = -2.0; mh_kh <= 2.0; mh_kh += 1.0) {
+      mh_ah = mh_ah + md_gw(mh_kh) * pass_r("mask_prep", mh_kh * mh_bh, 0.0, 1.0, 0.0);
+    }
+  }
+  r = mh_ah;
+  g = mh_ah;
+  b = mh_ah;
+  a = 1.0;
+}
+
+// Pass 3: vertical 5-tap Gaussian mask blur or copy/zero.
+pass mask_blur_v : rgba32f {
+  let mv_bv = clamp(param("blur_mask"), 0.0, 100.0);
+  let mv_av = 0.0;
+  if (!param_bool("use_mask")) {
+    mv_av = 0.0;
+  } else if (mv_bv < 0.0001) {
+    mv_av = pass_r("mask_blur_h", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    for (let mv_kv = -2.0; mv_kv <= 2.0; mv_kv += 1.0) {
+      mv_av = mv_av + md_gw(mv_kv) * pass_r("mask_blur_h", 0.0, mv_kv * mv_bv, 1.0, 0.0);
+    }
+  }
+  r = mv_av;
+  g = mv_av;
+  b = mv_av;
+  a = 1.0;
+}
+
+// Median mode gathers all four channels into separate buffers (shared tap grid);
+// MedianChannels mode reuses one buffer per channel (up to 25 taps).
+buffer mR[32];
+buffer mG[32];
+buffer mB[32];
+buffer mA[32];
+buffer mC[32];
+
+shader {
+  let ms_sa = clamp(a, 0.0, 1.0);
+  let ms_inv = (ms_sa > 0.00001) ? (1.0 / ms_sa) : 0.0;
+  let ms_sr = clamp(r * ms_inv, 0.0, 1.0);
+  let ms_sg = clamp(g * ms_inv, 0.0, 1.0);
+  let ms_sb = clamp(b * ms_inv, 0.0, 1.0);
+
+  let ms_size = clamp(param("size"), 0.1, 40.0);
+  let ms_sub = param_bool("subpixel");
+  let ms_mch = param_enum_is("mode", "MedianChannels");
+  let ms_srx = clamp(param("size_rel_x"), 0.1, 5.0);
+  let ms_sry = clamp(param("size_rel_y"), 0.1, 5.0);
+  let ms_rrx = clamp(param("red_rel_size_x"), 0.0, 2.0);
+  let ms_rry = clamp(param("red_rel_size_y"), 0.0, 2.0);
+  let ms_grx = clamp(param("green_rel_size_x"), 0.0, 2.0);
+  let ms_gry = clamp(param("green_rel_size_y"), 0.0, 2.0);
+  let ms_brx = clamp(param("blue_rel_size_x"), 0.0, 2.0);
+  let ms_bry = clamp(param("blue_rel_size_y"), 0.0, 2.0);
+  let ms_arx = clamp(param("alpha_rel_size_x"), 0.0, 2.0);
+  let ms_ary = clamp(param("alpha_rel_size_y"), 0.0, 2.0);
+  let ms_filt = ms_sub ? 1.0 : 0.0;
+  let ms_medr = ms_sr;
+  let ms_medg = ms_sg;
+  let ms_medb = ms_sb;
+  let ms_meda = ms_sa;
+
+  if (!ms_mch) {
+    // ---------- Median: one shared tap grid for all four channels ----------
+    let mm_rx = ms_size * ms_srx;
+    let mm_ry = ms_size * ms_sry;
+    let mm_hx = 0.0;
+    let mm_hy = 0.0;
+    let mm_stx = 0.0;
+    let mm_sty = 0.0;
+    if (ms_sub) {
+      if (mm_rx > 0.0001) {
+        mm_hx = 1.0;
+        mm_stx = mm_rx;
+      }
+      if (mm_ry > 0.0001) {
+        mm_hy = 1.0;
+        mm_sty = mm_ry;
+      }
+    } else {
+      let mm_rrx = floor(mm_rx + 0.5);
+      if (mm_rrx >= 1.0) {
+        mm_hx = 1.0;
+        mm_stx = mm_rrx;
+      }
+      let mm_rry = floor(mm_ry + 0.5);
+      if (mm_rry >= 1.0) {
+        mm_hy = 1.0;
+        mm_sty = mm_rry;
+      }
+    }
+    let mm_cnt = 0.0;
+    for (let mm_ky = -mm_hy; mm_ky <= mm_hy; mm_ky += 1.0) {
+      for (let mm_kx = -mm_hx; mm_kx <= mm_hx; mm_kx += 1.0) {
+        let mm_qx = x + mm_kx * mm_stx;
+        let mm_qy = y + mm_ky * mm_sty;
+        let mm_pa = clamp(input_a("source", mm_qx, mm_qy, ms_filt, 0.0), 0.0, 1.0);
+        let mm_pr = input_r("source", mm_qx, mm_qy, ms_filt, 0.0);
+        let mm_pg = input_g("source", mm_qx, mm_qy, ms_filt, 0.0);
+        let mm_pb = input_b("source", mm_qx, mm_qy, ms_filt, 0.0);
+        let mm_ia = (mm_pa > 0.00001) ? (1.0 / mm_pa) : 0.0;
+        mR[mm_cnt] = clamp(mm_pr * mm_ia, 0.0, 1.0);
+        mG[mm_cnt] = clamp(mm_pg * mm_ia, 0.0, 1.0);
+        mB[mm_cnt] = clamp(mm_pb * mm_ia, 0.0, 1.0);
+        mA[mm_cnt] = mm_pa;
+        mm_cnt = mm_cnt + 1.0;
+      }
+    }
+    // Insertion sort each buffer, then pick the middle element.
+    for (let mm_i = 1.0; mm_i < mm_cnt; mm_i += 1.0) {
+      let mm_key = mR[mm_i];
+      let mm_j = mm_i - 1.0;
+      let mm_go = 1.0;
+      while (mm_go > 0.5) {
+        if (mm_j < 0.0) {
+          mm_go = 0.0;
+        } else if (mR[mm_j] <= mm_key) {
+          mm_go = 0.0;
+        } else {
+          mR[mm_j + 1.0] = mR[mm_j];
+          mm_j = mm_j - 1.0;
+        }
+      }
+      mR[mm_j + 1.0] = mm_key;
+    }
+    for (let mm_i2 = 1.0; mm_i2 < mm_cnt; mm_i2 += 1.0) {
+      let mm_key2 = mG[mm_i2];
+      let mm_j2 = mm_i2 - 1.0;
+      let mm_go2 = 1.0;
+      while (mm_go2 > 0.5) {
+        if (mm_j2 < 0.0) {
+          mm_go2 = 0.0;
+        } else if (mG[mm_j2] <= mm_key2) {
+          mm_go2 = 0.0;
+        } else {
+          mG[mm_j2 + 1.0] = mG[mm_j2];
+          mm_j2 = mm_j2 - 1.0;
+        }
+      }
+      mG[mm_j2 + 1.0] = mm_key2;
+    }
+    for (let mm_i3 = 1.0; mm_i3 < mm_cnt; mm_i3 += 1.0) {
+      let mm_key3 = mB[mm_i3];
+      let mm_j3 = mm_i3 - 1.0;
+      let mm_go3 = 1.0;
+      while (mm_go3 > 0.5) {
+        if (mm_j3 < 0.0) {
+          mm_go3 = 0.0;
+        } else if (mB[mm_j3] <= mm_key3) {
+          mm_go3 = 0.0;
+        } else {
+          mB[mm_j3 + 1.0] = mB[mm_j3];
+          mm_j3 = mm_j3 - 1.0;
+        }
+      }
+      mB[mm_j3 + 1.0] = mm_key3;
+    }
+    for (let mm_i4 = 1.0; mm_i4 < mm_cnt; mm_i4 += 1.0) {
+      let mm_key4 = mA[mm_i4];
+      let mm_j4 = mm_i4 - 1.0;
+      let mm_go4 = 1.0;
+      while (mm_go4 > 0.5) {
+        if (mm_j4 < 0.0) {
+          mm_go4 = 0.0;
+        } else if (mA[mm_j4] <= mm_key4) {
+          mm_go4 = 0.0;
+        } else {
+          mA[mm_j4 + 1.0] = mA[mm_j4];
+          mm_j4 = mm_j4 - 1.0;
+        }
+      }
+      mA[mm_j4 + 1.0] = mm_key4;
+    }
+    let mm_mid = floor(mm_cnt * 0.5);
+    ms_medr = clamp(mR[mm_mid], 0.0, 1.0);
+    ms_medg = clamp(mG[mm_mid], 0.0, 1.0);
+    ms_medb = clamp(mB[mm_mid], 0.0, 1.0);
+    ms_meda = clamp(mA[mm_mid], 0.0, 1.0);
+  } else {
+    // ---------- MedianChannels: per-channel radius and tap grid ----------
+    // R (straight)
+    let mc_rx = clamp(ms_size * ms_srx * ms_rrx, 0.0, 80.0);
+    let mc_ry = clamp(ms_size * ms_sry * ms_rry, 0.0, 80.0);
+    let mc_hx = 0.0;
+    let mc_hy = 0.0;
+    let mc_stx = 0.0;
+    let mc_sty = 0.0;
+    if (ms_sub) {
+      if (mc_rx > 0.0001) {
+        mc_hx = 1.0;
+        mc_stx = mc_rx;
+      }
+      if (mc_ry > 0.0001) {
+        mc_hy = 1.0;
+        mc_sty = mc_ry;
+      }
+    } else {
+      let mc_rrx = floor(mc_rx + 0.5);
+      if (mc_rrx >= 1.0) {
+        mc_hx = 1.0;
+        mc_stx = mc_rrx;
+      }
+      let mc_rry = floor(mc_ry + 0.5);
+      if (mc_rry >= 1.0) {
+        mc_hy = 1.0;
+        mc_sty = mc_rry;
+      }
+    }
+    let mc_cnt = 0.0;
+    for (let mc_ky = -mc_hy; mc_ky <= mc_hy; mc_ky += 1.0) {
+      for (let mc_kx = -mc_hx; mc_kx <= mc_hx; mc_kx += 1.0) {
+        let mc_qx = x + mc_kx * mc_stx;
+        let mc_qy = y + mc_ky * mc_sty;
+        let mc_pa = clamp(input_a("source", mc_qx, mc_qy, ms_filt, 0.0), 0.0, 1.0);
+        let mc_pv = input_r("source", mc_qx, mc_qy, ms_filt, 0.0);
+        let mc_ia = (mc_pa > 0.00001) ? (1.0 / mc_pa) : 0.0;
+        mC[mc_cnt] = clamp(mc_pv * mc_ia, 0.0, 1.0);
+        mc_cnt = mc_cnt + 1.0;
+      }
+    }
+    for (let mc_i = 1.0; mc_i < mc_cnt; mc_i += 1.0) {
+      let mc_key = mC[mc_i];
+      let mc_j = mc_i - 1.0;
+      let mc_go = 1.0;
+      while (mc_go > 0.5) {
+        if (mc_j < 0.0) {
+          mc_go = 0.0;
+        } else if (mC[mc_j] <= mc_key) {
+          mc_go = 0.0;
+        } else {
+          mC[mc_j + 1.0] = mC[mc_j];
+          mc_j = mc_j - 1.0;
+        }
+      }
+      mC[mc_j + 1.0] = mc_key;
+    }
+    ms_medr = clamp(mC[floor(mc_cnt * 0.5)], 0.0, 1.0);
+
+    // G (straight)
+    let mg_rx = clamp(ms_size * ms_srx * ms_grx, 0.0, 80.0);
+    let mg_ry = clamp(ms_size * ms_sry * ms_gry, 0.0, 80.0);
+    let mg_hx = 0.0;
+    let mg_hy = 0.0;
+    let mg_stx = 0.0;
+    let mg_sty = 0.0;
+    if (ms_sub) {
+      if (mg_rx > 0.0001) {
+        mg_hx = 1.0;
+        mg_stx = mg_rx;
+      }
+      if (mg_ry > 0.0001) {
+        mg_hy = 1.0;
+        mg_sty = mg_ry;
+      }
+    } else {
+      let mg_rrx = floor(mg_rx + 0.5);
+      if (mg_rrx >= 1.0) {
+        mg_hx = 1.0;
+        mg_stx = mg_rrx;
+      }
+      let mg_rry = floor(mg_ry + 0.5);
+      if (mg_rry >= 1.0) {
+        mg_hy = 1.0;
+        mg_sty = mg_rry;
+      }
+    }
+    let mg_cnt = 0.0;
+    for (let mg_ky = -mg_hy; mg_ky <= mg_hy; mg_ky += 1.0) {
+      for (let mg_kx = -mg_hx; mg_kx <= mg_hx; mg_kx += 1.0) {
+        let mg_qx = x + mg_kx * mg_stx;
+        let mg_qy = y + mg_ky * mg_sty;
+        let mg_pa = clamp(input_a("source", mg_qx, mg_qy, ms_filt, 0.0), 0.0, 1.0);
+        let mg_pv = input_g("source", mg_qx, mg_qy, ms_filt, 0.0);
+        let mg_ia = (mg_pa > 0.00001) ? (1.0 / mg_pa) : 0.0;
+        mC[mg_cnt] = clamp(mg_pv * mg_ia, 0.0, 1.0);
+        mg_cnt = mg_cnt + 1.0;
+      }
+    }
+    for (let mg_i = 1.0; mg_i < mg_cnt; mg_i += 1.0) {
+      let mg_key = mC[mg_i];
+      let mg_j = mg_i - 1.0;
+      let mg_go = 1.0;
+      while (mg_go > 0.5) {
+        if (mg_j < 0.0) {
+          mg_go = 0.0;
+        } else if (mC[mg_j] <= mg_key) {
+          mg_go = 0.0;
+        } else {
+          mC[mg_j + 1.0] = mC[mg_j];
+          mg_j = mg_j - 1.0;
+        }
+      }
+      mC[mg_j + 1.0] = mg_key;
+    }
+    ms_medg = clamp(mC[floor(mg_cnt * 0.5)], 0.0, 1.0);
+
+    // B (straight)
+    let mb_rx = clamp(ms_size * ms_srx * ms_brx, 0.0, 80.0);
+    let mb_ry = clamp(ms_size * ms_sry * ms_bry, 0.0, 80.0);
+    let mb_hx = 0.0;
+    let mb_hy = 0.0;
+    let mb_stx = 0.0;
+    let mb_sty = 0.0;
+    if (ms_sub) {
+      if (mb_rx > 0.0001) {
+        mb_hx = 1.0;
+        mb_stx = mb_rx;
+      }
+      if (mb_ry > 0.0001) {
+        mb_hy = 1.0;
+        mb_sty = mb_ry;
+      }
+    } else {
+      let mb_rrx = floor(mb_rx + 0.5);
+      if (mb_rrx >= 1.0) {
+        mb_hx = 1.0;
+        mb_stx = mb_rrx;
+      }
+      let mb_rry = floor(mb_ry + 0.5);
+      if (mb_rry >= 1.0) {
+        mb_hy = 1.0;
+        mb_sty = mb_rry;
+      }
+    }
+    let mb_cnt = 0.0;
+    for (let mb_ky = -mb_hy; mb_ky <= mb_hy; mb_ky += 1.0) {
+      for (let mb_kx = -mb_hx; mb_kx <= mb_hx; mb_kx += 1.0) {
+        let mb_qx = x + mb_kx * mb_stx;
+        let mb_qy = y + mb_ky * mb_sty;
+        let mb_pa = clamp(input_a("source", mb_qx, mb_qy, ms_filt, 0.0), 0.0, 1.0);
+        let mb_pv = input_b("source", mb_qx, mb_qy, ms_filt, 0.0);
+        let mb_ia = (mb_pa > 0.00001) ? (1.0 / mb_pa) : 0.0;
+        mC[mb_cnt] = clamp(mb_pv * mb_ia, 0.0, 1.0);
+        mb_cnt = mb_cnt + 1.0;
+      }
+    }
+    for (let mb_i = 1.0; mb_i < mb_cnt; mb_i += 1.0) {
+      let mb_key = mC[mb_i];
+      let mb_j = mb_i - 1.0;
+      let mb_go = 1.0;
+      while (mb_go > 0.5) {
+        if (mb_j < 0.0) {
+          mb_go = 0.0;
+        } else if (mC[mb_j] <= mb_key) {
+          mb_go = 0.0;
+        } else {
+          mC[mb_j + 1.0] = mC[mb_j];
+          mb_j = mb_j - 1.0;
+        }
+      }
+      mC[mb_j + 1.0] = mb_key;
+    }
+    ms_medb = clamp(mC[floor(mb_cnt * 0.5)], 0.0, 1.0);
+
+    // A 
+    let ma_rx = clamp(ms_size * ms_srx * ms_arx, 0.0, 80.0);
+    let ma_ry = clamp(ms_size * ms_sry * ms_ary, 0.0, 80.0);
+    let ma_hx = 0.0;
+    let ma_hy = 0.0;
+    let ma_stx = 0.0;
+    let ma_sty = 0.0;
+    if (ms_sub) {
+      if (ma_rx > 0.0001) {
+        ma_hx = 1.0;
+        ma_stx = ma_rx;
+      }
+      if (ma_ry > 0.0001) {
+        ma_hy = 1.0;
+        ma_sty = ma_ry;
+      }
+    } else {
+      let ma_rrx = floor(ma_rx + 0.5);
+      if (ma_rrx >= 1.0) {
+        ma_hx = 1.0;
+        ma_stx = ma_rrx;
+      }
+      let ma_rry = floor(ma_ry + 0.5);
+      if (ma_rry >= 1.0) {
+        ma_hy = 1.0;
+        ma_sty = ma_rry;
+      }
+    }
+    let ma_cnt = 0.0;
+    for (let ma_ky = -ma_hy; ma_ky <= ma_hy; ma_ky += 1.0) {
+      for (let ma_kx = -ma_hx; ma_kx <= ma_hx; ma_kx += 1.0) {
+        let ma_qx = x + ma_kx * ma_stx;
+        let ma_qy = y + ma_ky * ma_sty;
+        mC[ma_cnt] = clamp(input_a("source", ma_qx, ma_qy, ms_filt, 0.0), 0.0, 1.0);
+        ma_cnt = ma_cnt + 1.0;
+      }
+    }
+    for (let ma_i = 1.0; ma_i < ma_cnt; ma_i += 1.0) {
+      let ma_key = mC[ma_i];
+      let ma_j = ma_i - 1.0;
+      let ma_go = 1.0;
+      while (ma_go > 0.5) {
+        if (ma_j < 0.0) {
+          ma_go = 0.0;
+        } else if (mC[ma_j] <= ma_key) {
+          ma_go = 0.0;
+        } else {
+          mC[ma_j + 1.0] = mC[ma_j];
+          ma_j = ma_j - 1.0;
+        }
+      }
+      mC[ma_j + 1.0] = ma_key;
+    }
+    ms_meda = clamp(mC[floor(ma_cnt * 0.5)], 0.0, 1.0);
+
+  }
+
+  // Optional mask blend: white = median result, black = source.
+  let ms_mask = 1.0;
+  if (param_bool("use_mask")) {
+    ms_mask = clamp(pass_r("mask_blur_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    if (param_bool("invert_mask")) {
+      ms_mask = 1.0 - ms_mask;
+    }
+  }
+  let ms_outr = mix(ms_sr, ms_medr, ms_mask);
+  let ms_outg = mix(ms_sg, ms_medg, ms_mask);
+  let ms_outb = mix(ms_sb, ms_medb, ms_mask);
+  let ms_outa = clamp(mix(ms_sa, ms_meda, ms_mask), 0.0, 1.0);
+
+  // Re-premultiply straight RGB by the filtered alpha.
+  r = clamp(ms_outr * ms_outa, 0.0, 1.0);
+  g = clamp(ms_outg * ms_outa, 0.0, 1.0);
+  b = clamp(ms_outb * ms_outa, 0.0, 1.0);
+  a = ms_outa;
+}

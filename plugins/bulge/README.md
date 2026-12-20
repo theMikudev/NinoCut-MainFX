@@ -50,8 +50,9 @@ Adobe does not publish defaults or ranges for Bulge. NinoCut defaults are Horizo
 `Build.exe --dir plugins\bulge --check --json` then `Build.exe --dir plugins\bulge --json`.
 License MIT. Original NinoCut DSL v3 implementation.
 
-## Fuel budget and verified region limits (NinoCut SDK 1.7.0)
-
-- Host limit: **200,000,000 WASM fuel per image effect call**, fixed per call and independent of resolution. Zero-sample passthrough fails above ~500k pixels (invert passes 800x450, fails 960x540); full-frame 1920x1080/1080x1080 is impossible for any plugin under the current SDK (NinoCut issue #11, fuel scaling).
-- bulge_height = 0: zero-sample early-out passthrough (verified 800x450 ok; fails 960x540+ due host pixel-loop fuel).
-- Non-zero verified maxima (height 25, radii 100): Low AA 288x288 ok / 320x320 fails; High AA 144x144 ok / 160x160 fails.
+## Fuel budget and verified region limits (NinoCut SDK 1.7.0 / 1.8.0)
+- **NinoCut SDK 1.8.0** scales the per-call image fuel budget to `min(2,000,000,000, 200,000,000 + source_pixels * 1024)` (1920x1080 = 2,000,000,000). Zero-sample passthroughs now pass full-frame 1920x1080.
+- **Verified failures with SDK/CLI 1.8.0:** default (Low AA) and `fisheye_globe` (High AA) at 1920x1080 both exhaust the 2B budget — bilinear source sampling costs more than the scaled 1024 fuel/px (MainFX issues #1/#3, upstream NinoCut issue #20).
+- **`bulge_height: 0` is a zero-sample early-out passthrough** (all sampling/math skipped); passes full-frame 1920x1080 under 1.8.0.
+- `antialiasing`: `Low` = 1 bilinear sample (4 channel lookups), `High` = 5 sub-taps (~5x sampling).
+- SDK 1.7.0 verified maximum square layer for non-zero bulge (height 25, radii 100): **Low AA 288x288 ok; 320x320 fails**; **High AA 144x144 ok; 160x160 fails** at 200M fuel. These maxima remain safe lower bounds under 1.8.0; for large layers/full-frame HD use Low AA with a smaller padded region or approximate with NinoCut built-in effects.

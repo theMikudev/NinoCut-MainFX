@@ -1,0 +1,283 @@
+// Universe Soft Gradient Background - NinoCut MainFX (v3)
+// Clean-room implementation from public Maxon/Red Giant Universe documentation of the controls.
+// Generator: looping fractal-noise or source-driven base map, spatial 4-color gradient map,
+// procedural textures with edge mask, elliptical vignette and post contrast. Opaque RGBA8 output.
+output rgba8;
+
+fn sg_blend(b, s, m) =
+  m < 0.5 ? s :
+  m < 1.5 ? b * s :
+  m < 2.5 ? b + s - b * s :
+  m < 3.5 ? ((b < 0.5) ? (2.0 * b * s) : (1.0 - 2.0 * (1.0 - b) * (1.0 - s))) :
+  m < 4.5 ? ((s < 0.5) ? (b - (1.0 - 2.0 * s) * b * (1.0 - b)) : (b + (2.0 * s - 1.0) * (sqrt(b) - b))) :
+  m < 5.5 ? min(1.0, b + s) :
+  m < 6.5 ? min(b, s) :
+  max(b, s);
+
+shader {
+  // --- Normalized pixel coordinates ---
+  let sg_u = (x + 0.5) / max(width, 1.0) - 0.5;
+  let sg_v = (y + 0.5) / max(height, 1.0) - 0.5;
+  let sg_asp = max(width, 1.0) / max(height, 1.0);
+
+  // --- Base map: Source or looping Fractal Noise ---
+  let sg_br = 0.0;
+  let sg_bg = 0.0;
+  let sg_bb = 0.0;
+  let sg_map = 0.0;
+
+  if (param_enum_is("source_image", "Source")) {
+    let sg_sblr = clamp(param("source_blur"), 0.0, 50.0);
+    let sg_pmr = 0.0;
+    let sg_pmg = 0.0;
+    let sg_pmb = 0.0;
+    let sg_pma = 0.0;
+    if (sg_sblr > 0.0001) {
+      // 5-tap cross sampling of premultiplied source, then unpremultiply.
+      for (let sg_k = 0.0; sg_k < 5.0; sg_k += 1.0) {
+        let sg_ox = 0.0;
+        let sg_oy = 0.0;
+        let sg_sw = 1.0;
+        if (sg_k < 0.5) {
+          sg_ox = 0.0; sg_oy = 0.0; sg_sw = 1.0;
+        } else {
+          if (sg_k < 1.5) {
+            sg_ox = sg_sblr; sg_oy = 0.0; sg_sw = 0.5;
+          } else {
+            if (sg_k < 2.5) {
+              sg_ox = -sg_sblr; sg_oy = 0.0; sg_sw = 0.5;
+            } else {
+              if (sg_k < 3.5) {
+                sg_ox = 0.0; sg_oy = sg_sblr; sg_sw = 0.5;
+              } else {
+                sg_ox = 0.0; sg_oy = -sg_sblr; sg_sw = 0.5;
+              }
+            }
+          }
+        }
+        let sg_qx = x + sg_ox;
+        let sg_qy = y + sg_oy;
+        sg_pmr += sg_sw * input_r("source", sg_qx, sg_qy, 1.0, 0.0);
+        sg_pmg += sg_sw * input_g("source", sg_qx, sg_qy, 1.0, 0.0);
+        sg_pmb += sg_sw * input_b("source", sg_qx, sg_qy, 1.0, 0.0);
+        sg_pma += sg_sw * input_a("source", sg_qx, sg_qy, 1.0, 0.0);
+      }
+      let sg_inva = (sg_pma > 0.00001) ? 1.0 / sg_pma : 0.0;
+      sg_br = clamp(sg_pmr * sg_inva, 0.0, 1.0);
+      sg_bg = clamp(sg_pmg * sg_inva, 0.0, 1.0);
+      sg_bb = clamp(sg_pmb * sg_inva, 0.0, 1.0);
+    } else {
+      let sg_ca = clamp(a, 0.0, 1.0);
+      let sg_cinv = (sg_ca > 0.00001) ? 1.0 / sg_ca : 0.0;
+      sg_br = clamp(r * sg_cinv, 0.0, 1.0);
+      sg_bg = clamp(g * sg_cinv, 0.0, 1.0);
+      sg_bb = clamp(b * sg_cinv, 0.0, 1.0);
+    }
+    // Source Adjust: Saturation and Exposure.
+    let sg_sl = 0.2126 * sg_br + 0.7152 * sg_bg + 0.0722 * sg_bb;
+    let sg_sf = 1.0 + clamp(param("saturation"), -100.0, 100.0) / 100.0;
+    sg_br = clamp(mix(sg_sl, sg_br, sg_sf), 0.0, 1.0);
+    sg_bg = clamp(mix(sg_sl, sg_bg, sg_sf), 0.0, 1.0);
+    sg_bb = clamp(mix(sg_sl, sg_bb, sg_sf), 0.0, 1.0);
+    let sg_ev = exp2(clamp(param("exposure"), -4.0, 4.0));
+    sg_br = clamp(sg_br * sg_ev, 0.0, 1.0);
+    sg_bg = clamp(sg_bg * sg_ev, 0.0, 1.0);
+    sg_bb = clamp(sg_bb * sg_ev, 0.0, 1.0);
+    sg_map = clamp(0.2126 * sg_br + 0.7152 * sg_bg + 0.0722 * sg_bb, 0.0, 1.0);
+  } else {
+    // Fractal Noise base: rotate, scale, aspect-stretch, then loop seamlessly by moving the
+    // 2D noise lookup along a circle whose phase completes one full turn per Loop Duration.
+    let sg_rot = radians(clamp(param("rotate"), -180.0, 180.0));
+    let sg_cr = cos(sg_rot);
+    let sg_sr = sin(sg_rot);
+    let sg_rx = sg_u * sg_cr - sg_v * sg_sr;
+    let sg_ry = sg_u * sg_sr + sg_v * sg_cr;
+    let sg_scale = max(clamp(param("scale"), 0.5, 1000.0), 0.5);
+    let sg_nasp = clamp(param("noise_aspect"), 0.1, 500.0) / 100.0;
+    let sg_nx = sg_rx * sg_asp * (sg_scale / 8.0) * sg_nasp;
+    let sg_ny = sg_ry * (sg_scale / 8.0);
+    let sg_phase = 6.2831853 * frame * clamp(param("animation_speed"), 0.0, 10.0) / max(param("loop_duration"), 1.0);
+    let sg_oct = clamp(floor(param_int("complexity") + 0.5), 1.0, 8.0);
+    let sg_n = fbm2(sg_nx + cos(sg_phase) * 0.35, sg_ny + sin(sg_phase) * 0.35, 7.0, sg_oct);
+    if (param_bool("invert")) {
+      sg_n = 1.0 - sg_n;
+    }
+    let sg_con = clamp(param("contrast"), 0.0, 3.0) + 0.5;
+    let sg_nc = clamp((sg_n - 0.5) * sg_con + 0.5, 0.0, 1.0);
+    let sg_nb = clamp(sg_nc + clamp(param("brightness"), -100.0, 100.0) / 100.0 * 0.4, 0.0, 1.0);
+    sg_map = sg_nb;
+    sg_br = sg_nb;
+    sg_bg = sg_nb;
+    sg_bb = sg_nb;
+  }
+
+  // --- Color Map: spatial 4-color gradient evaluated at gradient coordinate t ---
+  let sg_gcx = clamp(param_x("gradient_center"), -1.0, 2.0);
+  let sg_gcy = clamp(param_y("gradient_center"), -1.0, 2.0);
+  let sg_gs = clamp(param("gradient_scale"), 0.0, 4.0);
+  let sg_t = 0.0;
+  if (param_enum_is("gradient_type", "Linear")) {
+    sg_t = clamp((sg_gcy - (y + 0.5) / max(height, 1.0)) * sg_gs + 0.5, 0.0, 1.0);
+  } else {
+    let sg_gdx = ((x + 0.5) / max(width, 1.0) - sg_gcx) * sg_asp;
+    let sg_gdy = (y + 0.5) / max(height, 1.0) - sg_gcy;
+    let sg_gr = hypot(sg_gdx, sg_gdy) / max(sg_gs * 0.5, 0.0001);
+    sg_t = clamp(1.0 - sg_gr, 0.0, 1.0);
+  }
+  if (param_enum_is("source_image", "Source")) {
+    sg_t = clamp(sg_t + (sg_map - 0.5) * 0.6, 0.0, 1.0);
+  }
+
+  let sg_shr = clamp(param_r("shadow"), 0.0, 1.0);
+  let sg_shg = clamp(param_g("shadow"), 0.0, 1.0);
+  let sg_shb = clamp(param_b("shadow"), 0.0, 1.0);
+  let sg_mlr = clamp(param_r("mid_low"), 0.0, 1.0);
+  let sg_mlg = clamp(param_g("mid_low"), 0.0, 1.0);
+  let sg_mlb = clamp(param_b("mid_low"), 0.0, 1.0);
+  let sg_mhr = clamp(param_r("mid_high"), 0.0, 1.0);
+  let sg_mhg = clamp(param_g("mid_high"), 0.0, 1.0);
+  let sg_mhb = clamp(param_b("mid_high"), 0.0, 1.0);
+  let sg_hir = clamp(param_r("highlight"), 0.0, 1.0);
+  let sg_hig = clamp(param_g("highlight"), 0.0, 1.0);
+  let sg_hib = clamp(param_b("highlight"), 0.0, 1.0);
+  let sg_pl = clamp(param("mid_low_adjust"), 0.0, 100.0) / 100.0;
+  let sg_ph = clamp(param("mid_high_adjust"), 0.0, 100.0) / 100.0;
+
+  let sg_grr = sg_shr;
+  let sg_grg = sg_shg;
+  let sg_grb = sg_shb;
+  if (sg_pl <= sg_ph) {
+    if (sg_t < sg_pl) {
+      let sg_k1 = sg_t / max(sg_pl, 0.0001);
+      sg_grr = mix(sg_shr, sg_mlr, sg_k1);
+      sg_grg = mix(sg_shg, sg_mlg, sg_k1);
+      sg_grb = mix(sg_shb, sg_mlb, sg_k1);
+    } else {
+      if (sg_t < sg_ph) {
+        let sg_k2 = (sg_t - sg_pl) / max(sg_ph - sg_pl, 0.0001);
+        sg_grr = mix(sg_mlr, sg_mhr, sg_k2);
+        sg_grg = mix(sg_mlg, sg_mhg, sg_k2);
+        sg_grb = mix(sg_mlb, sg_mhb, sg_k2);
+      } else {
+        let sg_k3 = (sg_t - sg_ph) / max(1.0 - sg_ph, 0.0001);
+        sg_grr = mix(sg_mhr, sg_hir, sg_k3);
+        sg_grg = mix(sg_mhg, sg_hig, sg_k3);
+        sg_grb = mix(sg_mhb, sg_hib, sg_k3);
+      }
+    }
+  } else {
+    // Inverted Mid High/Mid Low ordering creates a hard edge at Mid Low Adjust.
+    if (sg_t < sg_pl) {
+      let sg_k4 = sg_t / max(sg_pl, 0.0001);
+      sg_grr = mix(sg_shr, sg_mlr, sg_k4);
+      sg_grg = mix(sg_shg, sg_mlg, sg_k4);
+      sg_grb = mix(sg_shb, sg_mlb, sg_k4);
+    } else {
+      let sg_k5 = (sg_t - sg_pl) / max(1.0 - sg_pl, 0.0001);
+      sg_grr = mix(sg_mhr, sg_hir, sg_k5);
+      sg_grg = mix(sg_mhg, sg_hig, sg_k5);
+      sg_grb = mix(sg_mhb, sg_hib, sg_k5);
+    }
+  }
+
+  // Composite color map over base map with Blend Mode and Color Mix.
+  let sg_cm = clamp(param("color_mix"), 0.0, 100.0) / 100.0;
+  let sg_bm = param_enum("blend_mode");
+  let sg_colr = clamp(mix(sg_br, sg_blend(sg_br, sg_grr, sg_bm), sg_cm), 0.0, 1.0);
+  let sg_colg = clamp(mix(sg_bg, sg_blend(sg_bg, sg_grg, sg_bm), sg_cm), 0.0, 1.0);
+  let sg_colb = clamp(mix(sg_bb, sg_blend(sg_bb, sg_grb, sg_bm), sg_cm), 0.0, 1.0);
+
+  // --- Texture stage ---
+  let sg_tkind = param_enum("texture");
+  let sg_top = clamp(param("texture_opacity"), 0.0, 100.0) / 100.0;
+  if (sg_tkind > 0.5 && sg_top > 0.0001) {
+    let sg_ts = clamp(param("texture_scale"), 0.1, 20.0);
+    let sg_tcx = param_x("texture_center");
+    let sg_tcy = param_y("texture_center");
+    let sg_tx = (((x + 0.5) / max(width, 1.0)) - sg_tcx) * sg_asp * sg_ts * 4.0;
+    let sg_ty = (((y + 0.5) / max(height, 1.0)) - sg_tcy) * sg_ts * 4.0;
+    let sg_tex = 0.5;
+    if (sg_tkind < 1.5) {
+      // Texture 1: soft fractal clouds.
+      sg_tex = fbm2(sg_tx * 0.5 + 5.0, sg_ty * 0.5 + 3.0, 17.0, 4.0);
+    } else {
+      if (sg_tkind < 2.5) {
+        // Texture 2: fine grain.
+        sg_tex = 0.7 * fbm2(sg_tx * 1.8 + 1.0, sg_ty * 1.8 + 2.0, 23.0, 3.0) + 0.3 * hash3(x * 0.71 + 1.1, y * 0.93 + 4.2, 5.0);
+      } else {
+        if (sg_tkind < 3.5) {
+          // Texture 3: brushed streaks.
+          let sg_fw = fbm2(sg_tx * 0.35 + 2.0, sg_ty * 0.35 + 9.0, 29.0, 2.0);
+          sg_tex = 0.5 + 0.5 * sin((sg_tx * 0.8 + sg_ty * 2.4 + sg_fw * 4.0) * 2.5);
+        } else {
+          if (sg_tkind < 4.5) {
+            // Texture 4: cellular mosaic.
+            let sg_wf = worley2(sg_tx * 0.7 + 1.3, sg_ty * 0.7 + 4.1, 31.0);
+            sg_tex = clamp(sg_wf * 1.4, 0.0, 1.0);
+          } else {
+            if (sg_tkind < 5.5) {
+              // Texture 5: painted directional strokes.
+              let sg_warp = fbm2(sg_tx * 0.3 + 3.0, sg_ty * 0.3 + 6.0, 37.0, 2.0);
+              sg_tex = fbm2(sg_tx * 0.9 + sg_warp * 2.2, sg_ty * 2.8 + sg_warp * 0.8, 41.0, 3.0);
+            } else {
+              // Texture 6: linen weave.
+              let sg_w1 = 0.5 + 0.5 * sin(sg_tx * 9.0 + sg_ty * 0.7);
+              let sg_w2 = 0.5 + 0.5 * sin(sg_ty * 9.0 + sg_tx * 0.7);
+              sg_tex = clamp(0.5 + 0.35 * (sg_w1 - 0.5) + 0.35 * (sg_w2 - 0.5) + 0.3 * (fbm2(sg_tx * 0.6 + 7.0, sg_ty * 0.6 + 2.0, 43.0, 2.0) - 0.5), 0.0, 1.0);
+            }
+          }
+        }
+      }
+    }
+    // Texture Contrast and Texture Blur (softening toward neutral 0.5).
+    let sg_tcon = clamp(param("texture_contrast"), 0.1, 4.0);
+    sg_tex = clamp((sg_tex - 0.5) * (0.5 + 0.5 * sg_tcon) + 0.5, 0.0, 1.0);
+    let sg_tblur = clamp(param("texture_blur"), 0.0, 50.0) / 50.0;
+    sg_tex = mix(sg_tex, 0.5, sg_tblur * 0.75);
+
+    // Texture Colorize blends the gray texture toward Mid Low color.
+    let sg_tcol = clamp(param("texture_colorize"), 0.0, 100.0) / 100.0;
+    let sg_ter = mix(sg_tex, sg_tex * 0.35 + sg_mlr * 0.65, sg_tcol);
+    let sg_teg = mix(sg_tex, sg_tex * 0.35 + sg_mlg * 0.65, sg_tcol);
+    let sg_teb = mix(sg_tex, sg_tex * 0.35 + sg_mlb * 0.65, sg_tcol);
+
+    // Edge-biased texture mask: texture at edges, clear toward center.
+    let sg_tmask = 1.0;
+    if (param_bool("enable_mask")) {
+      let sg_mdx = ((x + 0.5) / max(width, 1.0)) - param_x("mask_center");
+      let sg_mdy = ((y + 0.5) / max(height, 1.0)) - param_y("mask_center");
+      let sg_md = hypot(sg_mdx, sg_mdy * max(param("texture_aspect"), 0.0));
+      let sg_mscale = clamp(param("mask_scale"), 0.0, 2000.0) / 100.0;
+      let sg_rclear = sg_mscale * 0.18;
+      let sg_mwid = max(clamp(param("texture_falloff"), 0.0, 10.0), 0.01) * 0.35;
+      sg_tmask = smoothstep(sg_rclear, sg_rclear + sg_mwid, sg_md);
+    }
+    let sg_ta = sg_top * sg_tmask;
+    let sg_tmode = param_enum("texture_blend_mode");
+    sg_colr = mix(sg_colr, sg_blend(sg_colr, sg_ter, sg_tmode), sg_ta);
+    sg_colg = mix(sg_colg, sg_blend(sg_colg, sg_teg, sg_tmode), sg_ta);
+    sg_colb = mix(sg_colb, sg_blend(sg_colb, sg_teb, sg_tmode), sg_ta);
+  }
+
+  // --- Vignette stage ---
+  let sg_vx = ((x + 0.5) / max(width, 1.0)) - param_x("vignette_center");
+  let sg_vy = (((y + 0.5) / max(height, 1.0)) - param_y("vignette_center")) * max(param("vignette_aspect"), 0.0) / 0.8;
+  let sg_vd = hypot(sg_vx, sg_vy);
+  let sg_vr = clamp(param("vignette_radius"), 0.01, 2.0);
+  let sg_vw = max(clamp(param("vignette_falloff"), 0.0, 10.0), 0.002) * 0.5 + 0.02;
+  let sg_vm = smoothstep(sg_vr, sg_vr + sg_vw, sg_vd) * clamp(param("vignette_strength"), 0.0, 100.0) / 100.0;
+  let sg_vcr = clamp(param_r("vignette_color"), 0.0, 1.0);
+  let sg_vcg = clamp(param_g("vignette_color"), 0.0, 1.0);
+  let sg_vcb = clamp(param_b("vignette_color"), 0.0, 1.0);
+  sg_colr = clamp(mix(sg_colr, sg_vcr, sg_vm), 0.0, 1.0);
+  sg_colg = clamp(mix(sg_colg, sg_vcg, sg_vm), 0.0, 1.0);
+  sg_colb = clamp(mix(sg_colb, sg_vcb, sg_vm), 0.0, 1.0);
+
+  // --- Post Contrast and opaque RGBA8 output ---
+  let sg_pc = clamp(param("post_contrast"), -4.0, 4.0);
+  let sg_pf = (sg_pc >= 0.0) ? (1.0 + sg_pc) : (1.0 / (1.0 - sg_pc));
+  r = clamp((sg_colr - 0.5) * sg_pf + 0.5, 0.0, 1.0);
+  g = clamp((sg_colg - 0.5) * sg_pf + 0.5, 0.0, 1.0);
+  b = clamp((sg_colb - 0.5) * sg_pf + 0.5, 0.0, 1.0);
+  a = 1.0;
+}

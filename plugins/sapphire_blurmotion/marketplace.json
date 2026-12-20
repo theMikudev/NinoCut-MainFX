@@ -1,0 +1,433 @@
+{
+  "schema": "ninocut.plugin/v3",
+  "id": "com.themikudev.mainfx.sapphire_blurmotion",
+  "name": "BlurMotion",
+  "type": "effect",
+  "description": "Clean-room remake of Sapphire BlurMotion: motion blur between From and To zoom/rotate/shift transforms with Center, Exposure Bias, Blur Color/Mono, Brightness, separate X/Y Wrap (No/Tile/Reflect), Blur Res, Subpixel, Crop input, optional Matte and Opacity modes.",
+  "author": "theMikudev",
+  "license": "MIT",
+  "skills": [
+    "SKILL.md"
+  ],
+  "effect": {
+    "name": "BlurMotion",
+    "description": "Produces motion blur between two spatial transformations (From and To zoom, rotation and shift). Accumulates 12/8/4 samples along the interpolated From->To path (Full/Half/Quarter Blur Res) with Exposure Bias weighting, optional Blur Mono, Brightness, per-axis Wrap modes, Subpixel quality, Crop borders, optional matte scaling the blur amount, and Normal/All Opaque/As Premult opacity handling.",
+    "params": [
+      {
+        "name": "mode",
+        "type": "enum",
+        "default": "Blur Color",
+        "options": [
+          "Blur Color",
+          "Blur Mono"
+        ],
+        "label": "Mode",
+        "group": "Main",
+        "animatable": false,
+        "description": "Blur Color blurs all channels of the source; Blur Mono converts the source to monochrome (Rec.709 luma) and blurs the resulting single channel."
+      },
+      {
+        "name": "center",
+        "type": "vec2",
+        "default": [
+          0,
+          0
+        ],
+        "label": "Center",
+        "group": "Transform",
+        "description": "Center of rotation and zoom as a normalized offset from the frame center: [0,0] = frame center, [1,1] = bottom-right corner (x scaled by width, y by height). Make Shift zero for this location to be meaningful."
+      },
+      {
+        "name": "from_z",
+        "type": "float",
+        "default": 1,
+        "min": 0.001,
+        "max": 100,
+        "label": "From Z Dist",
+        "group": "From",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Distance of the From transformation. Increase to zoom out, decrease to zoom in (scale = 1/Z about Center when Shift is zero)."
+      },
+      {
+        "name": "from_rotate",
+        "type": "float",
+        "default": 0,
+        "min": -3600,
+        "max": 3600,
+        "label": "From Rotate",
+        "group": "From",
+        "unit": "degrees",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Rotation angle of the From transformation about Center, in degrees (positive = clockwise). Docs range any; clean-room cap -3600..3600."
+      },
+      {
+        "name": "from_shift",
+        "type": "vec2",
+        "default": [
+          0,
+          0
+        ],
+        "label": "From Shift",
+        "group": "From",
+        "description": "Horizontal and vertical translation of the From transformation in normalized frame fractions (x * width, y * height). Non-zero makes Center less meaningful."
+      },
+      {
+        "name": "to_z",
+        "type": "float",
+        "default": 0.8,
+        "min": 0.001,
+        "max": 100,
+        "label": "To Z Dist",
+        "group": "To",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Distance of the To transformation. Default 0.8 with From Z Dist 1 zooms in toward Center."
+      },
+      {
+        "name": "to_rotate",
+        "type": "float",
+        "default": 0,
+        "min": -3600,
+        "max": 3600,
+        "label": "To Rotate",
+        "group": "To",
+        "unit": "degrees",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Rotation angle of the To transformation about Center, in degrees (positive = clockwise)."
+      },
+      {
+        "name": "to_shift",
+        "type": "vec2",
+        "default": [
+          0,
+          0
+        ],
+        "label": "To Shift",
+        "group": "To",
+        "description": "Horizontal and vertical translation of the To transformation in normalized frame fractions."
+      },
+      {
+        "name": "exposure_bias",
+        "type": "float",
+        "default": 0.5,
+        "min": 0,
+        "max": 1,
+        "label": "Exposure Bias",
+        "group": "Main",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Variable exposure along the From->To path: 0 weights the From end more, 0.5 weights all samples equally, 1 weights the To end more. Clean-room linear tilt weight 1 + (2*bias - 1)*(2t - 1)."
+      },
+      {
+        "name": "brightness",
+        "type": "float",
+        "default": 1,
+        "min": 0,
+        "max": 8,
+        "label": "Brightness",
+        "group": "Result",
+        "unit": "x",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Scales brightness (RGB) of the motion-blurred result. Docs range 0 or greater; clean-room cap 8."
+      },
+      {
+        "name": "wrap_x",
+        "type": "enum",
+        "default": "No",
+        "options": [
+          "No",
+          "Tile",
+          "Reflect"
+        ],
+        "label": "Wrap X",
+        "group": "Wrap",
+        "animatable": false,
+        "description": "Horizontal access outside the source: No = black/transparent beyond borders, Tile = repeat, Reflect = mirrored repeat."
+      },
+      {
+        "name": "wrap_y",
+        "type": "enum",
+        "default": "No",
+        "options": [
+          "No",
+          "Tile",
+          "Reflect"
+        ],
+        "label": "Wrap Y",
+        "group": "Wrap",
+        "animatable": false,
+        "description": "Vertical access outside the source: No = black/transparent beyond borders, Tile = repeat, Reflect = mirrored repeat."
+      },
+      {
+        "name": "blur_res",
+        "type": "enum",
+        "default": "Full",
+        "options": [
+          "Full",
+          "Half",
+          "Quarter"
+        ],
+        "label": "Blur Res",
+        "group": "Main",
+        "animatable": false,
+        "description": "Motion blur quality/fuel tradeoff. Clean-room approximation of resolution factor: path samples per pixel: Full = 12, Half = 8, Quarter = 4 (fewer samples along the trajectory; no separate low-res buffer)."
+      },
+      {
+        "name": "subpixel",
+        "type": "bool",
+        "default": true,
+        "label": "Subpixel",
+        "group": "Main",
+        "animatable": false,
+        "description": "On: bilinear sampling at fractional coordinates for smoother, higher-quality blur. Off: nearest sampling (faster, stepped motion)."
+      },
+      {
+        "name": "use_matte",
+        "type": "bool",
+        "default": false,
+        "label": "Use Matte Input (NinoCut)",
+        "group": "Matte",
+        "animatable": false,
+        "description": "NinoCut switch for the optional matte input: when on, the amount of motion blur at each destination pixel is scaled by the matte (white = full blur, black = unblurred source). Default off, matching Sapphire Matte: None."
+      },
+      {
+        "name": "blur_matte",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 100,
+        "label": "Blur Matte",
+        "group": "Matte",
+        "unit": "pixels (Gaussian sigma)",
+        "ui": "slider",
+        "animatable": false,
+        "description": "Blurs the matte input before use (Gaussian sigma in source pixels, normalized 5-tap separable approximation, capped 100). No effect unless Use Matte Input is on."
+      },
+      {
+        "name": "invert_matte",
+        "type": "bool",
+        "default": false,
+        "label": "Invert Matte",
+        "group": "Matte",
+        "animatable": false,
+        "description": "Inverts the matte so the blur amount scales where the matte is black instead of white."
+      },
+      {
+        "name": "matte_use",
+        "type": "enum",
+        "default": "Luma",
+        "options": [
+          "Luma",
+          "Alpha"
+        ],
+        "label": "Matte Use",
+        "group": "Matte",
+        "animatable": false,
+        "description": "How the matte input becomes a monochrome matte: Luma = Rec.709 luminance of straight matte RGB; Alpha = matte alpha only."
+      },
+      {
+        "name": "opacity",
+        "type": "enum",
+        "default": "Normal",
+        "options": [
+          "Normal",
+          "All Opaque",
+          "As Premult"
+        ],
+        "label": "Opacity",
+        "group": "Result",
+        "animatable": false,
+        "description": "Opacity handling: Normal unpremultiplies source, blurs straight RGB + alpha and re-premultiplies; All Opaque ignores alpha (output alpha 1); As Premult blurs stored premultiplied channels and outputs premultiplied."
+      },
+      {
+        "name": "crop_top",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 1024,
+        "label": "Crop Top",
+        "group": "Crop",
+        "unit": "pixels",
+        "ui": "slider",
+        "animatable": false,
+        "description": "Crops this many pixels from the top of the source for processing. Exposed borders are transparent with Wrap No, or wrapped with Tile/Reflect. Clean-room coordinate crop."
+      },
+      {
+        "name": "crop_bottom",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 1024,
+        "label": "Crop Bottom",
+        "group": "Crop",
+        "unit": "pixels",
+        "ui": "slider",
+        "animatable": false,
+        "description": "Crops this many pixels from the bottom of the source."
+      },
+      {
+        "name": "crop_left",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 1024,
+        "label": "Crop Left",
+        "group": "Crop",
+        "unit": "pixels",
+        "ui": "slider",
+        "animatable": false,
+        "description": "Crops this many pixels from the left of the source."
+      },
+      {
+        "name": "crop_right",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 1024,
+        "label": "Crop Right",
+        "group": "Crop",
+        "unit": "pixels",
+        "ui": "slider",
+        "animatable": false,
+        "description": "Crops this many pixels from the right of the source."
+      }
+    ],
+    "output": {
+      "formats": [
+        "rgba8"
+      ],
+      "dimensions": "same"
+    },
+    "inputs": [
+      {
+        "name": "matte",
+        "role": "matte",
+        "required": false,
+        "description": "Optional matte image (--effect-input matte=<image>), used when use_matte is on. White scales the motion blur to full strength, black leaves the source unblurred. A missing input samples as 0, so keep use_matte off unless a matte is supplied."
+      }
+    ],
+    "presets": [
+      {
+        "name": "zoom_in_default",
+        "description": "Documented Sapphire defaults: From Z Dist 1 to To Z Dist 0.8 (zoom blur toward center).",
+        "params": {
+          "from_z": 1,
+          "to_z": 0.8
+        }
+      },
+      {
+        "name": "zoom_out_pull",
+        "description": "Pull zoom blur from Z 1 to Z 1.35.",
+        "params": {
+          "from_z": 1,
+          "to_z": 1.35
+        }
+      },
+      {
+        "name": "spin_clockwise",
+        "description": "20 degree clockwise rotation blur about the frame center.",
+        "params": {
+          "from_rotate": 0,
+          "to_rotate": 20,
+          "to_z": 1
+        }
+      },
+      {
+        "name": "directional_slide",
+        "description": "Horizontal directional blur from shift -0.12 to +0.12 frame widths.",
+        "params": {
+          "from_shift": [
+            -0.12,
+            0
+          ],
+          "to_shift": [
+            0.12,
+            0
+          ],
+          "from_z": 1,
+          "to_z": 1
+        }
+      },
+      {
+        "name": "diagonal_whip",
+        "description": "Diagonal whip-pan blur from [-0.1,-0.08] to [0.1,0.08].",
+        "params": {
+          "from_shift": [
+            -0.1,
+            -0.08
+          ],
+          "to_shift": [
+            0.1,
+            0.08
+          ],
+          "from_z": 1,
+          "to_z": 1
+        }
+      },
+      {
+        "name": "radial_spin_combo",
+        "description": "Combined zoom-in (Z 0.6) and 12 degree clockwise spin with 0.6 exposure bias toward the To end.",
+        "params": {
+          "to_z": 0.6,
+          "to_rotate": 12,
+          "exposure_bias": 0.6
+        }
+      },
+      {
+        "name": "mono_zoom",
+        "description": "Monochrome (Blur Mono) zoom blur from Z 1 to 0.75.",
+        "params": {
+          "mode": "Blur Mono",
+          "from_z": 1,
+          "to_z": 0.75
+        }
+      },
+      {
+        "name": "tile_zoom_out",
+        "description": "Tiled wrap zoom-out blur from Z 1 to 1.4 on both axes.",
+        "params": {
+          "wrap_x": "Tile",
+          "wrap_y": "Tile",
+          "from_z": 1,
+          "to_z": 1.4
+        }
+      },
+      {
+        "name": "matte_luma_zoom",
+        "description": "Zoom-in blur (To Z 0.7) scaled by blurred matte luma (supply --effect-input matte=...).",
+        "params": {
+          "use_matte": true,
+          "matte_use": "Luma",
+          "blur_matte": 2,
+          "to_z": 0.7
+        }
+      },
+      {
+        "name": "crop_reflect_shift",
+        "description": "Reflected 2 px cropped source with a gentle diagonal shift blur and +5% brightness.",
+        "params": {
+          "crop_top": 2,
+          "crop_bottom": 2,
+          "crop_left": 2,
+          "crop_right": 2,
+          "wrap_x": "Reflect",
+          "wrap_y": "Reflect",
+          "from_shift": [
+            0,
+            0
+          ],
+          "to_shift": [
+            0.08,
+            0.05
+          ],
+          "to_z": 1,
+          "brightness": 1.05
+        }
+      }
+    ]
+  }
+}

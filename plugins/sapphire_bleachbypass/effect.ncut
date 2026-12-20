@@ -1,0 +1,268 @@
+// BleachBypass - NinoCut MainFX (v3)
+// Clean-room remake of Boris FX Sapphire 2027 "BleachBypass" (S_BleachBypass) from public docs.
+// Passes: bleach base -> soft focus H/V -> optional mask prep/blur H/V -> post controls + grain shader.
+output rgba8;
+
+// Normalized 5-tap Gaussian weights at k = -2,-1,0,+1,+2 (exp(-0.5*k^2) / 2.4837318858).
+fn bb_gw(k) =
+  (k == 0.0) ? 0.40261995 :
+  (((k == 1.0) || (k == -1.0)) ? 0.24420134 : 0.05448868);
+
+// Per-channel tonal grain weight: Grain Amp Darks at c = 0, 1 at midtones, Grain Amp Brights at c = 1.
+fn bb_tone(c, dk, br) =
+  (c < 0.5) ? mix(dk, 1.0, c * 2.0) : mix(1.0, br, (c - 0.5) * 2.0);
+
+// Deterministic grain sample in [-1, 1]. blur <= 0: per-pixel hash; blur > 0: smooth value noise with coarser features.
+fn bb_grain(qx, qy, seed, fr, ch, blur) =
+  (blur <= 0.0001) ?
+    (hash2(qx + ch * 37.7 + seed * 13.1 + fr * 5.3, qy + ch * 91.3 + seed * 7.7 + fr * 11.9) * 2.0 - 1.0) :
+    (noise2((qx + ch * 37.7 + seed * 13.1 + fr * 5.3) / (1.0 + blur), (qy + ch * 91.3 + seed * 7.7 + fr * 11.9) / (1.0 + blur), seed + fr * 1.7) * 2.0 - 1.0);
+
+// Pass 1: bleach bypass base on working channels (straight for Normal/All Opaque, stored premult for As Premult).
+pass base : rgba32f {
+  let bs_pre = param_enum_is("opacity", "As Premult");
+  let bs_sa = clamp(a, 0.0, 1.0);
+  let bs_wr = r;
+  let bs_wg = g;
+  let bs_wb = b;
+  if (!bs_pre) {
+    let bs_inv = (bs_sa > 0.00001) ? (1.0 / bs_sa) : 0.0;
+    bs_wr = clamp(r * bs_inv, 0.0, 1.0);
+    bs_wg = clamp(g * bs_inv, 0.0, 1.0);
+    bs_wb = clamp(b * bs_inv, 0.0, 1.0);
+  } else {
+    bs_wr = clamp(r, 0.0, 1.0);
+    bs_wg = clamp(g, 0.0, 1.0);
+    bs_wb = clamp(b, 0.0, 1.0);
+  }
+  // Rec.709 luma of the working channels; overlay(source, luma) = silver-retention bleach result.
+  let bs_y = clamp(0.2126 * bs_wr + 0.7152 * bs_wg + 0.0722 * bs_wb, 0.0, 1.0);
+  let bs_br = (bs_wr < 0.5) ? (2.0 * bs_wr * bs_y) : (1.0 - 2.0 * (1.0 - bs_wr) * (1.0 - bs_y));
+  let bs_bg = (bs_wg < 0.5) ? (2.0 * bs_wg * bs_y) : (1.0 - 2.0 * (1.0 - bs_wg) * (1.0 - bs_y));
+  let bs_bb = (bs_wb < 0.5) ? (2.0 * bs_wb * bs_y) : (1.0 - 2.0 * (1.0 - bs_wb) * (1.0 - bs_y));
+  let bs_amt = clamp(param("amount"), 0.0, 4.0);
+  r = mix(bs_wr, bs_br, bs_amt);
+  g = mix(bs_wg, bs_bg, bs_amt);
+  b = mix(bs_wb, bs_bb, bs_amt);
+  a = 1.0;
+}
+
+// Pass 2: horizontal 5-tap Gaussian Soft Focus blur of the base RGB (copy when Soft Focus is 0).
+pass soft_h : rgba32f {
+  let fh_sf = clamp(param("soft_focus"), 0.0, 8.0);
+  if (fh_sf <= 0.0001) {
+    r = pass_r("base", 0.0, 0.0, 0.0, 0.0);
+    g = pass_g("base", 0.0, 0.0, 0.0, 0.0);
+    b = pass_b("base", 0.0, 0.0, 0.0, 0.0);
+    a = 1.0;
+  } else {
+    let fh_sig = min(fh_sf * 0.05 * min(width, height), 32.0);
+    r = 0.0;
+    g = 0.0;
+    b = 0.0;
+    for (let fh_k = -2.0; fh_k <= 2.0; fh_k += 1.0) {
+      let fh_o = fh_k * fh_sig;
+      let fh_w = bb_gw(fh_k);
+      r += fh_w * pass_r("base", fh_o, 0.0, 1.0, 0.0);
+      g += fh_w * pass_g("base", fh_o, 0.0, 1.0, 0.0);
+      b += fh_w * pass_b("base", fh_o, 0.0, 1.0, 0.0);
+    }
+    a = 1.0;
+  }
+}
+
+// Pass 3: vertical 5-tap Gaussian Soft Focus blur of the horizontal pass RGB (copy when Soft Focus is 0).
+pass soft_v : rgba32f {
+  let fv_sf = clamp(param("soft_focus"), 0.0, 8.0);
+  if (fv_sf <= 0.0001) {
+    r = pass_r("soft_h", 0.0, 0.0, 0.0, 0.0);
+    g = pass_g("soft_h", 0.0, 0.0, 0.0, 0.0);
+    b = pass_b("soft_h", 0.0, 0.0, 0.0, 0.0);
+    a = 1.0;
+  } else {
+    let fv_sig = min(fv_sf * 0.05 * min(width, height), 32.0);
+    r = 0.0;
+    g = 0.0;
+    b = 0.0;
+    for (let fv_k = -2.0; fv_k <= 2.0; fv_k += 1.0) {
+      let fv_o = fv_k * fv_sig;
+      let fv_w = bb_gw(fv_k);
+      r += fv_w * pass_r("soft_h", 0.0, fv_o, 1.0, 0.0);
+      g += fv_w * pass_g("soft_h", 0.0, fv_o, 1.0, 0.0);
+      b += fv_w * pass_b("soft_h", 0.0, fv_o, 1.0, 0.0);
+    }
+    a = 1.0;
+  }
+}
+
+// Pass 4: optional mask -> monochrome matte (0 when Use Mask Input is off).
+pass mask_prep : rgba32f {
+  let mp_m = 0.0;
+  if (param_bool("use_mask")) {
+    if (param_enum_is("mask_use", "Alpha")) {
+      mp_m = clamp(input_a("mask", x, y, 0.0, 0.0), 0.0, 1.0);
+    } else {
+      let mp_ma = clamp(input_a("mask", x, y, 0.0, 0.0), 0.0, 1.0);
+      let mp_inv = (mp_ma > 0.00001) ? (1.0 / mp_ma) : 0.0;
+      let mp_mr = clamp(input_r("mask", x, y, 0.0, 0.0) * mp_inv, 0.0, 1.0);
+      let mp_mg = clamp(input_g("mask", x, y, 0.0, 0.0) * mp_inv, 0.0, 1.0);
+      let mp_mb = clamp(input_b("mask", x, y, 0.0, 0.0) * mp_inv, 0.0, 1.0);
+      mp_m = clamp(0.2126 * mp_mr + 0.7152 * mp_mg + 0.0722 * mp_mb, 0.0, 1.0);
+    }
+  }
+  r = mp_m;
+  g = mp_m;
+  b = mp_m;
+  a = 1.0;
+}
+
+// Pass 5: horizontal 5-tap Gaussian mask blur or copy/zero.
+pass mask_blur_h : rgba32f {
+  let mh_bh = clamp(param("blur_mask"), 0.0, 100.0);
+  let mh_ah = 0.0;
+  if (!param_bool("use_mask")) {
+    mh_ah = 0.0;
+  } else if (mh_bh < 0.0001) {
+    mh_ah = pass_r("mask_prep", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    for (let mh_kh = -2.0; mh_kh <= 2.0; mh_kh += 1.0) {
+      mh_ah = mh_ah + bb_gw(mh_kh) * pass_r("mask_prep", mh_kh * mh_bh, 0.0, 1.0, 0.0);
+    }
+  }
+  r = mh_ah;
+  g = mh_ah;
+  b = mh_ah;
+  a = 1.0;
+}
+
+// Pass 6: vertical 5-tap Gaussian mask blur or copy/zero.
+pass mask_blur_v : rgba32f {
+  let mv_bv = clamp(param("blur_mask"), 0.0, 100.0);
+  let mv_av = 0.0;
+  if (!param_bool("use_mask")) {
+    mv_av = 0.0;
+  } else if (mv_bv < 0.0001) {
+    mv_av = pass_r("mask_blur_h", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    for (let mv_kv = -2.0; mv_kv <= 2.0; mv_kv += 1.0) {
+      mv_av = mv_av + bb_gw(mv_kv) * pass_r("mask_blur_h", 0.0, mv_kv * mv_bv, 1.0, 0.0);
+    }
+  }
+  r = mv_av;
+  g = mv_av;
+  b = mv_av;
+  a = 1.0;
+}
+
+shader {
+  let bb_sa = clamp(a, 0.0, 1.0);
+  let bb_sr = clamp(r, 0.0, 1.0);
+  let bb_sg = clamp(g, 0.0, 1.0);
+  let bb_sb = clamp(b, 0.0, 1.0);
+  let bb_pre = param_enum_is("opacity", "As Premult");
+  let bb_all = param_enum_is("opacity", "All Opaque");
+
+  // Base pass + optional Soft Focus blend (weight clamp(soft_focus, 0, 1)).
+  let bb_b0r = pass_r("base", 0.0, 0.0, 0.0, 0.0);
+  let bb_b0g = pass_g("base", 0.0, 0.0, 0.0, 0.0);
+  let bb_b0b = pass_b("base", 0.0, 0.0, 0.0, 0.0);
+  let bb_sf = clamp(param("soft_focus"), 0.0, 8.0);
+  let bb_wr = bb_b0r;
+  let bb_wg = bb_b0g;
+  let bb_wb = bb_b0b;
+  if (bb_sf > 0.0001) {
+    let bb_wsv = clamp(bb_sf, 0.0, 1.0);
+    bb_wr = mix(bb_b0r, pass_r("soft_v", 0.0, 0.0, 0.0, 0.0), bb_wsv);
+    bb_wg = mix(bb_b0g, pass_g("soft_v", 0.0, 0.0, 0.0, 0.0), bb_wsv);
+    bb_wb = mix(bb_b0b, pass_b("soft_v", 0.0, 0.0, 0.0, 0.0), bb_wsv);
+  }
+
+  // Saturation: scale chroma around Rec.709 luma of the working channels.
+  let bb_sat = clamp(param("saturation"), 0.0, 10.0);
+  let bb_yb = 0.2126 * bb_wr + 0.7152 * bb_wg + 0.0722 * bb_wb;
+  let bb_cr = bb_yb + (bb_wr - bb_yb) * bb_sat;
+  let bb_cg = bb_yb + (bb_wg - bb_yb) * bb_sat;
+  let bb_cb = bb_yb + (bb_wb - bb_yb) * bb_sat;
+
+  // Sharpen: add sharpen * (base - mean of 4 base neighbours) per RGB channel.
+  let bb_shp = clamp(param("sharpen"), -4.0, 4.0);
+  if (abs(bb_shp) > 0.0001) {
+    let bb_nr = 0.25 * (pass_r("base", 1.0, 0.0, 0.0, 0.0) + pass_r("base", -1.0, 0.0, 0.0, 0.0) + pass_r("base", 0.0, 1.0, 0.0, 0.0) + pass_r("base", 0.0, -1.0, 0.0, 0.0));
+    let bb_ng = 0.25 * (pass_g("base", 1.0, 0.0, 0.0, 0.0) + pass_g("base", -1.0, 0.0, 0.0, 0.0) + pass_g("base", 0.0, 1.0, 0.0, 0.0) + pass_g("base", 0.0, -1.0, 0.0, 0.0));
+    let bb_nb = 0.25 * (pass_b("base", 1.0, 0.0, 0.0, 0.0) + pass_b("base", -1.0, 0.0, 0.0, 0.0) + pass_b("base", 0.0, 1.0, 0.0, 0.0) + pass_b("base", 0.0, -1.0, 0.0, 0.0));
+    bb_cr = bb_cr + bb_shp * (bb_b0r - bb_nr);
+    bb_cg = bb_cg + bb_shp * (bb_b0g - bb_ng);
+    bb_cb = bb_cb + bb_shp * (bb_b0b - bb_nb);
+  }
+
+  // Scale Lights, Offset Darks (c + off*(1 - c)), Scale Colors.
+  let bb_sl = clamp(param("scale_lights"), 0.0, 8.0);
+  bb_cr = bb_cr * bb_sl;
+  bb_cg = bb_cg * bb_sl;
+  bb_cb = bb_cb * bb_sl;
+  let bb_od = clamp(param("offset_darks"), -8.0, 2.0);
+  bb_cr = bb_cr + bb_od * max(1.0 - bb_cr, 0.0);
+  bb_cg = bb_cg + bb_od * max(1.0 - bb_cg, 0.0);
+  bb_cb = bb_cb + bb_od * max(1.0 - bb_cb, 0.0);
+  bb_cr = bb_cr * clamp(param_r("scale_colors"), 0.0, 4.0);
+  bb_cg = bb_cg * clamp(param_g("scale_colors"), 0.0, 4.0);
+  bb_cb = bb_cb * clamp(param_b("scale_colors"), 0.0, 4.0);
+
+  // Clamp straight working values for tonal grain weights and the result.
+  let bb_qr = clamp(bb_cr, 0.0, 1.0);
+  let bb_qg = clamp(bb_cg, 0.0, 1.0);
+  let bb_qb = clamp(bb_cb, 0.0, 1.0);
+
+  // Film grain (disabled when Grain Amp is 0).
+  let bb_gamp = clamp(param("grain_amp"), 0.0, 4.0);
+  if (bb_gamp > 0.0001) {
+    let bb_seed = clamp(param("grain_seed"), 0.0, 1000000.0);
+    let bb_gblur = clamp(param("grain_blur"), 0.0, 4.0);
+    let bb_gmono = param_bool("grain_mono");
+    let bb_gd = clamp(param("grain_amp_darks"), 0.0, 2.0);
+    let bb_gbr = clamp(param("grain_amp_brights"), 0.0, 2.0);
+    let bb_gr = bb_grain(x, y, bb_seed, frame, 0.0, clamp(bb_gblur * clamp(param("grain_blur_red"), 0.0, 4.0), 0.0, 4.0));
+    let bb_gg = bb_grain(x, y, bb_seed, frame, bb_gmono ? 0.0 : 1.0, clamp(bb_gblur * clamp(param("grain_blur_green"), 0.0, 4.0), 0.0, 4.0));
+    let bb_gb2 = bb_grain(x, y, bb_seed, frame, bb_gmono ? 0.0 : 2.0, clamp(bb_gblur * clamp(param("grain_blur_blue"), 0.0, 4.0), 0.0, 4.0));
+    bb_qr = clamp(bb_qr + bb_gamp * clamp(param("grain_amp_red"), 0.0, 4.0) * bb_tone(bb_qr, bb_gd, bb_gbr) * bb_gr, 0.0, 1.0);
+    bb_qg = clamp(bb_qg + bb_gamp * clamp(param("grain_amp_green"), 0.0, 4.0) * bb_tone(bb_qg, bb_gd, bb_gbr) * bb_gg, 0.0, 1.0);
+    bb_qb = clamp(bb_qb + bb_gamp * clamp(param("grain_amp_blue"), 0.0, 4.0) * bb_tone(bb_qb, bb_gd, bb_gbr) * bb_gb2, 0.0, 1.0);
+  }
+
+  // Opacity handling -> premultiplied result channels.
+  let bb_outr = 0.0;
+  let bb_outg = 0.0;
+  let bb_outb = 0.0;
+  let bb_outa = bb_sa;
+  if (bb_pre) {
+    // As Premult: working channels are already premultiplied; clamp to source alpha.
+    bb_outr = clamp(bb_qr, 0.0, bb_sa);
+    bb_outg = clamp(bb_qg, 0.0, bb_sa);
+    bb_outb = clamp(bb_qb, 0.0, bb_sa);
+    bb_outa = bb_sa;
+  } else {
+    // Normal: premultiply straight RGB by source alpha. All Opaque: alpha 1, opaque RGB.
+    bb_outa = bb_all ? 1.0 : bb_sa;
+    bb_outr = bb_qr * bb_outa;
+    bb_outg = bb_qg * bb_outa;
+    bb_outb = bb_qb * bb_outa;
+  }
+
+  // Optional mask blend: white = result, black = source (premultiplied RGBA).
+  let bb_mask = 1.0;
+  if (param_bool("use_mask")) {
+    bb_mask = clamp(pass_r("mask_blur_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    if (param_bool("invert_mask")) {
+      bb_mask = 1.0 - bb_mask;
+    }
+  }
+  let bb_fr = mix(bb_sr, bb_outr, bb_mask);
+  let bb_fg = mix(bb_sg, bb_outg, bb_mask);
+  let bb_fb = mix(bb_sb, bb_outb, bb_mask);
+  let bb_fa = clamp(mix(bb_sa, bb_outa, bb_mask), 0.0, 1.0);
+
+  r = clamp(bb_fr, 0.0, bb_fa);
+  g = clamp(bb_fg, 0.0, bb_fa);
+  b = clamp(bb_fb, 0.0, bb_fa);
+  a = bb_fa;
+}

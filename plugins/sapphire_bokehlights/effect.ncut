@@ -1,0 +1,447 @@
+// BokehLights - NinoCut MainFX (v3)
+// Clean-room implementation of the Boris FX Sapphire 2027 BokehLights (S_BokehLights) documented controls.
+// Procedural out-of-focus iris lights: deterministic per-light positions/drift/size/colour/flicker, shaped soft bokeh profile,
+// lens noise, chroma distortion / colour fringing, optional matte colour scaling and smoothed source colour scaling.
+output rgba8;
+
+// Pass 1: horizontal 5-tap Gaussian blur of the source colour (used when Use Source Color > 0).
+pass bk_src_h : rgba32f {
+  let bsh_usc = clamp(param("use_source_color"), 0.0, 1.0);
+  let bsh_sig = clamp(param("smooth_source_color"), 0.0, 100.0) * 0.125 * min(width, height);
+  let bsh_r = r;
+  let bsh_g = g;
+  let bsh_b = b;
+  if (bsh_usc > 0.0001 && bsh_sig >= 0.001) {
+    let bsh_sr = 0.0;
+    let bsh_sg = 0.0;
+    let bsh_sb = 0.0;
+    let bsh_ws = 0.0;
+    for (let bsh_i = -2.0; bsh_i <= 2.0; bsh_i = bsh_i + 1.0) {
+      let bsh_ox = bsh_i * bsh_sig;
+      let bsh_w = exp(-0.5 * bsh_i * bsh_i);
+      bsh_ws = bsh_ws + bsh_w;
+      bsh_sr = bsh_sr + bsh_w * input_r("source", x + bsh_ox, y, 1.0, 0.0);
+      bsh_sg = bsh_sg + bsh_w * input_g("source", x + bsh_ox, y, 1.0, 0.0);
+      bsh_sb = bsh_sb + bsh_w * input_b("source", x + bsh_ox, y, 1.0, 0.0);
+    }
+    let bsh_inv = 1.0 / bsh_ws;
+    bsh_r = bsh_sr * bsh_inv;
+    bsh_g = bsh_sg * bsh_inv;
+    bsh_b = bsh_sb * bsh_inv;
+  }
+  r = clamp(bsh_r, 0.0, 1.0);
+  g = clamp(bsh_g, 0.0, 1.0);
+  b = clamp(bsh_b, 0.0, 1.0);
+  a = 1.0;
+}
+
+// Pass 2: vertical 5-tap Gaussian blur of the source colour.
+pass bk_src_v : rgba32f {
+  let bsv_usc = clamp(param("use_source_color"), 0.0, 1.0);
+  let bsv_sig = clamp(param("smooth_source_color"), 0.0, 100.0) * 0.125 * min(width, height);
+  let bsv_r = pass_r("bk_src_h", 0.0, 0.0, 1.0, 0.0);
+  let bsv_g = pass_g("bk_src_h", 0.0, 0.0, 1.0, 0.0);
+  let bsv_b = pass_b("bk_src_h", 0.0, 0.0, 1.0, 0.0);
+  if (bsv_usc > 0.0001 && bsv_sig >= 0.001) {
+    let bsv_sr = 0.0;
+    let bsv_sg = 0.0;
+    let bsv_sb = 0.0;
+    let bsv_ws = 0.0;
+    for (let bsv_i = -2.0; bsv_i <= 2.0; bsv_i = bsv_i + 1.0) {
+      let bsv_oy = bsv_i * bsv_sig;
+      let bsv_w = exp(-0.5 * bsv_i * bsv_i);
+      bsv_ws = bsv_ws + bsv_w;
+      bsv_sr = bsv_sr + bsv_w * pass_r("bk_src_h", 0.0, bsv_oy, 1.0, 0.0);
+      bsv_sg = bsv_sg + bsv_w * pass_g("bk_src_h", 0.0, bsv_oy, 1.0, 0.0);
+      bsv_sb = bsv_sb + bsv_w * pass_b("bk_src_h", 0.0, bsv_oy, 1.0, 0.0);
+    }
+    let bsv_inv = 1.0 / bsv_ws;
+    bsv_r = bsv_sr * bsv_inv;
+    bsv_g = bsv_sg * bsv_inv;
+    bsv_b = bsv_sb * bsv_inv;
+  }
+  r = clamp(bsv_r, 0.0, 1.0);
+  g = clamp(bsv_g, 0.0, 1.0);
+  b = clamp(bsv_b, 0.0, 1.0);
+  a = 1.0;
+}
+
+// Pass 3: horizontal 5-tap Gaussian blur of the optional matte input (zeros when absent).
+pass bk_matte_h : rgba32f {
+  let bmh_on = input_available("matte");
+  let bmh_sig = clamp(param("blur_matte"), 0.0, 100.0) * 0.25 * min(width, height);
+  let bmh_r = 0.0;
+  let bmh_g = 0.0;
+  let bmh_b = 0.0;
+  let bmh_a = 0.0;
+  if (bmh_on) {
+    if (bmh_sig < 0.001) {
+      bmh_r = input_r("matte", x, y, 1.0, 0.0);
+      bmh_g = input_g("matte", x, y, 1.0, 0.0);
+      bmh_b = input_b("matte", x, y, 1.0, 0.0);
+      bmh_a = input_a("matte", x, y, 1.0, 0.0);
+    } else {
+      let bmh_sr = 0.0;
+      let bmh_sg = 0.0;
+      let bmh_sb = 0.0;
+      let bmh_sa = 0.0;
+      let bmh_ws = 0.0;
+      for (let bmh_i = -2.0; bmh_i <= 2.0; bmh_i = bmh_i + 1.0) {
+        let bmh_ox = bmh_i * bmh_sig;
+        let bmh_w = exp(-0.5 * bmh_i * bmh_i);
+        bmh_ws = bmh_ws + bmh_w;
+        bmh_sr = bmh_sr + bmh_w * input_r("matte", x + bmh_ox, y, 1.0, 0.0);
+        bmh_sg = bmh_sg + bmh_w * input_g("matte", x + bmh_ox, y, 1.0, 0.0);
+        bmh_sb = bmh_sb + bmh_w * input_b("matte", x + bmh_ox, y, 1.0, 0.0);
+        bmh_sa = bmh_sa + bmh_w * input_a("matte", x + bmh_ox, y, 1.0, 0.0);
+      }
+      let bmh_inv = 1.0 / bmh_ws;
+      bmh_r = bmh_sr * bmh_inv;
+      bmh_g = bmh_sg * bmh_inv;
+      bmh_b = bmh_sb * bmh_inv;
+      bmh_a = bmh_sa * bmh_inv;
+    }
+  }
+  r = clamp(bmh_r, 0.0, 1.0);
+  g = clamp(bmh_g, 0.0, 1.0);
+  b = clamp(bmh_b, 0.0, 1.0);
+  a = clamp(bmh_a, 0.0, 1.0);
+}
+
+// Pass 4: vertical 5-tap Gaussian blur of the matte input.
+pass bk_matte_v : rgba32f {
+  let bmv_on = input_available("matte");
+  let bmv_sig = clamp(param("blur_matte"), 0.0, 100.0) * 0.25 * min(width, height);
+  let bmv_r = 0.0;
+  let bmv_g = 0.0;
+  let bmv_b = 0.0;
+  let bmv_a = 0.0;
+  if (bmv_on) {
+    if (bmv_sig < 0.001) {
+      bmv_r = pass_r("bk_matte_h", 0.0, 0.0, 1.0, 0.0);
+      bmv_g = pass_g("bk_matte_h", 0.0, 0.0, 1.0, 0.0);
+      bmv_b = pass_b("bk_matte_h", 0.0, 0.0, 1.0, 0.0);
+      bmv_a = pass_a("bk_matte_h", 0.0, 0.0, 1.0, 0.0);
+    } else {
+      let bmv_sr = 0.0;
+      let bmv_sg = 0.0;
+      let bmv_sb = 0.0;
+      let bmv_sa = 0.0;
+      let bmv_ws = 0.0;
+      for (let bmv_i = -2.0; bmv_i <= 2.0; bmv_i = bmv_i + 1.0) {
+        let bmv_oy = bmv_i * bmv_sig;
+        let bmv_w = exp(-0.5 * bmv_i * bmv_i);
+        bmv_ws = bmv_ws + bmv_w;
+        bmv_sr = bmv_sr + bmv_w * pass_r("bk_matte_h", 0.0, bmv_oy, 1.0, 0.0);
+        bmv_sg = bmv_sg + bmv_w * pass_g("bk_matte_h", 0.0, bmv_oy, 1.0, 0.0);
+        bmv_sb = bmv_sb + bmv_w * pass_b("bk_matte_h", 0.0, bmv_oy, 1.0, 0.0);
+        bmv_sa = bmv_sa + bmv_w * pass_a("bk_matte_h", 0.0, bmv_oy, 1.0, 0.0);
+      }
+      let bmv_inv = 1.0 / bmv_ws;
+      bmv_r = bmv_sr * bmv_inv;
+      bmv_g = bmv_sg * bmv_inv;
+      bmv_b = bmv_sb * bmv_inv;
+      bmv_a = bmv_sa * bmv_inv;
+    }
+  }
+  r = clamp(bmv_r, 0.0, 1.0);
+  g = clamp(bmv_g, 0.0, 1.0);
+  b = clamp(bmv_b, 0.0, 1.0);
+  a = clamp(bmv_a, 0.0, 1.0);
+}
+
+shader {
+  let bk_sr = clamp(r, 0.0, 1.0);
+  let bk_sg = clamp(g, 0.0, 1.0);
+  let bk_sb = clamp(b, 0.0, 1.0);
+  let bk_sa = clamp(a, 0.0, 1.0);
+  let bk_w = max(width, 1.0);
+  let bk_h = max(height, 1.0);
+  let bk_min = min(bk_w, bk_h);
+  let bk_asx = bk_w / bk_min;
+  let bk_asy = bk_h / bk_min;
+  let bk_px = (x - (bk_w - 1.0) * 0.5) / bk_min;
+  let bk_py = (y - (bk_h - 1.0) * 0.5) / bk_min;
+
+  let bk_n = clamp(floor(param("lights") + 0.5), 0.0, 128.0);
+  let bk_seed = clamp(param("seed"), 0.0, 10000.0) * 53.0 + 7.0;
+  let bk_time = time;
+  let bk_bri = clamp(param("brightness"), 0.0, 8.0);
+  let bk_colr = clamp(param_r("color"), 0.0, 1.0);
+  let bk_colg = clamp(param_g("color"), 0.0, 1.0);
+  let bk_colb = clamp(param_b("color"), 0.0, 1.0);
+  let bk_vhue = clamp(param("vary_hue"), 0.0, 1.0);
+  let bk_vsat = clamp(param("vary_saturation"), 0.0, 1.0);
+  let bk_vbri = clamp(param("vary_brightness"), 0.0, 1.0);
+  let bk_size = max(param("size"), 0.0) * 0.15;
+  let bk_relh = max(param("rel_height"), 0.01);
+  let bk_vsize = max(param("vary_size"), 0.0);
+  let bk_soft = max(param("softness"), 0.001);
+  let bk_dspd = max(param("drift_speed"), 0.0);
+  let bk_ddist = max(param("drift_distance"), 0.0);
+  let bk_dsspd = max(param("drift_size_speed"), 0.0);
+  let bk_dsdist = max(param("drift_size_distance"), 0.0);
+  let bk_dsmooth = clamp(param("drift_smoothness"), 0.0, 1.0);
+  let bk_shx = param_x("shift_start") + param_x("shift_speed") * bk_time;
+  let bk_shy = param_y("shift_start") + param_y("shift_speed") * bk_time;
+  let bk_usc = clamp(param("use_source_color"), 0.0, 1.0);
+  let bk_shp = param_enum("shape");
+  let bk_sides = (bk_shp < 0.5) ? 0.0 : (bk_shp + 2.0);
+  let bk_round = clamp(param("roundness"), -4.0, 4.0);
+  let bk_rot = radians(clamp(param("rotate"), -3600.0, 3600.0));
+  let bk_rotc = cos(bk_rot);
+  let bk_rots = sin(bk_rot);
+  let bk_bokeh = clamp(param("bokeh"), -4.0, 4.0);
+  let bk_ln = max(param("lens_noise"), 0.0);
+  let bk_nfreq = max(param("noise_freq"), 0.01);
+  let bk_nrelx = max(param("noise_freq_rel_x"), 0.01);
+  let bk_cd = clamp(param("chroma_distort"), -4.0, 4.0) * 0.12;
+  let bk_cf = clamp(param("color_fringing"), -4.0, 4.0) * 0.25;
+  let bk_famp = max(param("flicker_amp"), 0.0);
+  let bk_fspd = max(param("flicker_speed"), 0.0);
+  let bk_frand = clamp(param("flicker_randomness"), 0.0, 1.0);
+  let bk_comb = param_enum("combine");
+  let bk_aff = clamp(param("affect_alpha"), 0.0, 8.0);
+  let bk_matte_on = input_available("matte");
+  let bk_mtype = param_enum("matte_type");
+  let bk_invm = param_bool("invert_matte");
+
+  // Iris profile constants: edge fade width, outer halo end, negative-Bokeh centre darkening radius.
+  let bk_ew = clamp(0.5 * abs(bk_bokeh) + bk_soft * 6.0, 0.01, 0.95);
+  let bk_outer = 1.0 + bk_soft * 8.0;
+  let bk_cdark = (bk_bokeh < 0.0) ? (clamp(-bk_bokeh, 0.05, 1.0) * 0.7 + 0.05) : 0.0;
+  let bk_cull = bk_outer + 0.25 + bk_ln * 0.5;
+  let bk_radn = clamp(hypot(bk_px, bk_py) / max(0.5 * hypot(bk_asx, bk_asy), 0.0001), 0.0, 1.5);
+  let bk_cdt = bk_cd * bk_radn * bk_radn;
+
+  let bk_accr = 0.0;
+  let bk_accg = 0.0;
+  let bk_accb = 0.0;
+
+  if (bk_n > 0.5 && bk_size > 0.000001 && bk_bri > 0.000001) {
+    for (let bk_i = 0.0; bk_i < bk_n; bk_i += 1.0) {
+      let bk_is = bk_i * 7.31 + bk_seed;
+      let bk_h0 = hash1(bk_is);
+      let bk_hx = bk_h0;
+      let bk_hy = fract(bk_h0 * 53.17 + 0.318);
+      let bk_hp = fract(bk_h0 * 91.73 + 0.117);
+      let bk_hs = fract(bk_h0 * 17.31 + 0.771);
+      // Base position across the frame with 20% overscan, then drift and global shift.
+      let bk_lx = (bk_hx - 0.5) * bk_asx * 1.2;
+      let bk_ly = (bk_hy - 0.5) * bk_asy * 1.2;
+      if (bk_ddist > 0.0001 && bk_dspd > 0.0001) {
+        let bk_tx = bk_time * bk_dspd * (0.5 + 0.5 * bk_hx) + bk_hp + 0.143;
+        let bk_ty = bk_time * bk_dspd * (0.5 + 0.5 * bk_hy) + bk_hs + 0.366;
+        let bk_sx1 = 1.0 - 4.0 * abs(fract(bk_tx) - 0.5);
+        let bk_sy1 = 1.0 - 4.0 * abs(fract(bk_ty) - 0.5);
+        let bk_cell = floor(bk_time * bk_dspd * 6.0 + bk_hp * 13.0);
+        let bk_jc = hash1(bk_cell * 3.17 + bk_is + 5.0);
+        let bk_jx = fract(bk_jc * 37.13) * 2.0 - 1.0;
+        let bk_jy = fract(bk_jc * 79.31) * 2.0 - 1.0;
+        bk_lx = bk_lx + bk_ddist * 0.5 * (bk_dsmooth * bk_sx1 + (1.0 - bk_dsmooth) * bk_jx);
+        bk_ly = bk_ly + bk_ddist * 0.5 * (bk_dsmooth * bk_sy1 + (1.0 - bk_dsmooth) * bk_jy);
+      }
+      bk_lx = bk_lx + bk_shx;
+      bk_ly = bk_ly + bk_shy;
+
+      // Light radius in minDim units, with Vary Size and Drift Size.
+      let bk_rad = bk_size * max(0.05, 1.0 + bk_vsize * (bk_hs * 2.0 - 1.0));
+      if (bk_dsdist > 0.0001 && bk_dsspd > 0.0001) {
+        let bk_dt = bk_time * bk_dsspd * (0.6 + 0.4 * bk_hp) + bk_hp * 3.1;
+        let bk_dsig = 1.0 - 4.0 * abs(fract(bk_dt) - 0.5);
+        bk_rad = bk_rad * max(0.05, 1.0 + bk_dsdist * 0.5 * bk_dsig);
+      }
+
+      // Bounding-box cull before any expensive shape, colour, noise or matte work.
+      let bk_dx = bk_px - bk_lx;
+      let bk_dy = bk_py - bk_ly;
+      let bk_ext = bk_rad * bk_cull;
+      if (abs(bk_dx) <= bk_ext && abs(bk_dy) <= bk_ext * bk_relh && bk_rad > 0.000001) {
+        let bk_qx = bk_dx / bk_rad;
+        let bk_qy = bk_dy / (bk_rad * bk_relh);
+        let bk_rb = hypot(bk_qx, bk_qy);
+
+        // Iris boundary radius in the unit disc (Circle = 1; polygon with Roundness reshaping).
+        let bk_rsh = 1.0;
+        if (bk_sides > 0.5) {
+          let bk_qxr = bk_qx * bk_rotc + bk_qy * bk_rots;
+          let bk_qyr = -bk_qx * bk_rots + bk_qy * bk_rotc;
+          let bk_ang = atan2(bk_qyr, bk_qxr);
+          let bk_sec = 6.2831853 / bk_sides;
+          let bk_half = 3.14159265 / bk_sides;
+          let bk_off = mod(bk_ang, bk_sec) - bk_half;
+          let bk_rp = cos(bk_half) / max(cos(bk_off), 0.0001);
+          if (bk_round < -0.0001) {
+            bk_rsh = pow(bk_rp, 1.0 - 2.0 * bk_round);
+          } else if (bk_round <= 1.0) {
+            bk_rsh = mix(bk_rp, 1.0, bk_round);
+          } else {
+            bk_rsh = pow(bk_rp, 1.0 / bk_round);
+          }
+        }
+        let bk_rr0 = bk_rb / max(bk_rsh, 0.05);
+
+        // Lens Noise dirties the iris boundary.
+        let bk_rr = bk_rr0;
+        if (bk_ln > 0.0001 && bk_rr0 < bk_outer + 0.4) {
+          let bk_nx = bk_qx * bk_nfreq * bk_nrelx * 4.0 + bk_i * 17.3;
+          let bk_ny = bk_qy * bk_nfreq * 4.0 + bk_hp * 5.0;
+          let bk_nn = noise2(bk_nx, bk_ny, bk_seed + bk_i * 31.0);
+          bk_rr = bk_rr0 / max(0.05, 1.0 + bk_ln * (bk_nn - 0.5) * 1.5);
+        }
+
+        // Chroma Distort (edge-dependent) and Color Fringing (per-channel focal size) radial multipliers.
+        let bk_mr = max(0.2, (1.0 + bk_cdt) * (1.0 + bk_cf));
+        let bk_mb = max(0.2, (1.0 - bk_cdt) * (1.0 - bk_cf));
+        let bk_arr = bk_rr / bk_mr;
+        let bk_arg = bk_rr;
+        let bk_arb = bk_rr / bk_mb;
+
+        // Bokeh edge profile per channel (edge fade + outer halo, optional negative-Bokeh dark centre).
+        let bk_core = (bk_cdark > 0.0001) ? smoothstep(0.0, bk_cdark, bk_arg) : 1.0;
+        let bk_pr = (1.0 - smoothstep(1.0 - bk_ew, bk_outer, bk_arr)) * bk_core;
+        let bk_pg = (1.0 - smoothstep(1.0 - bk_ew, bk_outer, bk_arg)) * bk_core;
+        let bk_pb = (1.0 - smoothstep(1.0 - bk_ew, bk_outer, bk_arb)) * bk_core;
+        if (bk_pr + bk_pg + bk_pb > 0.00001) {
+          // Per-light colour variation (computed only for covering lights).
+          let bk_hh = hash1(bk_is + 11.0);
+          let bk_hsat = fract(bk_hh * 41.31 + 0.21);
+          let bk_hbri = fract(bk_hh * 73.77 + 0.63);
+          let bk_cr = bk_colr;
+          let bk_cg = bk_colg;
+          let bk_cb = bk_colb;
+          if (bk_vhue > 0.0001) {
+            let bk_hang = (bk_hh - 0.5) * 6.2831853 * bk_vhue;
+            let bk_hca = cos(bk_hang);
+            let bk_hsn = sin(bk_hang);
+            let bk_hq = 0.57735026919 * bk_hsn;
+            let bk_hax = (1.0 + 2.0 * bk_hca) / 3.0;
+            let bk_hb0 = (1.0 - bk_hca) / 3.0;
+            let bk_hm = bk_hb0 - bk_hq;
+            let bk_hp2 = bk_hb0 + bk_hq;
+            let bk_hr2 = bk_hax * bk_cr + bk_hm * bk_cg + bk_hp2 * bk_cb;
+            let bk_hg2 = bk_hp2 * bk_cr + bk_hax * bk_cg + bk_hm * bk_cb;
+            let bk_hb2 = bk_hm * bk_cr + bk_hp2 * bk_cg + bk_hax * bk_cb;
+            bk_cr = clamp(bk_hr2, 0.0, 1.0);
+            bk_cg = clamp(bk_hg2, 0.0, 1.0);
+            bk_cb = clamp(bk_hb2, 0.0, 1.0);
+          }
+          if (bk_vsat > 0.0001) {
+            let bk_sf = max(0.0, 1.0 + bk_vsat * (bk_hsat * 2.0 - 1.0));
+            let bk_sly = 0.2126 * bk_cr + 0.7152 * bk_cg + 0.0722 * bk_cb;
+            bk_cr = clamp(bk_sly + (bk_cr - bk_sly) * bk_sf, 0.0, 1.0);
+            bk_cg = clamp(bk_sly + (bk_cg - bk_sly) * bk_sf, 0.0, 1.0);
+            bk_cb = clamp(bk_sly + (bk_cb - bk_sly) * bk_sf, 0.0, 1.0);
+          }
+          // Vary Brightness and Flicker.
+          let bk_bf = max(0.0, 1.0 + bk_vbri * (bk_hbri * 2.0 - 1.0));
+          if (bk_famp > 0.0001 && bk_fspd > 0.0001) {
+            let bk_fph = bk_time * bk_fspd * (0.4 + 0.8 * bk_hp) + bk_hs * 3.0;
+            let bk_fsm = 1.0 - 2.0 * abs(fract(bk_fph) - 0.5);
+            let bk_fsn = noise1(bk_fph * 0.35 + bk_hp * 7.0, bk_seed + bk_i * 13.1);
+            let bk_fsp = smoothstep(0.45, 0.85, bk_fsn);
+            let bk_fsig = mix(bk_fsm, bk_fsp, bk_frand);
+            bk_bf = bk_bf * max(0.0, 1.0 + bk_famp * (bk_fsig - 0.6));
+          }
+          // Matte colour at the light centre scales the light.
+          let bk_mfr = 1.0;
+          let bk_mfg = 1.0;
+          let bk_mfb = 1.0;
+          if (bk_matte_on) {
+            let bk_mdx = (bk_lx - bk_px) * bk_min;
+            let bk_mdy = (bk_ly - bk_py) * bk_min;
+            let bk_mrr = clamp(pass_r("bk_matte_v", bk_mdx, bk_mdy, 1.0, 0.0), 0.0, 1.0);
+            let bk_mrg = clamp(pass_g("bk_matte_v", bk_mdx, bk_mdy, 1.0, 0.0), 0.0, 1.0);
+            let bk_mrb = clamp(pass_b("bk_matte_v", bk_mdx, bk_mdy, 1.0, 0.0), 0.0, 1.0);
+            let bk_mra = clamp(pass_a("bk_matte_v", bk_mdx, bk_mdy, 1.0, 0.0), 0.0, 1.0);
+            let bk_minv = (bk_mra > 0.00001) ? (1.0 / bk_mra) : 0.0;
+            if (bk_mtype > 1.5) {
+              let bk_ma = bk_invm ? (1.0 - bk_mra) : bk_mra;
+              bk_mfr = bk_ma;
+              bk_mfg = bk_ma;
+              bk_mfb = bk_ma;
+            } else if (bk_mtype > 0.5) {
+              let bk_csr = clamp(bk_mrr * bk_minv, 0.0, 1.0);
+              let bk_csg = clamp(bk_mrg * bk_minv, 0.0, 1.0);
+              let bk_csb = clamp(bk_mrb * bk_minv, 0.0, 1.0);
+              if (bk_invm) {
+                bk_mfr = 1.0 - bk_csr;
+                bk_mfg = 1.0 - bk_csg;
+                bk_mfb = 1.0 - bk_csb;
+              } else {
+                bk_mfr = bk_csr;
+                bk_mfg = bk_csg;
+                bk_mfb = bk_csb;
+              }
+            } else {
+              let bk_lr2 = clamp(bk_mrr * bk_minv, 0.0, 1.0);
+              let bk_lg2 = clamp(bk_mrg * bk_minv, 0.0, 1.0);
+              let bk_lb2 = clamp(bk_mrb * bk_minv, 0.0, 1.0);
+              let bk_lm = clamp(0.2126 * bk_lr2 + 0.7152 * bk_lg2 + 0.0722 * bk_lb2, 0.0, 1.0);
+              let bk_lf = bk_invm ? (1.0 - bk_lm) : bk_lm;
+              bk_mfr = bk_lf;
+              bk_mfg = bk_lf;
+              bk_mfb = bk_lf;
+            }
+          }
+          // Smoothed source colour scale (Use Source Color).
+          let bk_smr = mix(1.0, clamp(pass_r("bk_src_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0), bk_usc);
+          let bk_smg = mix(1.0, clamp(pass_g("bk_src_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0), bk_usc);
+          let bk_smb = mix(1.0, clamp(pass_b("bk_src_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0), bk_usc);
+          let bk_kk = bk_bri * bk_bf;
+          let bk_vr = bk_cr * bk_kk * bk_pr * bk_mfr * bk_smr;
+          let bk_vg = bk_cg * bk_kk * bk_pg * bk_mfg * bk_smg;
+          let bk_vb = bk_cb * bk_kk * bk_pb * bk_mfb * bk_smb;
+          bk_accr = bk_accr + bk_vr;
+          bk_accg = bk_accg + bk_vg;
+          bk_accb = bk_accb + bk_vb;
+        }
+      }
+    }
+  }
+
+  // Composite the accumulated light RGB with the source layer.
+  let bk_all = param_enum_is("opacity", "All Opaque");
+  let bk_pre = param_enum_is("opacity", "As Premult");
+  let bk_sinv = (bk_sa > 0.00001) ? (1.0 / bk_sa) : 0.0;
+  let bk_bsr = bk_all ? bk_sr : (bk_pre ? bk_sr : clamp(bk_sr * bk_sinv, 0.0, 1.0));
+  let bk_bsg = bk_all ? bk_sg : (bk_pre ? bk_sg : clamp(bk_sg * bk_sinv, 0.0, 1.0));
+  let bk_bsb = bk_all ? bk_sb : (bk_pre ? bk_sb : clamp(bk_sb * bk_sinv, 0.0, 1.0));
+  let bk_salpha = bk_all ? 1.0 : bk_sa;
+
+  let bk_lor = 0.0;
+  let bk_log = 0.0;
+  let bk_lob = 0.0;
+  if (bk_comb > 1.5) {
+    // Lights Only
+    bk_lor = bk_accr;
+    bk_log = bk_accg;
+    bk_lob = bk_accb;
+  } else if (bk_comb > 0.5) {
+    // Add
+    bk_lor = bk_bsr + bk_accr;
+    bk_log = bk_bsg + bk_accg;
+    bk_lob = bk_bsb + bk_accb;
+  } else {
+    // Screen
+    let bk_lcr = clamp(bk_accr, 0.0, 1.0);
+    let bk_lcg = clamp(bk_accg, 0.0, 1.0);
+    let bk_lcb = clamp(bk_accb, 0.0, 1.0);
+    bk_lor = bk_bsr + bk_accr - bk_bsr * bk_lcr;
+    bk_log = bk_bsg + bk_accg - bk_bsg * bk_lcg;
+    bk_lob = bk_bsb + bk_accb - bk_bsb * bk_lcb;
+  }
+  bk_lor = clamp(bk_lor, 0.0, 1.0);
+  bk_log = clamp(bk_log, 0.0, 1.0);
+  bk_lob = clamp(bk_lob, 0.0, 1.0);
+
+  // Affect Alpha: max light channel * AffectAlpha combined with Source alpha; Lights Only has no source alpha.
+  let bk_lmax = max(bk_accr, max(bk_accg, bk_accb));
+  let bk_la = clamp(bk_lmax * bk_aff, 0.0, 1.0);
+  let bk_basea = (bk_comb > 1.5) ? 0.0 : bk_salpha;
+  let bk_oa = bk_all ? 1.0 : clamp(bk_basea + bk_la * (1.0 - bk_basea), 0.0, 1.0);
+  r = clamp(bk_lor * bk_oa, 0.0, 1.0);
+  g = clamp(bk_log * bk_oa, 0.0, 1.0);
+  b = clamp(bk_lob * bk_oa, 0.0, 1.0);
+  a = bk_oa;
+}

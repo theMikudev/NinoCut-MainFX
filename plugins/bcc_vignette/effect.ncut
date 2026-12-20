@@ -1,0 +1,127 @@
+// BCC+ Vignette - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 documentation of the controls.
+// Single-pass closed-form superellipse vignette with distortion, anisotropic softness/blur,
+// selectable blend modes and a diagnostic Shape matte view.
+output rgba8;
+
+fn bv_blend_chan(b, s, m) =
+  m < 0.5 ? s :
+  m < 1.5 ? b * s :
+  m < 2.5 ? b + s - b * s :
+  m < 3.5 ? ((b < 0.5) ? (2.0 * b * s) : (1.0 - 2.0 * (1.0 - b) * (1.0 - s))) :
+  m < 4.5 ? ((s < 0.5) ? (b - (1.0 - 2.0 * s) * b * (1.0 - b)) : (b + (2.0 * s - 1.0) * (max(0.0, b * 12.0 - 3.0) - b))) :
+  m < 5.5 ? ((s < 0.5) ? (2.0 * b * s) : (1.0 - 2.0 * (1.0 - b) * (1.0 - s))) :
+  m < 6.5 ? min(b, s) :
+  m < 7.5 ? max(b, s) :
+  min(1.0, b + s);
+
+shader {
+  let bv_view_shape = param_enum_is("view", "Shape");
+  let bv_opac = clamp(param("opacity"), 0.0, 100.0) / 100.0;
+  let bv_mix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+
+  // Neutral early-outs.
+  if ((!bv_view_shape) && (bv_opac <= 0.0001 || bv_mix >= 0.9999)) {
+    r = clamp(sample_r(0.0, 0.0), 0.0, 1.0);
+    g = clamp(sample_g(0.0, 0.0), 0.0, 1.0);
+    b = clamp(sample_b(0.0, 0.0), 0.0, 1.0);
+    a = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+  } else {
+    // Unpremultiply source.
+    let bv_sa = clamp(a, 0.0, 1.0);
+    let bv_inva = (bv_sa > 0.0) ? 1.0 / bv_sa : 0.0;
+    let bv_sr = clamp(r * bv_inva, 0.0, 1.0);
+    let bv_sg = clamp(g * bv_inva, 0.0, 1.0);
+    let bv_sb = clamp(b * bv_inva, 0.0, 1.0);
+
+    // Position and normalized centered coordinates (-1..1 at the frame edges).
+    let bv_px = clamp(param_x("position"), -1.0, 2.0) * width;
+    let bv_py = clamp(param_y("position"), -1.0, 2.0) * height;
+    let bv_u = (x + 0.5 - bv_px) / max(width * 0.5, 0.5);
+    let bv_v = (y + 0.5 - bv_py) / max(height * 0.5, 0.5);
+
+    // Rotation: positive angles rotate the vignette clockwise on screen.
+    let bv_ang = radians(clamp(param("rotation"), -180.0, 180.0));
+    let bv_cos = cos(bv_ang);
+    let bv_sin = sin(bv_ang);
+    let bv_ru = bv_u * bv_cos + bv_v * bv_sin;
+    let bv_rv = -bv_u * bv_sin + bv_v * bv_cos;
+
+    // Aspect Ratio: negative wider, positive taller (-100..100).
+    let bv_asp = clamp(param("aspect_ratio"), -100.0, 100.0) / 100.0;
+    let bv_sx = exp2(-0.8 * bv_asp);
+    let bv_sy = exp2(0.8 * bv_asp);
+    let bv_au = bv_ru / bv_sx;
+    let bv_av = bv_rv / bv_sy;
+
+    // Roundness: 0 = square (superellipse p=8), 100 = circle (p=2).
+    let bv_rnd = clamp(param("roundness"), 0.0, 100.0) / 100.0;
+    let bv_p = mix(8.0, 2.0, bv_rnd);
+    let bv_ax = pow(abs(bv_au), bv_p);
+    let bv_ay = pow(abs(bv_av), bv_p);
+    let bv_d = pow(bv_ax + bv_ay, 1.0 / bv_p);
+
+    // Distortion: periodic angular noise scales the radial distance.
+    let bv_dist = clamp(param("distortion"), 0.0, 100.0) / 100.0;
+    if (bv_dist > 0.0001) {
+      let bv_dsz = clamp(param("distortion_size"), 0.0, 100.0) / 100.0;
+      let bv_freq = 1.5 + 7.5 * bv_dsz;
+      let bv_seed = clamp(param("randomize"), 0.0, 100.0) * 0.2;
+      let bv_th = atan2(bv_av, bv_au);
+      let bv_n = noise2(cos(bv_th) * bv_freq + bv_seed + 3.1, sin(bv_th) * bv_freq + bv_seed * 1.7 + 7.3, 11.0);
+      bv_d = max(0.0, bv_d * (1.0 + (bv_n - 0.5) * 0.65 * bv_dist));
+    }
+
+    // Size: clean-center radius in normalized units.
+    let bv_size = clamp(param("size"), 0.0, 100.0) / 100.0;
+    let bv_hole = 0.25 + 0.95 * bv_size;
+
+    // Blur-Gang / Softness-Gang link X and Y when enabled.
+    let bv_blur_gang = param_bool("blur_gang");
+    let bv_bx = clamp(param("blur_x"), 0.0, 100.0) / 100.0;
+    let bv_by = bv_blur_gang ? bv_bx : clamp(param("blur_y"), 0.0, 100.0) / 100.0;
+    let bv_soft_gang = param_bool("softness_gang");
+    let bv_sxr = clamp(param("softness_x"), 0.0, 100.0) / 100.0;
+    let bv_syr = bv_soft_gang ? bv_sxr : clamp(param("softness_y"), 0.0, 100.0) / 100.0;
+
+    // Directional ramp widths: Softness sets edge feather, Blur adds extra defocus reach.
+    let bv_wx = 0.02 + 0.45 * bv_sxr + 0.60 * bv_bx;
+    let bv_wy = 0.02 + 0.45 * bv_syr + 0.60 * bv_by;
+    let bv_awsum = max(bv_ax + bv_ay, 0.000001);
+    let bv_w = (bv_ax * bv_wx + bv_ay * bv_wy) / bv_awsum;
+
+    // mask = 1 where the source is untouched (center), 0 where vignette is full.
+    let bv_edge = clamp((bv_d - (bv_hole - bv_w)) / max(2.0 * bv_w, 0.0001), 0.0, 1.0);
+    let bv_mask = 1.0 - smoothstep(0.0, 1.0, bv_edge);
+
+    if (bv_view_shape) {
+      // Diagnostic matte: white = clear source area, black = full vignette.
+      r = clamp(bv_mask, 0.0, 1.0) * bv_sa;
+      g = clamp(bv_mask, 0.0, 1.0) * bv_sa;
+      b = clamp(bv_mask, 0.0, 1.0) * bv_sa;
+      a = bv_sa;
+    } else {
+      let bv_vr = clamp(param_r("color"), 0.0, 1.0);
+      let bv_vg = clamp(param_g("color"), 0.0, 1.0);
+      let bv_vb = clamp(param_b("color"), 0.0, 1.0);
+      let bv_mode = param_enum("blend_mode");
+      let bv_br = bv_blend_chan(bv_sr, bv_vr, bv_mode);
+      let bv_bg = bv_blend_chan(bv_sg, bv_vg, bv_mode);
+      let bv_bb = bv_blend_chan(bv_sb, bv_vb, bv_mode);
+      let bv_alpha = clamp(bv_mask * bv_opac, 0.0, 1.0);
+      let bv_or = clamp(mix(bv_sr, bv_br, bv_alpha), 0.0, 1.0);
+      let bv_og = clamp(mix(bv_sg, bv_bg, bv_alpha), 0.0, 1.0);
+      let bv_ob = clamp(mix(bv_sb, bv_bb, bv_alpha), 0.0, 1.0);
+
+      // Mix with Original: 0 = full vignette result, 100 = original source.
+      let bv_fr = clamp(mix(bv_or, bv_sr, bv_mix), 0.0, 1.0);
+      let bv_fg = clamp(mix(bv_og, bv_sg, bv_mix), 0.0, 1.0);
+      let bv_fb = clamp(mix(bv_ob, bv_sb, bv_mix), 0.0, 1.0);
+
+      r = bv_fr * bv_sa;
+      g = bv_fg * bv_sa;
+      b = bv_fb * bv_sa;
+      a = bv_sa;
+    }
+  }
+}

@@ -1,0 +1,71 @@
+// BCC+ Bleach Bypass - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 documentation of the controls.
+// Single-pass closed-form bleach-bypass look: overlay blend of a saturated color base with its
+// Rec.709 luminance, followed by global contrast, temperature, Amount and Mix with Original.
+output rgba8;
+
+fn bb_lum709(ir, ig, ib) = 0.2126 * ir + 0.7152 * ig + 0.0722 * ib;
+
+fn bb_overlay(base, blend) =
+  (blend < 0.5) ? (2.0 * base * blend) : (1.0 - 2.0 * (1.0 - base) * (1.0 - blend));
+
+shader {
+  // Unpremultiply to straight RGB so luminance and blending operate on visible color.
+  let bb_inva = (a > 0.0) ? 1.0 / a : 0.0;
+  let bb_sr = clamp(r * bb_inva, 0.0, 1.0);
+  let bb_sg = clamp(g * bb_inva, 0.0, 1.0);
+  let bb_sb = clamp(b * bb_inva, 0.0, 1.0);
+  let bb_sa = clamp(a, 0.0, 1.0);
+
+  let bb_amt = clamp(param("amount"), 0.0, 100.0) / 100.0;
+
+  if (bb_amt <= 0.0001) {
+    // Neutral early-out: Amount 0 leaves the source untouched.
+    r = clamp(sample_r(0.0, 0.0), 0.0, 1.0);
+    g = clamp(sample_g(0.0, 0.0), 0.0, 1.0);
+    b = clamp(sample_b(0.0, 0.0), 0.0, 1.0);
+    a = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+  } else {
+    let bb_luma = clamp(bb_lum709(bb_sr, bb_sg, bb_sb), 0.0, 1.0);
+    let bb_sat = clamp(param("saturation"), -100.0, 100.0) / 100.0;
+
+    // Saturation: -100 = neutral luma, 0 = original color, +100 = doubled chroma.
+    let bb_sf = 1.0 + bb_sat;
+    let bb_cr = clamp(mix(bb_luma, bb_sr, bb_sf), 0.0, 1.0);
+    let bb_cg = clamp(mix(bb_luma, bb_sg, bb_sf), 0.0, 1.0);
+    let bb_cb = clamp(mix(bb_luma, bb_sb, bb_sf), 0.0, 1.0);
+
+    // Bleach silver layer (grayscale luma) superimposed on the color base via Overlay.
+    let bb_or = bb_overlay(bb_cr, bb_luma);
+    let bb_og = bb_overlay(bb_cg, bb_luma);
+    let bb_ob = bb_overlay(bb_cb, bb_luma);
+
+    let bb_br = mix(bb_cr, bb_or, bb_amt);
+    let bb_bg = mix(bb_cg, bb_og, bb_amt);
+    let bb_bb = mix(bb_cb, bb_ob, bb_amt);
+
+    // Global contrast around mid-gray. Positive values steepen; negative values flatten.
+    let bb_con = clamp(param("contrast"), -100.0, 100.0) / 100.0;
+    let bb_cgain = (bb_con >= 0.0) ? (1.0 + bb_con) : (1.0 / (1.0 - 0.8 * bb_con));
+    let bb_fr = clamp((bb_br - 0.5) * bb_cgain + 0.5, 0.0, 1.0);
+    let bb_fg = clamp((bb_bg - 0.5) * bb_cgain + 0.5, 0.0, 1.0);
+    let bb_fb = clamp((bb_bb - 0.5) * bb_cgain + 0.5, 0.0, 1.0);
+
+    // Temperature: positive = cooler (bluer), negative = warmer (redder), per documented direction.
+    let bb_tmp = clamp(param("temperature"), -100.0, 100.0) / 100.0;
+    let bb_tr = clamp(bb_fr * (1.0 - 0.18 * bb_tmp), 0.0, 1.0);
+    let bb_tg = clamp(bb_fg * (1.0 - 0.04 * bb_tmp), 0.0, 1.0);
+    let bb_tb = clamp(bb_fb * (1.0 + 0.18 * bb_tmp), 0.0, 1.0);
+
+    // Mix with Original: 0 = full effect, 100 = original source.
+    let bb_mx = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+    let bb_rr = clamp(mix(bb_tr, bb_sr, bb_mx), 0.0, 1.0);
+    let bb_rg = clamp(mix(bb_tg, bb_sg, bb_mx), 0.0, 1.0);
+    let bb_rb = clamp(mix(bb_tb, bb_sb, bb_mx), 0.0, 1.0);
+
+    r = bb_rr * bb_sa;
+    g = bb_rg * bb_sa;
+    b = bb_rb * bb_sa;
+    a = bb_sa;
+  }
+}

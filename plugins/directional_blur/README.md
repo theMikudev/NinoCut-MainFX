@@ -13,9 +13,10 @@ After Effects 27.0.1 -> Blur & Sharpen -> Directional Blur (catalog fx-native-di
 | direction | float | 0.0 | -360..360 (degrees) | Blur angle. |
 | blur_length | float | 10.0 | 0..100 (pixels) | Full length of blur line. |
 
-## Fuel budget and verified region limits (NinoCut SDK 1.7.0)
-
-- Host limit: **200,000,000 WASM fuel per image effect call**, fixed per call. A zero-sample passthrough fails above ~500k pixels (invert passes 800x450, fails 960x540), so full-frame 1080x1080/1920x1080 cannot run for any plugin (NinoCut issue #11, fuel scaling).
-- blur_length 0: zero-sample early-out (verified 800x450 ok; fails 960x540+ due host pixel loop only).
-- Adaptive taps: <=5,000 px up to 17; >5,000 px <=5; >20,000 px <=3; >50,000 px <=2 samples/px.
-- Verified max square layer at blur_length 22: **224x224 ok, 256x256 fails** at 200M fuel. Large regions (e.g. 880x180 + padding / 1060x360) exceed the budget; use smaller padded regions or built-in host blur for full-frame blur.
+## Fuel budget and verified region limits (NinoCut SDK 1.7.0 / 1.8.0)
+- **NinoCut SDK 1.8.0** scales the per-call image fuel budget to `min(2,000,000,000, 200,000,000 + source_pixels * 1024)` (1080x1080 = 1,394,393,600; 1920x1080 = 2,000,000,000). Zero-sample passthroughs now pass full-frame HD.
+- **Verified failures with SDK/CLI 1.8.0:** default `directional_blur` and `vertical_25` at 1080x1080 exhaust the 1.394B budget; a nearest-filter-only variant (2 taps x 4 channels) also exhausted 1.394B (MainFX issue #4, upstream NinoCut issue #20).
+- **blur_length: 0** is a zero-sample early-out passthrough; it now passes full-frame 1920x1080 under 1.8.0.
+- Non-zero tap count adapts to layer area: <=5,000 px uses up to 17 samples; >5,000 px caps at 5; >20,000 px caps at 3; >50,000 px caps at 2 samples per pixel.
+- SDK 1.7.0 verified maximum square layer at `blur_length: 22`: **224x224 ok; 256x256 fails** at 200M fuel. These maxima remain safe lower bounds under 1.8.0; larger regions (e.g. ~880x180 + padding / ~1060x360) still exceed the budget — use a smaller padded region or NinoCut's built-in blur for full-frame motion.
+- Output format `rgba8`, dimensions same; premultiplied RGBA is averaged together.

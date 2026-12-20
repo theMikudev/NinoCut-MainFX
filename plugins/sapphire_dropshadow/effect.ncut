@@ -1,0 +1,171 @@
+// DropShadow - NinoCut MainFX (v3)
+// Clean-room implementation of the Boris FX Sapphire 2027 DropShadow (S_DropShadow) documented controls.
+// Generates a blurred, shifted shadow from the Foreground alpha (or optional Matte), draws it onto the optional Background,
+// then composites the Foreground over the result.
+output rgba8;
+
+fn ds_luma(cr, cg, cb) = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
+
+// Pass 1: shadow matte (0..1) from the optional matte input, else the Foreground (implicit source).
+pass ds_matte : rgba32f {
+  let dm_use_matte = input_available("matte");
+  let dm_r = dm_use_matte ? input_r("matte", x, y, 0.0, 0.0) : r;
+  let dm_g = dm_use_matte ? input_g("matte", x, y, 0.0, 0.0) : g;
+  let dm_b = dm_use_matte ? input_b("matte", x, y, 0.0, 0.0) : b;
+  let dm_a = dm_use_matte ? clamp(input_a("matte", x, y, 0.0, 0.0), 0.0, 1.0) : clamp(a, 0.0, 1.0);
+  let dm_all = param_enum_is("opacity", "All Opaque");
+  let dm_inv = (dm_a > 0.00001) ? (1.0 / dm_a) : 0.0;
+  let dm_sr = dm_all ? clamp(dm_r, 0.0, 1.0) : clamp(dm_r * dm_inv, 0.0, 1.0);
+  let dm_sg = dm_all ? clamp(dm_g, 0.0, 1.0) : clamp(dm_g * dm_inv, 0.0, 1.0);
+  let dm_sb = dm_all ? clamp(dm_b, 0.0, 1.0) : clamp(dm_b * dm_inv, 0.0, 1.0);
+  let dm_ae = dm_all ? 1.0 : dm_a;
+  let dm_mv = 0.0;
+  if (param_enum_is("matte_use", "Luma")) {
+    dm_mv = clamp(ds_luma(dm_sr, dm_sg, dm_sb), 0.0, 1.0);
+  } else {
+    dm_mv = dm_ae;
+  }
+  if (param_bool("invert_matte")) {
+    dm_mv = 1.0 - dm_mv;
+  }
+  r = dm_mv;
+  g = dm_mv;
+  b = dm_mv;
+  a = 1.0;
+}
+
+// Pass 2: horizontal Gaussian blur of the shadow matte, shifted by -Shift.
+// Shadow offset: dx = Shift.x * width, dy = -Shift.y * height (Shift Y is up-positive).
+pass ds_blur_h : rgba32f {
+  let dbh_sig = 0.175 * clamp(param("shadow_blur"), 0.0, 2.0) * min(width, height);
+  let dbh_dx = param_x("shift") * width;
+  let dbh_dy = -param_y("shift") * height;
+  let dbh_exp = param_bool("expand_borders");
+  let dbh_acc = 0.0;
+  if (dbh_sig < 0.001) {
+    let dbh_qx0 = x - dbh_dx;
+    let dbh_qy0 = y - dbh_dy;
+    let dbh_ok0 = (!dbh_exp) || ((dbh_qx0 >= 0.0) && (dbh_qx0 <= width - 1.0) && (dbh_qy0 >= 0.0) && (dbh_qy0 <= height - 1.0));
+    if (dbh_ok0) {
+      dbh_acc = pass_r("ds_matte", 0.0, 0.0, 1.0, 0.0);
+    }
+  } else {
+    let dbh_ws = 0.0;
+    for (let dbh_i = -4.0; dbh_i <= 4.0; dbh_i = dbh_i + 1.0) {
+      let dbh_ox = dbh_i * dbh_sig;
+      let dbh_qx = x - dbh_dx + dbh_ox;
+      let dbh_qy = y - dbh_dy;
+      let dbh_ok = (!dbh_exp) || ((dbh_qx >= 0.0) && (dbh_qx <= width - 1.0) && (dbh_qy >= 0.0) && (dbh_qy <= height - 1.0));
+      if (dbh_ok) {
+        let dbh_w = exp(-0.5 * dbh_i * dbh_i);
+        dbh_ws = dbh_ws + dbh_w;
+        dbh_acc = dbh_acc + dbh_w * pass_r("ds_matte", dbh_ox - dbh_dx, -dbh_dy, 1.0, 0.0);
+      }
+    }
+    if (dbh_ws > 0.00001) {
+      dbh_acc = dbh_acc / dbh_ws;
+    } else {
+      dbh_acc = 0.0;
+    }
+  }
+  r = dbh_acc;
+  g = dbh_acc;
+  b = dbh_acc;
+  a = 1.0;
+}
+
+// Pass 3: vertical Gaussian blur of the shifted matte.
+pass ds_blur_v : rgba32f {
+  let dbv_sig = 0.175 * clamp(param("shadow_blur"), 0.0, 2.0) * min(width, height);
+  let dbv_dx = param_x("shift") * width;
+  let dbv_dy = -param_y("shift") * height;
+  let dbv_exp = param_bool("expand_borders");
+  let dbv_acc = 0.0;
+  if (dbv_sig < 0.001) {
+    dbv_acc = pass_r("ds_blur_h", 0.0, 0.0, 1.0, 0.0);
+  } else {
+    let dbv_ws = 0.0;
+    for (let dbv_i = -4.0; dbv_i <= 4.0; dbv_i = dbv_i + 1.0) {
+      let dbv_oy = dbv_i * dbv_sig;
+      let dbv_qx = x - dbv_dx;
+      let dbv_qy = y - dbv_dy + dbv_oy;
+      let dbv_ok = (!dbv_exp) || ((dbv_qx >= 0.0) && (dbv_qx <= width - 1.0) && (dbv_qy >= 0.0) && (dbv_qy <= height - 1.0));
+      if (dbv_ok) {
+        let dbv_w = exp(-0.5 * dbv_i * dbv_i);
+        dbv_ws = dbv_ws + dbv_w;
+        dbv_acc = dbv_acc + dbv_w * pass_r("ds_blur_h", 0.0, dbv_oy, 1.0, 0.0);
+      }
+    }
+    if (dbv_ws > 0.00001) {
+      dbv_acc = dbv_acc / dbv_ws;
+    } else {
+      dbv_acc = 0.0;
+    }
+  }
+  r = dbv_acc;
+  g = dbv_acc;
+  b = dbv_acc;
+  a = 1.0;
+}
+
+shader {
+  // Shadow layer (premultiplied): ShadowColor * clamp(ShadowOpacity * blurred matte).
+  let ds_m = clamp(pass_r("ds_blur_v", 0.0, 0.0, 1.0, 0.0), 0.0, 1.0);
+  let ds_sop = clamp(param("shadow_opacity"), 0.0, 4.0);
+  let ds_sa = clamp(ds_m * ds_sop, 0.0, 1.0);
+  let ds_shr = clamp(param_r("shadow_color"), 0.0, 1.0) * ds_sa;
+  let ds_shg = clamp(param_g("shadow_color"), 0.0, 1.0) * ds_sa;
+  let ds_shb = clamp(param_b("shadow_color"), 0.0, 1.0) * ds_sa;
+
+  let ds_all = param_enum_is("opacity", "All Opaque");
+  let ds_fop = clamp(param("fg_opacity"), 0.0, 1.0);
+  let ds_cp = param_bool("comp_premult");
+
+  // Foreground (implicit source).
+  let ds_fr = clamp(r, 0.0, 1.0);
+  let ds_fg = clamp(g, 0.0, 1.0);
+  let ds_fb = clamp(b, 0.0, 1.0);
+  let ds_fa0 = ds_all ? 1.0 : clamp(a, 0.0, 1.0);
+  let ds_finv = (ds_fa0 > 0.00001) ? (1.0 / ds_fa0) : 0.0;
+  // Stored-RGB-as-straight interpretation for Comp Premult off (and opaque modes).
+  let ds_str_r = ds_all ? ds_fr : (ds_cp ? clamp(ds_fr * ds_finv, 0.0, 1.0) : ds_fr);
+  let ds_str_g = ds_all ? ds_fg : (ds_cp ? clamp(ds_fg * ds_finv, 0.0, 1.0) : ds_fg);
+  let ds_str_b = ds_all ? ds_fb : (ds_cp ? clamp(ds_fb * ds_finv, 0.0, 1.0) : ds_fb);
+  // Foreground premultiplied contribution before Fg Opacity.
+  let ds_fpr_r = (ds_all || ds_cp) ? ds_fr : clamp(ds_str_r * ds_fa0, 0.0, 1.0);
+  let ds_fpr_g = (ds_all || ds_cp) ? ds_fg : clamp(ds_str_g * ds_fa0, 0.0, 1.0);
+  let ds_fpr_b = (ds_all || ds_cp) ? ds_fb : clamp(ds_str_b * ds_fa0, 0.0, 1.0);
+  let ds_fa = clamp(ds_fa0 * ds_fop, 0.0, 1.0);
+  let ds_fprr = ds_fpr_r * ds_fop;
+  let ds_fprg = ds_fpr_g * ds_fop;
+  let ds_fprb = ds_fpr_b * ds_fop;
+
+  // Background layer: optional background input, otherwise transparent (None).
+  let ds_bgon = input_available("background");
+  let ds_bgr0 = ds_bgon ? clamp(input_r("background", x, y, 0.0, 0.0), 0.0, 1.0) : 0.0;
+  let ds_bgg0 = ds_bgon ? clamp(input_g("background", x, y, 0.0, 0.0), 0.0, 1.0) : 0.0;
+  let ds_bgb0 = ds_bgon ? clamp(input_b("background", x, y, 0.0, 0.0), 0.0, 1.0) : 0.0;
+  let ds_bga0 = ds_bgon ? clamp(input_a("background", x, y, 0.0, 0.0), 0.0, 1.0) : 0.0;
+  let ds_ba = ds_bgon ? (ds_all ? 1.0 : ds_bga0) : 0.0;
+  let ds_bgr = ds_bgr0;
+  let ds_bgg = ds_bgg0;
+  let ds_bgb = ds_bgb0;
+
+  // Shadow drawn onto Background (premultiplied over).
+  let ds_ur = ds_shr + ds_bgr * (1.0 - ds_sa);
+  let ds_ug = ds_shg + ds_bgg * (1.0 - ds_sa);
+  let ds_ub = ds_shb + ds_bgb * (1.0 - ds_sa);
+  let ds_ua = ds_sa + ds_ba * (1.0 - ds_sa);
+
+  // Foreground composited over the shadowed background.
+  let ds_or = ds_fprr + ds_ur * (1.0 - ds_fa);
+  let ds_og = ds_fprg + ds_ug * (1.0 - ds_fa);
+  let ds_ob = ds_fprb + ds_ub * (1.0 - ds_fa);
+  let ds_oa = ds_fa + ds_ua * (1.0 - ds_fa);
+
+  let ds_outa = ds_all ? 1.0 : clamp(ds_oa, 0.0, 1.0);
+  r = clamp(ds_or, 0.0, ds_outa);
+  g = clamp(ds_og, 0.0, ds_outa);
+  b = clamp(ds_ob, 0.0, ds_outa);
+  a = ds_outa;
+}

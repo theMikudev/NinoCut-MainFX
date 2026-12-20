@@ -1,0 +1,39 @@
+// BCC+ DeBand - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 documentation of the controls.
+// Edge-preserving 2-tap vertical bilateral softening (center + nearest tap 2 px below) plus
+// deterministic dither, blended by Strength. Alpha is preserved from the source.
+// The single neighbor tap keeps the kernel inside the SDK 1.8.0 fuel budget at 1080x1080.
+output rgba8;
+
+shader {
+  let bd_str = param("strength") / 100.0;
+  let bd_sa = a;
+
+  // When inactive (Strength 0 or fully transparent pixel), channels keep their initialized
+  // source values untouched.
+  if (bd_str > 0.0001 && bd_sa > 0.0001) {
+    // Neighbor nearest tap at (x, y + 2).
+    let bd_qy = y + 2.0;
+    let bd_tr = input_r("source", x, bd_qy, 0.0, 0.0);
+    let bd_tg = input_g("source", x, bd_qy, 0.0, 0.0);
+    let bd_tb = input_b("source", x, bd_qy, 0.0, 0.0);
+    let bd_rw = max(0.0, 1.0 - 5.5555556 * (abs(bd_tr - r) + abs(bd_tg - g) + abs(bd_tb - b)));
+
+    // Range-weighted blend of center (weight 1) and neighbor tap, premultiplied RGB.
+    let bd_ws = bd_str / (1.0 + bd_rw);
+    let bd_keep = 1.0 - bd_str;
+    let bd_mr = bd_keep * r + bd_ws * (r + bd_tr * bd_rw);
+    let bd_mg = bd_keep * g + bd_ws * (g + bd_tg * bd_rw);
+    let bd_mb = bd_keep * b + bd_ws * (b + bd_tb * bd_rw);
+
+    // Deterministic low-discrepancy dither, peak-to-peak 1.5 RGBA8 LSB at Strength 100,
+    // added to R/G/B before quantization. Scaled by alpha because RGB is premultiplied.
+    let bd_h = fract((x + 0.5) * 0.7548776662 + (y + 0.5) * 0.5698402910);
+    let bd_dith = (bd_h - 0.5) * (1.5 / 255.0) * bd_str * bd_sa;
+
+    r = clamp(bd_mr + bd_dith, 0.0, 1.0);
+    g = clamp(bd_mg + bd_dith, 0.0, 1.0);
+    b = clamp(bd_mb + bd_dith, 0.0, 1.0);
+    a = bd_sa;
+  }
+}

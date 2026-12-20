@@ -1,0 +1,287 @@
+// Clouds - NinoCut MainFX (v3)
+// Clean-room implementation of the Boris FX Sapphire 2027 Clouds (S_Clouds) documented controls.
+// Procedural fractal-cloud noise (2D fBm, or 3D boiling fBm), colour ramp with optional mids, grade, combine and mask.
+output rgba8;
+
+fn cl_luma(cr, cg, cb) = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
+
+// Pass 1: optional mask input -> monochrome matte (Luma of straight RGB, or Alpha).
+pass cl_mask_prep : rgba32f {
+  let cmp_ma = clamp(input_a("mask", x, y, 0.0, 0.0), 0.0, 1.0);
+  let cmp_m = 0.0;
+  if (param_enum_is("mask_use", "Alpha")) {
+    cmp_m = cmp_ma;
+  } else {
+    let cmp_inv = (cmp_ma > 0.00001) ? 1.0 / cmp_ma : 0.0;
+    let cmp_pr = input_r("mask", x, y, 0.0, 0.0);
+    let cmp_pg = input_g("mask", x, y, 0.0, 0.0);
+    let cmp_pb = input_b("mask", x, y, 0.0, 0.0);
+    let cmp_r = clamp(cmp_pr * cmp_inv, 0.0, 1.0);
+    let cmp_g = clamp(cmp_pg * cmp_inv, 0.0, 1.0);
+    let cmp_b = clamp(cmp_pb * cmp_inv, 0.0, 1.0);
+    cmp_m = clamp(0.2126 * cmp_r + 0.7152 * cmp_g + 0.0722 * cmp_b, 0.0, 1.0);
+  }
+  r = cmp_m;
+  g = cmp_m;
+  b = cmp_m;
+  a = 1.0;
+}
+
+// Pass 2: horizontal 5-tap Gaussian mask blur (sigma = Blur Mask pixels).
+pass cl_mask_blur_h : rgba32f {
+  let cmh_sig = clamp(param("blur_mask"), 0.0, 100.0);
+  let cmh_acc = 0.0;
+  if (cmh_sig < 0.0001) {
+    cmh_acc = pass_r("cl_mask_prep", 0.0, 0.0, 1.0, 0.0);
+  } else {
+    let cmh_ws = 0.0;
+    for (let cmh_i = -2.0; cmh_i <= 2.0; cmh_i = cmh_i + 1.0) {
+      let cmh_w = exp(-0.5 * cmh_i * cmh_i);
+      cmh_ws = cmh_ws + cmh_w;
+      cmh_acc = cmh_acc + cmh_w * pass_r("cl_mask_prep", cmh_i * cmh_sig, 0.0, 1.0, 0.0);
+    }
+    cmh_acc = cmh_acc / cmh_ws;
+  }
+  r = cmh_acc;
+  g = cmh_acc;
+  b = cmh_acc;
+  a = 1.0;
+}
+
+// Pass 3: vertical 5-tap Gaussian mask blur.
+pass cl_mask_blur_v : rgba32f {
+  let cmv_sig = clamp(param("blur_mask"), 0.0, 100.0);
+  let cmv_acc = 0.0;
+  if (cmv_sig < 0.0001) {
+    cmv_acc = pass_r("cl_mask_blur_h", 0.0, 0.0, 1.0, 0.0);
+  } else {
+    let cmv_ws = 0.0;
+    for (let cmv_i = -2.0; cmv_i <= 2.0; cmv_i = cmv_i + 1.0) {
+      let cmv_w = exp(-0.5 * cmv_i * cmv_i);
+      cmv_ws = cmv_ws + cmv_w;
+      cmv_acc = cmv_acc + cmv_w * pass_r("cl_mask_blur_h", 0.0, cmv_i * cmv_sig, 1.0, 0.0);
+    }
+    cmv_acc = cmv_acc / cmv_ws;
+  }
+  r = cmv_acc;
+  g = cmv_acc;
+  b = cmv_acc;
+  a = 1.0;
+}
+
+shader {
+  let cl_sr = r;
+  let cl_sg = g;
+  let cl_sb = b;
+  let cl_sa = clamp(a, 0.0, 1.0);
+  let cl_w = max(width, 1.0);
+  let cl_h = max(height, 1.0);
+  let cl_min = min(cl_w, cl_h);
+
+  // Frequency clamped so the finest octave grain stays at or above ~2 px wavelength.
+  let cl_oct = clamp(floor(param("octaves") + 0.5), 1.0, 10.0);
+  let cl_relx = clamp(param("frequency_rel_x"), 0.01, 100.0);
+  let cl_fmax = 0.5 * cl_min / pow(2.0, cl_oct - 1.0);
+  let cl_fbase = clamp(min(clamp(param("frequency"), 0.01, 100.0), cl_fmax), 0.001, 100.0);
+  let cl_seed = clamp(param("seed"), 0.0, 10000.0) * 53.0 + 3.0;
+
+  // Frame-centred coordinates normalised by the smaller frame dimension.
+  let cl_u = (x - (cl_w - 1.0) * 0.5) / cl_min;
+  let cl_v = (y - (cl_h - 1.0) * 0.5) / cl_min;
+  let cl_sx = param_x("shift_start") + param_x("shift_speed") * time;
+  let cl_sy = param_y("shift_start") + param_y("shift_speed") * time;
+
+  let cl_boil = param_bool("boiling_mode");
+  let cl_bdet = clamp(param("boil_details"), 0.0, 1.0);
+  let cl_bspd = clamp(param("boil_speed"), -8.0, 8.0);
+  let cl_bt = time * cl_bspd;
+  let cl_den = max(cl_oct - 1.0, 1.0);
+
+  // fBm: octaves summed with halving amplitude, starting at Frequency.
+  let cl_acc = 0.0;
+  let cl_amps = 0.0;
+  let cl_amp = 1.0;
+  let cl_frq = cl_fbase;
+  for (let cl_i = 0.0; cl_i < cl_oct; cl_i += 1.0) {
+    let cl_qx = (cl_u + cl_sx) * cl_frq * cl_relx;
+    let cl_qy = (cl_v + cl_sy) * cl_frq;
+    let cl_sd = cl_seed + cl_i * 17.31;
+    let cl_nv = 0.0;
+    if (cl_boil) {
+      let cl_z = cl_bt * (0.35 + 1.3 * cl_bdet * (cl_i / cl_den)) + cl_i * 7.3;
+      cl_nv = noise3(cl_qx, cl_qy, cl_z, cl_sd);
+    } else {
+      cl_nv = noise2(cl_qx, cl_qy, cl_sd);
+    }
+    cl_acc = cl_acc + cl_amp * cl_nv;
+    cl_amps = cl_amps + cl_amp;
+    cl_amp = cl_amp * 0.5;
+    cl_frq = cl_frq * 2.0;
+  }
+  let cl_norm = cl_acc / max(cl_amps, 0.0001);
+  // Value-noise fBm is centred on 0.5; expand contrast before the colour parameters.
+  let cl_n = clamp((cl_norm - 0.5) * 1.9 + 0.5, 0.0, 1.0);
+
+  // Pre Scale Lights then Pre Offset Darks (adds to darker regions of the noise pattern).
+  cl_n = cl_n * clamp(param("pre_scale_lights"), 0.0, 8.0);
+  cl_n = cl_n + clamp(param("pre_offset_darks"), -8.0, 8.0) * (1.0 - clamp(cl_n, 0.0, 1.0));
+  let cl_t = clamp(cl_n, 0.0, 1.0);
+
+  // Colour ramp stops: Color0 (0) -> Mid Color3 (0.25) -> Mid Color2 (0.5) -> Mid Color1 (0.75) -> Color1 (1).
+  let cl_off0 = clamp(param("offset0"), -4.0, 4.0);
+  let cl_b1 = clamp(param("brightness1"), 0.0, 8.0);
+  let cl_c0r = clamp(param_r("color0") + cl_off0, 0.0, 1.0);
+  let cl_c0g = clamp(param_g("color0") + cl_off0, 0.0, 1.0);
+  let cl_c0b = clamp(param_b("color0") + cl_off0, 0.0, 1.0);
+  let cl_c1r = clamp(param_r("color1") * cl_b1, 0.0, 1.0);
+  let cl_c1g = clamp(param_g("color1") * cl_b1, 0.0, 1.0);
+  let cl_c1b = clamp(param_b("color1") * cl_b1, 0.0, 1.0);
+  let cl_m3r = clamp(param_r("mid_color3"), 0.0, 1.0);
+  let cl_m3g = clamp(param_g("mid_color3"), 0.0, 1.0);
+  let cl_m3b = clamp(param_b("mid_color3"), 0.0, 1.0);
+  let cl_m2r = clamp(param_r("mid_color2"), 0.0, 1.0);
+  let cl_m2g = clamp(param_g("mid_color2"), 0.0, 1.0);
+  let cl_m2b = clamp(param_b("mid_color2"), 0.0, 1.0);
+  let cl_m1r = clamp(param_r("mid_color1"), 0.0, 1.0);
+  let cl_m1g = clamp(param_g("mid_color1"), 0.0, 1.0);
+  let cl_m1b = clamp(param_b("mid_color1"), 0.0, 1.0);
+  let cl_e3 = param_bool("mid_color3_enable");
+  let cl_e2 = param_bool("mid_color2_enable");
+  let cl_e1 = param_bool("mid_color1_enable");
+
+  let cl_cr = cl_c0r;
+  let cl_cg = cl_c0g;
+  let cl_cb = cl_c0b;
+  let cl_pos = 0.0;
+  if (cl_e3) {
+    let cl_k3 = clamp((cl_t - cl_pos) / max(0.25 - cl_pos, 0.0001), 0.0, 1.0);
+    cl_cr = mix(cl_cr, cl_m3r, cl_k3);
+    cl_cg = mix(cl_cg, cl_m3g, cl_k3);
+    cl_cb = mix(cl_cb, cl_m3b, cl_k3);
+    cl_pos = 0.25;
+  }
+  if (cl_e2) {
+    let cl_k2 = clamp((cl_t - cl_pos) / max(0.5 - cl_pos, 0.0001), 0.0, 1.0);
+    cl_cr = mix(cl_cr, cl_m2r, cl_k2);
+    cl_cg = mix(cl_cg, cl_m2g, cl_k2);
+    cl_cb = mix(cl_cb, cl_m2b, cl_k2);
+    cl_pos = 0.5;
+  }
+  if (cl_e1) {
+    let cl_k1 = clamp((cl_t - cl_pos) / max(0.75 - cl_pos, 0.0001), 0.0, 1.0);
+    cl_cr = mix(cl_cr, cl_m1r, cl_k1);
+    cl_cg = mix(cl_cg, cl_m1g, cl_k1);
+    cl_cb = mix(cl_cb, cl_m1b, cl_k1);
+    cl_pos = 0.75;
+  }
+  let cl_kf = clamp((cl_t - cl_pos) / max(1.0 - cl_pos, 0.0001), 0.0, 1.0);
+  cl_cr = mix(cl_cr, cl_c1r, cl_kf);
+  cl_cg = mix(cl_cg, cl_c1g, cl_kf);
+  cl_cb = mix(cl_cb, cl_c1b, cl_kf);
+
+  // Scale Lights, then Offset Darks (gray value added to darker regions of the result).
+  let cl_scl = clamp(param("scale_lights"), 0.0, 8.0);
+  cl_cr = cl_cr * cl_scl;
+  cl_cg = cl_cg * cl_scl;
+  cl_cb = cl_cb * cl_scl;
+  let cl_dk = 1.0 - clamp(cl_luma(cl_cr, cl_cg, cl_cb), 0.0, 1.0);
+  let cl_od = clamp(param("offset_darks"), -8.0, 2.0) * cl_dk;
+  cl_cr = cl_cr + cl_od;
+  cl_cg = cl_cg + cl_od;
+  cl_cb = cl_cb + cl_od;
+
+  // Hue Shift: rotate RGB around the neutral (1,1,1) axis, hue_shift in revolutions.
+  let cl_hue = clamp(param("hue_shift"), -8.0, 8.0);
+  if (abs(cl_hue) > 0.00001) {
+    let cl_ang = cl_hue * 6.28318530718;
+    let cl_ca = cos(cl_ang);
+    let cl_sn = sin(cl_ang);
+    let cl_q = 0.57735026919 * cl_sn;
+    let cl_ax = (1.0 + 2.0 * cl_ca) / 3.0;
+    let cl_b0 = (1.0 - cl_ca) / 3.0;
+    let cl_hm = cl_b0 - cl_q;
+    let cl_hp = cl_b0 + cl_q;
+    let cl_hr = cl_ax * cl_cr + cl_hm * cl_cg + cl_hp * cl_cb;
+    let cl_hg = cl_hp * cl_cr + cl_ax * cl_cg + cl_hm * cl_cb;
+    let cl_hb = cl_hm * cl_cr + cl_hp * cl_cg + cl_ax * cl_cb;
+    cl_cr = cl_hr;
+    cl_cg = cl_hg;
+    cl_cb = cl_hb;
+  }
+  // Saturation around Rec.709 luma (-2..8).
+  let cl_sat = clamp(param("saturation"), -2.0, 8.0);
+  let cl_yl = cl_luma(cl_cr, cl_cg, cl_cb);
+  cl_cr = clamp(cl_yl + (cl_cr - cl_yl) * cl_sat, 0.0, 1.0);
+  cl_cg = clamp(cl_yl + (cl_cg - cl_yl) * cl_sat, 0.0, 1.0);
+  cl_cb = clamp(cl_yl + (cl_cb - cl_yl) * cl_sat, 0.0, 1.0);
+
+  // Background layer: optional background image input overrides the implicit source.
+  let cl_bgon = input_available("background");
+  let cl_br0 = cl_bgon ? input_r("background", x, y, 0.0, 0.0) : cl_sr;
+  let cl_bg0 = cl_bgon ? input_g("background", x, y, 0.0, 0.0) : cl_sg;
+  let cl_bb0 = cl_bgon ? input_b("background", x, y, 0.0, 0.0) : cl_sb;
+  let cl_ba0 = cl_bgon ? clamp(input_a("background", x, y, 0.0, 0.0), 0.0, 1.0) : cl_sa;
+  let cl_in_all = param_enum_is("input_opacity", "All Opaque");
+  let cl_in_pre = param_enum_is("input_opacity", "As Premult");
+  let cl_bi = (cl_ba0 > 0.00001) ? 1.0 / cl_ba0 : 0.0;
+  let cl_bgr0 = cl_in_all ? clamp(cl_br0, 0.0, 1.0) : (cl_in_pre ? clamp(cl_br0, 0.0, 1.0) : clamp(cl_br0 * cl_bi, 0.0, 1.0));
+  let cl_bgg0 = cl_in_all ? clamp(cl_bg0, 0.0, 1.0) : (cl_in_pre ? clamp(cl_bg0, 0.0, 1.0) : clamp(cl_bg0 * cl_bi, 0.0, 1.0));
+  let cl_bgb0 = cl_in_all ? clamp(cl_bb0, 0.0, 1.0) : (cl_in_pre ? clamp(cl_bb0, 0.0, 1.0) : clamp(cl_bb0 * cl_bi, 0.0, 1.0));
+  let cl_bgb = clamp(param("bg_brightness"), 0.0, 8.0);
+  let cl_bkr = clamp(cl_bgr0 * cl_bgb, 0.0, 1.0);
+  let cl_bkg = clamp(cl_bgg0 * cl_bgb, 0.0, 1.0);
+  let cl_bkb = clamp(cl_bgb0 * cl_bgb, 0.0, 1.0);
+
+  // Combine clouds with Background (straight channels).
+  let cl_mode = param_enum("combine");
+  let cl_or = cl_cr;
+  let cl_og = cl_cg;
+  let cl_ob = cl_cb;
+  if (cl_mode == 1.0) {
+    cl_or = cl_cr * cl_bkr;
+    cl_og = cl_cg * cl_bkg;
+    cl_ob = cl_cb * cl_bkb;
+  } else if (cl_mode == 2.0) {
+    cl_or = cl_cr + cl_bkr;
+    cl_og = cl_cg + cl_bkg;
+    cl_ob = cl_cb + cl_bkb;
+  } else if (cl_mode == 3.0) {
+    cl_or = cl_cr + cl_bkr - cl_cr * cl_bkr;
+    cl_og = cl_cg + cl_bkg - cl_cg * cl_bkg;
+    cl_ob = cl_cb + cl_bkb - cl_cb * cl_bkb;
+  } else if (cl_mode == 4.0) {
+    cl_or = abs(cl_cr - cl_bkr);
+    cl_og = abs(cl_cg - cl_bkg);
+    cl_ob = abs(cl_cb - cl_bkb);
+  } else if (cl_mode == 5.0) {
+    cl_or = (cl_bkr < 0.5) ? (2.0 * cl_bkr * cl_cr) : (1.0 - 2.0 * (1.0 - cl_bkr) * (1.0 - cl_cr));
+    cl_og = (cl_bkg < 0.5) ? (2.0 * cl_bkg * cl_cg) : (1.0 - 2.0 * (1.0 - cl_bkg) * (1.0 - cl_cg));
+    cl_ob = (cl_bkb < 0.5) ? (2.0 * cl_bkb * cl_cb) : (1.0 - 2.0 * (1.0 - cl_bkb) * (1.0 - cl_cb));
+  }
+  cl_or = clamp(cl_or, 0.0, 1.0);
+  cl_og = clamp(cl_og, 0.0, 1.0);
+  cl_ob = clamp(cl_ob, 0.0, 1.0);
+
+  // Output opacity: All Opaque forces alpha 1; Copy From Input copies source alpha.
+  let cl_out_all = param_enum_is("output_opacity", "All Opaque");
+  let cl_oa = (cl_out_all || cl_in_all) ? 1.0 : cl_sa;
+
+  // Mask blend: white uses the effect result, black uses the Source clip.
+  let cl_use = param_bool("use_mask") && input_available("mask");
+  if (cl_use) {
+    let cl_sinv = (cl_sa > 0.00001) ? 1.0 / cl_sa : 0.0;
+    let cl_ssr = cl_in_all ? clamp(cl_sr, 0.0, 1.0) : (cl_in_pre ? clamp(cl_sr, 0.0, 1.0) : clamp(cl_sr * cl_sinv, 0.0, 1.0));
+    let cl_ssg = cl_in_all ? clamp(cl_sg, 0.0, 1.0) : (cl_in_pre ? clamp(cl_sg, 0.0, 1.0) : clamp(cl_sg * cl_sinv, 0.0, 1.0));
+    let cl_ssb = cl_in_all ? clamp(cl_sb, 0.0, 1.0) : (cl_in_pre ? clamp(cl_sb, 0.0, 1.0) : clamp(cl_sb * cl_sinv, 0.0, 1.0));
+    let cl_mv = clamp(pass_r("cl_mask_blur_v", 0.0, 0.0, 1.0, 0.0), 0.0, 1.0);
+    let cl_mf = param_bool("invert_mask") ? (1.0 - cl_mv) : cl_mv;
+    cl_or = mix(cl_ssr, cl_or, cl_mf);
+    cl_og = mix(cl_ssg, cl_og, cl_mf);
+    cl_ob = mix(cl_ssb, cl_ob, cl_mf);
+  }
+
+  r = clamp(cl_or * cl_oa, 0.0, 1.0);
+  g = clamp(cl_og * cl_oa, 0.0, 1.0);
+  b = clamp(cl_ob * cl_oa, 0.0, 1.0);
+  a = cl_oa;
+}

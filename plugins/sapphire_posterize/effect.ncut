@@ -1,0 +1,242 @@
+// Posterize - NinoCut MainFX (v3)
+// Clean-room implementation of the Boris FX Sapphire 2027 Posterize (S_Posterize) documented controls.
+// Optional Smooth Source blur, luma-preserving or per-channel RGB posterization, smooth region edges, grade, mask blend.
+output rgba8;
+
+fn po_luma(cr, cg, cb) = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
+
+// Soft quantiser transition: sw = 0 -> hard step at fract 0.5 (round to nearest level);
+// sw > 0 widens the transition to smoothstep(0.5 - sw/2, 0.5 + sw/2, fract).
+fn po_softstep(f, sw) = (sw < 0.0001) ? step(0.5, f) : smoothstep(0.5 - 0.5 * sw, 0.5 + 0.5 * sw, f);
+
+// Pass 1: horizontal Smooth Source Gaussian blur (5 taps, sigma = SmoothSource * 0.5 * min(w,h) px).
+pass po_smooth_h : rgba32f {
+  let psh_sig = clamp(param("smooth_source"), 0.0, 100.0) * 0.5 * min(width, height);
+  let psh_r = r;
+  let psh_g = g;
+  let psh_b = b;
+  let psh_a = a;
+  if (psh_sig >= 0.001) {
+    psh_r = 0.0;
+    psh_g = 0.0;
+    psh_b = 0.0;
+    psh_a = 0.0;
+    let psh_ws = 0.0;
+    for (let psh_i = -2.0; psh_i <= 2.0; psh_i = psh_i + 1.0) {
+      let psh_ox = psh_i * psh_sig;
+      let psh_w = exp(-0.5 * psh_i * psh_i);
+      psh_ws = psh_ws + psh_w;
+      psh_r = psh_r + psh_w * input_r("source", x + psh_ox, y, 1.0, 0.0);
+      psh_g = psh_g + psh_w * input_g("source", x + psh_ox, y, 1.0, 0.0);
+      psh_b = psh_b + psh_w * input_b("source", x + psh_ox, y, 1.0, 0.0);
+      psh_a = psh_a + psh_w * input_a("source", x + psh_ox, y, 1.0, 0.0);
+    }
+    let psh_inv = 1.0 / psh_ws;
+    psh_r = psh_r * psh_inv;
+    psh_g = psh_g * psh_inv;
+    psh_b = psh_b * psh_inv;
+    psh_a = psh_a * psh_inv;
+  }
+  r = psh_r;
+  g = psh_g;
+  b = psh_b;
+  a = psh_a;
+}
+
+// Pass 2: vertical Smooth Source Gaussian blur.
+pass po_smooth_v : rgba32f {
+  let psv_sig = clamp(param("smooth_source"), 0.0, 100.0) * 0.5 * min(width, height);
+  let psv_r = pass_r("po_smooth_h", 0.0, 0.0, 1.0, 0.0);
+  let psv_g = pass_g("po_smooth_h", 0.0, 0.0, 1.0, 0.0);
+  let psv_b = pass_b("po_smooth_h", 0.0, 0.0, 1.0, 0.0);
+  let psv_a = pass_a("po_smooth_h", 0.0, 0.0, 1.0, 0.0);
+  if (psv_sig >= 0.001) {
+    psv_r = 0.0;
+    psv_g = 0.0;
+    psv_b = 0.0;
+    psv_a = 0.0;
+    let psv_ws = 0.0;
+    for (let psv_i = -2.0; psv_i <= 2.0; psv_i = psv_i + 1.0) {
+      let psv_oy = psv_i * psv_sig;
+      let psv_w = exp(-0.5 * psv_i * psv_i);
+      psv_ws = psv_ws + psv_w;
+      psv_r = psv_r + psv_w * pass_r("po_smooth_h", 0.0, psv_oy, 1.0, 0.0);
+      psv_g = psv_g + psv_w * pass_g("po_smooth_h", 0.0, psv_oy, 1.0, 0.0);
+      psv_b = psv_b + psv_w * pass_b("po_smooth_h", 0.0, psv_oy, 1.0, 0.0);
+      psv_a = psv_a + psv_w * pass_a("po_smooth_h", 0.0, psv_oy, 1.0, 0.0);
+    }
+    let psv_inv = 1.0 / psv_ws;
+    psv_r = psv_r * psv_inv;
+    psv_g = psv_g * psv_inv;
+    psv_b = psv_b * psv_inv;
+    psv_a = psv_a * psv_inv;
+  }
+  r = psv_r;
+  g = psv_g;
+  b = psv_b;
+  a = psv_a;
+}
+
+// Pass 3: optional mask input -> monochrome matte (Luma of straight RGB, or Alpha).
+pass po_mask_prep : rgba32f {
+  let pmp_ma = clamp(input_a("mask", x, y, 0.0, 0.0), 0.0, 1.0);
+  let pmp_m = 0.0;
+  if (param_enum_is("mask_use", "Alpha")) {
+    pmp_m = pmp_ma;
+  } else {
+    let pmp_inv = (pmp_ma > 0.00001) ? 1.0 / pmp_ma : 0.0;
+    let pmp_pr = input_r("mask", x, y, 0.0, 0.0);
+    let pmp_pg = input_g("mask", x, y, 0.0, 0.0);
+    let pmp_pb = input_b("mask", x, y, 0.0, 0.0);
+    let pmp_r = clamp(pmp_pr * pmp_inv, 0.0, 1.0);
+    let pmp_g = clamp(pmp_pg * pmp_inv, 0.0, 1.0);
+    let pmp_b = clamp(pmp_pb * pmp_inv, 0.0, 1.0);
+    pmp_m = clamp(0.2126 * pmp_r + 0.7152 * pmp_g + 0.0722 * pmp_b, 0.0, 1.0);
+  }
+  r = pmp_m;
+  g = pmp_m;
+  b = pmp_m;
+  a = 1.0;
+}
+
+// Pass 4: horizontal 5-tap Gaussian mask blur (sigma = Blur Mask pixels).
+pass po_mask_blur_h : rgba32f {
+  let pmh_sig = clamp(param("blur_mask"), 0.0, 100.0);
+  let pmh_acc = 0.0;
+  if (pmh_sig < 0.0001) {
+    pmh_acc = pass_r("po_mask_prep", 0.0, 0.0, 1.0, 0.0);
+  } else {
+    let pmh_ws = 0.0;
+    for (let pmh_i = -2.0; pmh_i <= 2.0; pmh_i = pmh_i + 1.0) {
+      let pmh_w = exp(-0.5 * pmh_i * pmh_i);
+      pmh_ws = pmh_ws + pmh_w;
+      pmh_acc = pmh_acc + pmh_w * pass_r("po_mask_prep", pmh_i * pmh_sig, 0.0, 1.0, 0.0);
+    }
+    pmh_acc = pmh_acc / pmh_ws;
+  }
+  r = pmh_acc;
+  g = pmh_acc;
+  b = pmh_acc;
+  a = 1.0;
+}
+
+// Pass 5: vertical 5-tap Gaussian mask blur.
+pass po_mask_blur_v : rgba32f {
+  let pmv_sig = clamp(param("blur_mask"), 0.0, 100.0);
+  let pmv_acc = 0.0;
+  if (pmv_sig < 0.0001) {
+    pmv_acc = pass_r("po_mask_blur_h", 0.0, 0.0, 1.0, 0.0);
+  } else {
+    let pmv_ws = 0.0;
+    for (let pmv_i = -2.0; pmv_i <= 2.0; pmv_i = pmv_i + 1.0) {
+      let pmv_w = exp(-0.5 * pmv_i * pmv_i);
+      pmv_ws = pmv_ws + pmv_w;
+      pmv_acc = pmv_acc + pmv_w * pass_r("po_mask_blur_h", 0.0, pmv_i * pmv_sig, 1.0, 0.0);
+    }
+    pmv_acc = pmv_acc / pmv_ws;
+  }
+  r = pmv_acc;
+  g = pmv_acc;
+  b = pmv_acc;
+  a = 1.0;
+}
+
+shader {
+  let po_all = param_enum_is("opacity", "All Opaque");
+  let po_pre = param_enum_is("opacity", "As Premult");
+
+  // Smoothed source (after Smooth Source blur).
+  let po_pr = pass_r("po_smooth_v", 0.0, 0.0, 0.0, 0.0);
+  let po_pg = pass_g("po_smooth_v", 0.0, 0.0, 0.0, 0.0);
+  let po_pb = pass_b("po_smooth_v", 0.0, 0.0, 0.0, 0.0);
+  let po_pa = clamp(pass_a("po_smooth_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+  let po_pinv = (po_pa > 0.00001) ? 1.0 / po_pa : 0.0;
+  let po_sr = po_all ? clamp(po_pr, 0.0, 1.0) : (po_pre ? clamp(po_pr, 0.0, 1.0) : clamp(po_pr * po_pinv, 0.0, 1.0));
+  let po_sg = po_all ? clamp(po_pg, 0.0, 1.0) : (po_pre ? clamp(po_pg, 0.0, 1.0) : clamp(po_pg * po_pinv, 0.0, 1.0));
+  let po_sb = po_all ? clamp(po_pb, 0.0, 1.0) : (po_pre ? clamp(po_pb, 0.0, 1.0) : clamp(po_pb * po_pinv, 0.0, 1.0));
+
+  // Original source straight color and alpha (for the mask fallback / output alpha).
+  let po_sa = clamp(a, 0.0, 1.0);
+  let po_ainv = (po_sa > 0.00001) ? 1.0 / po_sa : 0.0;
+  let po_ir = po_all ? clamp(r, 0.0, 1.0) : (po_pre ? clamp(r, 0.0, 1.0) : clamp(r * po_ainv, 0.0, 1.0));
+  let po_ig = po_all ? clamp(g, 0.0, 1.0) : (po_pre ? clamp(g, 0.0, 1.0) : clamp(g * po_ainv, 0.0, 1.0));
+  let po_ib = po_all ? clamp(b, 0.0, 1.0) : (po_pre ? clamp(b, 0.0, 1.0) : clamp(b * po_ainv, 0.0, 1.0));
+  let po_oa = po_all ? 1.0 : po_sa;
+
+  // Quantisation levels: Amount 0 -> 32 levels (nearly smooth), Amount 1 -> 2 levels.
+  let po_amt = clamp(param("amount"), 0.0, 1.0);
+  let po_n = max(2.0, floor(mix(32.0, 2.0, po_amt) + 0.5));
+  let po_nm1 = po_n - 1.0;
+  let po_sw = clamp(param("smooth_edges"), 0.0, 1.0);
+  let po_pc = clamp(param("color_phase"), -8.0, 8.0);
+
+  // Per-channel RGB posterize (Color Phase + Phase Red/Green/Blue, boundaries at (k - phase)/(N-1)).
+  let po_xr = clamp(po_sr, 0.0, 1.0) * po_nm1 + po_pc + clamp(param("phase_red"), -8.0, 8.0);
+  let po_kr = floor(po_xr);
+  let po_fr = po_xr - po_kr;
+  let po_qr = clamp((po_kr + po_softstep(po_fr, po_sw)) / po_nm1, 0.0, 1.0);
+  po_qr = mix(po_qr, po_sr, po_sw);
+  let po_xg = clamp(po_sg, 0.0, 1.0) * po_nm1 + po_pc + clamp(param("phase_green"), -8.0, 8.0);
+  let po_kg = floor(po_xg);
+  let po_fg = po_xg - po_kg;
+  let po_qg = clamp((po_kg + po_softstep(po_fg, po_sw)) / po_nm1, 0.0, 1.0);
+  po_qg = mix(po_qg, po_sg, po_sw);
+  let po_xb = clamp(po_sb, 0.0, 1.0) * po_nm1 + po_pc + clamp(param("phase_blue"), -8.0, 8.0);
+  let po_kb = floor(po_xb);
+  let po_fb = po_xb - po_kb;
+  let po_qb = clamp((po_kb + po_softstep(po_fb, po_sw)) / po_nm1, 0.0, 1.0);
+  po_qb = mix(po_qb, po_sb, po_sw);
+
+  // Luma-only posterize with chroma kept unchanged (additive chroma = rgb - luma).
+  let po_y = po_luma(po_sr, po_sg, po_sb);
+  let po_xy = clamp(po_y, 0.0, 1.0) * po_nm1 + po_pc;
+  let po_ky = floor(po_xy);
+  let po_fy = po_xy - po_ky;
+  let po_qy = clamp((po_ky + po_softstep(po_fy, po_sw)) / po_nm1, 0.0, 1.0);
+  po_qy = mix(po_qy, po_y, po_sw);
+  let po_ld = po_qy - po_y;
+  let po_lr = clamp(po_sr + po_ld, 0.0, 1.0);
+  let po_lg = clamp(po_sg + po_ld, 0.0, 1.0);
+  let po_lb = clamp(po_sb + po_ld, 0.0, 1.0);
+
+  // Preserve Chroma: 1 = luma-only result, 0 = RGB posterize, intermediate = interpolate.
+  let po_pres = clamp(param("preserve_chroma"), 0.0, 1.0);
+  let po_rr = mix(po_qr, po_lr, po_pres);
+  let po_rg = mix(po_qg, po_lg, po_pres);
+  let po_rb = mix(po_qb, po_lb, po_pres);
+
+  // Scale Lights.
+  let po_scl = clamp(param("scale_lights"), 0.0, 8.0);
+  po_rr = po_rr * po_scl;
+  po_rg = po_rg * po_scl;
+  po_rb = po_rb * po_scl;
+
+  // Offset Darks: gray value added to darker regions, weighted by (1 - luma).
+  let po_dk = 1.0 - clamp(po_luma(po_rr, po_rg, po_rb), 0.0, 1.0);
+  let po_od = clamp(param("offset_darks"), -8.0, 2.0) * po_dk;
+  po_rr = po_rr + po_od;
+  po_rg = po_rg + po_od;
+  po_rb = po_rb + po_od;
+
+  // Saturation around Rec.709 luma (-2..8).
+  let po_sat = clamp(param("saturation"), -2.0, 8.0);
+  let po_y2 = po_luma(po_rr, po_rg, po_rb);
+  po_rr = clamp(po_y2 + (po_rr - po_y2) * po_sat, 0.0, 1.0);
+  po_rg = clamp(po_y2 + (po_rg - po_y2) * po_sat, 0.0, 1.0);
+  po_rb = clamp(po_y2 + (po_rb - po_y2) * po_sat, 0.0, 1.0);
+
+  // Mask blend: white = posterized result, black = original source.
+  let po_use = param_bool("use_mask") && input_available("mask");
+  if (po_use) {
+    let po_mv = clamp(pass_r("po_mask_blur_v", 0.0, 0.0, 1.0, 0.0), 0.0, 1.0);
+    let po_mf = param_bool("invert_mask") ? (1.0 - po_mv) : po_mv;
+    po_rr = mix(po_ir, po_rr, po_mf);
+    po_rg = mix(po_ig, po_rg, po_mf);
+    po_rb = mix(po_ib, po_rb, po_mf);
+  }
+
+  r = clamp(po_rr * po_oa, 0.0, 1.0);
+  g = clamp(po_rg * po_oa, 0.0, 1.0);
+  b = clamp(po_rb * po_oa, 0.0, 1.0);
+  a = po_oa;
+}

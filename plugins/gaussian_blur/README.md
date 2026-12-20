@@ -18,9 +18,10 @@ After Effects 27.0.1 -> Blur & Sharpen -> Gaussian Blur (catalog fx-native-gauss
 Build.exe --dir plugins\\gaussian_blur --check --json ; Build.exe --dir plugins\\gaussian_blur --json
 License MIT. Original NinoCut DSL v3 implementation.
 
-## Fuel budget and verified region limits (NinoCut SDK 1.7.0)
-
-- Host limit: **200,000,000 WASM fuel per image effect call**, fixed per call (does not scale with resolution). Even zero-sample passthrough fails above ~500k pixels (invert passes 800x450, fails 960x540), so full-frame 1920x1080/1080x1080 cannot run for any plugin under the current SDK (NinoCut issue #11, fuel scaling).
-- blurriness 0: zero-sample early-out passthrough (verified 800x450 ok; fails 960x540+ due host pixel-loop fuel).
-- Kernel: 5-tap per axis for width*height <= 10,000; 3-tap per axis for > 10,000. Horizontal-only uses one blur pass (cheaper); Vertical-only uses the vertical pass; both axes run both passes.
-- Verified max square layer at blurriness 5, both axes, repeat edges on: **128x128 ok, 144x144 fails** at 200M fuel. Safe guidance: up to ~128x128 (3-tap) / ~96x96 (5-tap); larger layers require NinoCut built-in node blur or smaller regions.
+## Fuel budget and verified region limits (NinoCut SDK 1.7.0 / 1.8.0)
+- **NinoCut SDK 1.8.0** scales the per-call image fuel budget to `min(2,000,000,000, 200,000,000 + source_pixels * 1024)` (1920x1080 = 2,000,000,000; 1080x1080 = 1,394,393,600; 320x320 = 304,857,600). Zero-sample passthroughs (`blurriness: 0`, `invert`) now pass full-frame 1920x1080.
+- **Sampling kernels remain fuel-limited under 1.8.0:** verified failures with SDK/CLI 1.8.0: default blurriness 10 at 1920x1080 (budget 2B) and `strong_20` at 320x320 (budget 304.9M). Multitap RGBA sampling costs more than the scaled 1024 fuel/px (upstream NinoCut issue #20; MainFX issue #3).
+- **blurriness: 0** is a zero-sample early-out passthrough (passes full-frame 1920x1080 under 1.8.0).
+- Kernel: **5-tap** Gaussian per axis for layers with width*height <= 10,000 pixels; **3-tap** Gaussian per axis for larger layers (>10,000 pixels).
+- SDK 1.7.0 verified maximum square layer at blurriness 5, both axes, repeat edges on: **128x128 ok; 144x144 fails** at 200M fuel. These maxima remain safe lower bounds under 1.8.0 (which only raises the budget); for larger/HD layers use NinoCut's built-in `node effect add --type blur` or render smaller regions. Re-measure for exact 1.8.0 boundaries if needed.
+- Output format `rgba8`, dimensions same; alpha is blurred together with premultiplied RGB.

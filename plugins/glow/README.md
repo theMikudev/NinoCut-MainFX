@@ -32,8 +32,9 @@ RGB is clamped to the resulting alpha.
 
 ## Notes
 Adobe's page names Glow Based On, Threshold, Radius, Intensity, Composite Original, Glow Operation, Glow Colors, Color Looping/Loops/Phase, A & B Midpoint, Color A/B and Glow Dimensions but does not enumerate every operation/looping option or numeric defaults. NinoCut implements the listed 7 operations and 3 looping shapes with documented formulas and defaults; arbitrary-map glow colors are not included. Glow Radius capped at 100 px for bounded sampling.
-## Fuel budget and verified region limits (NinoCut SDK 1.7.0)
-
-- Host limit: **200,000,000 WASM fuel per image effect call**, fixed per call. A zero-sample passthrough fails above ~500k pixels (invert passes 800x450, fails 960x540), so full-frame 1080x1080/1920x1080 cannot run for any plugin (NinoCut issue #11, fuel scaling).
-- Blur kernel: 5-tap per axis for width*height <= 10,000; 3-tap per axis for > 10,000; Horizontal/Vertical Glow Dimensions use one blur pass (cheaper).
-- Verified max square layer at glow_radius 26, glow_intensity 1.1, glow_threshold 35: **144x144 ok, 160x160 fails** at 200M fuel. Full-frame 1080x1080 groups exceed budget; use built-in `glow` on smaller leaf nodes/regions or reduce the padded region.
+## Fuel budget and verified region limits (NinoCut SDK 1.7.0 / 1.8.0)
+- **NinoCut SDK 1.8.0** scales the per-call image fuel budget to `min(2,000,000,000, 200,000,000 + source_pixels * 1024)` (1080x1080 = 1,394,393,600). Zero-sample passthroughs now pass full-frame HD, but the glow blur kernel still exceeds the scaled budget at full-frame.
+- **Verified failures with SDK/CLI 1.8.0:** default `glow` and `soft_bloom` at 1080x1080 exhaust the 1.394B budget (MainFX issue #4, upstream NinoCut issue #20).
+- Blur kernel: **5-tap** separable Gaussian per axis for layers <=10,000 pixels; **3-tap** per axis for larger layers (>10,000 pixels).
+- SDK 1.7.0 verified maximum square layer at glow_radius 26, glow_intensity 1.1, glow_threshold 35: **144x144 ok; 160x160 fails** at 200M fuel. These maxima remain safe lower bounds under 1.8.0; for full-frame 1080x1080 groups use NinoCut's built-in `glow` on smaller leaf nodes/regions or reduce the padded region.
+- `glow_dimensions` Horizontal or Vertical limits blur to one pass (cheaper). Output `rgba8`, dimensions same.

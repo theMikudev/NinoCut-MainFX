@@ -1,0 +1,598 @@
+{
+  "schema": "ninocut.plugin/v3",
+  "id": "com.themikudev.mainfx.universe_chromatic_aberration",
+  "name": "Chromatic Aberration",
+  "type": "effect",
+  "description": "Clean-room remake of Red Giant Universe Chromatic Aberration (Distortions): per-channel radial distortion/scale/rotation color splitting, multi-pass softening, edge-falloff Gaussian/radial blur, chroma saturation/tint, flatten, optional texture input and procedural lens dirt.",
+  "author": "theMikudev",
+  "license": "MIT",
+  "skills": [
+    "SKILL.md"
+  ],
+  "effect": {
+    "name": "Chromatic Aberration",
+    "description": "Simulates real-world lens aberration by sampling red, green and blue channels at separate radial distortion, scale and rotation coordinates around Center, with optional multi-pass averaging, Flatten, Reverse, Linear Gamma, Chromatic Saturation/Tint, edge-weighted Gaussian and Radial blur outside Lens Radius, Process Alpha, and a Lens Texture stage (Salt, Water Drops, Dust, Smudges, Scratches or an optional supplied texture input) with an edge-biased central mask. Preserves premultiplied RGBA8 at source dimensions.",
+    "inputs": [
+      {
+        "name": "texture",
+        "role": "image",
+        "required": false,
+        "description": "Optional lens dirt/smudge texture layer. Used when Lens Texture is not None and Texture Amount > 0; sampled in normalized coordinates (or source pixels when Stretch Map to Fit is off). Without it, a deterministic procedural texture is generated."
+      }
+    ],
+    "params": [
+      {
+        "name": "center",
+        "type": "vec2",
+        "default": [
+          0.5,
+          0.5
+        ],
+        "label": "Center",
+        "group": "Main",
+        "description": "Position of the aberration nexus point in normalized layer coordinates (0..1). [0.5,0.5] is the frame center."
+      },
+      {
+        "name": "distortion_amount",
+        "type": "float",
+        "default": 0,
+        "min": -8,
+        "max": 8,
+        "label": "Distortion Amount",
+        "group": "Main",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Bending of the aberration: -8 pulls edges toward the viewer, +8 makes the center bulge toward the viewer (documented endpoints). Used as radial coefficient (Distortion/8)*0.22."
+      },
+      {
+        "name": "uniform_scale",
+        "type": "bool",
+        "default": true,
+        "label": "Uniform Scale",
+        "group": "Main",
+        "animatable": false,
+        "description": "Links X and Y scaling. When on, Scale Y follows Scale X; turn off to set Scale X/Y independently."
+      },
+      {
+        "name": "scale_x",
+        "type": "float",
+        "default": 1,
+        "min": 0.1,
+        "max": 4,
+        "label": "Scale X",
+        "group": "Main",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Horizontal scale of the aberration effect. Sampling offsets are divided by Scale X; 1 is neutral."
+      },
+      {
+        "name": "scale_y",
+        "type": "float",
+        "default": 1,
+        "min": 0.1,
+        "max": 4,
+        "label": "Scale Y",
+        "group": "Main",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Vertical scale of the aberration effect; only used when Uniform Scale is off."
+      },
+      {
+        "name": "rotation",
+        "type": "float",
+        "default": 0,
+        "min": -720,
+        "max": 720,
+        "label": "Rotation",
+        "group": "Main",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Rotation of the layer at differing red, green and blue rates (red 1.03x, green 1.0x, blue 0.97x of the angle), producing a pinwheel-like separation. 720 degrees makes two turns.",
+        "unit": "degrees"
+      },
+      {
+        "name": "gaussian_blur",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 100,
+        "label": "Gaussian Blur",
+        "group": "Main",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Amount of Gaussian defocus toward the edges (up to 25 px tap radius at 100). Applied outside Lens Radius and weighted by Edge Falloff. 0 = off."
+      },
+      {
+        "name": "radial_blur",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 100,
+        "label": "Radial Blur",
+        "group": "Main",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Simulated radial motion blur along the line from the effect center (up to 50 px tap radius at 100), weighted by Edge Falloff outside Lens Radius. 0 = off."
+      },
+      {
+        "name": "lens_radius",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 5000,
+        "label": "Lens Radius",
+        "group": "Main",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Radius in pixels of the circular in-focus area around Center. Blur is zero inside this radius and rises outside it; values exceeding the frame diagonal disable blur.",
+        "unit": "px"
+      },
+      {
+        "name": "edge_falloff",
+        "type": "float",
+        "default": 50,
+        "min": 0,
+        "max": 100,
+        "label": "Edge Falloff",
+        "group": "Main",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Reach of the blur transition from Lens Radius to the frame edge (0..100% mapped to a smoothstep ramp fraction). Higher values soften blur in more gradually."
+      },
+      {
+        "name": "blur_filter",
+        "type": "enum",
+        "default": "None",
+        "options": [
+          "None",
+          "Cubic",
+          "Bilinear"
+        ],
+        "label": "Blur Filter",
+        "group": "Main",
+        "animatable": false,
+        "description": "Pixel interpolation method for the effect's pixels: None = nearest (documented default, cheapest), Cubic = Catmull-Rom bicubic, Bilinear = bilinear."
+      },
+      {
+        "name": "chromatic_saturation",
+        "type": "float",
+        "default": 100,
+        "min": 0,
+        "max": 200,
+        "label": "Chromatic Saturation",
+        "group": "Effect",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Color saturation of the aberration result: 0 removes all color, 100 keeps original chroma, 200 doubles chroma (applied around Rec.709 luminance)."
+      },
+      {
+        "name": "chromatic_tint",
+        "type": "float",
+        "default": 0,
+        "min": -100,
+        "max": 100,
+        "label": "Chromatic Tint",
+        "group": "Effect",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Shifts the red/green tint balance of the aberration: positive boosts red and reduces green, negative does the opposite."
+      },
+      {
+        "name": "red_distortion",
+        "type": "float",
+        "default": 0,
+        "min": -2,
+        "max": 2,
+        "label": "Red Distortion",
+        "group": "Channels",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Per-channel radial distortion of the red channel. Negative values bulge the center toward the viewer; positive values bring edges closer."
+      },
+      {
+        "name": "green_distortion",
+        "type": "float",
+        "default": 0,
+        "min": -2,
+        "max": 2,
+        "label": "Green Distortion",
+        "group": "Channels",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Per-channel radial distortion of the green channel, same behavior as Red Distortion."
+      },
+      {
+        "name": "blue_distortion",
+        "type": "float",
+        "default": 0,
+        "min": -2,
+        "max": 2,
+        "label": "Blue Distortion",
+        "group": "Channels",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Per-channel radial distortion of the blue channel, same behavior as Red Distortion."
+      },
+      {
+        "name": "red_scale",
+        "type": "float",
+        "default": 1,
+        "min": 0.1,
+        "max": 4,
+        "label": "Red Scale",
+        "group": "Channels",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Magnification of the red channel (help example: 2.0 enlarges red 2x; sampling offset divided by Red Scale). 1 = neutral."
+      },
+      {
+        "name": "green_scale",
+        "type": "float",
+        "default": 1,
+        "min": 0.1,
+        "max": 4,
+        "label": "Green Scale",
+        "group": "Channels",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Magnification of the green channel (help example: about 0.8 contracts green). 1 = neutral."
+      },
+      {
+        "name": "blue_scale",
+        "type": "float",
+        "default": 1,
+        "min": 0.1,
+        "max": 4,
+        "label": "Blue Scale",
+        "group": "Channels",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Magnification of the blue channel (help example: about 1.5 expands blue). 1 = neutral."
+      },
+      {
+        "name": "additional_lens_distortion",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 100,
+        "label": "Additional Lens Distortion",
+        "group": "Channels",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Extra lens distortion on top of the aberration (adds up to 0.35 radial coefficient): pushes away from the viewer in the center and stretches chromatic aberration toward edges."
+      },
+      {
+        "name": "flatten",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 100,
+        "label": "Flatten",
+        "group": "Channels",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Reduces color-channel separation by blending red and blue toward green; at 100 channel separation is eliminated."
+      },
+      {
+        "name": "process_alpha",
+        "type": "bool",
+        "default": false,
+        "label": "Process Alpha",
+        "group": "Channels",
+        "animatable": false,
+        "description": "When on, alpha is sampled with the warped green channel coordinate and averaged over passes; when off, the source alpha is kept unchanged."
+      },
+      {
+        "name": "lens_texture",
+        "type": "enum",
+        "default": "None",
+        "options": [
+          "None",
+          "Salt",
+          "Water Drops",
+          "Dust",
+          "Smudges",
+          "Scratches"
+        ],
+        "label": "Lens Texture",
+        "group": "Lens Texture",
+        "animatable": false,
+        "description": "Lens dirt/smudge texture. The help page gives Salt and Water Drops as examples without listing all options; the complete clean-room set is None, Salt, Water Drops, Dust, Smudges, Scratches. Optional texture input overrides the procedural pattern."
+      },
+      {
+        "name": "texture_layer",
+        "type": "enum",
+        "default": "Source",
+        "options": [
+          "Source",
+          "Masks",
+          "Effects & Masks"
+        ],
+        "label": "Texture Layer",
+        "group": "Lens Texture",
+        "animatable": false,
+        "description": "Documented host texture-layer source mode. NinoCut uses the optional 'texture' image input whenever Lens Texture is enabled and the input is supplied; all three options share that input path. Without the input, procedural patterns are used."
+      },
+      {
+        "name": "texture_amount",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 100,
+        "label": "Texture Amount",
+        "group": "Lens Texture",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Clarity/opacity of the lens texture: 0 renders the texture invisible, 100 maximum presence."
+      },
+      {
+        "name": "texture_mask",
+        "type": "bool",
+        "default": false,
+        "label": "Texture Mask",
+        "group": "Lens Texture",
+        "animatable": false,
+        "description": "Restricts the lens texture to outside a central elliptical mask around Center."
+      },
+      {
+        "name": "show_masked_area",
+        "type": "bool",
+        "default": false,
+        "label": "Show Masked Area",
+        "group": "Lens Texture",
+        "animatable": false,
+        "description": "Preview aid for the texture mask: turns the area hidden by the central mask black so the unmasked texture region is easy to inspect."
+      },
+      {
+        "name": "mask_radius",
+        "type": "float",
+        "default": 300,
+        "min": 1,
+        "max": 2000,
+        "label": "Mask Radius",
+        "group": "Lens Texture",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Horizontal radius in pixels of the central texture mask region around Center.",
+        "unit": "px"
+      },
+      {
+        "name": "mask_aspect",
+        "type": "float",
+        "default": 1,
+        "min": 0.1,
+        "max": 10,
+        "label": "Mask Aspect",
+        "group": "Lens Texture",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Aspect multiplier shaping the central texture mask ellipse (vertical radius = Mask Radius * Mask Aspect)."
+      },
+      {
+        "name": "mask_falloff",
+        "type": "float",
+        "default": 50,
+        "min": 0,
+        "max": 100,
+        "label": "Mask Falloff",
+        "group": "Lens Texture",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Softness of the texture mask edge; higher values let the texture bleed further into the masked center."
+      },
+      {
+        "name": "stretch_map_to_fit",
+        "type": "bool",
+        "default": true,
+        "label": "Stretch Map to Fit",
+        "group": "Lens Texture",
+        "animatable": false,
+        "description": "When on, the optional texture input is stretched over the source frame; when off, it is addressed in source pixel coordinates (clamped)."
+      },
+      {
+        "name": "passes",
+        "type": "int",
+        "default": 1,
+        "min": 1,
+        "max": 30,
+        "label": "Passes",
+        "group": "Lens Texture",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Number of processing passes for chromatic separation. 1 = single tap; higher counts average 1..30 slightly varied taps, which softens/blurs the separation between colors (documented examples 3 and 30)."
+      },
+      {
+        "name": "linear_gamma",
+        "type": "bool",
+        "default": false,
+        "label": "Linear Gamma",
+        "group": "Lens Texture",
+        "animatable": false,
+        "description": "When on and chromatic distortion is active, Chromatic Saturation/Tint are processed in linearized color (pow 2.2) and converted back to display gamma."
+      },
+      {
+        "name": "reverse",
+        "type": "bool",
+        "default": false,
+        "label": "Reverse",
+        "group": "Lens Texture",
+        "animatable": false,
+        "description": "Flips the channel order of the aberration: red and blue effective distortion/scale parameters and rotation rates are swapped (red-blue-green order reversal)."
+      },
+      {
+        "name": "legacy",
+        "type": "bool",
+        "default": false,
+        "label": "Legacy",
+        "group": "Lens Texture",
+        "animatable": false,
+        "description": "Legacy behavior for users of the older Universe version: disables newer operations (Additional Lens Distortion, passes averaging, blur, flatten and lens texture) while keeping core channel distortion, scale and rotation."
+      }
+    ],
+    "output": {
+      "formats": [
+        "rgba8"
+      ],
+      "dimensions": "same"
+    },
+    "presets": [
+      {
+        "name": "subtle_lens",
+        "description": "Mild corner fringing with soft edge blur.",
+        "params": {
+          "distortion_amount": 0.6,
+          "red_scale": 1.06,
+          "blue_scale": 0.95,
+          "radial_blur": 10,
+          "lens_radius": 200,
+          "edge_falloff": 35,
+          "blur_filter": "Bilinear",
+          "passes": 1
+        }
+      },
+      {
+        "name": "classic_fringe",
+        "description": "Classic red/blue channel scale split with mild edge Gaussian blur.",
+        "params": {
+          "distortion_amount": 1.5,
+          "red_scale": 1.15,
+          "green_scale": 1,
+          "blue_scale": 0.88,
+          "red_distortion": 0.12,
+          "blue_distortion": -0.12,
+          "lens_radius": 100,
+          "edge_falloff": 30,
+          "gaussian_blur": 8,
+          "blur_filter": "Bilinear",
+          "passes": 1
+        }
+      },
+      {
+        "name": "pinwheel",
+        "description": "720-degree per-channel rotation with multi-pass softening and radial blur.",
+        "params": {
+          "rotation": 720,
+          "distortion_amount": 1,
+          "red_scale": 1.08,
+          "blue_scale": 0.94,
+          "passes": 3,
+          "radial_blur": 20,
+          "blur_filter": "Bilinear"
+        }
+      },
+      {
+        "name": "radial_smear",
+        "description": "Heavy center bulge with stretched aberration, radial and Gaussian edge blur.",
+        "params": {
+          "distortion_amount": 6.5,
+          "additional_lens_distortion": 35,
+          "gaussian_blur": 18,
+          "radial_blur": 45,
+          "lens_radius": 40,
+          "edge_falloff": 70,
+          "red_scale": 1.25,
+          "blue_scale": 0.82,
+          "chromatic_saturation": 130,
+          "chromatic_tint": 15,
+          "blur_filter": "Bilinear"
+        }
+      },
+      {
+        "name": "water_drops_dirty",
+        "description": "Water-drop lens debris outside a soft central mask with moderate fringing.",
+        "params": {
+          "lens_texture": "Water Drops",
+          "texture_layer": "Source",
+          "texture_amount": 55,
+          "texture_mask": true,
+          "mask_radius": 220,
+          "mask_aspect": 1.4,
+          "mask_falloff": 60,
+          "distortion_amount": 1.2,
+          "red_scale": 1.18,
+          "blue_scale": 0.86,
+          "blur_filter": "Bilinear",
+          "passes": 1
+        }
+      },
+      {
+        "name": "salt_edges",
+        "description": "Salt specks at the frame edges with stronger distortion and Gaussian edge blur.",
+        "params": {
+          "lens_texture": "Salt",
+          "texture_amount": 45,
+          "texture_mask": true,
+          "mask_radius": 180,
+          "mask_falloff": 40,
+          "distortion_amount": 2.4,
+          "red_scale": 1.1,
+          "blue_scale": 0.9,
+          "gaussian_blur": 12,
+          "edge_falloff": 50,
+          "lens_radius": 80,
+          "blur_filter": "Bilinear"
+        }
+      },
+      {
+        "name": "flatten_clean",
+        "description": "Strong channel split flattened back 80% toward green for a cleaner look.",
+        "params": {
+          "distortion_amount": 3,
+          "red_scale": 1.3,
+          "blue_scale": 0.8,
+          "flatten": 80,
+          "chromatic_saturation": 60,
+          "blur_filter": "Bilinear"
+        }
+      },
+      {
+        "name": "reverse_linear",
+        "description": "Reversed channel order with linear-gamma chroma, non-uniform scale and multi-pass.",
+        "params": {
+          "reverse": true,
+          "linear_gamma": true,
+          "distortion_amount": 2.5,
+          "uniform_scale": false,
+          "scale_x": 1.05,
+          "scale_y": 0.96,
+          "red_scale": 1.2,
+          "blue_scale": 0.85,
+          "green_scale": 0.95,
+          "rotation": 10,
+          "passes": 2,
+          "blur_filter": "Bilinear"
+        }
+      },
+      {
+        "name": "high_quality_cubic",
+        "description": "Cubic-interpolated channel split with two passes and edge blur.",
+        "params": {
+          "distortion_amount": 1.8,
+          "red_scale": 1.12,
+          "blue_scale": 0.9,
+          "blur_filter": "Cubic",
+          "passes": 2,
+          "lens_radius": 120,
+          "edge_falloff": 40,
+          "gaussian_blur": 8
+        }
+      },
+      {
+        "name": "mask_preview",
+        "description": "Diagnostic Show Masked Area preview with smudge texture outside the mask.",
+        "params": {
+          "lens_texture": "Smudges",
+          "texture_amount": 60,
+          "texture_mask": true,
+          "show_masked_area": true,
+          "mask_radius": 220,
+          "mask_falloff": 50,
+          "distortion_amount": 0.8,
+          "red_scale": 1.08,
+          "blue_scale": 0.94,
+          "blur_filter": "Bilinear"
+        }
+      }
+    ]
+  }
+}

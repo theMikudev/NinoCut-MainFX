@@ -1,0 +1,336 @@
+// Universe Chromatic Aberration - NinoCut MainFX (v3)
+// Clean-room implementation from public Maxon/Red Giant Universe documentation of the controls.
+// Per-channel radial distortion + scale + rotation separation with optional passes, flatten,
+// chroma saturation/tint, edge falloff blur, optional texture input and procedural lens dirt.
+output rgba8;
+
+fn ua_gauss_r(px, py, fm, gb) =
+  0.4 * input_r("source", px, py, fm, 0.0) +
+  0.15 * (input_r("source", px + gb, py, fm, 0.0) + input_r("source", px - gb, py, fm, 0.0) +
+          input_r("source", px, py + gb, fm, 0.0) + input_r("source", px, py - gb, fm, 0.0));
+fn ua_gauss_g(px, py, fm, gb) =
+  0.4 * input_g("source", px, py, fm, 0.0) +
+  0.15 * (input_g("source", px + gb, py, fm, 0.0) + input_g("source", px - gb, py, fm, 0.0) +
+          input_g("source", px, py + gb, fm, 0.0) + input_g("source", px, py - gb, fm, 0.0));
+fn ua_gauss_b(px, py, fm, gb) =
+  0.4 * input_b("source", px, py, fm, 0.0) +
+  0.15 * (input_b("source", px + gb, py, fm, 0.0) + input_b("source", px - gb, py, fm, 0.0) +
+          input_b("source", px, py + gb, fm, 0.0) + input_b("source", px, py - gb, fm, 0.0));
+
+fn ua_rad_r(px, py, fm, ux, uy, rb) =
+  0.25 * input_r("source", px + ux * rb, py + uy * rb, fm, 0.0) +
+  0.5 * input_r("source", px, py, fm, 0.0) +
+  0.25 * input_r("source", px - ux * rb, py - uy * rb, fm, 0.0);
+fn ua_rad_g(px, py, fm, ux, uy, rb) =
+  0.25 * input_g("source", px + ux * rb, py + uy * rb, fm, 0.0) +
+  0.5 * input_g("source", px, py, fm, 0.0) +
+  0.25 * input_g("source", px - ux * rb, py - uy * rb, fm, 0.0);
+fn ua_rad_b(px, py, fm, ux, uy, rb) =
+  0.25 * input_b("source", px + ux * rb, py + uy * rb, fm, 0.0) +
+  0.5 * input_b("source", px, py, fm, 0.0) +
+  0.25 * input_b("source", px - ux * rb, py - uy * rb, fm, 0.0);
+
+shader {
+  let ua_cx = param_x("center") * width;
+  let ua_cy = param_y("center") * height;
+  let ua_dx = x - ua_cx;
+  let ua_dy = y - ua_cy;
+  let ua_nx = ua_dx / max(width * 0.5, 0.5);
+  let ua_ny = ua_dy / max(height * 0.5, 0.5);
+  let ua_r2 = ua_nx * ua_nx + ua_ny * ua_ny;
+
+  let ua_legacy = param_bool("legacy");
+  let ua_rev = param_bool("reverse");
+  let ua_lin = param_bool("linear_gamma");
+  let ua_proca = param_bool("process_alpha");
+
+  // Blur Filter: None -> nearest (0), Cubic -> 2, Bilinear -> 1.
+  let ua_fm = param_enum("blur_filter");
+  let ua_filt = (ua_fm < 0.5) ? 0.0 : ((ua_fm < 1.5) ? 2.0 : 1.0);
+
+  // Global scale: sampling delta is divided by scale; uniform links Y to X.
+  let ua_sx0 = clamp(param("scale_x"), 0.05, 4.0);
+  let ua_sy0 = param_bool("uniform_scale") ? ua_sx0 : clamp(param("scale_y"), 0.05, 4.0);
+  let ua_igx = 1.0 / ua_sx0;
+  let ua_igy = 1.0 / ua_sy0;
+
+  // Effective per-channel distortion and scale; Reverse swaps red and blue aberration order.
+  let ua_rd = clamp(param("red_distortion"), -2.0, 2.0);
+  let ua_gd = clamp(param("green_distortion"), -2.0, 2.0);
+  let ua_bd = clamp(param("blue_distortion"), -2.0, 2.0);
+  let ua_erd = ua_rev ? ua_bd : ua_rd;
+  let ua_ebd = ua_rev ? ua_rd : ua_bd;
+  let ua_rs = clamp(param("red_scale"), 0.05, 4.0);
+  let ua_gs = clamp(param("green_scale"), 0.05, 4.0);
+  let ua_bs = clamp(param("blue_scale"), 0.05, 4.0);
+  let ua_ers = ua_rev ? ua_bs : ua_rs;
+  let ua_ebs = ua_rev ? ua_rs : ua_bs;
+
+  // Radial distortion coefficient: Distortion Amount (-8..8) + Additional Lens Distortion.
+  let ua_da = clamp(param("distortion_amount"), -8.0, 8.0);
+  let ua_ald = ua_legacy ? 0.0 : clamp(param("additional_lens_distortion"), 0.0, 100.0);
+  let ua_kbase = (ua_da / 8.0) * 0.22 + (ua_ald / 100.0) * 0.35;
+  let ua_kr = ua_kbase - ua_erd * 0.2;
+  let ua_kg = ua_kbase - ua_gd * 0.2;
+  let ua_kb = ua_kbase - ua_ebd * 0.2;
+
+  // Rotation degrees per channel (whole layer rotates at slightly different rates).
+  let ua_rot = radians(clamp(param("rotation"), -720.0, 720.0));
+  let ua_ar = ua_rot * (ua_rev ? 0.97 : 1.03);
+  let ua_ag = ua_rot;
+  let ua_ab = ua_rot * (ua_rev ? 1.03 : 0.97);
+
+  // Chromatic distortion is neutral when every geometric separation control is at default.
+  let ua_neutral = (abs(ua_da) < 0.00001) && (abs(ua_sx0 - 1.0) < 0.00001) && (abs(ua_sy0 - 1.0) < 0.00001) &&
+                   (abs(ua_rot) < 0.000001) && (abs(ua_rd) < 0.00001) && (abs(ua_gd) < 0.00001) && (abs(ua_bd) < 0.00001) &&
+                   (abs(ua_rs - 1.0) < 0.00001) && (abs(ua_gs - 1.0) < 0.00001) && (abs(ua_bs - 1.0) < 0.00001) &&
+                   (abs(ua_ald) < 0.00001);
+
+  let ua_rr = r;
+  let ua_gg = g;
+  let ua_bb = b;
+  let ua_aa = a;
+  let ua_lrx = x;
+  let ua_lry = y;
+  let ua_lgx = x;
+  let ua_lgy = y;
+  let ua_lbx = x;
+  let ua_lby = y;
+
+  if (!ua_neutral) {
+    let ua_pc = ua_legacy ? 1.0 : clamp(floor(param_int("passes") + 0.5), 1.0, 30.0);
+    let ua_accr = 0.0;
+    let ua_accg = 0.0;
+    let ua_accb = 0.0;
+    let ua_acca = 0.0;
+    let ua_hasrot = abs(ua_rot) > 0.000001;
+
+    for (let ua_j = 0.0; ua_j < ua_pc; ua_j += 1.0) {
+        // Pass variation: p = 1 uses pm = 1; higher pass counts average small variations
+        // around the nominal strength/angle, softening the color separation.
+        let ua_pt = (ua_pc > 1.5) ? (ua_j / (ua_pc - 1.0) - 0.5) : 0.0;
+        let ua_pm = 1.0 + ua_pt * 0.08;
+
+        let ua_car = 1.0;
+        let ua_sar = 0.0;
+        let ua_cag = 1.0;
+        let ua_sag = 0.0;
+        let ua_cab = 1.0;
+        let ua_sab = 0.0;
+        if (ua_hasrot) {
+          let ua_angr = ua_ar * ua_pm;
+          let ua_angg = ua_ag * ua_pm;
+          let ua_angb = ua_ab * ua_pm;
+          ua_car = cos(ua_angr);
+          ua_sar = sin(ua_angr);
+          ua_cag = cos(ua_angg);
+          ua_sag = sin(ua_angg);
+          ua_cab = cos(ua_angb);
+          ua_sab = sin(ua_angb);
+        }
+
+        // Per-channel radial magnification factors (clamped away from zero).
+        let ua_mr = max(1.0 + ua_kr * ua_r2 * ua_pm, 0.05);
+        let ua_mg = max(1.0 + ua_kg * ua_r2 * ua_pm, 0.05);
+        let ua_mb = max(1.0 + ua_kb * ua_r2 * ua_pm, 0.05);
+
+        // Rotated sampling deltas for red, green and blue.
+        let ua_rxr = ua_dx * ua_car - ua_dy * ua_sar;
+        let ua_ryr = ua_dx * ua_sar + ua_dy * ua_car;
+        let ua_rxg = ua_dx * ua_cag - ua_dy * ua_sag;
+        let ua_ryg = ua_dx * ua_sag + ua_dy * ua_cag;
+        let ua_rxb = ua_dx * ua_cab - ua_dy * ua_sab;
+        let ua_ryb = ua_dx * ua_sab + ua_dy * ua_cab;
+
+        // Warped source coordinates for each channel.
+        let ua_frx = ua_cx + ua_rxr * (ua_igx / ua_ers) * ua_mr;
+        let ua_fry = ua_cy + ua_ryr * (ua_igy / ua_ers) * ua_mr;
+        let ua_fgx = ua_cx + ua_rxg * (ua_igx / ua_gs) * ua_mg;
+        let ua_fgy = ua_cy + ua_ryg * (ua_igy / ua_gs) * ua_mg;
+        let ua_fbx = ua_cx + ua_rxb * (ua_igx / ua_ebs) * ua_mb;
+        let ua_fby = ua_cy + ua_ryb * (ua_igy / ua_ebs) * ua_mb;
+
+        ua_lrx = ua_frx;
+        ua_lry = ua_fry;
+        ua_lgx = ua_fgx;
+        ua_lgy = ua_fgy;
+        ua_lbx = ua_fbx;
+        ua_lby = ua_fby;
+
+        ua_accr += input_r("source", ua_frx, ua_fry, ua_filt, 0.0);
+        ua_accg += input_g("source", ua_fgx, ua_fgy, ua_filt, 0.0);
+        ua_accb += input_b("source", ua_fbx, ua_fby, ua_filt, 0.0);
+        if (ua_proca) {
+          ua_acca += input_a("source", ua_fgx, ua_fgy, ua_filt, 0.0);
+        }
+    }
+
+    let ua_invp = 1.0 / ua_pc;
+    ua_rr = ua_accr * ua_invp;
+    ua_gg = ua_accg * ua_invp;
+    ua_bb = ua_accb * ua_invp;
+    if (ua_proca) { ua_aa = ua_acca * ua_invp; }
+  }
+
+  // Blur stage: Gaussian cross and/or radial blur applied toward the frame edges outside the
+  // in-focus Lens Radius. Sharpness is preserved inside the lens radius.
+  let ua_gamt = ua_legacy ? 0.0 : clamp(param("gaussian_blur"), 0.0, 100.0);
+  let ua_ramt = ua_legacy ? 0.0 : clamp(param("radial_blur"), 0.0, 100.0);
+  if (ua_gamt + ua_ramt > 0.0001) {
+    let ua_diag = max(hypot(width, height) * 0.5, 1.0);
+    let ua_rn = hypot(ua_dx, ua_dy) / ua_diag;
+    let ua_lrn = clamp(param("lens_radius"), 0.0, 5000.0) / ua_diag;
+    let ua_fall = clamp(param("edge_falloff"), 0.0, 100.0) / 100.0;
+    let ua_ramp = max(ua_fall * (1.0 - min(ua_lrn, 0.98)) + 0.02, 0.02);
+    let ua_edge = (ua_lrn >= 1.0) ? 0.0 : smoothstep(ua_lrn, min(ua_lrn + ua_ramp, 2.0), ua_rn);
+
+    if (ua_edge > 0.0001) {
+      let ua_gb = ua_gamt * 0.25 * ua_edge;
+      let ua_rb = ua_ramt * 0.5 * ua_edge;
+      let ua_rlen = max(hypot(ua_dx, ua_dy), 0.0001);
+      let ua_ux = ua_dx / ua_rlen;
+      let ua_uy = ua_dy / ua_rlen;
+
+      let ua_bgr = ua_rr;
+      let ua_bgg = ua_gg;
+      let ua_bgb = ua_bb;
+      if (ua_gamt > 0.0001) {
+        ua_bgr = ua_gauss_r(ua_lrx, ua_lry, ua_filt, ua_gb);
+        ua_bgg = ua_gauss_g(ua_lgx, ua_lgy, ua_filt, ua_gb);
+        ua_bgb = ua_gauss_b(ua_lbx, ua_lby, ua_filt, ua_gb);
+      }
+      let ua_brr = ua_rr;
+      let ua_brg = ua_gg;
+      let ua_brb = ua_bb;
+      if (ua_ramt > 0.0001) {
+        ua_brr = ua_rad_r(ua_lrx, ua_lry, ua_filt, ua_ux, ua_uy, ua_rb);
+        ua_brg = ua_rad_g(ua_lgx, ua_lgy, ua_filt, ua_ux, ua_uy, ua_rb);
+        ua_brb = ua_rad_b(ua_lbx, ua_lby, ua_filt, ua_ux, ua_uy, ua_rb);
+      }
+      let ua_mixg = ua_ramt / (ua_gamt + ua_ramt);
+      let ua_blr = mix(ua_bgr, ua_brr, ua_mixg);
+      let ua_blg = mix(ua_bgg, ua_brg, ua_mixg);
+      let ua_blb = mix(ua_bgb, ua_brb, ua_mixg);
+      ua_rr = mix(ua_rr, ua_blr, ua_edge);
+      ua_gg = mix(ua_gg, ua_blg, ua_edge);
+      ua_bb = mix(ua_bb, ua_blb, ua_edge);
+    }
+  }
+
+  // Flatten: blend red and blue toward green; at 100 channel separation is eliminated.
+  let ua_flat = ua_legacy ? 0.0 : clamp(param("flatten"), 0.0, 100.0) / 100.0;
+  if (ua_flat > 0.0001) {
+    ua_rr = mix(ua_rr, ua_gg, ua_flat);
+    ua_bb = mix(ua_bb, ua_gg, ua_flat);
+  }
+
+  // Optional linear-gamma processing around Chromatic Saturation and Chromatic Tint.
+  let ua_cs = clamp(param("chromatic_saturation"), 0.0, 200.0) / 100.0;
+  let ua_ct = clamp(param("chromatic_tint"), -100.0, 100.0) / 100.0;
+  if (ua_lin && !ua_neutral) {
+    ua_rr = pow(max(ua_rr, 0.0), 2.2);
+    ua_gg = pow(max(ua_gg, 0.0), 2.2);
+    ua_bb = pow(max(ua_bb, 0.0), 2.2);
+  }
+  if (abs(ua_cs - 1.0) > 0.0001) {
+    let ua_luma = 0.2126 * ua_rr + 0.7152 * ua_gg + 0.0722 * ua_bb;
+    ua_rr = mix(ua_luma, ua_rr, ua_cs);
+    ua_gg = mix(ua_luma, ua_gg, ua_cs);
+    ua_bb = mix(ua_luma, ua_bb, ua_cs);
+  }
+  if (abs(ua_ct) > 0.0001) {
+    ua_rr = max(ua_rr * (1.0 + 0.4 * ua_ct), 0.0);
+    ua_gg = max(ua_gg * (1.0 - 0.4 * ua_ct), 0.0);
+  }
+  if (ua_lin && !ua_neutral) {
+    ua_rr = pow(max(ua_rr, 0.0), 0.45454545);
+    ua_gg = pow(max(ua_gg, 0.0), 0.45454545);
+    ua_bb = pow(max(ua_bb, 0.0), 0.45454545);
+  }
+
+  let ua_orr = clamp(ua_rr, 0.0, 1.0);
+  let ua_ogg = clamp(ua_gg, 0.0, 1.0);
+  let ua_obb = clamp(ua_bb, 0.0, 1.0);
+  let ua_oaa = clamp(ua_aa, 0.0, 1.0);
+
+  // Lens Texture and its edge-biased mask.
+  let ua_ta = ua_legacy ? 0.0 : clamp(param("texture_amount"), 0.0, 100.0) / 100.0;
+  let ua_tk = param_enum("lens_texture");
+  let ua_tmask_on = (!ua_legacy) && param_bool("texture_mask");
+  let ua_tmask = 1.0;
+  if (ua_tmask_on) {
+    let ua_mr = max(param("mask_radius"), 1.0);
+    let ua_ma = max(param("mask_aspect"), 0.1);
+    let ua_mdx = ua_dx / ua_mr;
+    let ua_mdy = ua_dy / (ua_mr * ua_ma);
+    let ua_md = hypot(ua_mdx, ua_mdy);
+    let ua_mfall = max(clamp(param("mask_falloff"), 0.0, 100.0) / 100.0, 0.01) * 1.5;
+    ua_tmask = smoothstep(1.0, 1.0 + ua_mfall, ua_md);
+  }
+
+  if (ua_ta > 0.0001 && ua_tk > 0.5) {
+    let ua_tv = 0.0;
+    if (input_available("texture")) {
+      // Optional texture layer: normalized when Stretch Map to Fit is on, else source px.
+      let ua_tw = max(input_width("texture"), 1.0);
+      let ua_th = max(input_height("texture"), 1.0);
+      let ua_tpx = param_bool("stretch_map_to_fit") ? ((x + 0.5) / max(width, 1.0) * ua_tw - 0.5) : x;
+      let ua_tpy = param_bool("stretch_map_to_fit") ? ((y + 0.5) / max(height, 1.0) * ua_th - 0.5) : y;
+      let ua_trr = input_r("texture", ua_tpx, ua_tpy, 1.0, 0.0);
+      let ua_trg = input_g("texture", ua_tpx, ua_tpy, 1.0, 0.0);
+      let ua_trb = input_b("texture", ua_tpx, ua_tpy, 1.0, 0.0);
+      ua_tv = clamp(0.2126 * ua_trr + 0.7152 * ua_trg + 0.0722 * ua_trb, 0.0, 1.0);
+    } else {
+      // Built-in procedural lens debris fallback (deterministic, static per pixel).
+      if (ua_tk < 1.5) {
+        // Salt: sparse bright specks.
+        let ua_h = hash3(x * 0.37 + 3.1, y * 0.53 + 7.2, 9.0);
+        ua_tv = smoothstep(0.86, 0.99, ua_h);
+      } else {
+        if (ua_tk < 2.5) {
+          // Water Drops: cellular soft blobs.
+          let ua_w1 = worley2(x * 0.11 + 1.3, y * 0.11 + 4.7, 5.0);
+          let ua_w2 = worley2(x * 0.23 + 6.1, y * 0.23 + 2.9, 12.0);
+          ua_tv = max(smoothstep(0.42, 0.08, ua_w1), 0.6 * smoothstep(0.35, 0.05, ua_w2));
+        } else {
+          if (ua_tk < 3.5) {
+            // Dust: sparse specks plus soft haze.
+            let ua_dh = hash3(x * 0.91 + 1.7, y * 0.73 + 3.3, 21.0);
+            let ua_dn = noise2(x * 0.21 + 2.2, y * 0.19 + 5.1, 8.0);
+            ua_tv = clamp(smoothstep(0.82, 0.97, ua_dh) * 0.75 + ua_dn * ua_dn * 0.25, 0.0, 1.0);
+          } else {
+            if (ua_tk < 4.5) {
+              // Smudges: low-frequency soft greasy patches.
+              let ua_sm = fbm2(x * 0.025 + 2.0, y * 0.03 + 5.0, 13.0, 3.0);
+              ua_tv = clamp(smoothstep(0.38, 0.78, ua_sm) * 0.85, 0.0, 1.0);
+            } else {
+              // Scratches: sparse vertical streaks with slight undulation.
+              let ua_col = floor(x * 0.5);
+              let ua_sc = hash1(ua_col * 0.37 + 2.0);
+              let ua_wave = 0.5 + 0.5 * sin(y * 0.23 + ua_sc * 31.0);
+              ua_tv = clamp(smoothstep(0.88, 0.98, ua_sc) * (0.55 + 0.45 * ua_wave), 0.0, 1.0);
+            }
+          }
+        }
+      }
+    }
+    let ua_tv_amt = ua_tv * ua_ta * ua_tmask;
+    // Screen-like light debris/smudge over the aberration result.
+    ua_orr = ua_orr + (1.0 - ua_orr) * ua_tv_amt * 0.75;
+    ua_ogg = ua_ogg + (1.0 - ua_ogg) * ua_tv_amt * 0.75;
+    ua_obb = ua_obb + (1.0 - ua_obb) * ua_tv_amt * 0.75;
+  }
+
+  // Show Masked Area: blacken the region hidden by the central texture mask for preview.
+  if (ua_tmask_on && param_bool("show_masked_area")) {
+    ua_orr = ua_orr * ua_tmask;
+    ua_ogg = ua_ogg * ua_tmask;
+    ua_obb = ua_obb * ua_tmask;
+  }
+
+  // Output premultiplied RGBA: keep RGB within the output alpha to remain valid premultiplied.
+  r = clamp(ua_orr, 0.0, ua_oaa);
+  g = clamp(ua_ogg, 0.0, ua_oaa);
+  b = clamp(ua_obb, 0.0, ua_oaa);
+  a = ua_oaa;
+}

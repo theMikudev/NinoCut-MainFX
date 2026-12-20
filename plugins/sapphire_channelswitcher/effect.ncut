@@ -1,0 +1,145 @@
+// ChannelSwitcher - NinoCut MainFX (v3)
+// Clean-room remake of Boris FX Sapphire 2027 "ChannelSwitcher" (S_ChannelSwitcher) from public docs.
+output rgba8;
+
+// Channel selector: 0 Red, 1 Green, 2 Blue, 3 Alpha, 4 Luma, 5 constant 1, 6 constant 0.
+fn cs_pick(ch, cr, cg, cb, ca, cl) =
+  (ch == 0.0) ? cr :
+  ((ch == 1.0) ? cg :
+  ((ch == 2.0) ? cb :
+  ((ch == 3.0) ? ca :
+  ((ch == 4.0) ? cl :
+  ((ch == 5.0) ? 1.0 : 0.0)))));
+
+// Normalized 5-tap Gaussian weights at k = -2,-1,0,+1,+2 (exp(-0.5*k^2) / 2.4837318858).
+fn cs_gw(k) =
+  (k == 0.0) ? 0.40261995 :
+  (((k == 1.0) || (k == -1.0)) ? 0.24420134 : 0.05448868);
+
+// Pass 1: optional mask -> monochrome matte (0 when Use Mask Input is off).
+pass mask_prep : rgba32f {
+  let cs_m = 0.0;
+  if (param_bool("use_mask")) {
+    if (param_enum_is("mask_use", "Alpha")) {
+      cs_m = clamp(input_a("mask", x, y, 0.0, 0.0), 0.0, 1.0);
+    } else {
+      let cs_ma = clamp(input_a("mask", x, y, 0.0, 0.0), 0.0, 1.0);
+      let cs_inv = (cs_ma > 0.00001) ? (1.0 / cs_ma) : 0.0;
+      let cs_mr = clamp(input_r("mask", x, y, 0.0, 0.0) * cs_inv, 0.0, 1.0);
+      let cs_mg = clamp(input_g("mask", x, y, 0.0, 0.0) * cs_inv, 0.0, 1.0);
+      let cs_mb = clamp(input_b("mask", x, y, 0.0, 0.0) * cs_inv, 0.0, 1.0);
+      cs_m = clamp(0.2126 * cs_mr + 0.7152 * cs_mg + 0.0722 * cs_mb, 0.0, 1.0);
+    }
+  }
+  r = cs_m;
+  g = cs_m;
+  b = cs_m;
+  a = 1.0;
+}
+
+// Pass 2: horizontal 5-tap Gaussian mask blur or copy/zero.
+pass mask_blur_h : rgba32f {
+  let cs_bh = clamp(param("blur_mask"), 0.0, 100.0);
+  let cs_ah = 0.0;
+  if (!param_bool("use_mask")) {
+    cs_ah = 0.0;
+  } else if (cs_bh < 0.0001) {
+    cs_ah = pass_r("mask_prep", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    for (let cs_kh = -2.0; cs_kh <= 2.0; cs_kh += 1.0) {
+      cs_ah = cs_ah + cs_gw(cs_kh) * pass_r("mask_prep", cs_kh * cs_bh, 0.0, 1.0, 0.0);
+    }
+  }
+  r = cs_ah;
+  g = cs_ah;
+  b = cs_ah;
+  a = 1.0;
+}
+
+// Pass 3: vertical 5-tap Gaussian mask blur or copy/zero.
+pass mask_blur_v : rgba32f {
+  let cs_bv = clamp(param("blur_mask"), 0.0, 100.0);
+  let cs_av = 0.0;
+  if (!param_bool("use_mask")) {
+    cs_av = 0.0;
+  } else if (cs_bv < 0.0001) {
+    cs_av = pass_r("mask_blur_h", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    for (let cs_kv = -2.0; cs_kv <= 2.0; cs_kv += 1.0) {
+      cs_av = cs_av + cs_gw(cs_kv) * pass_r("mask_blur_h", 0.0, cs_kv * cs_bv, 1.0, 0.0);
+    }
+  }
+  r = cs_av;
+  g = cs_av;
+  b = cs_av;
+  a = 1.0;
+}
+
+shader {
+  // Premultiplied source -> straight RGB and source channels for the picker.
+  let cs_sa = clamp(a, 0.0, 1.0);
+  let cs_sr = clamp(r, 0.0, 1.0);
+  let cs_sg = clamp(g, 0.0, 1.0);
+  let cs_sb = clamp(b, 0.0, 1.0);
+  let cs_inv = (cs_sa > 0.00001) ? (1.0 / cs_sa) : 0.0;
+  let cs_tr = clamp(cs_sr * cs_inv, 0.0, 1.0);
+  let cs_tg = clamp(cs_sg * cs_inv, 0.0, 1.0);
+  let cs_tb = clamp(cs_sb * cs_inv, 0.0, 1.0);
+  let cs_lu = clamp(0.2126 * cs_tr + 0.7152 * cs_tg + 0.0722 * cs_tb, 0.0, 1.0);
+
+  // Map channels, apply Scale Lights, then Offset Darks c + offset*(1 - c), clamped 0..1.
+  let cs_vr = cs_pick(param_enum("red_from"), cs_tr, cs_tg, cs_tb, cs_sa, cs_lu);
+  cs_vr = clamp(cs_vr * clamp(param("scale_lights_red"), 0.0, 8.0), 0.0, 1.0);
+  cs_vr = clamp(cs_vr + clamp(param("offset_darks_red"), -8.0, 2.0) * max(1.0 - cs_vr, 0.0), 0.0, 1.0);
+
+  let cs_vg = cs_pick(param_enum("green_from"), cs_tr, cs_tg, cs_tb, cs_sa, cs_lu);
+  cs_vg = clamp(cs_vg * clamp(param("scale_lights_green"), 0.0, 8.0), 0.0, 1.0);
+  cs_vg = clamp(cs_vg + clamp(param("offset_darks_green"), -8.0, 2.0) * max(1.0 - cs_vg, 0.0), 0.0, 1.0);
+
+  let cs_vb = cs_pick(param_enum("blue_from"), cs_tr, cs_tg, cs_tb, cs_sa, cs_lu);
+  cs_vb = clamp(cs_vb * clamp(param("scale_lights_blue"), 0.0, 8.0), 0.0, 1.0);
+  cs_vb = clamp(cs_vb + clamp(param("offset_darks_blue"), -8.0, 2.0) * max(1.0 - cs_vb, 0.0), 0.0, 1.0);
+
+  let cs_va = cs_pick(param_enum("alpha_from"), cs_tr, cs_tg, cs_tb, cs_sa, cs_lu);
+  cs_va = clamp(cs_va * clamp(param("scale_lights_alpha"), 0.0, 8.0), 0.0, 1.0);
+  cs_va = clamp(cs_va + clamp(param("offset_darks_alpha"), -8.0, 2.0) * max(1.0 - cs_va, 0.0), 0.0, 1.0);
+
+  // Output Premult: extra RGB *= output alpha.
+  if (param_bool("output_premult")) {
+    cs_vr = cs_vr * cs_va;
+    cs_vg = cs_vg * cs_va;
+    cs_vb = cs_vb * cs_va;
+  }
+
+  // NinoCut premultiplied RGBA8 result: straight RGB is premultiplied by output alpha.
+  let cs_pr = clamp(cs_vr * cs_va, 0.0, 1.0);
+  let cs_pg = clamp(cs_vg * cs_va, 0.0, 1.0);
+  let cs_pb = clamp(cs_vb * cs_va, 0.0, 1.0);
+  let cs_pa = cs_va;
+
+  // Mix With Source: 0 = result, 1 = original source (premultiplied RGBA).
+  let cs_mix = clamp(param("mix_with_source"), 0.0, 1.0);
+  let cs_mr = mix(cs_pr, cs_sr, cs_mix);
+  let cs_mg = mix(cs_pg, cs_sg, cs_mix);
+  let cs_mb = mix(cs_pb, cs_sb, cs_mix);
+  let cs_ma = mix(cs_pa, cs_sa, cs_mix);
+
+  // Optional mask blend: white = result, black = source.
+  let cs_mask = 1.0;
+  if (param_bool("use_mask")) {
+    cs_mask = clamp(pass_r("mask_blur_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    if (param_bool("invert_mask")) {
+      cs_mask = 1.0 - cs_mask;
+    }
+  }
+  let cs_fr = mix(cs_sr, cs_mr, cs_mask);
+  let cs_fg = mix(cs_sg, cs_mg, cs_mask);
+  let cs_fb = mix(cs_sb, cs_mb, cs_mask);
+  let cs_fa = clamp(mix(cs_sa, cs_ma, cs_mask), 0.0, 1.0);
+
+  // Keep NinoCut premultiplied invariant 0 <= RGB <= A.
+  r = clamp(cs_fr, 0.0, cs_fa);
+  g = clamp(cs_fg, 0.0, cs_fa);
+  b = clamp(cs_fb, 0.0, cs_fa);
+  a = cs_fa;
+}

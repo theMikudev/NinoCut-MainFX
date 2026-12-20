@@ -1,0 +1,295 @@
+// BlurMotion - NinoCut MainFX (v3)
+// Clean-room remake of Boris FX Sapphire 2027 "BlurMotion" (S_BlurMotion) from public docs.
+// Pipeline: optional matte extraction/blur passes -> trajectory accumulation shader.
+output rgba8;
+
+// Normalized 5-tap Gaussian weights at k = -2,-1,0,+1,+2 (exp(-0.5*k^2) / 2.4837318858).
+fn bm_gw(k) =
+  (k == 0.0) ? 0.40261995 :
+  (((k == 1.0) || (k == -1.0)) ? 0.24420134 : 0.05448868);
+
+// Manual axis wrap/mirror into [lo, hi] (mode 0 No, 1 Tile, 2 Reflect).
+fn bm_map(q, lo, hi, mode) =
+  (mode < 0.5) ? q :
+  ((mode < 1.5) ?
+    (lo + clamp(mod(q - lo, hi - lo + 1.0), 0.0, hi - lo)) :
+    (lo + clamp(2.0 * (hi - lo + 1.0) - abs(mod(q - lo, 2.0 * (hi - lo + 1.0)) - (hi - lo + 1.0)), 0.0, hi - lo)));
+
+// Pass 1: optional matte input -> monochrome matte (0 when Use Matte Input is off).
+pass mask_prep : rgba32f {
+  let bm_mp = 0.0;
+  if (param_bool("use_matte")) {
+    if (param_enum_is("matte_use", "Alpha")) {
+      bm_mp = clamp(input_a("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+    } else {
+      let bm_ma = clamp(input_a("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+      let bm_minv = (bm_ma > 0.00001) ? (1.0 / bm_ma) : 0.0;
+      let bm_mr = clamp(input_r("matte", x, y, 0.0, 0.0) * bm_minv, 0.0, 1.0);
+      let bm_mg = clamp(input_g("matte", x, y, 0.0, 0.0) * bm_minv, 0.0, 1.0);
+      let bm_mb = clamp(input_b("matte", x, y, 0.0, 0.0) * bm_minv, 0.0, 1.0);
+      bm_mp = clamp(0.2126 * bm_mr + 0.7152 * bm_mg + 0.0722 * bm_mb, 0.0, 1.0);
+    }
+  }
+  r = bm_mp;
+  g = bm_mp;
+  b = bm_mp;
+  a = 1.0;
+}
+
+// Pass 2: horizontal 5-tap Gaussian matte blur (sigma = Blur Matte pixels) or copy/zero.
+pass mask_blur_h : rgba32f {
+  let bm_bh = clamp(param("blur_matte"), 0.0, 100.0);
+  let bm_ah = 0.0;
+  if (!param_bool("use_matte")) {
+    bm_ah = 0.0;
+  } else if (bm_bh < 0.0001) {
+    bm_ah = pass_r("mask_prep", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    for (let bm_kh = -2.0; bm_kh <= 2.0; bm_kh += 1.0) {
+      bm_ah = bm_ah + bm_gw(bm_kh) * pass_r("mask_prep", bm_kh * bm_bh, 0.0, 1.0, 0.0);
+    }
+  }
+  r = bm_ah;
+  g = bm_ah;
+  b = bm_ah;
+  a = 1.0;
+}
+
+// Pass 3: vertical 5-tap Gaussian matte blur (sigma = Blur Matte pixels) or copy/zero.
+pass mask_blur_v : rgba32f {
+  let bm_bv = clamp(param("blur_matte"), 0.0, 100.0);
+  let bm_av = 0.0;
+  if (!param_bool("use_matte")) {
+    bm_av = 0.0;
+  } else if (bm_bv < 0.0001) {
+    bm_av = pass_r("mask_blur_h", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    for (let bm_kv = -2.0; bm_kv <= 2.0; bm_kv += 1.0) {
+      bm_av = bm_av + bm_gw(bm_kv) * pass_r("mask_blur_h", 0.0, bm_kv * bm_bv, 1.0, 0.0);
+    }
+  }
+  r = bm_av;
+  g = bm_av;
+  b = bm_av;
+  a = 1.0;
+}
+
+shader {
+  let bm_mono = param_enum_is("mode", "Blur Mono");
+  let bm_pre = param_enum_is("opacity", "As Premult");
+  let bm_all = param_enum_is("opacity", "All Opaque");
+  let bm_sub = param_bool("subpixel");
+  let bm_filt = bm_sub ? 1.0 : 0.0;
+  let bm_bright = clamp(param("brightness"), 0.0, 8.0);
+
+  // Wrap modes (enum indices: 0 No, 1 Tile, 2 Reflect).
+  let bm_wx = param_enum("wrap_x");
+  let bm_wy = param_enum("wrap_y");
+
+  // Crop rectangle in pixel coordinates [cl, cr] x [ct, cb].
+  let bm_cl = clamp(param("crop_left"), 0.0, max(width - 1.0, 0.0));
+  let bm_cr = max(width - 1.0 - clamp(param("crop_right"), 0.0, max(width - 1.0, 0.0)), bm_cl);
+  let bm_ct = clamp(param("crop_top"), 0.0, max(height - 1.0, 0.0));
+  let bm_cb = max(height - 1.0 - clamp(param("crop_bottom"), 0.0, max(height - 1.0, 0.0)), bm_ct);
+  let bm_crop_on = (bm_cl > 0.0001) || (bm_cr < width - 1.0001) || (bm_ct > 0.0001) || (bm_cb < height - 1.0001);
+  let bm_lo_x = bm_crop_on ? bm_cl : 0.0;
+  let bm_hi_x = bm_crop_on ? bm_cr : width - 1.0;
+  let bm_lo_y = bm_crop_on ? bm_ct : 0.0;
+  let bm_hi_y = bm_crop_on ? bm_cb : height - 1.0;
+  // Built-in per-axis wrap only supports one mode for both axes; mixed modes or crop use manual mapping.
+  let bm_manual = bm_crop_on || (abs(bm_wx - bm_wy) > 0.5);
+  let bm_wrap = bm_manual ? 0.0 : bm_wx;
+
+  // Transform setup (screen positions in normalized frame fractions).
+  let bm_cx = (width - 1.0) * 0.5 + param_x("center") * width;
+  let bm_cy = (height - 1.0) * 0.5 + param_y("center") * height;
+  let bm_fz = clamp(param("from_z"), 0.001, 100.0);
+  let bm_tz = clamp(param("to_z"), 0.001, 100.0);
+  let bm_fr = radians(clamp(param("from_rotate"), -3600.0, 3600.0));
+  let bm_tr = radians(clamp(param("to_rotate"), -3600.0, 3600.0));
+  let bm_fsx = param_x("from_shift") * width;
+  let bm_fsy = param_y("from_shift") * height;
+  let bm_tsx = param_x("to_shift") * width;
+  let bm_tsy = param_y("to_shift") * height;
+
+  // Blur Res: path samples per pixel (Full 12, Half 8, Quarter 4).
+  let bm_res = param_enum("blur_res");
+  let bm_n = (bm_res < 0.5) ? 12.0 : ((bm_res < 1.5) ? 8.0 : 4.0);
+  let bm_last = bm_n - 1.0;
+
+  let bm_dz = (bm_tz - bm_fz) / bm_last;
+  let bm_dsx = (bm_tsx - bm_fsx) / bm_last;
+  let bm_dsy = (bm_tsy - bm_fsy) / bm_last;
+  let bm_step_ang = (bm_tr - bm_fr) / bm_last;
+  let bm_cs = cos(bm_step_ang);
+  let bm_sn = sin(bm_step_ang);
+  let bm_c = cos(bm_fr);
+  let bm_s = sin(bm_fr);
+  let bm_z = bm_fz;
+  let bm_shx = bm_fsx;
+  let bm_shy = bm_fsy;
+  let bm_kb = 2.0 * clamp(param("exposure_bias"), 0.0, 1.0) - 1.0;
+
+  let bm_accr = 0.0;
+  let bm_accg = 0.0;
+  let bm_accb = 0.0;
+  let bm_acca = 0.0;
+  let bm_wsum = 0.0;
+
+  for (let bm_i = 0.0; bm_i < bm_n; bm_i += 1.0) {
+    let bm_t = bm_i / bm_last;
+    // Inverse transform: s = center + z * Rot(-theta) * (p - center - shift)
+    let bm_dx = x - bm_cx - bm_shx;
+    let bm_dy = y - bm_cy - bm_shy;
+    let bm_u = bm_c * bm_dx + bm_s * bm_dy;
+    let bm_v = -bm_s * bm_dx + bm_c * bm_dy;
+    let bm_qx = bm_cx + bm_z * bm_u;
+    let bm_qy = bm_cy + bm_z * bm_v;
+    let bm_w = 1.0 + bm_kb * (2.0 * bm_t - 1.0);
+    let bm_spr = 0.0;
+    let bm_spg = 0.0;
+    let bm_spb = 0.0;
+    let bm_spa = 0.0;
+    if (bm_manual) {
+      let bm_vx = !(bm_crop_on && (bm_wx < 0.5) && ((bm_qx < bm_cl) || (bm_qx > bm_cr)));
+      let bm_vy = !(bm_crop_on && (bm_wy < 0.5) && ((bm_qy < bm_ct) || (bm_qy > bm_cb)));
+      if (bm_vx && bm_vy) {
+        let bm_mx = bm_map(bm_qx, bm_lo_x, bm_hi_x, bm_wx);
+        let bm_my = bm_map(bm_qy, bm_lo_y, bm_hi_y, bm_wy);
+        bm_spr = input_r("source", bm_mx, bm_my, bm_filt, 0.0);
+        bm_spg = input_g("source", bm_mx, bm_my, bm_filt, 0.0);
+        bm_spb = input_b("source", bm_mx, bm_my, bm_filt, 0.0);
+        bm_spa = input_a("source", bm_mx, bm_my, bm_filt, 0.0);
+      }
+    } else {
+      bm_spr = input_r("source", bm_qx, bm_qy, bm_filt, bm_wrap);
+      bm_spg = input_g("source", bm_qx, bm_qy, bm_filt, bm_wrap);
+      bm_spb = input_b("source", bm_qx, bm_qy, bm_filt, bm_wrap);
+      bm_spa = input_a("source", bm_qx, bm_qy, bm_filt, bm_wrap);
+    }
+
+    // Working-space conversion: Normal/All Opaque use straight RGB; As Premult uses stored premult RGB.
+    let bm_wsr = clamp(bm_spr, 0.0, 1.0);
+    let bm_wsg = clamp(bm_spg, 0.0, 1.0);
+    let bm_wsb = clamp(bm_spb, 0.0, 1.0);
+    let bm_wsa = clamp(bm_spa, 0.0, 1.0);
+    if (!bm_pre) {
+      let bm_unp = (bm_wsa > 0.00001) ? (1.0 / bm_wsa) : 0.0;
+      bm_wsr = clamp(bm_wsr * bm_unp, 0.0, 1.0);
+      bm_wsg = clamp(bm_wsg * bm_unp, 0.0, 1.0);
+      bm_wsb = clamp(bm_wsb * bm_unp, 0.0, 1.0);
+      if (bm_all) {
+        bm_wsa = 1.0;
+      }
+    }
+    if (bm_mono) {
+      let bm_lum = clamp(0.2126 * bm_wsr + 0.7152 * bm_wsg + 0.0722 * bm_wsb, 0.0, 1.0);
+      bm_wsr = bm_lum;
+      bm_wsg = bm_lum;
+      bm_wsb = bm_lum;
+    }
+    bm_accr = bm_accr + bm_w * bm_wsr;
+    bm_accg = bm_accg + bm_w * bm_wsg;
+    bm_accb = bm_accb + bm_w * bm_wsb;
+    bm_acca = bm_acca + bm_w * bm_wsa;
+    bm_wsum = bm_wsum + bm_w;
+
+    // Advance rotation matrix by the constant per-step angle, and Z/shift linearly.
+    let bm_nc = bm_c * bm_cs - bm_s * bm_sn;
+    bm_s = bm_s * bm_cs + bm_c * bm_sn;
+    bm_c = bm_nc;
+    bm_z = bm_z + bm_dz;
+    bm_shx = bm_shx + bm_dsx;
+    bm_shy = bm_shy + bm_dsy;
+  }
+
+  let bm_invw = (bm_wsum > 0.000001) ? (1.0 / bm_wsum) : 0.0;
+  let bm_ar = bm_accr * bm_invw * bm_bright;
+  let bm_ag = bm_accg * bm_invw * bm_bright;
+  let bm_ab = bm_accb * bm_invw * bm_bright;
+  let bm_aa = clamp(bm_acca * bm_invw, 0.0, 1.0);
+
+  let bm_outr = 0.0;
+  let bm_outg = 0.0;
+  let bm_outb = 0.0;
+  let bm_outa = 0.0;
+  if (bm_pre) {
+    bm_outa = bm_aa;
+    bm_outr = clamp(bm_ar, 0.0, bm_outa);
+    bm_outg = clamp(bm_ag, 0.0, bm_outa);
+    bm_outb = clamp(bm_ab, 0.0, bm_outa);
+  } else {
+    bm_outa = bm_all ? 1.0 : bm_aa;
+    bm_outr = clamp(bm_ar, 0.0, 1.0) * bm_outa;
+    bm_outg = clamp(bm_ag, 0.0, 1.0) * bm_outa;
+    bm_outb = clamp(bm_ab, 0.0, 1.0) * bm_outa;
+  }
+
+  // Optional matte: scale the amount of motion blur per destination pixel.
+  if (param_bool("use_matte")) {
+    let bm_mv = clamp(pass_r("mask_blur_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    if (param_bool("invert_matte")) {
+      bm_mv = 1.0 - bm_mv;
+    }
+    // Unblurred source pixel at (x, y) through the same crop/wrap rules.
+    let bm_s0r = 0.0;
+    let bm_s0g = 0.0;
+    let bm_s0b = 0.0;
+    let bm_s0a = 0.0;
+    let bm_s0vx = !(bm_crop_on && (bm_wx < 0.5) && ((x < bm_cl) || (x > bm_cr)));
+    let bm_s0vy = !(bm_crop_on && (bm_wy < 0.5) && ((y < bm_ct) || (y > bm_cb)));
+    if (bm_s0vx && bm_s0vy) {
+      let bm_s0x = bm_manual ? bm_map(x, bm_lo_x, bm_hi_x, bm_wx) : x;
+      let bm_s0y = bm_manual ? bm_map(y, bm_lo_y, bm_hi_y, bm_wy) : y;
+      let bm_s0wrp = bm_manual ? 0.0 : bm_wrap;
+      bm_s0r = input_r("source", bm_s0x, bm_s0y, 0.0, bm_s0wrp);
+      bm_s0g = input_g("source", bm_s0x, bm_s0y, 0.0, bm_s0wrp);
+      bm_s0b = input_b("source", bm_s0x, bm_s0y, 0.0, bm_s0wrp);
+      bm_s0a = input_a("source", bm_s0x, bm_s0y, 0.0, bm_s0wrp);
+    }
+    let bm_u_r = clamp(bm_s0r, 0.0, 1.0);
+    let bm_u_g = clamp(bm_s0g, 0.0, 1.0);
+    let bm_u_b = clamp(bm_s0b, 0.0, 1.0);
+    let bm_u_a = clamp(bm_s0a, 0.0, 1.0);
+    if (!bm_pre) {
+      let bm_u_inv = (bm_u_a > 0.00001) ? (1.0 / bm_u_a) : 0.0;
+      bm_u_r = clamp(bm_u_r * bm_u_inv, 0.0, 1.0);
+      bm_u_g = clamp(bm_u_g * bm_u_inv, 0.0, 1.0);
+      bm_u_b = clamp(bm_u_b * bm_u_inv, 0.0, 1.0);
+      if (bm_all) {
+        bm_u_a = 1.0;
+      }
+    }
+    if (bm_mono) {
+      let bm_u_lum = clamp(0.2126 * bm_u_r + 0.7152 * bm_u_g + 0.0722 * bm_u_b, 0.0, 1.0);
+      bm_u_r = bm_u_lum;
+      bm_u_g = bm_u_lum;
+      bm_u_b = bm_u_lum;
+    }
+    let bm_un_r = 0.0;
+    let bm_un_g = 0.0;
+    let bm_un_b = 0.0;
+    let bm_un_a = bm_u_a;
+    if (bm_pre) {
+      bm_un_r = clamp(bm_u_r, 0.0, bm_u_a);
+      bm_un_g = clamp(bm_u_g, 0.0, bm_u_a);
+      bm_un_b = clamp(bm_u_b, 0.0, bm_u_a);
+      bm_un_a = bm_u_a;
+    } else {
+      bm_un_r = bm_u_r * bm_u_a;
+      bm_un_g = bm_u_g * bm_u_a;
+      bm_un_b = bm_u_b * bm_u_a;
+      bm_un_a = bm_u_a;
+    }
+    bm_outr = mix(bm_un_r, bm_outr, bm_mv);
+    bm_outg = mix(bm_un_g, bm_outg, bm_mv);
+    bm_outb = mix(bm_un_b, bm_outb, bm_mv);
+    bm_outa = mix(bm_un_a, bm_outa, bm_mv);
+  }
+
+  bm_outa = clamp(bm_outa, 0.0, 1.0);
+  r = clamp(bm_outr, 0.0, bm_outa);
+  g = clamp(bm_outg, 0.0, bm_outa);
+  b = clamp(bm_outb, 0.0, bm_outa);
+  a = bm_outa;
+}

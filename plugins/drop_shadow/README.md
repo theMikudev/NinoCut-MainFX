@@ -22,8 +22,10 @@ The shadow is generated from the layer's alpha channel only:
 
 ## Notes
 Adobe does not publish defaults/ranges; NinoCut uses color #000000, opacity 50%, direction 135, distance 5 px, softness 5 px, shadow_only false. Gaussian blur is a NinoCut implementation choice for the documented soft-edged alpha shadow.
-## Fuel budget and verified region limits (NinoCut SDK 1.7.0)
-
-- Host limit: **200,000,000 WASM fuel per image effect call**, fixed per call. A zero-sample passthrough fails above ~500k pixels (invert passes 800x450, fails 960x540), so full-frame 1920x1080/1080x1080 cannot run for any plugin (NinoCut issue #11, fuel scaling).
-- Kernel: 5-tap separable alpha Gaussian for width*height <= 10,000; 3-tap for > 10,000. softness = 0 is single-tap (cheaper) but still limited by the base pixel-loop fuel.
-- Verified max square layer at softness 18: **224x224 ok, 256x256 fails** at 200M fuel. Large layers such as a 1100x178 card with padding 60 (~1220x298 target) exceed 200M fuel; use NinoCut built-in node shadow or a smaller padded region.
+## Fuel budget and verified region limits (NinoCut SDK 1.7.0 / 1.8.0)
+- **NinoCut SDK 1.8.0** scales the per-call image fuel budget to `min(2,000,000,000, 200,000,000 + source_pixels * 1024)` (1920x1080 = 2,000,000,000). Zero-sample passthroughs now pass full-frame 1920x1080, but the separable alpha-sampling kernel still exceeds the scaled budget at full-frame HD.
+- **Verified failures with SDK/CLI 1.8.0:** default `drop_shadow` at 1920x1080 exhausts the 2B budget; `soft_glow_shadow` at 1920x1080 exhausts the 2B budget (MainFX issue #2, upstream NinoCut issue #20).
+- Kernel: **5-tap** separable alpha Gaussian per axis for layers with width*height <= 10,000 pixels; **3-tap** per axis for larger layers (>10,000 pixels).
+- SDK 1.7.0 verified maximum square layer at softness 18: **224x224 ok; 256x256 fails** at 200M fuel. These maxima remain safe lower bounds under 1.8.0; larger layers (e.g. a 1100x178 card with padding 60, ~1220x298) still exhaust the budget — use NinoCut's built-in `node effect add --type shadow` or a smaller padded region.
+- `softness = 0` uses a single-tap shadow alpha path (cheaper), but verified with SDK/CLI 1.8.0 it still exhausts the 2B budget at full-frame 1920x1080.
+- Output format `rgba8`, dimensions same; shadow is generated from source alpha only.

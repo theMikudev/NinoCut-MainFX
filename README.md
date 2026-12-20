@@ -6,16 +6,17 @@ Official effect suite for **NinoCut** — clean-room After Effects and third-par
 
 - **Plugin sources:** `plugins/<slug>/` contains `marketplace.json`, `effect.ncut`, `README.md` and `SKILL.md` for each implemented plugin. Built `*.wasm` payloads are **not** committed here; they live in the GitHub Releases.
 - **Suite manifest:** root `marketplace.json` (`ninocut.plugin-suite/v1`) lists the **256** plugins allowed by the current SDK cap (`plugins.maxItems = 256`). Additional implemented plugins beyond that cap live under `plugins/<slug>/` and can be installed locally.
-- **Coverage:** 279 implemented plugins (229 native After Effects clean-room ports + 50 third-party clean-room remakes; 256 suite-listed + 23 beyond cap). Remaining catalog effects are tracked as issues / SDK gaps (suite-manifest cap, fuel scaling, host data, etc.).
-- **SDK / CLI:** built and validated with **NinoCut 1.7.0** / plugin SDK **1.7.0**.
+- **Coverage:** 294 implemented plugins (229 native After Effects clean-room ports + 65 third-party clean-room remakes; 256 suite-listed + 38 beyond cap).
+- **Canonical coverage (v1.6.0):** **256 suite-listed plugins / 294 implemented**. Remaining catalog entries: 74 native After Effects effects skipped for SDK/host gaps (NinoCut issue #11/#20) and 793 third-party effects still in the clean-room backlog (official suite listing blocked by the 256-entry manifest cap; implemented ones are installable from `plugins/<slug>/`).
+- **SDK / CLI:** built and validated with **NinoCut 1.8.0** / plugin SDK **1.8.0**.
 
 ## Setup
 
-Requirements: [NinoCut v1.7.0](https://github.com/theMikudev/NinoCut/releases/tag/v1.7.0) and the matching `NinoCut-1.7.0-plugin-sdk.zip`.
+Requirements: [NinoCut v1.8.0](https://github.com/theMikudev/NinoCut/releases/tag/v1.8.0) and the matching `NinoCut-1.8.0-plugin-sdk.zip`.
 
 ```powershell
 # Build all plugin sources into dist/<slug>.wasm (outside the repo tree)
-$sdk = "D:\path\to\NinoCut-1.7.0-plugin-sdk"
+$sdk = "D:\path\to\NinoCut-1.8.0-plugin-sdk"
 $cli = "D:\path\to\NinoCut-Portable.exe"
 New-Item -ItemType Directory -Force dist | Out-Null
 foreach ($d in Get-ChildItem plugins -Directory) {
@@ -29,7 +30,7 @@ foreach ($d in Get-ChildItem plugins -Directory) {
 & $cli plugin install-official --json
 
 # Or install any plugin locally from source (including beyond-cap plugins)
-& $cli plugin install plugins\glow --version 1.7.0 --json
+& $cli plugin install plugins\glow --version 1.8.0 --json
 & $cli plugin enable com.themikudev.mainfx.glow --json
 
 # Render with the plugin
