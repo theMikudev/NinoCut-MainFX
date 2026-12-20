@@ -1,0 +1,163 @@
+// WipeRectangle - NinoCut MainFX (v3)
+// Clean-room remake of the documented Boris FX Sapphire 2027 WipeRectangle (S_WipeRectangle) transition.
+// Direct single-pass shader: exact rectangle mask in rotated, frame-width-normalized pattern coordinates.
+// d = max(|px / Rel Width|, |py|) is a Chebyshev rectangle metric; boundary d = R, Rmax = farthest corner so the
+// rectangle covers the frame exactly at its endpoint. Signed edge coordinate s = R - d (inside positive), flipped for Rect Out.
+output rgba8;
+
+fn rc_met(px, py, co, si, rw) = max(abs((px * co + py * si) / rw), abs(-px * si + py * co));
+
+shader {
+  let rc_prog = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let rc_tot = duration * fps;
+    rc_prog = (rc_tot > 1.000001) ? clamp(frame / (rc_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let rc_pe = rc_prog;
+  if (param_enum_is("transition_dir", "Wipe On from Bg")) {
+    rc_pe = 1.0 - rc_prog;
+  }
+
+  if (rc_pe <= 0.000001) {
+    r = r;
+    g = g;
+    b = b;
+    a = a;
+  } else if (rc_pe >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    let rc_w = max(width, 1.0);
+    let rc_h = max(height, 1.0);
+    let rc_cx = (rc_w - 1.0) * 0.5 + param_x("center") * rc_w;
+    let rc_cy = (rc_h - 1.0) * 0.5 + param_y("center") * rc_w;
+    let rc_ang = radians(clamp(param("angle"), -360.0, 360.0));
+    let rc_co = cos(rc_ang);
+    let rc_si = sin(rc_ang);
+    let rc_rw = clamp(param("rel_width"), 0.02, 20.0);
+
+    // Frame corner offsets from the rectangle Center in frame-width units.
+    let rc_x0 = -rc_cx / rc_w;
+    let rc_x1 = (rc_w - 1.0 - rc_cx) / rc_w;
+    let rc_y0 = -rc_cy / rc_w;
+    let rc_y1 = (rc_h - 1.0 - rc_cy) / rc_w;
+
+    // Rmax: largest Chebyshev rectangle metric over the four frame corners (convex in each corner, max at a corner).
+    let rc_m00 = rc_met(rc_x0, rc_y0, rc_co, rc_si, rc_rw);
+    let rc_m10 = rc_met(rc_x1, rc_y0, rc_co, rc_si, rc_rw);
+    let rc_m01 = rc_met(rc_x0, rc_y1, rc_co, rc_si, rc_rw);
+    let rc_m11 = rc_met(rc_x1, rc_y1, rc_co, rc_si, rc_rw);
+    let rc_rmax = max(max(max(rc_m00, rc_m10), max(rc_m01, rc_m11)), 0.0001);
+
+    let rc_nx = (x - rc_cx) / rc_w;
+    let rc_ny = (y - rc_cy) / rc_w;
+    let rc_d = rc_met(rc_nx, rc_ny, rc_co, rc_si, rc_rw);
+
+    let rc_out = param_enum_is("wipe_direction", "Rect Out");
+    let rc_rad = rc_out ? rc_rmax * rc_pe : rc_rmax * (1.0 - rc_pe);
+    let rc_sin = rc_rad - rc_d;
+    // Template convention: rc_s > 0 on the not-yet-wiped (source) side, rc_s < 0 on the to side.
+    let rc_s = rc_out ? -rc_sin : rc_sin;
+
+    // Edge Softness: half-width band in frame-width units around rc_s = 0 (negative = to side).
+    let rc_half = 0.5 * clamp(param("edge_softness"), 0.0, 1.0);
+    let rc_m = 0.0;
+    if (rc_half <= 0.000001) {
+      rc_m = (rc_s <= 0.0) ? 1.0 : 0.0;
+    } else {
+      rc_m = 1.0 - smoothstep(-rc_half, rc_half, rc_s);
+    }
+
+    let rc_bw = clamp(param("border_width"), 0.0, 1.0);
+    let rc_bshift = clamp(param("border_shift"), -1.0, 1.0);
+    let rc_bq = abs(rc_s - rc_bshift);
+    let rc_bhalf = 0.5 * rc_bw;
+    let rc_bmask = 0.0;
+    if (rc_bw > 0.000001) {
+      let rc_bs = clamp(param("border_softness"), 0.0, 1.0);
+      if (rc_bs <= 0.000001) {
+        rc_bmask = (rc_bq <= rc_bhalf) ? 1.0 : 0.0;
+      } else {
+        let rc_bhs = 0.5 * rc_bs;
+        rc_bmask = 1.0 - smoothstep(rc_bhalf - rc_bhs, rc_bhalf + rc_bhs, rc_bq);
+      }
+    }
+    let rc_ba = clamp(rc_bmask * clamp(param("border_opacity"), 0.0, 1.0), 0.0, 1.0);
+
+    let rc_glow = clamp(param("border_glow"), 0.0, 4.0);
+    let rc_ar = 0.0;
+    let rc_ag = 0.0;
+    let rc_ab = 0.0;
+    if (rc_glow > 0.000001) {
+      let rc_gdist = max(rc_bq - rc_bhalf, 0.0);
+      let rc_gw = clamp(param("glow_width"), 0.0, 1.0);
+      let rc_wr = rc_gw * clamp(param("width_red"), 0.0, 4.0);
+      let rc_wg = rc_gw * clamp(param("width_green"), 0.0, 4.0);
+      let rc_wb = rc_gw * clamp(param("width_blue"), 0.0, 4.0);
+      let rc_fr = (rc_wr > 0.000001) ? exp(-3.0 * (rc_gdist / rc_wr) * (rc_gdist / rc_wr)) : ((rc_gdist <= 0.000001) ? 1.0 : 0.0);
+      let rc_fg = (rc_wg > 0.000001) ? exp(-3.0 * (rc_gdist / rc_wg) * (rc_gdist / rc_wg)) : ((rc_gdist <= 0.000001) ? 1.0 : 0.0);
+      let rc_fb = (rc_wb > 0.000001) ? exp(-3.0 * (rc_gdist / rc_wb) * (rc_gdist / rc_wb)) : ((rc_gdist <= 0.000001) ? 1.0 : 0.0);
+      let rc_nmod = 1.0;
+      let rc_namp = clamp(param("noise_amp"), 0.0, 4.0);
+      if (rc_namp > 0.000001) {
+        let rc_nf = clamp(param("noise_freq"), 0.1, 20.0);
+        let rc_nspeed = clamp(param("noise_speed"), -20.0, 20.0);
+        let rc_nz = noise3((x / rc_w) * rc_nf, (y / rc_w) * rc_nf, time * rc_nspeed + 17.3, 4.2);
+        rc_nmod = clamp(1.0 + rc_namp * (rc_nz - 0.5), 0.0, 2.0);
+      }
+      rc_ar = rc_glow * rc_fr * rc_nmod * param_r("glow_color");
+      rc_ag = rc_glow * rc_fg * rc_nmod * param_g("glow_color");
+      rc_ab = rc_glow * rc_fb * rc_nmod * param_b("glow_color");
+    }
+
+    let rc_bcolr = param_r("border_color");
+    let rc_bcolg = param_g("border_color");
+    let rc_bcolb = param_b("border_color");
+    let rc_all = param_enum_is("opacity", "All Opaque");
+    let rc_sa = clamp(a, 0.0, 1.0);
+    let rc_ta = clamp(input_a("to", x, y, 0.0, 0.0), 0.0, 1.0);
+    let rc_tpr = input_r("to", x, y, 0.0, 0.0);
+    let rc_tpg = input_g("to", x, y, 0.0, 0.0);
+    let rc_tpb = input_b("to", x, y, 0.0, 0.0);
+
+    if (rc_all) {
+      let rc_is = (rc_sa > 0.00001) ? (1.0 / rc_sa) : 0.0;
+      let rc_it = (rc_ta > 0.00001) ? (1.0 / rc_ta) : 0.0;
+      let rc_ssr = clamp(r * rc_is, 0.0, 1.0);
+      let rc_ssg = clamp(g * rc_is, 0.0, 1.0);
+      let rc_ssb = clamp(b * rc_is, 0.0, 1.0);
+      let rc_tsr = clamp(rc_tpr * rc_it, 0.0, 1.0);
+      let rc_tsg = clamp(rc_tpg * rc_it, 0.0, 1.0);
+      let rc_tsb = clamp(rc_tpb * rc_it, 0.0, 1.0);
+      let rc_mr = mix(rc_ssr, rc_tsr, rc_m);
+      let rc_mg = mix(rc_ssg, rc_tsg, rc_m);
+      let rc_mb = mix(rc_ssb, rc_tsb, rc_m);
+      let rc_orr = mix(rc_mr, rc_bcolr, rc_ba) + rc_ar;
+      let rc_org = mix(rc_mg, rc_bcolg, rc_ba) + rc_ag;
+      let rc_orb = mix(rc_mb, rc_bcolb, rc_ba) + rc_ab;
+      r = clamp(rc_orr, 0.0, 1.0);
+      g = clamp(rc_org, 0.0, 1.0);
+      b = clamp(rc_orb, 0.0, 1.0);
+      a = 1.0;
+    } else {
+      let rc_mr2 = mix(r, rc_tpr, rc_m);
+      let rc_mg2 = mix(g, rc_tpg, rc_m);
+      let rc_mb2 = mix(b, rc_tpb, rc_m);
+      let rc_ma = mix(rc_sa, rc_ta, rc_m);
+      let rc_or2 = rc_mr2 * (1.0 - rc_ba) + rc_bcolr * rc_ba + rc_ar;
+      let rc_og2 = rc_mg2 * (1.0 - rc_ba) + rc_bcolg * rc_ba + rc_ag;
+      let rc_ob2 = rc_mb2 * (1.0 - rc_ba) + rc_bcolb * rc_ba + rc_ab;
+      let rc_oa = rc_ma * (1.0 - rc_ba) + rc_ba;
+      let rc_fr2 = clamp(rc_or2, 0.0, 1.0);
+      let rc_fg2 = clamp(rc_og2, 0.0, 1.0);
+      let rc_fb2 = clamp(rc_ob2, 0.0, 1.0);
+      let rc_fa = clamp(max(rc_oa, max(rc_fr2, max(rc_fg2, rc_fb2))), 0.0, 1.0);
+      r = clamp(rc_fr2, 0.0, rc_fa);
+      g = clamp(rc_fg2, 0.0, rc_fa);
+      b = clamp(rc_fb2, 0.0, rc_fa);
+      a = rc_fa;
+    }
+  }
+}

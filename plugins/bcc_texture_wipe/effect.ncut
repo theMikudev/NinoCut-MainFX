@@ -1,0 +1,157 @@
+// BCC+ Texture Wipe - NinoCut MainFX (v3, clean-room)
+// Two stages: tw_matte pass builds the processed luma matte (optional texture input or deterministic procedural fbm,
+// channel pick, 5-tap pre-smoothing, Softness/Choke shaping); final shader adds a bounded 5-tap post blur, sweeps the
+// wipe threshold with eased progress, optionally previews the matte, and grades the mixed result.
+// Exact 0/1 completion early-outs; all sampling nearest (filter 0).
+output rgba8;
+
+fn tw_in(px, py) = (px >= -0.5) && (px < width - 0.5) && (py >= -0.5) && (py < height - 0.5);
+// Channel enum: 0 Luma, 1 Red, 2 Green, 3 Blue, 4 Alpha.
+fn tw_pick(cr, cg, cb, ca, k) =
+  (k < 0.5) ? (0.2126 * cr + 0.7152 * cg + 0.0722 * cb) :
+  ((k < 1.5) ? cr : ((k < 2.5) ? cg : ((k < 3.5) ? cb : ca)));
+// Deterministic 3-octave procedural texture map in [0,1], contrast-stretched around 0.5.
+fn tw_proc(px, py) =
+  clamp(0.5 + (fbm2(px / max(width, 1.0) * 4.5 + 1.3, py / max(height, 1.0) * 3.2 + 4.7, 23.0, 3.0) - 0.5) * 1.8, 0.0, 1.0);
+// Raw texture sample: optional external texture input when selected and available, else procedural.
+fn tw_tex(px, py, k) =
+  tw_pick(input_r("texture", px, py, 0.0, 0.0), input_g("texture", px, py, 0.0, 0.0), input_b("texture", px, py, 0.0, 0.0), input_a("texture", px, py, 0.0, 0.0), k);
+fn tw_raw(px, py, k) =
+  ((param_enum("texture_map") > 0.5) && input_available("texture")) ? tw_tex(px, py, k) : tw_proc(px, py);
+
+pass tw_matte : rgba32f {
+  let twp_t = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  if ((twp_t <= 0.000001) || (twp_t >= 0.999999)) {
+    r = 0.0; g = 0.0; b = 0.0; a = 0.0;
+  } else {
+    let twp_chan = param_enum("channel");
+    let twp_ps = clamp(param("pre_smoothing_amount"), 0.0, 20.0) * 0.5;
+    let twp_m = 0.0;
+    if (twp_ps <= 0.01) {
+      twp_m = tw_raw(x, y, twp_chan);
+    } else {
+      // Bounded 5-tap cross pre-smoothing (center 0.4, four axial neighbours 0.15).
+      twp_m = 0.4 * tw_raw(x, y, twp_chan)
+        + 0.15 * (tw_raw(x - twp_ps, y, twp_chan) + tw_raw(x + twp_ps, y, twp_chan) + tw_raw(x, y - twp_ps, twp_chan) + tw_raw(x, y + twp_ps, twp_chan));
+    }
+    twp_m = clamp(twp_m, 0.0, 1.0);
+
+    // Softness / Choke shaping: Choke influence vanishes at Softness 100; Softness 0 gives a binary extract.
+    let twp_soft = clamp(param("softness"), 0.0, 100.0) / 100.0;
+    let twp_choke = clamp(param("choke"), -100.0, 100.0) / 100.0;
+    let twp_shift = twp_choke * (1.0 - twp_soft) * 0.5;
+    let twp_gain = mix(12.0, 1.0, twp_soft);
+    let twp_adj = clamp((clamp(twp_m + twp_shift, 0.0, 1.0) - 0.5) * twp_gain + 0.5, 0.0, 1.0);
+    r = twp_adj;
+    g = twp_adj;
+    b = twp_adj;
+    a = 1.0;
+  }
+}
+
+shader {
+  let tw_t = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  if (tw_t <= 0.000001) {
+    r = r; g = g; b = b; a = a;
+  } else if (tw_t >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    // Animation Tuning: quadratic ease-in / ease-out blends.
+    let tw_ei = clamp(param("ease_in"), 0.0, 100.0) / 100.0;
+    let tw_eo = clamp(param("ease_out"), 0.0, 100.0) / 100.0;
+    let tw_u = mix(tw_t, tw_t * tw_t, tw_ei);
+    tw_u = mix(tw_u, 1.0 - (1.0 - tw_u) * (1.0 - tw_u), tw_eo);
+    let tw_soft = clamp(param("softness"), 0.0, 100.0) / 100.0;
+
+    // Post-process matte blur: bounded 5-tap cross on the processed matte pass.
+    let tw_blur = clamp(param("blur"), 0.0, 100.0) / 100.0;
+    let tw_rad = min(0.08 * tw_blur * min(width, height), 0.10 * min(width, height));
+    let tw_m = 0.0;
+    if (tw_rad <= 0.01) {
+      tw_m = clamp(pass_r("tw_matte", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    } else {
+      tw_m = 0.4 * clamp(pass_r("tw_matte", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0)
+        + 0.15 * (clamp(pass_r("tw_matte", -tw_rad, 0.0, 0.0, 0.0), 0.0, 1.0)
+          + clamp(pass_r("tw_matte", tw_rad, 0.0, 0.0, 0.0), 0.0, 1.0)
+          + clamp(pass_r("tw_matte", 0.0, -tw_rad, 0.0, 0.0), 0.0, 1.0)
+          + clamp(pass_r("tw_matte", 0.0, tw_rad, 0.0, 0.0), 0.0, 1.0));
+      tw_m = clamp(tw_m, 0.0, 1.0);
+    }
+
+    if (param_bool("view_matte")) {
+      r = tw_m;
+      g = tw_m;
+      b = tw_m;
+      a = 1.0;
+    } else {
+      // Eased threshold sweep: at u -> 0 the threshold sits at 1+hw (nothing revealed), at u -> 1 it sits at -hw (all revealed).
+      let tw_hw = mix(0.002, 0.25, tw_soft);
+      let tw_thr = mix(1.0 + tw_hw, -tw_hw, tw_u);
+      let tw_mask = smoothstep(tw_thr - tw_hw, tw_thr + tw_hw, tw_m);
+
+      let tw_sr = sample_r(0.0, 0.0);
+      let tw_sg = sample_g(0.0, 0.0);
+      let tw_sb = sample_b(0.0, 0.0);
+      let tw_sa = sample_a(0.0, 0.0);
+      let tw_tr = input_r("to", x, y, 0.0, 0.0);
+      let tw_tg = input_g("to", x, y, 0.0, 0.0);
+      let tw_tb = input_b("to", x, y, 0.0, 0.0);
+      let tw_ta = input_a("to", x, y, 0.0, 0.0);
+      let tw_or = clamp(mix(tw_sr, tw_tr, tw_mask), 0.0, 1.0);
+      let tw_og = clamp(mix(tw_sg, tw_tg, tw_mask), 0.0, 1.0);
+      let tw_ob = clamp(mix(tw_sb, tw_tb, tw_mask), 0.0, 1.0);
+      let tw_oa = clamp(mix(tw_sa, tw_ta, tw_mask), 0.0, 1.0);
+
+      // Color Correct Group on the mixed wipe result.
+      let twc_hue = clamp(param("hue"), -180.0, 180.0);
+      let twc_sat = clamp(param("saturation"), 0.0, 400.0) / 100.0;
+      let twc_bri = clamp(param("brightness"), -100.0, 100.0) / 100.0;
+      let twc_con = clamp(param("contrast"), 0.0, 400.0) / 100.0;
+      let twc_gam = max(clamp(param("gamma"), 0.1, 4.0), 0.1);
+      let twc_tmp = clamp(param("temperature"), -100.0, 100.0) / 100.0;
+      let twc_cm = clamp(param("cyan_magenta"), -100.0, 100.0) / 100.0;
+      let twc_gr = clamp(param("red"), 0.0, 400.0) / 100.0;
+      let twc_gg = clamp(param("green"), 0.0, 400.0) / 100.0;
+      let twc_gb = clamp(param("blue"), 0.0, 400.0) / 100.0;
+      let twc_grade = (abs(twc_hue) > 0.0001) || (abs(twc_sat - 1.0) > 0.0001) || (abs(twc_bri) > 0.0001) || (abs(twc_con - 1.0) > 0.0001) || (abs(twc_gam - 1.0) > 0.0001) || (abs(twc_tmp) > 0.0001) || (abs(twc_cm) > 0.0001) || (abs(twc_gr - 1.0) > 0.0001) || (abs(twc_gg - 1.0) > 0.0001) || (abs(twc_gb - 1.0) > 0.0001);
+      if (twc_grade && (tw_oa > 0.000001)) {
+        let twc_ia = 1.0 / tw_oa;
+        let twc_cr = clamp(tw_or * twc_ia, 0.0, 1.0);
+        let twc_cg = clamp(tw_og * twc_ia, 0.0, 1.0);
+        let twc_cb = clamp(tw_ob * twc_ia, 0.0, 1.0);
+        let twc_xr = twc_cr * twc_gr * (1.0 + 0.20 * twc_tmp) + 0.10 * twc_cm;
+        let twc_xg = twc_cg * twc_gg - 0.10 * twc_cm;
+        let twc_xb = twc_cb * twc_gb * (1.0 - 0.20 * twc_tmp) + 0.10 * twc_cm;
+        let twc_ly = 0.2126 * twc_xr + 0.7152 * twc_xg + 0.0722 * twc_xb;
+        twc_xr = mix(twc_ly, twc_xr, twc_sat);
+        twc_xg = mix(twc_ly, twc_xg, twc_sat);
+        twc_xb = mix(twc_ly, twc_xb, twc_sat);
+        if (abs(twc_hue) > 0.0001) {
+          let twc_ha = radians(twc_hue);
+          let twc_hc = cos(twc_ha);
+          let twc_hs = sin(twc_ha);
+          let twc_hr = (0.213 + twc_hc * 0.787 - twc_hs * 0.213) * twc_xr + (0.715 - twc_hc * 0.715 - twc_hs * 0.715) * twc_xg + (0.072 - twc_hc * 0.072 + twc_hs * 0.928) * twc_xb;
+          let twc_hg = (0.213 - twc_hc * 0.213 + twc_hs * 0.143) * twc_xr + (0.715 + twc_hc * 0.285 + twc_hs * 0.140) * twc_xg + (0.072 - twc_hc * 0.072 - twc_hs * 0.283) * twc_xb;
+          let twc_hb = (0.213 - twc_hc * 0.213 - twc_hs * 0.787) * twc_xr + (0.715 - twc_hc * 0.715 + twc_hs * 0.715) * twc_xg + (0.072 + twc_hc * 0.928 + twc_hs * 0.072) * twc_xb;
+          twc_xr = twc_hr; twc_xg = twc_hg; twc_xb = twc_hb;
+        }
+        twc_xr = (twc_xr + twc_bri - 0.5) * twc_con + 0.5;
+        twc_xg = (twc_xg + twc_bri - 0.5) * twc_con + 0.5;
+        twc_xb = (twc_xb + twc_bri - 0.5) * twc_con + 0.5;
+        twc_xr = pow(max(twc_xr, 0.0), 1.0 / twc_gam);
+        twc_xg = pow(max(twc_xg, 0.0), 1.0 / twc_gam);
+        twc_xb = pow(max(twc_xb, 0.0), 1.0 / twc_gam);
+        tw_or = clamp(twc_xr, 0.0, 1.0) * tw_oa;
+        tw_og = clamp(twc_xg, 0.0, 1.0) * tw_oa;
+        tw_ob = clamp(twc_xb, 0.0, 1.0) * tw_oa;
+      }
+      a = tw_oa;
+      r = clamp(tw_or, 0.0, a);
+      g = clamp(tw_og, 0.0, a);
+      b = clamp(tw_ob, 0.0, a);
+    }
+  }
+}

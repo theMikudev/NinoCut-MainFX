@@ -1,0 +1,174 @@
+// HalfToneColor - NinoCut MainFX (v3)
+// Clean-room remake of Boris FX Sapphire 2027 HalfToneColor (S_HalfToneColor) from public docs.
+// 2 passes total: optional mask matte + final color screen. Three analytic dot evaluations per
+// pixel (one per color plate) at the shared grid with per-plate cell offsets.
+output rgba8;
+
+fn hc_luma(cr, cg, cb) = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
+
+// Circular dot mask in rotated cell-local coordinates fu/fv in [-0.5, 0.5].
+fn hc_dot(fu, fv, eff, aa) =
+  (eff <= 0.0005) ? 0.0 :
+  ((eff >= 0.9995) ? 1.0 :
+    (1.0 - smoothstep(sqrt(eff) - aa, sqrt(eff) + aa, hypot(fu, fv) * 1.41421356)));
+
+// Optional mask input -> monochrome matte (1 when disabled or missing).
+pass hc_mask : rgba32f {
+  let hcm_m = 1.0;
+  if (param_bool("use_mask")) {
+    if (input_available("mask")) {
+      let hcm_sig = clamp(param("blur_mask"), 0.0, 100.0);
+      let hcm_off = (hcm_sig >= 0.0001) ? hcm_sig : 0.0;
+      let hcm_acc = 0.0;
+      for (let hcm_k = 0.0; hcm_k < 5.0; hcm_k += 1.0) {
+        let hcm_ox = 0.0;
+        let hcm_oy = 0.0;
+        let hcm_w = 0.4;
+        if (hcm_k == 1.0) { hcm_ox = hcm_off; hcm_w = 0.15; }
+        if (hcm_k == 2.0) { hcm_ox = -hcm_off; hcm_w = 0.15; }
+        if (hcm_k == 3.0) { hcm_oy = hcm_off; hcm_w = 0.15; }
+        if (hcm_k == 4.0) { hcm_oy = -hcm_off; hcm_w = 0.15; }
+        let hcm_v = 0.0;
+        if (param_enum_is("mask_use", "Alpha")) {
+          hcm_v = clamp(input_a("mask", x + hcm_ox, y + hcm_oy, 1.0, 0.0), 0.0, 1.0);
+        } else {
+          let hcm_ma = clamp(input_a("mask", x + hcm_ox, y + hcm_oy, 1.0, 0.0), 0.0, 1.0);
+          let hcm_mi = (hcm_ma > 0.00001) ? (1.0 / hcm_ma) : 0.0;
+          let hcm_mr = clamp(input_r("mask", x + hcm_ox, y + hcm_oy, 1.0, 0.0) * hcm_mi, 0.0, 1.0);
+          let hcm_mg = clamp(input_g("mask", x + hcm_ox, y + hcm_oy, 1.0, 0.0) * hcm_mi, 0.0, 1.0);
+          let hcm_mb = clamp(input_b("mask", x + hcm_ox, y + hcm_oy, 1.0, 0.0) * hcm_mi, 0.0, 1.0);
+          hcm_v = hc_luma(hcm_mr, hcm_mg, hcm_mb);
+        }
+        hcm_acc += hcm_w * hcm_v;
+      }
+      hcm_m = hcm_acc;
+    }
+  }
+  if (param_bool("invert_mask")) { hcm_m = 1.0 - hcm_m; }
+  let hcm_o = clamp(hcm_m, 0.0, 1.0);
+  r = hcm_o;
+  g = hcm_o;
+  b = hcm_o;
+  a = 1.0;
+}
+
+shader {
+  let hc_all = param_enum_is("opacity", "All Opaque");
+  let hc_pre = param_enum_is("opacity", "As Premult");
+  let hc_sa = clamp(a, 0.0, 1.0);
+  let hc_si = (hc_sa > 0.00001) ? (1.0 / hc_sa) : 0.0;
+  let hc_ir = clamp(r, 0.0, 1.0);
+  let hc_ig = clamp(g, 0.0, 1.0);
+  let hc_ib = clamp(b, 0.0, 1.0);
+  let hc_sr0 = (hc_all || hc_pre) ? hc_ir : clamp(r * hc_si, 0.0, 1.0);
+  let hc_sg0 = (hc_all || hc_pre) ? hc_ig : clamp(g * hc_si, 0.0, 1.0);
+  let hc_sb0 = (hc_all || hc_pre) ? hc_ib : clamp(b * hc_si, 0.0, 1.0);
+
+  // Smooth Source: bounded 5-tap cross Gaussian, sigma = value * 0.5 * min(w,h) px.
+  let hc_ssig = clamp(param("smooth_source"), 0.0, 100.0) * 0.5 * min(width, height);
+  let hc_smr = hc_sr0;
+  let hc_smg = hc_sg0;
+  let hc_smb = hc_sb0;
+  if (hc_ssig > 0.0005) {
+    let hc_off = hc_ssig;
+    let hc_ar = 0.0;
+    let hc_ag = 0.0;
+    let hc_ab = 0.0;
+    for (let hc_k = 0.0; hc_k < 5.0; hc_k += 1.0) {
+      let hc_ox = 0.0;
+      let hc_oy = 0.0;
+      let hc_w = 0.4;
+      if (hc_k == 1.0) { hc_ox = hc_off; hc_w = 0.15; }
+      if (hc_k == 2.0) { hc_ox = -hc_off; hc_w = 0.15; }
+      if (hc_k == 3.0) { hc_oy = hc_off; hc_w = 0.15; }
+      if (hc_k == 4.0) { hc_oy = -hc_off; hc_w = 0.15; }
+      let hc_tr = input_r("source", x + hc_ox, y + hc_oy, 1.0, 0.0);
+      let hc_tg = input_g("source", x + hc_ox, y + hc_oy, 1.0, 0.0);
+      let hc_tb = input_b("source", x + hc_ox, y + hc_oy, 1.0, 0.0);
+      let hc_ta = clamp(input_a("source", x + hc_ox, y + hc_oy, 1.0, 0.0), 0.0, 1.0);
+      let hc_ti = (hc_ta > 0.00001) ? (1.0 / hc_ta) : 0.0;
+      let hc_nr = (hc_all || hc_pre) ? clamp(hc_tr, 0.0, 1.0) : clamp(hc_tr * hc_ti, 0.0, 1.0);
+      let hc_ng = (hc_all || hc_pre) ? clamp(hc_tg, 0.0, 1.0) : clamp(hc_tg * hc_ti, 0.0, 1.0);
+      let hc_nb = (hc_all || hc_pre) ? clamp(hc_tb, 0.0, 1.0) : clamp(hc_tb * hc_ti, 0.0, 1.0);
+      hc_ar += hc_w * hc_nr;
+      hc_ag += hc_w * hc_ng;
+      hc_ab += hc_w * hc_nb;
+    }
+    hc_smr = clamp(hc_ar, 0.0, 1.0);
+    hc_smg = clamp(hc_ag, 0.0, 1.0);
+    hc_smb = clamp(hc_ab, 0.0, 1.0);
+  }
+
+  // Saturation around Rec.709 luminance before screening.
+  let hc_l = clamp(hc_luma(hc_smr, hc_smg, hc_smb), 0.0, 1.0);
+  let hc_sat = clamp(param("saturation"), -2.0, 10.0);
+  let hc_cr = clamp(hc_l + (hc_smr - hc_l) * hc_sat, 0.0, 1.0);
+  let hc_cg = clamp(hc_l + (hc_smg - hc_l) * hc_sat, 0.0, 1.0);
+  let hc_cb = clamp(hc_l + (hc_smb - hc_l) * hc_sat, 0.0, 1.0);
+
+  // Shared rotated screen grid with per-plate cell offsets.
+  let hc_freq = max(param("dots_frequency"), 0.01);
+  let hc_ang = radians(param("dots_angle"));
+  let hc_rw = max(param("dots_rel_width"), 0.01);
+  let hc_sharp = max(param("dots_sharpness"), 0.0);
+  let hc_aa = 0.008 + 0.30 / (1.0 + 3.0 * hc_sharp);
+  let hc_pitch = max(min(width, height) / hc_freq, 1.0);
+  let hc_cw = hc_pitch * hc_rw;
+  let hc_ch = hc_pitch;
+  let hc_px = x + 0.5 - 0.5 * width + param_x("dots_shift") * width;
+  let hc_py = y + 0.5 - 0.5 * height + param_y("dots_shift") * height;
+  let hc_sin = sin(hc_ang);
+  let hc_cos = cos(hc_ang);
+  let hc_u = (hc_px * hc_cos + hc_py * hc_sin) / hc_cw;
+  let hc_v = (hc_py * hc_cos - hc_px * hc_sin) / hc_ch;
+  let hc_srx = clamp(param_x("shift_red"), -8.0, 8.0);
+  let hc_sry = clamp(param_y("shift_red"), -8.0, 8.0);
+  let hc_sgx = clamp(param_x("shift_green"), -8.0, 8.0);
+  let hc_sgy = clamp(param_y("shift_green"), -8.0, 8.0);
+  let hc_sbx = clamp(param_x("shift_blue"), -8.0, 8.0);
+  let hc_sby = clamp(param_y("shift_blue"), -8.0, 8.0);
+  let hc_fur = fract(hc_u + hc_srx) - 0.5;
+  let hc_fvr = fract(hc_v + hc_sry) - 0.5;
+  let hc_fug = fract(hc_u + hc_sgx) - 0.5;
+  let hc_fvg = fract(hc_v + hc_sgy) - 0.5;
+  let hc_fub = fract(hc_u + hc_sbx) - 0.5;
+  let hc_fvb = fract(hc_v + hc_sby) - 0.5;
+  let hc_lig = clamp(param("dots_lighten"), -2.0, 2.0);
+  let hc_cmy = param_enum_is("dots_color", "CMY");
+
+  let hc_rr = 0.0;
+  let hc_rg = 0.0;
+  let hc_rb = 0.0;
+  if (hc_cmy) {
+    // CMY: missing source channels become ink coverage on a white paper background.
+    let hc_ec = clamp(1.0 - hc_cr - hc_lig, 0.0, 1.0);
+    let hc_em = clamp(1.0 - hc_cg - hc_lig, 0.0, 1.0);
+    let hc_ey = clamp(1.0 - hc_cb - hc_lig, 0.0, 1.0);
+    let hc_mc = hc_dot(hc_fur, hc_fvr, hc_ec, hc_aa);
+    let hc_mm = hc_dot(hc_fug, hc_fvg, hc_em, hc_aa);
+    let hc_my = hc_dot(hc_fub, hc_fvb, hc_ey, hc_aa);
+    hc_rr = 1.0 - hc_mc;
+    hc_rg = 1.0 - hc_mm;
+    hc_rb = 1.0 - hc_my;
+  } else {
+    // RGB: additive light dots on black, one plate per colour channel.
+    let hc_er = clamp(hc_cr + hc_lig, 0.0, 1.0);
+    let hc_eg = clamp(hc_cg + hc_lig, 0.0, 1.0);
+    let hc_eb = clamp(hc_cb + hc_lig, 0.0, 1.0);
+    hc_rr = hc_dot(hc_fur, hc_fvr, hc_er, hc_aa);
+    hc_rg = hc_dot(hc_fug, hc_fvg, hc_eg, hc_aa);
+    hc_rb = hc_dot(hc_fub, hc_fvb, hc_eb, hc_aa);
+  }
+
+  // Optional matte blend: white = colored halftone, black = original source.
+  let hc_mv = clamp(pass_r("hc_mask", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+  let hc_fr = clamp(mix(hc_sr0, hc_rr, hc_mv), 0.0, 1.0);
+  let hc_fg = clamp(mix(hc_sg0, hc_rg, hc_mv), 0.0, 1.0);
+  let hc_fb = clamp(mix(hc_sb0, hc_rb, hc_mv), 0.0, 1.0);
+
+  let hc_outa = hc_all ? 1.0 : hc_sa;
+  r = clamp(hc_fr * hc_outa, 0.0, 1.0);
+  g = clamp(hc_fg * hc_outa, 0.0, 1.0);
+  b = clamp(hc_fb * hc_outa, 0.0, 1.0);
+  a = clamp(hc_outa, 0.0, 1.0);
+}

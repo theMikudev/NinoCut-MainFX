@@ -1,0 +1,133 @@
+// Color Mosaic Transition - NinoCut MainFX (v3)
+// Clean-room remake of Universe | Transitions | Color Mosaic Transition.
+// Hashed per-cell reveal with a colourised animated mosaic overlay and white tile edges.
+output rgba8;
+
+fn ucm_ramp(lo, mi, hi, vv) = (vv < 0.5) ? mix(lo, mi, vv * 2.0) : mix(mi, hi, (vv - 0.5) * 2.0);
+
+fn ucm_bl(cb, cs, md) =
+  (md < 0.5) ? cs :
+  ((md < 1.5) ? ((cs < 0.5) ? (2.0 * cb * cs) : (1.0 - 2.0 * (1.0 - cb) * (1.0 - cs))) :
+  ((md < 2.5) ? (cb + cs - cb * cs) :
+  ((md < 3.5) ? ((cb < 0.5) ? (2.0 * cb * cs) : (1.0 - 2.0 * (1.0 - cb) * (1.0 - cs))) :
+  ((md < 4.5) ? (cb * cs) :
+  ((md < 5.5) ? min(1.0, cb + cs) :
+  ((md < 6.5) ? ((1.0 - 2.0 * cs) * cb * cb + 2.0 * cs * cb) :
+  abs(cb - cs)))))));
+
+shader {
+  let ucm_c = clamp(param("mix"), 0.0, 100.0) / 100.0;
+  if (ucm_c <= 0.0) {
+    r = sample_r(0.0, 0.0);
+    g = sample_g(0.0, 0.0);
+    b = sample_b(0.0, 0.0);
+    a = sample_a(0.0, 0.0);
+  } else if (ucm_c >= 1.0) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    // Palette: explicit colours for Custom, or named palette override.
+    let ucm_pal = param_enum("color_map");
+    let ucm_hi_r = clamp(param_r("highlights"), 0.0, 1.0);
+    let ucm_hi_g = clamp(param_g("highlights"), 0.0, 1.0);
+    let ucm_hi_b = clamp(param_b("highlights"), 0.0, 1.0);
+    let ucm_mi_r = clamp(param_r("midtones"), 0.0, 1.0);
+    let ucm_mi_g = clamp(param_g("midtones"), 0.0, 1.0);
+    let ucm_mi_b = clamp(param_b("midtones"), 0.0, 1.0);
+    let ucm_lo_r = clamp(param_r("shadows"), 0.0, 1.0);
+    let ucm_lo_g = clamp(param_g("shadows"), 0.0, 1.0);
+    let ucm_lo_b = clamp(param_b("shadows"), 0.0, 1.0);
+    if (ucm_pal > 0.5 && ucm_pal < 1.5) {
+      // Chlorophyll
+      ucm_hi_r = 0.909804; ucm_hi_g = 1.0; ucm_hi_b = 0.690196;
+      ucm_mi_r = 0.333333; ucm_mi_g = 0.788235; ucm_mi_b = 0.290196;
+      ucm_lo_r = 0.043137; ucm_lo_g = 0.239216; ucm_lo_b = 0.180392;
+    } else if (ucm_pal > 1.5 && ucm_pal < 2.5) {
+      // Sultry
+      ucm_hi_r = 1.0; ucm_hi_g = 0.843137; ucm_hi_b = 0.658824;
+      ucm_mi_r = 0.878431; ucm_mi_g = 0.278431; ucm_mi_b = 0.435294;
+      ucm_lo_r = 0.231373; ucm_lo_g = 0.039216; ucm_lo_b = 0.247059;
+    } else if (ucm_pal > 2.5) {
+      // Happy
+      ucm_hi_r = 1.0; ucm_hi_g = 0.949020; ucm_hi_b = 0.478431;
+      ucm_mi_r = 1.0; ucm_mi_g = 0.541176; ucm_mi_b = 0.239216;
+      ucm_lo_r = 0.227451; ucm_lo_g = 0.309804; ucm_lo_b = 0.839216;
+    }
+
+    // Animated, scrolling, skewed, aspect-scaled mosaic grid.
+    let ucm_scale = clamp(param("scale"), 10.0, 200.0);
+    let ucm_hs = clamp(param("horizontal_scroll"), -100.0, 100.0);
+    let ucm_vs = clamp(param("vertical_scroll"), -100.0, 100.0);
+    let ucm_evo = clamp(param("evolution_speed"), 0.0, 300.0);
+    let ucm_asp = clamp(param("aspect"), 0.1, 4.0);
+    let ucm_sk = clamp(param("skew"), -1.0, 1.0);
+    let ucm_seed = param("seed");
+    let ucm_cell = max(8.0, 64.0 * ucm_scale / 100.0);
+    let ucm_cw = max(3.0, ucm_cell * ucm_asp);
+    let ucm_ch = ucm_cell;
+    let ucm_sx = x + ucm_hs * 0.6 * time;
+    let ucm_sy = y + ucm_vs * 0.6 * time;
+    let ucm_gx = ucm_sx / ucm_cw;
+    let ucm_gy = ucm_sy / ucm_ch;
+    let ucm_gx2 = ucm_gx + ucm_sk * 2.0 * (ucm_sy / max(height, 1.0) - 0.5);
+    let ucm_ix = floor(ucm_gx2);
+    let ucm_iy = floor(ucm_gy);
+    let ucm_fx = fract(ucm_gx2);
+    let ucm_fy = fract(ucm_gy);
+
+    // Deterministic per-cell hashes: reveal order, colour weighting, evolution phase.
+    let ucm_h1 = hash2(ucm_ix * 1.31 + ucm_seed * 0.731, ucm_iy * 1.73 - ucm_seed * 0.417);
+    let ucm_h2 = hash2(ucm_ix * 2.17 - ucm_seed * 0.293 + 13.7, ucm_iy * 1.19 + ucm_seed * 0.619 + 7.1);
+    let ucm_h3 = hash2(ucm_ix * 0.67 + 31.3 + ucm_seed * 0.17, ucm_iy * 2.57 - 17.9 + ucm_seed * 0.51);
+
+    // Per-cell A -> B reveal: thresholds span 0..0.82 with a 0.18 progress ramp.
+    let ucm_rev = clamp((ucm_c - ucm_h1 * 0.82) / 0.18, 0.0, 1.0);
+    let ucm_tbr = input_r("to", x, y, 0.0, 0.0);
+    let ucm_tbg = input_g("to", x, y, 0.0, 0.0);
+    let ucm_tbb = input_b("to", x, y, 0.0, 0.0);
+    let ucm_tba = input_a("to", x, y, 0.0, 0.0);
+    let ucm_b0r = mix(r, ucm_tbr, ucm_rev);
+    let ucm_b0g = mix(g, ucm_tbg, ucm_rev);
+    let ucm_b0b = mix(b, ucm_tbb, ucm_rev);
+    let ucm_b0a = mix(a, ucm_tba, ucm_rev);
+
+    // Evolving mosaic colour value in [0,1], mapped through shadows/midtones/highlights.
+    let ucm_tphase = time * ucm_evo * 0.04;
+    let ucm_wave = 0.5 + 0.5 * sin(ucm_tphase * (0.8 + 0.8 * ucm_h2) + ucm_h3 * 6.283185307 + ucm_h1 * 4.0 + (ucm_fx + ucm_fy) * (1.0 + ucm_h2));
+    let ucm_val = clamp(0.65 * ucm_wave + 0.35 * ucm_h2, 0.0, 1.0);
+    let ucm_cr = ucm_ramp(ucm_lo_r, ucm_mi_r, ucm_hi_r, ucm_val);
+    let ucm_cg = ucm_ramp(ucm_lo_g, ucm_mi_g, ucm_hi_g, ucm_val);
+    let ucm_cb = ucm_ramp(ucm_lo_b, ucm_mi_b, ucm_hi_b, ucm_val);
+
+    // Tile edge distance in pixels (approximate under skew), white edge mix and diffuse halo.
+    let ucm_rad = max(clamp(param("glow_radius"), 0.05, 4.0), 0.05);
+    let ucm_ex = min(ucm_fx, 1.0 - ucm_fx) * ucm_cw;
+    let ucm_ey = min(ucm_fy, 1.0 - ucm_fy) * ucm_ch;
+    let ucm_ed = min(ucm_ex, ucm_ey);
+    let ucm_ew = 1.2 * ucm_rad + 0.6;
+    let ucm_edge = (1.0 - smoothstep(0.0, ucm_ew, ucm_ed)) * clamp(param("edge_mix"), 0.0, 100.0) / 100.0;
+    let ucm_halo = exp(-ucm_ed / max(ucm_rad * ucm_cell * 0.2, 1.0)) / (1.0 + 0.35 * ucm_rad);
+    let ucm_env = pow(max(sin(3.141592653589793 * ucm_c), 0.0), 0.75);
+    let ucm_glw = clamp(param("glow_mix"), 0.0, 100.0) / 100.0 * ucm_env * ucm_halo * 0.55;
+    ucm_cr = mix(ucm_cr, 1.0, clamp(ucm_edge + ucm_glw, 0.0, 1.0));
+    ucm_cg = mix(ucm_cg, 1.0, clamp(ucm_edge + ucm_glw, 0.0, 1.0));
+    ucm_cb = mix(ucm_cb, 1.0, clamp(ucm_edge + ucm_glw, 0.0, 1.0));
+
+    // Composite mosaic colours over the transitioning footage using Blend Mode.
+    let ucm_cm = clamp(param("color_mix"), 0.0, 100.0) / 100.0 * ucm_env;
+    let ucm_ia = 1.0 / max(ucm_b0a, 0.0001);
+    let ucm_bsr = clamp(ucm_b0r * ucm_ia, 0.0, 1.0);
+    let ucm_bsg = clamp(ucm_b0g * ucm_ia, 0.0, 1.0);
+    let ucm_bsb = clamp(ucm_b0b * ucm_ia, 0.0, 1.0);
+    let ucm_md = param_enum("blend_mode");
+    let ucm_blr = ucm_bl(ucm_bsr, clamp(ucm_cr, 0.0, 1.0), ucm_md);
+    let ucm_blg = ucm_bl(ucm_bsg, clamp(ucm_cg, 0.0, 1.0), ucm_md);
+    let ucm_blb = ucm_bl(ucm_bsb, clamp(ucm_cb, 0.0, 1.0), ucm_md);
+    r = clamp(mix(ucm_b0r, ucm_blr * ucm_b0a, ucm_cm), 0.0, 1.0);
+    g = clamp(mix(ucm_b0g, ucm_blg * ucm_b0a, ucm_cm), 0.0, 1.0);
+    b = clamp(mix(ucm_b0b, ucm_blb * ucm_b0a, ucm_cm), 0.0, 1.0);
+    a = clamp(ucm_b0a, 0.0, 1.0);
+  }
+}

@@ -1,0 +1,225 @@
+// BCC+ ReLight - NinoCut MainFX (v3, clean-room)
+// Vendor reference: Boris FX Continuum 2027, BCC+ ReLight (BCC Lights).
+// Pass relight_light builds an analytic elliptical/rotated light source blended
+// with an extracted source matte, optionally displaced by the source luminance
+// gradient (light wrap). Final shader optionally softens it with a 5-tap cross
+// blur, tints by Color x Gel, scales by Brightness and blends Add/Screen/Subtract.
+output rgba8;
+
+pass relight_light : rgba32f {
+  let rl_sa = clamp(a, 0.0, 1.0);
+  let rl_inva = (rl_sa > 0.00001) ? 1.0 / rl_sa : 0.0;
+  let rl_sr = clamp(r * rl_inva, 0.0, 1.0);
+  let rl_sg = clamp(g * rl_inva, 0.0, 1.0);
+  let rl_sb = clamp(b * rl_inva, 0.0, 1.0);
+  let rl_sx = x;
+  let rl_sy = y;
+
+  // Displacement: sample source premultiplied alpha at the current pixel (already available as a).
+  let rl_disp = clamp(param("displacement"), 0.0, 100.0) / 100.0;
+  if (rl_disp > 0.0001) {
+    let rl_ar = clamp(input_a("source", x + 1.0, y, 0.0, 0.0), 0.0, 1.0);
+    let rl_lr = 0.0;
+    if (rl_ar > 0.0001) {
+      rl_lr = 0.2126 * clamp(input_r("source", x + 1.0, y, 0.0, 0.0) / rl_ar, 0.0, 1.0) + 0.7152 * clamp(input_g("source", x + 1.0, y, 0.0, 0.0) / rl_ar, 0.0, 1.0) + 0.0722 * clamp(input_b("source", x + 1.0, y, 0.0, 0.0) / rl_ar, 0.0, 1.0);
+    }
+    let rl_ad = clamp(input_a("source", x, y + 1.0, 0.0, 0.0), 0.0, 1.0);
+    let rl_ld = 0.0;
+    if (rl_ad > 0.0001) {
+      rl_ld = 0.2126 * clamp(input_r("source", x, y + 1.0, 0.0, 0.0) / rl_ad, 0.0, 1.0) + 0.7152 * clamp(input_g("source", x, y + 1.0, 0.0, 0.0) / rl_ad, 0.0, 1.0) + 0.0722 * clamp(input_b("source", x, y + 1.0, 0.0, 0.0) / rl_ad, 0.0, 1.0);
+    }
+    let rl_l0 = 0.2126 * rl_sr + 0.7152 * rl_sg + 0.0722 * rl_sb;
+    let rl_gx = clamp(rl_lr - rl_l0, -1.0, 1.0);
+    let rl_gy = clamp(rl_ld - rl_l0, -1.0, 1.0);
+    // Light wraps from bright areas toward darker areas (against the luminance gradient).
+    let rl_k = 36.0 * rl_disp;
+    rl_sx = clamp(x - rl_gx * rl_k, 0.0, max(width - 1.0, 0.0));
+    rl_sy = clamp(y - rl_gy * rl_k, 0.0, max(height - 1.0, 0.0));
+    let rl_da = clamp(input_a("source", rl_sx, rl_sy, 1.0, 0.0), 0.0, 1.0);
+    let rl_di = (rl_da > 0.00001) ? 1.0 / rl_da : 0.0;
+    rl_sr = clamp(input_r("source", rl_sx, rl_sy, 1.0, 0.0) * rl_di, 0.0, 1.0);
+    rl_sg = clamp(input_g("source", rl_sx, rl_sy, 1.0, 0.0) * rl_di, 0.0, 1.0);
+    rl_sb = clamp(input_b("source", rl_sx, rl_sy, 1.0, 0.0) * rl_di, 0.0, 1.0);
+  }
+
+  // ---- Light source shape: ellipse around Position, scaled, aspect-corrected, rotated ----
+  let rl_min = max(min(width, height), 1.0);
+  let rl_dx = ((rl_sx + 0.5) / max(width, 1.0) - param_x("position")) * (width / rl_min);
+  let rl_dy = ((rl_sy + 0.5) / max(height, 1.0) - param_y("position")) * (height / rl_min);
+  let rl_scx = max(param_x("scale"), 0.05);
+  let rl_scy = max(param_y("scale"), 0.05);
+  let rl_asp = clamp(param("aspect"), 0.1, 10.0);
+  let rl_rot = radians(clamp(param("rotate"), -180.0, 180.0));
+  let rl_cs = cos(rl_rot);
+  let rl_sn = sin(rl_rot);
+  let rl_rx = rl_dx * rl_cs + rl_dy * rl_sn;
+  let rl_ry = -rl_dx * rl_sn + rl_dy * rl_cs;
+  let rl_qx = rl_rx / (rl_scx * rl_asp);
+  let rl_qy = rl_ry / rl_scy;
+  let rl_dist = hypot(rl_qx, rl_qy);
+  let rl_rad = clamp(param("radius"), 0.0, 200.0) / 100.0;
+  let rl_fr = clamp(param("falloff_radius"), 0.0, 200.0) / 100.0;
+  let rl_fall = clamp(param("falloff"), 0.0, 100.0) / 100.0;
+  let rl_in = rl_rad - rl_fall * rl_fr;
+  let rl_out = rl_rad + (1.0 - rl_fall) * rl_fr;
+  let rl_shape = 0.0;
+  if (rl_out - rl_in > 0.000001) {
+    rl_shape = 1.0 - smoothstep(rl_in, rl_out, rl_dist);
+  } else {
+    rl_shape = (rl_dist <= rl_in) ? 1.0 : 0.0;
+  }
+  if (param_bool("invert")) {
+    rl_shape = 1.0 - rl_shape;
+  }
+
+  // ---- Matte extraction (Extract On) at the (possibly displaced) source sample ----
+  let rl_ex = param_enum("matte_extract");
+  let rl_maxc = max(rl_sr, max(rl_sg, rl_sb));
+  let rl_minc = min(rl_sr, min(rl_sg, rl_sb));
+  let rl_dc = rl_maxc - rl_minc;
+  let rl_m = 0.0;
+  if (rl_ex < 0.5) {
+    rl_m = 0.2126 * rl_sr + 0.7152 * rl_sg + 0.0722 * rl_sb;
+  } else if (rl_ex < 1.5) {
+    if (rl_dc > 0.00001) {
+      if (rl_maxc == rl_sr) { rl_m = mod((rl_sg - rl_sb) / rl_dc, 6.0) / 6.0; }
+      else if (rl_maxc == rl_sg) { rl_m = ((rl_sb - rl_sr) / rl_dc + 2.0) / 6.0; }
+      else { rl_m = ((rl_sr - rl_sg) / rl_dc + 4.0) / 6.0; }
+    }
+  } else if (rl_ex < 2.5) {
+    rl_m = (rl_maxc > 0.00001) ? rl_dc / rl_maxc : 0.0;
+  } else if (rl_ex < 3.5) {
+    rl_m = (rl_sr + rl_sg + rl_sb) / 3.0;
+  } else if (rl_ex < 4.5) {
+    rl_m = rl_sr;
+  } else if (rl_ex < 5.5) {
+    rl_m = rl_sg;
+  } else if (rl_ex < 6.5) {
+    rl_m = rl_sb;
+  } else if (rl_ex < 7.5) {
+    rl_m = 1.0 - rl_sr;
+  } else if (rl_ex < 8.5) {
+    rl_m = 1.0 - rl_sg;
+  } else {
+    rl_m = 1.0 - rl_sb;
+  }
+  let rl_mp = clamp(param("matte_position"), 0.0, 100.0) / 100.0;
+  let rl_mr = clamp(param("matte_range"), 0.0, 100.0) / 100.0;
+  let rl_mb = clamp(param("matte_blur"), 0.0, 100.0) / 100.0;
+  // Matte Blur is folded into the band transition width (0 extra taps).
+  let rl_soft = max(0.02, 0.6 * rl_mb);
+  let rl_matte = 1.0 - smoothstep(rl_mr, rl_mr + rl_soft, abs(rl_m - rl_mp));
+
+  // ---- Light Source Blend: shape blended into the extracted matte ----
+  let rl_s = clamp(rl_shape, 0.0, 1.0);
+  let rl_bm = clamp(rl_matte, 0.0, 1.0);
+  let rl_lb = param_enum("ls_blend");
+  let rl_ls = rl_s;
+  if (rl_lb > 0.5 && rl_lb < 1.5) {
+    rl_ls = rl_bm + rl_s;
+  } else if (rl_lb > 1.5 && rl_lb < 2.5) {
+    rl_ls = abs(rl_bm - rl_s);
+  } else if (rl_lb > 2.5 && rl_lb < 3.5) {
+    rl_ls = rl_bm * rl_s;
+  } else if (rl_lb > 3.5 && rl_lb < 4.5) {
+    rl_ls = rl_bm + rl_s - rl_bm * rl_s;
+  } else if (rl_lb > 4.5 && rl_lb < 5.5) {
+    rl_ls = abs(rl_bm - rl_s);
+  } else if (rl_lb > 5.5 && rl_lb < 6.5) {
+    rl_ls = min(rl_bm, rl_s);
+  } else if (rl_lb > 6.5) {
+    rl_ls = max(rl_bm, rl_s);
+  }
+  rl_ls = clamp(rl_ls, 0.0, 1.0) * clamp(param("opacity"), 0.0, 100.0) / 100.0;
+  r = rl_ls;
+  g = rl_ls;
+  b = rl_ls;
+  a = 1.0;
+}
+
+shader {
+  let rl_sa = clamp(a, 0.0, 1.0);
+  let rl_view = param_enum("view");
+  let rl_blur = clamp(param("blur"), 0.0, 100.0) * 0.5;
+  let rl_l = 0.0;
+  if (rl_blur <= 0.01) {
+    rl_l = clamp(pass_r("relight_light", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+  } else {
+    // Light Blur: 5-tap cross softening (center 0.36, neighbours 0.16 at +/- blur*0.5 px).
+    rl_l = 0.36 * pass_r("relight_light", 0.0, 0.0, 0.0, 0.0)
+      + 0.16 * (pass_r("relight_light", rl_blur, 0.0, 1.0, 0.0) + pass_r("relight_light", -rl_blur, 0.0, 1.0, 0.0) + pass_r("relight_light", 0.0, rl_blur, 1.0, 0.0) + pass_r("relight_light", 0.0, -rl_blur, 1.0, 0.0));
+    rl_l = clamp(rl_l, 0.0, 1.0);
+  }
+
+  // Gels: tint multipliers applied on top of Color.
+  let rl_gr = 1.0;
+  let rl_gg = 1.0;
+  let rl_gb = 1.0;
+  let rl_gel = param_enum("gels");
+  if (rl_gel > 0.5 && rl_gel < 1.5) { rl_gr = 1.0; rl_gg = 0.78; rl_gb = 0.52; }
+  else if (rl_gel > 1.5 && rl_gel < 2.5) { rl_gr = 0.60; rl_gg = 0.78; rl_gb = 1.0; }
+  else if (rl_gel > 2.5 && rl_gel < 3.5) { rl_gr = 1.0; rl_gg = 0.68; rl_gb = 0.38; }
+  else if (rl_gel > 3.5 && rl_gel < 4.5) { rl_gr = 1.0; rl_gg = 0.95; rl_gb = 0.88; }
+  else if (rl_gel > 4.5 && rl_gel < 5.5) { rl_gr = 0.55; rl_gg = 0.68; rl_gb = 1.0; }
+  else if (rl_gel > 5.5 && rl_gel < 6.5) { rl_gr = 1.0; rl_gg = 0.25; rl_gb = 0.25; }
+  else if (rl_gel > 6.5 && rl_gel < 7.5) { rl_gr = 0.30; rl_gg = 1.0; rl_gb = 0.45; }
+  else if (rl_gel > 7.5 && rl_gel < 8.5) { rl_gr = 0.30; rl_gg = 0.50; rl_gb = 1.0; }
+  else if (rl_gel > 8.5 && rl_gel < 9.5) { rl_gr = 1.0; rl_gg = 0.30; rl_gb = 0.85; }
+  else if (rl_gel > 9.5) { rl_gr = 0.30; rl_gg = 0.90; rl_gb = 1.0; }
+  let rl_cr = clamp(param_r("color"), 0.0, 1.0) * rl_gr;
+  let rl_cg = clamp(param_g("color"), 0.0, 1.0) * rl_gg;
+  let rl_cb = clamp(param_b("color"), 0.0, 1.0) * rl_gb;
+  let rl_bri = clamp(param("brightness"), 0.0, 4.0);
+
+  if (rl_sa <= 0.000001) {
+    // Transparent pixel: neutral early-out.
+    r = clamp(r, 0.0, 1.0);
+    g = clamp(g, 0.0, 1.0);
+    b = clamp(b, 0.0, 1.0);
+    a = rl_sa;
+  } else if (rl_view > 1.5) {
+    // Light view: colored, brightness-scaled light source premultiplied by source alpha.
+    r = clamp(rl_l * rl_bri * rl_cr, 0.0, 1.0) * rl_sa;
+    g = clamp(rl_l * rl_bri * rl_cg, 0.0, 1.0) * rl_sa;
+    b = clamp(rl_l * rl_bri * rl_cb, 0.0, 1.0) * rl_sa;
+    a = rl_sa;
+  } else if (rl_view > 0.5) {
+    // Matte view: light distribution before color/brightness, premultiplied gray.
+    r = rl_l * rl_sa;
+    g = rl_l * rl_sa;
+    b = rl_l * rl_sa;
+    a = rl_sa;
+  } else {
+    if (rl_l <= 0.00001 || rl_bri <= 0.00001) {
+      // Neutral early-out: no light.
+      r = clamp(r, 0.0, 1.0);
+      g = clamp(g, 0.0, 1.0);
+      b = clamp(b, 0.0, 1.0);
+      a = rl_sa;
+    } else {
+      let rl_sinv = 1.0 / rl_sa;
+      let rl_sr = clamp(r * rl_sinv, 0.0, 1.0);
+      let rl_sg = clamp(g * rl_sinv, 0.0, 1.0);
+      let rl_sb = clamp(b * rl_sinv, 0.0, 1.0);
+      let rl_lr = rl_l * rl_bri * rl_cr;
+      let rl_lg = rl_l * rl_bri * rl_cg;
+      let rl_lb2 = rl_l * rl_bri * rl_cb;
+      let rl_or = rl_sr + rl_lr;
+      let rl_og = rl_sg + rl_lg;
+      let rl_ob = rl_sb + rl_lb2;
+      if (param_enum_is("light_blend", "Screen")) {
+        rl_or = rl_sr + rl_lr - rl_sr * rl_lr;
+        rl_og = rl_sg + rl_lg - rl_sg * rl_lg;
+        rl_ob = rl_sb + rl_lb2 - rl_sb * rl_lb2;
+      } else if (param_enum_is("light_blend", "Subtract")) {
+        rl_or = rl_sr - rl_lr;
+        rl_og = rl_sg - rl_lg;
+        rl_ob = rl_sb - rl_lb2;
+      }
+      r = clamp(rl_or, 0.0, 1.0) * rl_sa;
+      g = clamp(rl_og, 0.0, 1.0) * rl_sa;
+      b = clamp(rl_ob, 0.0, 1.0) * rl_sa;
+      a = rl_sa;
+    }
+  }
+}

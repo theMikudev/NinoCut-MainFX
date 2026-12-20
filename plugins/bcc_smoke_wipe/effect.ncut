@@ -1,0 +1,139 @@
+// BCC+ Smoke Wipe - NinoCut MainFX (v3, clean-room)
+// Single pass, nearest sampling. Wipe field (Wipe Angle or gradient-modulated) + coarse fBm warp + matte softness/choke/blur,
+// revealing 'to' while a domain-warped smoke plume blooms along the front. Exact 0/1 completion early-outs.
+output rgba8;
+
+fn sw_shape(n, c) = smoothstep(0.5 - 0.42 / (0.35 + 2.65 * c), 0.5 + 0.42 / (0.35 + 2.65 * c), n);
+fn sw_freq(s, sc) = (s == 1.0) ? (4.8 - 2.8 * sc) : (s == 2.0) ? (3.0 - 1.8 * sc) : (s == 3.0) ? (3.7 - 2.1 * sc) : (3.9 - 2.4 * sc);
+fn sw_warp(s) = (s == 1.0) ? 0.85 : (s == 2.0) ? 0.40 : (s == 3.0) ? 1.05 : 0.55;
+fn sw_flow(s) = (s == 1.0) ? 0.50 : (s == 2.0) ? 0.22 : (s == 3.0) ? 0.42 : 0.34;
+fn sw_sx(s) = (s == 1.0) ? 1.35 : (s == 3.0) ? 1.10 : 1.0;
+fn sw_sy(s) = (s == 1.0) ? 0.72 : (s == 3.0) ? 0.85 : 1.0;
+fn sw_ob(s) = (s == 1.0) ? -1.0 : (s == 2.0) ? 1.0 : 0.0;
+
+shader {
+  let sw_t = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  if (sw_t <= 0.000001) {
+    r = r; g = g; b = b; a = a;
+  } else if (sw_t >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    let sw_ei = clamp(param("ease_in"), 0.0, 100.0) / 100.0;
+    let sw_eo = clamp(param("ease_out"), 0.0, 100.0) / 100.0;
+    let sw_u = mix(sw_t, sw_t * sw_t, sw_ei);
+    sw_u = mix(sw_u, 1.0 - (1.0 - sw_u) * (1.0 - sw_u), sw_eo);
+
+    // Wipe field along Wipe Angle: min projection corner -> 0, max -> 1.
+    let sw_ang = radians(clamp(param("wipe_angle"), -360.0, 360.0));
+    let sw_dx = cos(sw_ang);
+    let sw_dy = sin(sw_ang);
+    let sw_pmin = min(0.0, (width - 1.0) * sw_dx) + min(0.0, (height - 1.0) * sw_dy);
+    let sw_pmax = max(0.0, (width - 1.0) * sw_dx) + max(0.0, (height - 1.0) * sw_dy);
+    let sw_span = max(sw_pmax - sw_pmin, 0.0001);
+    let sw_field = clamp((x * sw_dx + y * sw_dy - sw_pmin) / sw_span, 0.0, 1.0);
+
+    // Optional gradient modulation (Linear/Radial; Sweep / From Center / To Center).
+    let sw_gint = clamp(param("gradient_intensity"), 0.0, 100.0) / 100.0;
+    if (param_bool("gradient_enable") && sw_gint > 0.0001) {
+      let sw_gcx = param_x("gradient_center") * (width - 1.0);
+      let sw_gcy = param_y("gradient_center") * (height - 1.0);
+      let sw_gm = param_enum("gradient_mode");
+      let sw_gv = 0.0;
+      if (param_enum_is("gradient_type", "Linear")) {
+        let sw_ga = radians(clamp(param("gradient_angle"), -360.0, 360.0));
+        let sw_gca = cos(sw_ga);
+        let sw_gsa = sin(sw_ga);
+        let sw_p0 = -(sw_gcx * sw_gca + sw_gcy * sw_gsa);
+        let sw_p1 = ((width - 1.0) - sw_gcx) * sw_gca - sw_gcy * sw_gsa;
+        let sw_p2 = -sw_gcx * sw_gca + ((height - 1.0) - sw_gcy) * sw_gsa;
+        let sw_p3 = ((width - 1.0) - sw_gcx) * sw_gca + ((height - 1.0) - sw_gcy) * sw_gsa;
+        let sw_gmin = min(min(sw_p0, sw_p1), min(sw_p2, sw_p3));
+        let sw_gmax = max(max(sw_p0, sw_p1), max(sw_p2, sw_p3));
+        let sw_proj = (x - sw_gcx) * sw_gca + (y - sw_gcy) * sw_gsa;
+        if (sw_gm < 0.5) {
+          sw_gv = clamp((sw_proj - sw_gmin) / max(sw_gmax - sw_gmin, 0.0001), 0.0, 1.0);
+        } else if (sw_gm < 1.5) {
+          let sw_reach = max(max(0.0 - sw_gmin, sw_gmax), 0.0001);
+          sw_gv = clamp(abs(sw_proj) / sw_reach, 0.0, 1.0);
+        } else {
+          let sw_reach = max(max(0.0 - sw_gmin, sw_gmax), 0.0001);
+          sw_gv = 1.0 - clamp(abs(sw_proj) / sw_reach, 0.0, 1.0);
+        }
+      } else {
+        let sw_gd = hypot(x - sw_gcx, y - sw_gcy);
+        let sw_r0 = hypot(sw_gcx, sw_gcy);
+        let sw_r1 = hypot((width - 1.0) - sw_gcx, sw_gcy);
+        let sw_r2 = hypot(sw_gcx, (height - 1.0) - sw_gcy);
+        let sw_r3 = hypot((width - 1.0) - sw_gcx, (height - 1.0) - sw_gcy);
+        let sw_rmax = max(max(sw_r0, sw_r1), max(sw_r2, sw_r3));
+        let sw_rn = clamp(sw_gd / max(sw_rmax, 0.0001), 0.0, 1.0);
+        if (sw_gm > 1.5) { sw_gv = 1.0 - sw_rn; } else { sw_gv = sw_rn; }
+      }
+      sw_field = clamp(mix(sw_field, sw_gv, sw_gint), 0.0, 1.0);
+    }
+
+    // Smoke noise coordinates in frame-relative units, driven by sprite style and speed.
+    let sw_sc = max(min(width, height), 1.0);
+    let sw_cu = (x + 0.5) / sw_sc;
+    let sw_cv = (y + 0.5) / sw_sc;
+    let sw_seed = clamp(param("random_seed"), 0.0, 9999.0);
+    let sw_style = param_enum("smoke_sprite");
+    let sw_ssc = clamp(param("smoke_scale"), 0.0, 100.0) / 100.0;
+    let sw_soct = clamp(round(param("smoke_density")) + sw_ob(sw_style), 1.0, 8.0);
+    let sw_st = time * clamp(param("smoke_speed"), -4.0, 4.0);
+    let sw_fr = sw_freq(sw_style, sw_ssc);
+    let sw_su = sw_cu * sw_fr * sw_sx(sw_style) + sw_st * 0.15 + 7.0;
+    let sw_sv = sw_cv * sw_fr * sw_sy(sw_style) - sw_st * sw_flow(sw_style) - 4.0;
+    let sw_coh = clamp(param("smoke_coherence"), 0.0, 100.0) / 100.0;
+    let sw_w = fbm2(sw_su * 0.55 + 4.0 + sw_st * 0.05, sw_sv * 0.55 - 2.0, sw_seed + 53.0, 2.0);
+    let sw_wa = sw_warp(sw_style) * (0.30 + 0.70 * sw_coh);
+    let sw_sn = fbm2(sw_su + (sw_w - 0.5) * sw_wa * 3.0, sw_sv + (sw_w - 0.5) * sw_wa * 2.0 - sw_coh * sw_st * 0.05, sw_seed + 29.0, sw_soct);
+    let sw_scon = clamp(param("smoke_contrast"), 0.0, 100.0) / 100.0;
+    let sw_ssoft = clamp(param("sprite_softness"), 0.0, 100.0) / 100.0;
+    let sw_swid = min(0.48, 0.42 / (0.35 + 2.65 * sw_scon) * (0.55 + 0.90 * sw_ssoft));
+    let sw_shape = smoothstep(0.5 - sw_swid, 0.5 + sw_swid, sw_sn);
+
+    // Coarse fBm warp for an organic, smoke-eaten wipe boundary.
+    let sw_bw = fbm2(sw_cu * 2.6 + 3.7 + sw_st * 0.08, sw_cv * 2.6 - 5.1, sw_seed + 11.0, 2.0);
+    let sw_ms = clamp(param("matte_softness"), 0.0, 100.0) / 100.0;
+    let sw_mc = clamp(param("matte_choke"), -100.0, 100.0) / 100.0;
+    let sw_mb = clamp(param("matte_blur"), 0.0, 100.0) / 100.0;
+    let sw_warpamt = 0.10 + 0.10 * (1.0 - sw_ms);
+    let sw_bound = sw_u + sw_mc * 0.18 + (sw_bw - 0.5) * sw_warpamt;
+    let sw_hs = max(0.003, 0.006 + 0.085 * sw_ms + 0.035 * sw_mb);
+
+    // Reveal mask (1 = incoming 'to' fully revealed) with smoke holdback near the front.
+    let sw_rawm = 1.0 - smoothstep(sw_bound - sw_hs, sw_bound + sw_hs, sw_field);
+    let sw_bandw = max(0.035, 0.055 + 0.13 * sw_ms + 0.09 * sw_mb);
+    let sw_bd = (sw_field - sw_bound) / sw_bandw;
+    let sw_band = exp(-sw_bd * sw_bd);
+    let sw_op = clamp(param("smoke_opacity"), 0.0, 100.0) / 100.0;
+    let sw_hold = clamp(sw_rawm - 0.38 * sw_op * sw_band * (0.35 + 0.65 * sw_shape), 0.0, 1.0);
+
+    // Premultiplied dissolve through the smoky wipe mask.
+    let sw_sr = sample_r(0.0, 0.0); let sw_sg = sample_g(0.0, 0.0); let sw_sb = sample_b(0.0, 0.0); let sw_sa = sample_a(0.0, 0.0);
+    let sw_tr = input_r("to", x, y, 0.0, 0.0); let sw_tg = input_g("to", x, y, 0.0, 0.0); let sw_tb = input_b("to", x, y, 0.0, 0.0); let sw_ta = input_a("to", x, y, 0.0, 0.0);
+    let sw_br = mix(sw_sr, sw_tr, sw_hold);
+    let sw_bg = mix(sw_sg, sw_tg, sw_hold);
+    let sw_bb = mix(sw_sb, sw_tb, sw_hold);
+    let sw_ba = clamp(mix(sw_sa, sw_ta, sw_hold), 0.0, 1.0);
+
+    // Smoke plume: dense along the front, thinning into the revealed region.
+    let sw_trail = (sw_field <= sw_bound) ? exp(-(sw_bound - sw_field) / (0.10 + 0.22 * sw_ssc)) : 0.0;
+    let sw_sm = clamp(sw_op * (sw_band * (0.25 + 0.95 * sw_shape) + 0.22 * sw_trail * sw_shape), 0.0, 1.0);
+    let sw_cr = param_r("smoke_color");
+    let sw_cg = param_g("smoke_color");
+    let sw_cb = param_b("smoke_color");
+    let sw_or = sw_br * (1.0 - sw_sm) + sw_cr * sw_sm;
+    let sw_og = sw_bg * (1.0 - sw_sm) + sw_cg * sw_sm;
+    let sw_ob2 = sw_bb * (1.0 - sw_sm) + sw_cb * sw_sm;
+    let sw_oa = clamp(sw_ba * (1.0 - sw_sm) + sw_sm, 0.0, 1.0);
+    r = clamp(sw_or, 0.0, sw_oa);
+    g = clamp(sw_og, 0.0, sw_oa);
+    b = clamp(sw_ob2, 0.0, sw_oa);
+    a = sw_oa;
+  }
+}

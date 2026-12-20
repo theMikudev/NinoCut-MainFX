@@ -1,0 +1,134 @@
+// QCA3 - Quick Chromatic Aberration v3 - NinoCut MainFX (v3, clean-room)
+// Compact radial RGB split with 360-degree hue weighting, lens distortion, skew,
+// iteration compounding and repeat/clamp edges. 3 nearest channel taps per pixel (1 when unsplit).
+// Early-outs: opacity 0 -> transparent black; no amount/lens/skew -> source passthrough.
+output rgba8;
+
+shader {
+  let qc_amt = clamp(param("amount"), 0.0, 40.0);
+  let qc_hue = clamp(param("hue"), 0.0, 360.0);
+  let qc_k = clamp(param("lens_distortion"), -100.0, 100.0) * 0.01;
+  let qc_skw = clamp(param("skew"), -100.0, 100.0) * 0.01;
+  let qc_it = clamp(round(param("iterations")), 1.0, 4.0);
+  let qc_op = clamp(param("opacity"), 0.0, 100.0) * 0.01;
+  let qc_wrap = param_enum_is("edge_pixels", "Repeat") ? 1.0 : 0.0;
+  let qc_srcmode = param_enum_is("alpha_mode", "Source");
+  let qc_opqmode = param_enum_is("alpha_mode", "Opaque");
+
+  let qc_src_r = clamp(r, 0.0, 1.0);
+  let qc_src_g = clamp(g, 0.0, 1.0);
+  let qc_src_b = clamp(b, 0.0, 1.0);
+  let qc_src_a = clamp(a, 0.0, 1.0);
+  let qc_or = qc_src_r;
+  let qc_og = qc_src_g;
+  let qc_ob = qc_src_b;
+  let qc_oa = qc_src_a;
+
+  // Early-out: fully transparent result.
+  if (qc_op <= 0.0001) {
+    qc_or = 0.0;
+    qc_og = 0.0;
+    qc_ob = 0.0;
+    qc_oa = 0.0;
+  } else {
+    // 360-degree hue weights: the channel whose hue axis matches "hue" is pushed
+    // outward, the other two split inward; weights sum to zero (no net zoom).
+    let qc_hr = radians(qc_hue);
+    let qc_wr = cos(qc_hr);
+    let qc_wg = cos(qc_hr - 2.0943951023931953);
+    let qc_wb = cos(qc_hr - 4.1887902047863905);
+    let qc_cx = (width - 1.0) * 0.5;
+    let qc_cy = (height - 1.0) * 0.5;
+    let qc_rad = max(hypot(qc_cx, qc_cy), 1.0);
+    let qc_ar = qc_amt / qc_rad;
+    let qc_fr = 1.0 + qc_ar * qc_wr;
+    let qc_fg = 1.0 + qc_ar * qc_wg;
+    let qc_fb = 1.0 + qc_ar * qc_wb;
+    let qc_has_shift = (qc_amt > 0.0001);
+    let qc_has_warp = (abs(qc_k) > 0.0001) || (abs(qc_skw) > 0.0001);
+
+    // Early-out: neutral settings -> source passthrough (no taps).
+    if (qc_has_shift || qc_has_warp) {
+      let qc_ox = x - origin_x;
+      let qc_oy = y - origin_y;
+      let qc_rx = qc_ox;
+      let qc_ry = qc_oy;
+      let qc_gx = qc_ox;
+      let qc_gy = qc_oy;
+      let qc_bx = qc_ox;
+      let qc_by = qc_oy;
+
+      // Compounding mapping: each iteration applies radial lens distortion,
+      // horizontal skew shear and the per-channel hue-weighted radial scale.
+      let qc_i = 0.0;
+      while (qc_i < qc_it) {
+        let qc_rdx = qc_rx - qc_cx;
+        let qc_rdy = qc_ry - qc_cy;
+        let qc_rr2 = (qc_rdx * qc_rdx + qc_rdy * qc_rdy) / (qc_rad * qc_rad);
+        let qc_rf = (1.0 + qc_k * qc_rr2) * qc_fr;
+        qc_rx = qc_cx + qc_rf * (qc_rdx + qc_skw * qc_rdy);
+        qc_ry = qc_cy + qc_rf * qc_rdy;
+
+        let qc_gdx = qc_gx - qc_cx;
+        let qc_gdy = qc_gy - qc_cy;
+        let qc_gr2 = (qc_gdx * qc_gdx + qc_gdy * qc_gdy) / (qc_rad * qc_rad);
+        let qc_gf = (1.0 + qc_k * qc_gr2) * qc_fg;
+        qc_gx = qc_cx + qc_gf * (qc_gdx + qc_skw * qc_gdy);
+        qc_gy = qc_cy + qc_gf * qc_gdy;
+
+        let qc_bdx = qc_bx - qc_cx;
+        let qc_bdy = qc_by - qc_cy;
+        let qc_br2 = (qc_bdx * qc_bdx + qc_bdy * qc_bdy) / (qc_rad * qc_rad);
+        let qc_bf = (1.0 + qc_k * qc_br2) * qc_fb;
+        qc_bx = qc_cx + qc_bf * (qc_bdx + qc_skw * qc_bdy);
+        qc_by = qc_cy + qc_bf * qc_bdy;
+
+        qc_i += 1.0;
+      }
+
+      let qc_sr = 0.0;
+      let qc_sg = 0.0;
+      let qc_sb = 0.0;
+      let qc_ara = 0.0;
+      let qc_aga = 0.0;
+      let qc_aba = 0.0;
+      if (qc_has_shift) {
+        // 3 nearest channel taps: R, G, B each at its own mapped position.
+        qc_sr = input_r("source", qc_rx, qc_ry, 0.0, qc_wrap);
+        qc_sg = input_g("source", qc_gx, qc_gy, 0.0, qc_wrap);
+        qc_sb = input_b("source", qc_bx, qc_by, 0.0, qc_wrap);
+        qc_ara = input_a("source", qc_rx, qc_ry, 0.0, qc_wrap);
+        qc_aga = input_a("source", qc_gx, qc_gy, 0.0, qc_wrap);
+        qc_aba = input_a("source", qc_bx, qc_by, 0.0, qc_wrap);
+      } else {
+        // Pure shared warp: 1 unique nearest tap for all channels.
+        qc_sr = input_r("source", qc_rx, qc_ry, 0.0, qc_wrap);
+        qc_sg = input_g("source", qc_rx, qc_ry, 0.0, qc_wrap);
+        qc_sb = input_b("source", qc_rx, qc_ry, 0.0, qc_wrap);
+        qc_ara = input_a("source", qc_rx, qc_ry, 0.0, qc_wrap);
+        qc_aga = qc_ara;
+        qc_aba = qc_ara;
+      }
+
+      // Transparency controls: Fringe = max of the three shifted channel alphas,
+      // Source = original centre alpha, Opaque = alpha 1.
+      let qc_alpha = max(qc_ara, max(qc_aga, qc_aba));
+      if (qc_srcmode) {
+        qc_alpha = qc_src_a;
+      }
+      if (qc_opqmode) {
+        qc_alpha = 1.0;
+      }
+      qc_alpha = clamp(qc_alpha, 0.0, 1.0);
+      qc_or = min(qc_sr, qc_alpha) * qc_op;
+      qc_og = min(qc_sg, qc_alpha) * qc_op;
+      qc_ob = min(qc_sb, qc_alpha) * qc_op;
+      qc_oa = qc_alpha * qc_op;
+    }
+  }
+
+  r = clamp(qc_or, 0.0, 1.0);
+  g = clamp(qc_og, 0.0, 1.0);
+  b = clamp(qc_ob, 0.0, 1.0);
+  a = clamp(qc_oa, 0.0, 1.0);
+}

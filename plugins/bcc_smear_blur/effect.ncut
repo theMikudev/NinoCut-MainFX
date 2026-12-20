@@ -1,0 +1,167 @@
+// BCC+ Smear Blur - NinoCut MainFX (v3, clean-room)
+// Vendor reference: Boris FX Continuum 2027, BCC Blur category.
+// Compact single shader: 5-9 nearest taps along a Start->End transform path (centre/scale/angle/Z).
+// Rotation uses a sin/cos recurrence (2 trig pairs total) and falloff an exponential weight recurrence.
+output rgba8;
+
+// Clean-room 12-mode blend: base = source, top = filtered result.
+fn sm_blend(base, top, mode) =
+  (mode < 0.5) ? top :
+  ((mode < 1.5) ? base + top :
+  ((mode < 2.5) ? 1.0 - (1.0 - base) * (1.0 - top) :
+  ((mode < 3.5) ? base * top :
+  ((mode < 4.5) ? ((base < 0.5) ? 2.0 * base * top : 1.0 - 2.0 * (1.0 - base) * (1.0 - top)) :
+  ((mode < 5.5) ? min(base, top) :
+  ((mode < 6.5) ? max(base, top) :
+  ((mode < 7.5) ? abs(base - top) :
+  ((mode < 8.5) ? (1.0 - 2.0 * top) * base * base + 2.0 * top * base :
+  ((mode < 9.5) ? ((top < 0.5) ? 2.0 * base * top : 1.0 - 2.0 * (1.0 - base) * (1.0 - top)) :
+  ((mode < 10.5) ? base / max(1.0 - top, 0.0001) :
+  max(0.0, 1.0 - (1.0 - base) / max(top, 0.0001))))))))))));
+
+shader {
+  let sm_src_r = clamp(r, 0.0, 1.0);
+  let sm_src_g = clamp(g, 0.0, 1.0);
+  let sm_src_b = clamp(b, 0.0, 1.0);
+  let sm_src_a = clamp(a, 0.0, 1.0);
+
+  let sm_mixp = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  let sm_bmix = clamp(param("blend_mix"), 0.0, 100.0) / 100.0;
+  let sm_bmode = param_enum("blend_mode");
+  let sm_blend_on = (sm_bmode > 0.5) && (sm_bmix > 0.0001);
+
+  // ---- Global Transform and endpoints ----
+  let sm_g = clamp(param("global_transform"), 0.0, 200.0) / 100.0;
+  let sm_icx = (width - 1.0) * 0.5;
+  let sm_icy = (height - 1.0) * 0.5;
+  let sm_csx = clamp(param_x("center_start"), 0.0, 1.0) * (width - 1.0);
+  let sm_csy = clamp(param_y("center_start"), 0.0, 1.0) * (height - 1.0);
+  let sm_c0x = sm_icx + sm_g * (sm_csx - sm_icx);
+  let sm_c0y = sm_icy + sm_g * (sm_csy - sm_icy);
+  let sm_locked = param_bool("lock_center_start_end");
+  let sm_cex = clamp(param_x("center_end"), 0.0, 1.0) * (width - 1.0);
+  let sm_cey = clamp(param_y("center_end"), 0.0, 1.0) * (height - 1.0);
+  let sm_c1x = sm_locked ? sm_c0x : (sm_icx + sm_g * (sm_cex - sm_icx));
+  let sm_c1y = sm_locked ? sm_c0y : (sm_icy + sm_g * (sm_cey - sm_icy));
+
+  let sm_sc0 = clamp(param("scale_start"), 0.05, 4.0);
+  let sm_sc1 = clamp(param("scale_end"), 0.05, 4.0);
+  let sm_s0x = max(0.05, 1.0 + sm_g * (sm_sc0 * clamp(param("scale_start_x"), 0.05, 4.0) - 1.0));
+  let sm_s0y = max(0.05, 1.0 + sm_g * (sm_sc0 * clamp(param("scale_start_y"), 0.05, 4.0) - 1.0));
+  let sm_s1x = max(0.05, 1.0 + sm_g * (sm_sc1 * clamp(param("scale_end_x"), 0.05, 4.0) - 1.0));
+  let sm_s1y = max(0.05, 1.0 + sm_g * (sm_sc1 * clamp(param("scale_end_y"), 0.05, 4.0) - 1.0));
+
+  let sm_a0 = radians(clamp(param("angle_start"), -720.0, 720.0) * sm_g);
+  let sm_a1 = radians(clamp(param("angle_end"), -720.0, 720.0) * sm_g);
+  let sm_z0 = clamp(param("offset_start"), -0.9, 2.0) * sm_g;
+  let sm_z1 = clamp(param("offset_end"), -0.9, 2.0) * sm_g;
+
+  // ---- Tap count: Automatic = 9, Manual = 5..9 from Smoothness ----
+  let sm_manual = param_enum_is("smooth_mode", "Manual");
+  let sm_nt = 9.0;
+  if (sm_manual) {
+    sm_nt = clamp(floor(5.0 + 4.0 * clamp(param("smoothness"), 0.0, 100.0) / 100.0 + 0.5), 5.0, 9.0);
+  }
+
+  // Identity test: no path displacement -> all taps collapse to the current pixel.
+  let sm_delta = abs(sm_c0x - sm_icx) + abs(sm_c0y - sm_icy) + abs(sm_c1x - sm_icx) + abs(sm_c1y - sm_icy)
+    + abs(sm_s0x - 1.0) + abs(sm_s0y - 1.0) + abs(sm_s1x - 1.0) + abs(sm_s1y - 1.0)
+    + abs(sm_a0) + abs(sm_a1) + abs(sm_z0) + abs(sm_z1);
+  let sm_ident = sm_delta < 0.00001;
+
+  if ((sm_mixp >= 0.99999) || (sm_ident && !sm_blend_on)) {
+    // Zero-tap passthrough.
+    r = sm_src_r;
+    g = sm_src_g;
+    b = sm_src_b;
+    a = sm_src_a;
+  } else {
+    let sm_fr_r = sm_src_r;
+    let sm_fr_g = sm_src_g;
+    let sm_fr_b = sm_src_b;
+    let sm_fr_a = sm_src_a;
+
+    if (!sm_ident) {
+      let sm_emode = param_enum("edge_mode");
+      let sm_trans = sm_emode < 0.5;
+      let sm_wrap = (sm_emode > 1.5) ? 2.0 : 0.0;
+      let sm_beta = clamp(param("falloff"), -100.0, 100.0) / 100.0 * 3.0;
+
+      // Rotation recurrence: angle(k) = a0 + k*(a1-a0)/(nt-1).
+      let sm_stepn = max(sm_nt - 1.0, 1.0);
+      let sm_cang = cos(sm_a0);
+      let sm_sang = sin(sm_a0);
+      let sm_astep = (sm_a1 - sm_a0) / sm_stepn;
+      let sm_cstep = cos(sm_astep);
+      let sm_sstep = sin(sm_astep);
+
+      // Falloff weight recurrence: w(k) = exp(beta*(t-0.5)), t = k/(nt-1).
+      let sm_wk = exp(-sm_beta * 0.5);
+      let sm_wratio = exp(sm_beta / sm_stepn);
+
+      let sm_acc_r = 0.0;
+      let sm_acc_g = 0.0;
+      let sm_acc_b = 0.0;
+      let sm_acc_a = 0.0;
+      let sm_wtot = 0.0;
+
+      for (let sm_k = 0.0; sm_k < sm_nt; sm_k += 1.0) {
+        let sm_t = sm_k / sm_stepn;
+        let sm_ct = mix(sm_c0x, sm_c1x, sm_t);
+        let sm_cty = mix(sm_c0y, sm_c1y, sm_t);
+        let sm_sx = mix(sm_s0x, sm_s1x, sm_t) / max(1.0 + mix(sm_z0, sm_z1, sm_t), 0.1);
+        let sm_sy = mix(sm_s0y, sm_s1y, sm_t) / max(1.0 + mix(sm_z0, sm_z1, sm_t), 0.1);
+
+        let sm_dx = x - sm_ct;
+        let sm_dy = y - sm_cty;
+        let sm_rx = sm_dx * sm_cang - sm_dy * sm_sang;
+        let sm_ry = sm_dx * sm_sang + sm_dy * sm_cang;
+        let sm_qx = sm_ct + sm_rx * sm_sx;
+        let sm_qy = sm_cty + sm_ry * sm_sy;
+        let sm_inside = (sm_qx >= 0.0) && (sm_qx <= width - 1.0) && (sm_qy >= 0.0) && (sm_qy <= height - 1.0);
+
+        sm_wtot += sm_wk;
+        if (!sm_trans || sm_inside) {
+          sm_acc_r += sm_wk * input_r("source", sm_qx, sm_qy, 0.0, sm_wrap);
+          sm_acc_g += sm_wk * input_g("source", sm_qx, sm_qy, 0.0, sm_wrap);
+          sm_acc_b += sm_wk * input_b("source", sm_qx, sm_qy, 0.0, sm_wrap);
+          sm_acc_a += sm_wk * input_a("source", sm_qx, sm_qy, 0.0, sm_wrap);
+        }
+
+        // Advance rotation and weight for the next tap.
+        let sm_nc = sm_cang * sm_cstep - sm_sang * sm_sstep;
+        let sm_ns = sm_sang * sm_cstep + sm_cang * sm_sstep;
+        sm_cang = sm_nc;
+        sm_sang = sm_ns;
+        sm_wk = sm_wk * sm_wratio;
+      }
+
+      // Transparent edge mode keeps out-of-frame weight in the denominator so borders fade.
+      let sm_inv = 1.0 / max(sm_wtot, 0.000001);
+      sm_fr_r = sm_acc_r * sm_inv;
+      sm_fr_g = sm_acc_g * sm_inv;
+      sm_fr_b = sm_acc_b * sm_inv;
+      sm_fr_a = clamp(sm_acc_a * sm_inv, 0.0, 1.0);
+    }
+
+    // ---- Optional Blend Mode composite with source (base=source, top=filtered) ----
+    let sm_cr = sm_fr_r;
+    let sm_cg = sm_fr_g;
+    let sm_cb = sm_fr_b;
+    if (sm_blend_on) {
+      let sm_br = clamp(sm_blend(sm_src_r, sm_fr_r, sm_bmode), 0.0, 1.0);
+      let sm_bg = clamp(sm_blend(sm_src_g, sm_fr_g, sm_bmode), 0.0, 1.0);
+      let sm_bb = clamp(sm_blend(sm_src_b, sm_fr_b, sm_bmode), 0.0, 1.0);
+      sm_cr = mix(sm_fr_r, sm_br, sm_bmix);
+      sm_cg = mix(sm_fr_g, sm_bg, sm_bmix);
+      sm_cb = mix(sm_fr_b, sm_bb, sm_bmix);
+    }
+
+    // ---- Mix with Original ----
+    let sm_fa = clamp(mix(sm_fr_a, sm_src_a, sm_mixp), 0.0, 1.0);
+    r = clamp(mix(sm_cr, sm_src_r, sm_mixp), 0.0, sm_fa);
+    g = clamp(mix(sm_cg, sm_src_g, sm_mixp), 0.0, sm_fa);
+    b = clamp(mix(sm_cb, sm_src_b, sm_mixp), 0.0, sm_fa);
+    a = sm_fa;
+  }
+}

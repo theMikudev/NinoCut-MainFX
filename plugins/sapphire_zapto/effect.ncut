@@ -1,0 +1,410 @@
+// ZapTo - NinoCut MainFX (v3)
+// Clean-room remake of the documented Boris FX Sapphire 2027 ZapTo (S_ZapTo) Lightning Zaps render effect.
+// pass zt_targets runs once at pixel (0,0): it extracts edges from the ToObject clip (optional, falls back to source)
+// as the band |blur(channel) - Threshold| < half-band weighted by gradient magnitude, then probes rays from Start
+// (5 radii up to Max Dist) for edge points whose outward normal faces Start, scaled by the optional Mask input.
+// pass zt_geom builds up to 140 bounded lightning segments (4-segment wiggling trunks from Start to each surface
+// point, Surface Points * Bolts trunks capped at 24, plus optional 2-segment forks). The final shader draws tapered
+// nearest-segment cores, per-channel quadratic glow, optional Atmosphere dust and combines over the background.
+output rgba8;
+
+buffer ZT_TX[32];
+buffer ZT_TY[32];
+buffer ZT_OK[32];
+buffer ZT_AX[160];
+buffer ZT_AY[160];
+buffer ZT_BX[160];
+buffer ZT_BY[160];
+buffer ZT_WA[160];
+buffer ZT_WB[160];
+buffer ZT_IW[160];
+buffer ZT_META[4];
+
+fn zt_luma(pr, pg, pb) = 0.2126 * pr + 0.7152 * pg + 0.0722 * pb;
+
+// ToObject channel sample (Luma or Alpha), falling back to the source clip when the input is absent.
+fn zt_ch(px, py, ua) =
+  (input_available("to_object") ? ((ua > 0.5) ? input_a("to_object", px, py, 0.0, 0.0) : zt_luma(input_r("to_object", px, py, 0.0, 0.0), input_g("to_object", px, py, 0.0, 0.0), input_b("to_object", px, py, 0.0, 0.0))) : ((ua > 0.5) ? input_a("source", px, py, 0.0, 0.0) : zt_luma(input_r("source", px, py, 0.0, 0.0), input_g("source", px, py, 0.0, 0.0), input_b("source", px, py, 0.0, 0.0))));
+
+// 9-tap Gaussian-like blur of the ToObject channel: center 0.2, axis 0.125, diagonal 0.075 (sums to 1).
+fn zt_blur(px, py, ua, r) =
+  0.2 * zt_ch(px, py, ua)
+  + 0.125 * (zt_ch(px + r, py, ua) + zt_ch(px - r, py, ua) + zt_ch(px, py + r, ua) + zt_ch(px, py - r, ua))
+  + 0.075 * (zt_ch(px + r, py + r, ua) + zt_ch(px - r, py + r, ua) + zt_ch(px + r, py - r, ua) + zt_ch(px - r, py - r, ua));
+
+// Mask channel sample (Luma or Alpha); only called when the mask input is available.
+fn zt_mch(px, py, mu) =
+  (mu > 0.5) ? input_a("mask", px, py, 0.0, 0.0) : zt_luma(input_r("mask", px, py, 0.0, 0.0), input_g("mask", px, py, 0.0, 0.0), input_b("mask", px, py, 0.0, 0.0));
+
+fn zt_mblur(px, py, mu, r) =
+  0.36 * zt_mch(px, py, mu)
+  + 0.12 * (zt_mch(px + r, py, mu) + zt_mch(px - r, py, mu) + zt_mch(px, py + r, mu) + zt_mch(px, py - r, mu))
+  + 0.04 * (zt_mch(px + r, py + r, mu) + zt_mch(px - r, py + r, mu) + zt_mch(px + r, py - r, mu) + zt_mch(px - r, py - r, mu));
+
+// Parametric bolt path from (sx,sy) toward (ex,ey): linear interpolation plus three lateral harmonics.
+fn zt_px(sx, ex, perpx, len, j1, j2, j3, u) =
+  sx + (ex - sx) * u + perpx * len * (j1 * sin(3.14159265359 * u) + j2 * sin(6.28318530718 * u) + j3 * sin(12.56637061436 * u));
+fn zt_py(sy, ey, perpy, len, j1, j2, j3, u) =
+  sy + (ey - sy) * u + perpy * len * (j1 * sin(3.14159265359 * u) + j2 * sin(6.28318530718 * u) + j3 * sin(12.56637061436 * u));
+
+// Width taper along the full bolt parameter u in [0,1]: full width until (1 - End Pointiness), then linear to the tip.
+fn zt_taper(u, ep) = (u <= 1.0 - ep) ? 1.0 : clamp((1.0 - u) / max(ep, 0.0001), 0.0, 1.0);
+
+// Target pass: picks up to 24 surface points on ToObject edges facing Start; runs once at pixel (0,0).
+pass zt_targets : rgba32f {
+  r = 0.0;
+  g = 0.0;
+  b = 0.0;
+  a = 0.0;
+  if ((x < 0.5) && (y < 0.5)) {
+    let zt_w = max(width, 1.0);
+    let zt_h = max(height, 1.0);
+    let zt_minwh = max(min(zt_w, zt_h), 1.0);
+    let zt_rad = 0.5 * zt_minwh;
+    let zt_cx = (zt_w - 1.0) * 0.5 + clamp(param_x("start"), -8.0, 8.0) * zt_rad;
+    let zt_cy = (zt_h - 1.0) * 0.5 + clamp(param_y("start"), -8.0, 8.0) * zt_rad;
+    let zt_ua = param_enum_is("toobj_use", "Alpha") ? 1.0 : 0.0;
+    let zt_hasmk = input_available("mask") ? 1.0 : 0.0;
+    let zt_mu = param_enum_is("matte_use", "Alpha") ? 1.0 : 0.0;
+    let zt_minv = param_bool("invert_matte") ? 1.0 : 0.0;
+    let zt_mb = clamp(param("blur_matte"), 0.0, 4.0) * 0.25 * zt_minwh;
+    let zt_brn = clamp(param("blur_toobj"), 0.0, 4.0);
+    let zt_br = zt_brn * 0.25 * zt_minwh;
+    let zt_thr = clamp(param("threshold"), 0.0, 4.0);
+    let zt_bdw = clamp(0.10 + zt_brn, 0.06, 0.5);
+    let zt_s = max(1.5, zt_br * 0.5);
+    let zt_np = clamp(round(param("surface_points")), 1.0, 24.0);
+    let zt_md = clamp(param("max_dist"), 0.0, 20.0) * zt_rad;
+    let zt_seed = clamp(param("rand_seed"), 0.0, 10000.0);
+    let zt_jit = clamp(round(param("jitter_frames")), 0.0, 60.0);
+    let zt_jf = (zt_jit > 0.5) ? floor(frame / zt_jit) * 7.31 : 0.0;
+    let zt_rot = 6.28318530718 * hash2(zt_seed * 0.37 + 3.1, zt_seed + 0.7);
+
+    for (let zt_p = 0.0; zt_p < zt_np; zt_p += 1.0) {
+      ZT_OK[zt_p] = 0.0;
+      ZT_TX[zt_p] = zt_cx;
+      ZT_TY[zt_p] = zt_cy;
+      if (zt_md > 4.0) {
+        // Evenly spaced ray angle around Start with a seeded per-point angular jitter.
+        let zt_ang = zt_rot + 6.28318530718 * (zt_p + 0.5 + 0.7 * (hash2(zt_p * 1.73 + zt_jf, zt_seed + 11.1) - 0.5)) / zt_np;
+        let zt_dx = cos(zt_ang);
+        let zt_dy = sin(zt_ang);
+        let zt_bsc = 0.0;
+        let zt_bx = zt_cx;
+        let zt_by = zt_cy;
+        // Probe 5 radii along the ray up to Max Dist and keep the best edge point facing Start.
+        for (let zt_k = 0.0; zt_k < 5.0; zt_k += 1.0) {
+          let zt_rf = 0.30;
+          if (zt_k > 3.5) { zt_rf = 0.96; }
+          else if (zt_k > 2.5) { zt_rf = 0.82; }
+          else if (zt_k > 1.5) { zt_rf = 0.66; }
+          else if (zt_k > 0.5) { zt_rf = 0.48; }
+          let zt_rr = zt_md * zt_rf;
+          let zt_qx = zt_cx + zt_dx * zt_rr;
+          let zt_qy = zt_cy + zt_dy * zt_rr;
+          if ((zt_qx >= 0.0) && (zt_qx <= zt_w - 1.0) && (zt_qy >= 0.0) && (zt_qy <= zt_h - 1.0)) {
+            let zt_vv = zt_blur(zt_qx, zt_qy, zt_ua, zt_br);
+            let zt_gx = (zt_blur(zt_qx + zt_s, zt_qy, zt_ua, zt_br) - zt_blur(zt_qx - zt_s, zt_qy, zt_ua, zt_br)) / (2.0 * zt_s);
+            let zt_gy = (zt_blur(zt_qx, zt_qy + zt_s, zt_ua, zt_br) - zt_blur(zt_qx, zt_qy - zt_s, zt_ua, zt_br)) / (2.0 * zt_s);
+            let zt_gm = hypot(zt_gx, zt_gy);
+            let zt_bd = clamp(1.0 - abs(zt_vv - zt_thr) / zt_bdw, 0.0, 1.0);
+            let zt_es = zt_bd * clamp(zt_gm * 2.5, 0.0, 1.0);
+            // Facing: outward normal (-grad, objects are brighter than Threshold) should point toward Start.
+            let zt_fc = ((-zt_gx) * (zt_cx - zt_qx) + (-zt_gy) * (zt_cy - zt_qy)) / max(zt_gm * max(zt_rr, 0.001), 0.000001);
+            let zt_fw = smoothstep(-0.10, 0.50, zt_fc);
+            let zt_mv = 1.0;
+            if (zt_hasmk > 0.5) {
+              let zt_mraw = (zt_mb > 0.05) ? zt_mblur(zt_qx, zt_qy, zt_mu, zt_mb) : zt_mch(zt_qx, zt_qy, zt_mu);
+              zt_mv = clamp((zt_minv > 0.5) ? (1.0 - zt_mraw) : zt_mraw, 0.0, 1.0);
+            }
+            let zt_sc = zt_es * zt_fw * zt_mv;
+            if (zt_sc > zt_bsc) {
+              zt_bsc = zt_sc;
+              zt_bx = zt_qx;
+              zt_by = zt_qy;
+            }
+          }
+        }
+        if (zt_bsc > 0.16) {
+          ZT_OK[zt_p] = 1.0;
+          ZT_TX[zt_p] = zt_bx;
+          ZT_TY[zt_p] = zt_by;
+        }
+      }
+    }
+  }
+}
+
+// Geometry pass: builds bounded bolt segments from Start to the selected targets; runs once at pixel (0,0).
+pass zt_geom : rgba32f {
+  r = 0.0;
+  g = 0.0;
+  b = 0.0;
+  a = 0.0;
+  if ((x < 0.5) && (y < 0.5)) {
+    let zg_w = max(width, 1.0);
+    let zg_h = max(height, 1.0);
+    let zg_minwh = max(min(zg_w, zg_h), 1.0);
+    let zg_rad = 0.5 * zg_minwh;
+    let zg_sx = (zg_w - 1.0) * 0.5 + clamp(param_x("start"), -8.0, 8.0) * zg_rad;
+    let zg_sy = (zg_h - 1.0) * 0.5 + clamp(param_y("start"), -8.0, 8.0) * zg_rad;
+    let zg_np = clamp(round(param("surface_points")), 1.0, 24.0);
+    let zg_nb = clamp(round(param("bolts")), 1.0, 8.0);
+    let zg_ntr = min(zg_np * zg_nb, 24.0);
+    let zg_seed = clamp(param("rand_seed"), 0.0, 10000.0);
+    let zg_jit = clamp(round(param("jitter_frames")), 0.0, 60.0);
+    let zg_jf = (zg_jit > 0.5) ? floor(frame / zg_jit) * 7.31 : 0.0;
+    let zg_wt = clamp(param("wiggle_start"), 0.0, 100.0) + time * clamp(param("wiggle_speed"), 0.0, 20.0);
+    let zg_hwb = clamp(param("bolt_width"), 0.0, 1.0) * 0.10 * zg_rad;
+    let zg_varw = clamp(param("vary_width"), 0.0, 1.0);
+    let zg_ep = clamp(param("end_pointiness"), 0.0, 1.0);
+    let zg_wrink = clamp(param("wrinkle_amp"), 0.0, 4.0);
+    let zg_brn = clamp(param("branchiness"), 0.0, 20.0);
+    let zg_branchp = zg_brn / (zg_brn + 2.0);
+    let zg_bang = radians(clamp(param("branch_angle"), 0.0, 180.0));
+    let zg_blen = clamp(param("branch_length"), 0.0, 3.0);
+    let zg_u0 = clamp(param("start_offset"), 0.0, 1.0);
+    let zg_u1 = clamp(param("start_offset") + param("length"), 0.0, 1.0);
+    let zg_du = zg_u1 - zg_u0;
+    let zg_idx = 0.0;
+
+    if ((zg_du > 0.01) && ((zg_hwb > 0.00001) || (param("glow_bright") > 0.00001))) {
+      for (let zg_i = 0.0; zg_i < zg_ntr; zg_i += 1.0) {
+        let zg_ti = mod(zg_i, zg_np);
+        if (ZT_OK[zg_ti] > 0.5) {
+          let zg_tx = ZT_TX[zg_ti];
+          let zg_ty = ZT_TY[zg_ti];
+          let zg_ddx = zg_tx - zg_sx;
+          let zg_ddy = zg_ty - zg_sy;
+          let zg_len = hypot(zg_ddx, zg_ddy);
+          if ((zg_len > 2.0) && (zg_idx < 139.5)) {
+            let zg_ux = zg_ddx / zg_len;
+            let zg_uy = zg_ddy / zg_len;
+            let zg_pdx = -zg_uy;
+            let zg_pdy = zg_ux;
+            // Seeded lateral harmonics; Wrinkle Amp 0 gives straight bolts. Trunk index mixes target and bolt.
+            let zg_j1 = 0.20 * zg_wrink * (hash2(zg_i * 2.3 + zg_jf, zg_seed + 7.7) * 2.0 - 1.0) + 0.07 * zg_wrink * (noise1(zg_wt * 1.11 + zg_i * 5.1, zg_seed + 9.1) * 2.0 - 1.0);
+            let zg_j2 = 0.11 * zg_wrink * (hash2(zg_i * 4.1 + zg_jf, zg_seed + 11.3) * 2.0 - 1.0) + 0.07 * zg_wrink * (noise1(zg_wt * 1.73 + zg_i * 7.3 + 4.0, zg_seed + 13.7) * 2.0 - 1.0);
+            let zg_j3 = 0.045 * zg_wrink * (hash2(zg_i * 6.7 + zg_jf, zg_seed + 17.9) * 2.0 - 1.0) + 0.045 * zg_wrink * (noise1(zg_wt * 2.61 + zg_i * 9.1 + 2.0, zg_seed + 19.1) * 2.0 - 1.0);
+
+            // Five path samples over the drawn range give four trunk segments.
+            let zg_qx0 = zt_px(zg_sx, zg_tx, zg_pdx, zg_len, zg_j1, zg_j2, zg_j3, zg_u0);
+            let zg_qy0 = zt_py(zg_sy, zg_ty, zg_pdy, zg_len, zg_j1, zg_j2, zg_j3, zg_u0);
+            let zg_qx1 = zt_px(zg_sx, zg_tx, zg_pdx, zg_len, zg_j1, zg_j2, zg_j3, zg_u0 + zg_du * 0.25);
+            let zg_qy1 = zt_py(zg_sy, zg_ty, zg_pdy, zg_len, zg_j1, zg_j2, zg_j3, zg_u0 + zg_du * 0.25);
+            let zg_qx2 = zt_px(zg_sx, zg_tx, zg_pdx, zg_len, zg_j1, zg_j2, zg_j3, zg_u0 + zg_du * 0.50);
+            let zg_qy2 = zt_py(zg_sy, zg_ty, zg_pdy, zg_len, zg_j1, zg_j2, zg_j3, zg_u0 + zg_du * 0.50);
+            let zg_qx3 = zt_px(zg_sx, zg_tx, zg_pdx, zg_len, zg_j1, zg_j2, zg_j3, zg_u0 + zg_du * 0.75);
+            let zg_qy3 = zt_py(zg_sy, zg_ty, zg_pdy, zg_len, zg_j1, zg_j2, zg_j3, zg_u0 + zg_du * 0.75);
+            let zg_qx4 = zt_px(zg_sx, zg_tx, zg_pdx, zg_len, zg_j1, zg_j2, zg_j3, zg_u1);
+            let zg_qy4 = zt_py(zg_sy, zg_ty, zg_pdy, zg_len, zg_j1, zg_j2, zg_j3, zg_u1);
+            let zg_ua = zg_u0;
+            let zg_ub = zg_u0 + zg_du * 0.25;
+            let zg_uc = zg_u0 + zg_du * 0.50;
+            let zg_ud = zg_u0 + zg_du * 0.75;
+            let zg_ue = zg_u1;
+
+            for (let zg_sg = 0.0; zg_sg < 4.0; zg_sg += 1.0) {
+              let zg_ax = zg_qx0;
+              let zg_ay = zg_qy0;
+              let zg_bx = zg_qx1;
+              let zg_by = zg_qy1;
+              let zg_ta = zg_ua;
+              let zg_tb = zg_ub;
+              if (zg_sg > 2.5) {
+                zg_ax = zg_qx3; zg_ay = zg_qy3; zg_bx = zg_qx4; zg_by = zg_qy4; zg_ta = zg_ud; zg_tb = zg_ue;
+              } else if (zg_sg > 1.5) {
+                zg_ax = zg_qx2; zg_ay = zg_qy2; zg_bx = zg_qx3; zg_by = zg_qy3; zg_ta = zg_uc; zg_tb = zg_ud;
+              } else if (zg_sg > 0.5) {
+                zg_ax = zg_qx1; zg_ay = zg_qy1; zg_bx = zg_qx2; zg_by = zg_qy2; zg_ta = zg_ub; zg_tb = zg_uc;
+              }
+              let zg_vw = 1.0 - zg_varw * 0.85 * hash2(zg_i * 3.9 + zg_sg * 2.7 + zg_jf, zg_seed + 31.1);
+              if (zg_idx < 139.5) {
+                ZT_AX[zg_idx] = zg_ax; ZT_AY[zg_idx] = zg_ay;
+                ZT_BX[zg_idx] = zg_bx; ZT_BY[zg_idx] = zg_by;
+                ZT_WA[zg_idx] = max(zg_hwb * zt_taper(zg_ta, zg_ep) * zg_vw, 0.25);
+                ZT_WB[zg_idx] = max(zg_hwb * zt_taper(zg_tb, zg_ep) * zg_vw, 0.25);
+                ZT_IW[zg_idx] = 1.0;
+                zg_idx = zg_idx + 1.0;
+              }
+            }
+
+            // Optional two-segment fork: probability = Branchiness / (Branchiness + 2), bounded by the table.
+            if ((hash2(zg_i * 5.9 + zg_jf, zg_seed + 31.7) < zg_branchp) && (zg_idx < 137.5)) {
+              let zg_bu = zg_u0 + zg_du * (0.35 + 0.35 * hash2(zg_i * 7.1 + zg_jf, zg_seed + 37.3));
+              let zg_asx = zt_px(zg_sx, zg_tx, zg_pdx, zg_len, zg_j1, zg_j2, zg_j3, zg_bu);
+              let zg_asy = zt_py(zg_sy, zg_ty, zg_pdy, zg_len, zg_j1, zg_j2, zg_j3, zg_bu);
+              let zg_side = (hash2(zg_i * 8.3 + zg_jf, zg_seed + 41.1) < 0.5) ? 1.0 : -1.0;
+              let zg_ba = zg_side * zg_bang * (0.35 + 0.65 * hash2(zg_i *9.7 + zg_jf, zg_seed + 43.9));
+              let zg_bca = cos(zg_ba);
+              let zg_bsa = sin(zg_ba);
+              let zg_bdx = zg_ux * zg_bca - zg_uy * zg_bsa;
+              let zg_bdy = zg_ux * zg_bsa + zg_uy * zg_bca;
+              let zg_bpx = -zg_bdy;
+              let zg_bpy = zg_bdx;
+              let zg_bl = zg_len * zg_blen * (0.35 + 0.40 * hash2(zg_i * 2.7 + zg_jf, zg_seed + 47.1));
+              let zg_bj1 = 0.20 * zg_wrink * (hash2(zg_i * 3.9 + zg_jf, zg_seed + 53.3) * 2.0 - 1.0);
+              let zg_bj2 = 0.10 * zg_wrink * (noise1(zg_wt * 1.9 + zg_i * 4.3, zg_seed + 59.7) * 2.0 - 1.0);
+              let zg_amx = zt_px(zg_asx, zg_asx + zg_bdx * zg_bl, zg_bpx, 1.0, zg_bj1, zg_bj2, 0.0, 0.5);
+              let zg_amy = zt_py(zg_asy, zg_asy + zg_bdy * zg_bl, zg_bpy, 1.0, zg_bj1, zg_bj2, 0.0, 0.5);
+              let zg_aex = zt_px(zg_asx, zg_asx + zg_bdx * zg_bl, zg_bpx, 1.0, zg_bj1, zg_bj2, 0.0, 1.0);
+              let zg_aey = zt_py(zg_asy, zg_asy + zg_bdy * zg_bl, zg_bpy, 1.0, zg_bj1, zg_bj2, 0.0, 1.0);
+              let zg_bw0 = max(zg_hwb * 0.55 * zt_taper(zg_bu, zg_ep), 0.25);
+              let zg_bw1 = max(zg_bw0 * (1.0 - 0.35 * zg_ep), 0.25);
+              let zg_bw2 = max(zg_bw0 * (1.0 - 0.75 * zg_ep), 0.25);
+              if (zg_idx < 139.5) {
+                ZT_AX[zg_idx] = zg_asx; ZT_AY[zg_idx] = zg_asy;
+                ZT_BX[zg_idx] = zg_amx; ZT_BY[zg_idx] = zg_amy;
+                ZT_WA[zg_idx] = zg_bw0; ZT_WB[zg_idx] = zg_bw1; ZT_IW[zg_idx] = 0.85;
+                zg_idx = zg_idx + 1.0;
+              }
+              if (zg_idx < 139.5) {
+                ZT_AX[zg_idx] = zg_amx; ZT_AY[zg_idx] = zg_amy;
+                ZT_BX[zg_idx] = zg_aex; ZT_BY[zg_idx] = zg_aey;
+                ZT_WA[zg_idx] = zg_bw1; ZT_WB[zg_idx] = zg_bw2; ZT_IW[zg_idx] = 0.85;
+                zg_idx = zg_idx + 1.0;
+              }
+            }
+          }
+        }
+      }
+    }
+    ZT_META[0] = zg_idx;
+  }
+}
+
+shader {
+  if (param_enum_is("show", "Edges")) {
+    // Show:Edges - edge image of ToObject using the same blur, Threshold and band as the target pass.
+    let zs_ua = param_enum_is("toobj_use", "Alpha") ? 1.0 : 0.0;
+    let zs_brn = clamp(param("blur_toobj"), 0.0, 4.0);
+    let zs_br = zs_brn * 0.25 * max(min(width, height), 1.0);
+    let zs_thr = clamp(param("threshold"), 0.0, 4.0);
+    let zs_bdw = clamp(0.10 + zs_brn, 0.06, 0.5);
+    let zs_s = max(1.5, zs_br * 0.5);
+    let zs_ev = zt_blur(x, y, zs_ua, zs_br);
+    let zs_egx = (zt_ch(x + zs_s, y, zs_ua) - zt_ch(x - zs_s, y, zs_ua)) / (2.0 * zs_s);
+    let zs_egy = (zt_ch(x, y + zs_s, zs_ua) - zt_ch(x, y - zs_s, zs_ua)) / (2.0 * zs_s);
+    let zs_ebd = clamp(1.0 - abs(zs_ev - zs_thr) / zs_bdw, 0.0, 1.0);
+    let zs_ee = clamp(zs_ebd * clamp(hypot(zs_egx, zs_egy) * 16.0, 0.0, 1.0), 0.0, 1.0);
+    r = zs_ee;
+    g = zs_ee;
+    b = zs_ee;
+    a = 1.0;
+  } else {
+    let zs_w = max(width, 1.0);
+    let zs_h = max(height, 1.0);
+    let zs_minwh = max(min(zs_w, zs_h), 1.0);
+    let zs_sa = clamp(a, 0.0, 1.0);
+    let zs_all = param_enum_is("opacity", "All Opaque");
+    let zs_ap = param_enum_is("opacity", "As Premult");
+    // Normal and All Opaque treat stored RGB as premultiplied and unpremultiply; As Premult keeps stored RGB.
+    let zs_inv = (zs_all || !zs_ap) ? ((zs_sa > 0.00001) ? 1.0 / zs_sa : 0.0) : 1.0;
+    let zs_bgr = clamp(r * zs_inv, 0.0, 1.0);
+    let zs_bgg = clamp(g * zs_inv, 0.0, 1.0);
+    let zs_bgb = clamp(b * zs_inv, 0.0, 1.0);
+    let zs_ba = zs_all ? 1.0 : zs_sa;
+
+    // Bounded nearest-segment scan: tapered capsule core + per-channel quadratic glow.
+    let zs_core = 0.0;
+    let zs_gr = 0.0;
+    let zs_gg = 0.0;
+    let zs_gb = 0.0;
+    let zs_cnt = ZT_META[0];
+    let zs_gbright = clamp(param("glow_bright"), 0.0, 16.0);
+    let zs_gw = clamp(param("glow_width"), 0.0, 4.0) * 0.25 * zs_minwh;
+    let zs_wr = zs_gw * clamp(param("glow_width_red"), 0.0, 4.0);
+    let zs_wg = zs_gw * clamp(param("glow_width_grn"), 0.0, 4.0);
+    let zs_wb = zs_gw * clamp(param("glow_width_blue"), 0.0, 4.0);
+    let zs_gmax = max(zs_wr, max(zs_wg, zs_wb));
+    if ((zs_cnt > 0.5) && ((zs_gbright > 0.00001) || (param("zap_bright") > 0.00001))) {
+      for (let zs_i = 0.0; zs_i < zs_cnt; zs_i += 1.0) {
+        let zs_ax = ZT_AX[zs_i];
+        let zs_ay = ZT_AY[zs_i];
+        let zs_vx = ZT_BX[zs_i] - zs_ax;
+        let zs_vy = ZT_BY[zs_i] - zs_ay;
+        let zs_wx = x + 0.5 - zs_ax;
+        let zs_wy = y + 0.5 - zs_ay;
+        let zs_tt = clamp((zs_wx * zs_vx + zs_wy * zs_vy) / max(zs_vx * zs_vx + zs_vy * zs_vy, 0.000001), 0.0, 1.0);
+        let zs_dd = hypot(zs_wx - zs_vx * zs_tt, zs_wy - zs_vy * zs_tt);
+        let zs_hw = max(mix(ZT_WA[zs_i], ZT_WB[zs_i], zs_tt), 0.2);
+        if (zs_dd < zs_hw + zs_gmax + 1.0) {
+          let zs_iw = ZT_IW[zs_i];
+          let zs_cc = clamp(zs_hw + 0.75 - zs_dd, 0.0, 1.0) * zs_iw;
+          zs_core = max(zs_core, zs_cc);
+          if (zs_gbright > 0.00001) {
+            let zs_qr = clamp(1.0 - zs_dd / max(zs_hw + zs_wr, 0.001), 0.0, 1.0);
+            let zs_qg = clamp(1.0 - zs_dd / max(zs_hw + zs_wg, 0.001), 0.0, 1.0);
+            let zs_qb = clamp(1.0 - zs_dd / max(zs_hw + zs_wb, 0.001), 0.0, 1.0);
+            zs_gr = max(zs_gr, zs_qr * zs_qr * zs_iw);
+            zs_gg = max(zs_gg, zs_qg * zs_qg * zs_iw);
+            zs_gb = max(zs_gb, zs_qb * zs_qb * zs_iw);
+          }
+        }
+      }
+    }
+
+    // Optional dusty atmosphere modulation of the zap light.
+    let zs_am = 1.0;
+    let zs_amp = clamp(param("atmosphere_amp"), 0.0, 4.0);
+    if (zs_amp > 0.0001) {
+      let zs_af = clamp(param("atmosphere_freq"), 0.1, 20.0);
+      let zs_ad = clamp(param("atmosphere_detail"), 0.0, 1.0);
+      let zs_asd = clamp(param("atmosphere_seed"), 0.0, 10000.0);
+      let zs_asp = clamp(param("atmosphere_speed"), -20.0, 20.0);
+      let zs_at = time * zs_asp + zs_asd * 3.7;
+      let zs_n1 = noise3((x / zs_w) * zs_af * 3.0, (y / zs_w) * zs_af * 3.0, zs_at, zs_asd + 1.3);
+      let zs_n2 = noise3((x / zs_w) * zs_af * 9.0 + 5.0, (y / zs_w) * zs_af * 9.0 + 2.0, zs_at * 1.6, zs_asd + 7.9);
+      let zs_dust = 0.65 * zs_n1 + 0.35 * zs_ad * zs_n2;
+      zs_am = clamp(1.0 + zs_amp * (zs_dust - 0.5), 0.0, 4.0);
+    }
+
+    let zs_zb = clamp(param("zap_bright"), 0.0, 16.0);
+    let zs_lr = (zs_core * zs_zb * clamp(param_r("zap_color"), 0.0, 1.0) + zs_gr * zs_gbright * clamp(param_r("glow_color"), 0.0, 1.0)) * zs_am;
+    let zs_lg = (zs_core * zs_zb * clamp(param_g("zap_color"), 0.0, 1.0) + zs_gg * zs_gbright * clamp(param_g("glow_color"), 0.0, 1.0)) * zs_am;
+    let zs_lb = (zs_core * zs_zb * clamp(param_b("zap_color"), 0.0, 1.0) + zs_gb * zs_gbright * clamp(param_b("glow_color"), 0.0, 1.0)) * zs_am;
+
+    // Combine the zap light with the background at Bg Brightness.
+    let zs_bgbri = clamp(param("bg_brightness"), 0.0, 8.0);
+    let zs_bz_r = clamp(zs_bgr * zs_bgbri, 0.0, 1.0);
+    let zs_bz_g = clamp(zs_bgg * zs_bgbri, 0.0, 1.0);
+    let zs_bz_b = clamp(zs_bgb * zs_bgbri, 0.0, 1.0);
+    let zs_outr = 0.0;
+    let zs_outg = 0.0;
+    let zs_outb = 0.0;
+    let zs_basea = 1.0;
+    if (param_enum_is("combine", "Zap Only")) {
+      zs_outr = zs_lr;
+      zs_outg = zs_lg;
+      zs_outb = zs_lb;
+      zs_basea = 0.0;
+    } else if (param_enum_is("combine", "Add")) {
+      zs_outr = clamp(zs_bgr, 0.0, 1.0) * zs_bgbri + zs_lr;
+      zs_outg = clamp(zs_bgg, 0.0, 1.0) * zs_bgbri + zs_lg;
+      zs_outb = clamp(zs_bgb, 0.0, 1.0) * zs_bgbri + zs_lb;
+      zs_basea = zs_ba;
+    } else {
+      zs_outr = zs_bz_r + zs_lr - zs_bz_r * zs_lr;
+      zs_outg = zs_bz_g + zs_lg - zs_bz_g * zs_lg;
+      zs_outb = zs_bz_b + zs_lb - zs_bz_b * zs_lb;
+      zs_basea = zs_ba;
+    }
+
+    // Affect Alpha combines the lightning peak brightness with the base alpha; All Opaque forces alpha 1.
+    let zs_peak = clamp(max(zs_lr, max(zs_lg, zs_lb)), 0.0, 1.0);
+    let zs_aa = clamp(param("affect_alpha"), 0.0, 4.0);
+    let zs_ao = zs_all ? 1.0 : clamp(zs_basea + zs_aa * zs_peak * (1.0 - zs_basea), 0.0, 1.0);
+    if (zs_all) {
+      r = clamp(zs_outr, 0.0, 1.0);
+      g = clamp(zs_outg, 0.0, 1.0);
+      b = clamp(zs_outb, 0.0, 1.0);
+      a = 1.0;
+    } else {
+      // Premultiplied output: RGB is kept within alpha.
+      r = clamp(zs_outr, 0.0, zs_ao);
+      g = clamp(zs_outg, 0.0, zs_ao);
+      b = clamp(zs_outb, 0.0, zs_ao);
+      a = zs_ao;
+    }
+  }
+}

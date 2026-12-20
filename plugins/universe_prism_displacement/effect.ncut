@@ -1,0 +1,176 @@
+// Universe Prism Displacement - NinoCut MainFX (v3)
+// Clean-room implementation from public Maxon/Red Giant Universe documentation of the controls.
+// Displacement/refraction driven by a luminance or alpha map taken from an optional displacement_map
+// input layer (or the layer itself). Per-channel (R/G/B) refraction strengths sample the source with
+// nearest or Catmull-Rom bicubic filtering, optional map softening and levels, gradient lighting,
+// legacy displacement model, wrap modes and displacement-map preview.
+output rgba8;
+
+fn pd_inside(sx, sy, sw, sh) = ((sx >= -0.5) && (sx <= sw - 0.5) && (sy >= -0.5) && (sy <= sh - 0.5)) ? 1.0 : 0.0;
+
+fn pd_bw(wm) = ((wm > 0.5) && (wm < 1.5)) ? 1.0 : (((wm > 1.5) && (wm < 2.5)) ? 2.0 : 0.0);
+
+fn pd_gx(sx, usein, sw, iw, stretch) = ((usein > 0.5) && (stretch > 0.5)) ? ((sx + 0.5) / max(sw, 1.0) * iw - 0.5) : sx;
+
+fn pd_gy(sy, usein, sh, ih, stretch) = ((usein > 0.5) && (stretch > 0.5)) ? ((sy + 0.5) / max(sh, 1.0) * ih - 0.5) : sy;
+
+fn pd_gfac(sx, sy, usein, wm, sw, sh, iw, ih, stretch) =
+  (wm < 0.5) ? (((usein > 0.5) && (stretch < 0.5)) ? pd_inside(pd_gx(sx, usein, sw, iw, stretch), pd_gy(sy, usein, sh, ih, stretch), iw, ih) : pd_inside(sx, sy, sw, sh)) : 1.0;
+
+fn pd_gc(ch, sx, sy, usein, sw, sh, iw, ih, stretch, filt, wm) =
+  pd_gfac(sx, sy, usein, wm, sw, sh, iw, ih, stretch) * (
+    usein > 0.5
+      ? (ch < 0.5 ? input_r("displacement_map", pd_gx(sx, usein, sw, iw, stretch), pd_gy(sy, usein, sh, ih, stretch), filt, pd_bw(wm)) :
+         ch < 1.5 ? input_g("displacement_map", pd_gx(sx, usein, sw, iw, stretch), pd_gy(sy, usein, sh, ih, stretch), filt, pd_bw(wm)) :
+         ch < 2.5 ? input_b("displacement_map", pd_gx(sx, usein, sw, iw, stretch), pd_gy(sy, usein, sh, ih, stretch), filt, pd_bw(wm)) :
+         input_a("displacement_map", pd_gx(sx, usein, sw, iw, stretch), pd_gy(sy, usein, sh, ih, stretch), filt, pd_bw(wm)))
+      : (ch < 0.5 ? input_r("source", sx, sy, filt, pd_bw(wm)) :
+         ch < 1.5 ? input_g("source", sx, sy, filt, pd_bw(wm)) :
+         ch < 2.5 ? input_b("source", sx, sy, filt, pd_bw(wm)) :
+         input_a("source", sx, sy, filt, pd_bw(wm))));
+
+fn pd_gm(sx, sy, mode, usein, sw, sh, iw, ih, stretch, filt, wm) =
+  mode < 0.5 ? (0.2126 * pd_gc(0.0, sx, sy, usein, sw, sh, iw, ih, stretch, filt, wm) + 0.7152 * pd_gc(1.0, sx, sy, usein, sw, sh, iw, ih, stretch, filt, wm) + 0.0722 * pd_gc(2.0, sx, sy, usein, sw, sh, iw, ih, stretch, filt, wm)) :
+  mode < 1.5 ? (0.5 + 0.5 * pd_gc(3.0, sx, sy, usein, sw, sh, iw, ih, stretch, filt, wm)) :
+  pd_gc(3.0, sx, sy, usein, sw, sh, iw, ih, stretch, filt, wm);
+
+fn pd_lvl(m, blk, wht, gam) = pow(clamp((m - blk) / max(wht - blk, 0.0001), 0.0, 1.0), gam);
+
+fn pd_img(ch, sx, sy, sw, sh, filt, wm) =
+  ((wm < 0.5) ? pd_inside(sx, sy, sw, sh) : 1.0) * (
+    ch < 0.5 ? input_r("source", sx, sy, filt, pd_bw(wm)) :
+    ch < 1.5 ? input_g("source", sx, sy, filt, pd_bw(wm)) :
+    ch < 2.5 ? input_b("source", sx, sy, filt, pd_bw(wm)) :
+    input_a("source", sx, sy, filt, pd_bw(wm)));
+
+shader {
+  let pd_w = max(width, 1.0);
+  let pd_h = max(height, 1.0);
+  let pd_usein = input_available("displacement_map") ? 1.0 : 0.0;
+  let pd_iw = input_width("displacement_map");
+  let pd_ih = input_height("displacement_map");
+  let pd_mode = param_enum("source");
+  let pd_stretch = param_bool("stretch_map_to_fit") ? 1.0 : 0.0;
+  let pd_filt = param_bool("bicubic_sampling") ? 2.0 : 0.0;
+  let pd_wm = param_enum("wrap_mode");
+  let pd_soft = clamp(param("soften_displacement_map"), 0.0, 50.0);
+  let pd_blk = clamp(param("map_black"), 0.0, 1.0);
+  let pd_wht = clamp(param("map_white"), 0.0, 1.0);
+  let pd_gam = clamp(param("map_gamma"), 0.1, 4.0);
+  let pd_e = max(1.0, round(min(pd_w, pd_h) / 540.0));
+
+  // Map samples: center (pd_i = 0) and 4 gradient neighbours; each optionally softened with a 5-tap cross.
+  let pd_m0 = 0.0;
+  let pd_mr = 0.0;
+  let pd_ml = 0.0;
+  let pd_mu = 0.0;
+  let pd_md = 0.0;
+  for (let pd_i = 0.0; pd_i < 5.0; pd_i += 1.0) {
+    let pd_ox = 0.0;
+    let pd_oy = 0.0;
+    if (pd_i > 0.5 && pd_i < 1.5) { pd_ox = pd_e; }
+    if (pd_i > 1.5 && pd_i < 2.5) { pd_ox = -pd_e; }
+    if (pd_i > 2.5 && pd_i < 3.5) { pd_oy = pd_e; }
+    if (pd_i > 3.5) { pd_oy = -pd_e; }
+    let pd_raw = 0.0;
+    if (pd_soft > 0.0001) {
+      let pd_sum = 0.0;
+      for (let pd_j = 0.0; pd_j < 5.0; pd_j += 1.0) {
+        let pd_tx = 0.0;
+        let pd_ty = 0.0;
+        let pd_wt = 0.4;
+        if (pd_j > 0.5 && pd_j < 1.5) { pd_tx = pd_soft; pd_wt = 0.15; }
+        if (pd_j > 1.5 && pd_j < 2.5) { pd_tx = -pd_soft; pd_wt = 0.15; }
+        if (pd_j > 2.5 && pd_j < 3.5) { pd_ty = pd_soft; pd_wt = 0.15; }
+        if (pd_j > 3.5) { pd_ty = -pd_soft; pd_wt = 0.15; }
+        pd_sum += pd_wt * pd_gm(x + pd_ox + pd_tx, y + pd_oy + pd_ty, pd_mode, pd_usein, pd_w, pd_h, pd_iw, pd_ih, pd_stretch, pd_filt, pd_wm);
+      }
+      pd_raw = pd_sum;
+    } else {
+      pd_raw = pd_gm(x + pd_ox, y + pd_oy, pd_mode, pd_usein, pd_w, pd_h, pd_iw, pd_ih, pd_stretch, pd_filt, pd_wm);
+    }
+    let pd_mv = pd_lvl(pd_raw, pd_blk, pd_wht, pd_gam);
+    if (pd_i < 0.5) { pd_m0 = pd_mv; }
+    if (pd_i > 0.5 && pd_i < 1.5) { pd_mr = pd_mv; }
+    if (pd_i > 1.5 && pd_i < 2.5) { pd_ml = pd_mv; }
+    if (pd_i > 2.5 && pd_i < 3.5) { pd_mu = pd_mv; }
+    if (pd_i > 3.5) { pd_md = pd_mv; }
+  }
+
+  let pd_view = param_bool("view_displacement_map");
+  let pd_k = clamp(param("glass_refraction"), 0.0, 10.0) * clamp(param("refractive_index"), 0.0, 4.0);
+  if (pd_view) {
+    // Diagnostic preview of the map in use (after softening and Levels).
+    r = clamp(pd_m0, 0.0, 1.0);
+    g = clamp(pd_m0, 0.0, 1.0);
+    b = clamp(pd_m0, 0.0, 1.0);
+    a = 1.0;
+  } else if (pd_k <= 0.00001) {
+    // Early-out: zero refraction copies the source unchanged.
+    r = clamp(r, 0.0, 1.0);
+    g = clamp(g, 0.0, 1.0);
+    b = clamp(b, 0.0, 1.0);
+    a = clamp(a, 0.0, 1.0);
+  } else {
+    let pd_legacy = param_bool("legacy_mode");
+    let pd_gx = (pd_mr - pd_ml) / (2.0 * pd_e);
+    let pd_gy = (pd_md - pd_mu) / (2.0 * pd_e);
+    let pd_dx = 0.0;
+    let pd_dy = 0.0;
+    if (pd_legacy) {
+      // Legacy model: direct value displacement (image slides diagonally with map brightness).
+      pd_dx = (pd_m0 - 0.5) * 2.0 * pd_k * 0.06 * pd_h;
+      pd_dy = (pd_m0 - 0.5) * 2.0 * pd_k * 0.06 * pd_h;
+    } else {
+      // Glass refraction model: gradient-driven displacement scaled to frame height.
+      pd_dx = -pd_gx * pd_k * 5.0 * pd_h;
+      pd_dy = -pd_gy * pd_k * 5.0 * pd_h;
+    }
+    let pd_maxd = 0.35 * min(pd_w, pd_h);
+    let pd_dlen = hypot(pd_dx, pd_dy);
+    if (pd_dlen > pd_maxd) {
+      pd_dx = pd_dx * pd_maxd / pd_dlen;
+      pd_dy = pd_dy * pd_maxd / pd_dlen;
+    }
+    let pd_rr = clamp(param("refraction_red"), 0.0, 2.0);
+    let pd_rg = clamp(param("refraction_green"), 0.0, 2.0);
+    let pd_rb = clamp(param("refraction_blue"), 0.0, 2.0);
+
+    let pd_qrx = x + pd_dx * pd_rr;
+    let pd_qry = y + pd_dy * pd_rr;
+    let pd_qgx = x + pd_dx * pd_rg;
+    let pd_qgy = y + pd_dy * pd_rg;
+    let pd_qbx = x + pd_dx * pd_rb;
+    let pd_qby = y + pd_dy * pd_rb;
+
+    let pd_or = pd_img(0.0, pd_qrx, pd_qry, pd_w, pd_h, pd_filt, pd_wm);
+    let pd_og = pd_img(1.0, pd_qgx, pd_qgy, pd_w, pd_h, pd_filt, pd_wm);
+    let pd_ob = pd_img(2.0, pd_qbx, pd_qby, pd_w, pd_h, pd_filt, pd_wm);
+    let pd_oa = pd_img(3.0, pd_qgx, pd_qgy, pd_w, pd_h, pd_filt, pd_wm);
+
+    // Lighting from the map gradient (skipped in Legacy Mode).
+    if (!pd_legacy) {
+      let pd_nx = -pd_gx * pd_h * 0.9;
+      let pd_ny = -pd_gy * pd_h * 0.9;
+      let pd_nz = 1.0;
+      let pd_nl = max(hypot(hypot(pd_nx, pd_ny), pd_nz), 0.0001);
+      let pd_lx = clamp(param("light_x"), -1.0, 1.0);
+      let pd_ly = clamp(param("light_y"), -1.0, 1.0);
+      let pd_lz = clamp(param("light_z"), 0.05, 4.0);
+      let pd_ll = max(hypot(hypot(pd_lx, pd_ly), pd_lz), 0.0001);
+      let pd_ndl = max((pd_nx * pd_lx + pd_ny * pd_ly + pd_nz * pd_lz) / (pd_nl * pd_ll), 0.0);
+      let pd_shade = 0.55 + 0.45 * pd_ndl;
+      let pd_lcr = clamp(param_r("light_color"), 0.0, 1.0);
+      let pd_lcg = clamp(param_g("light_color"), 0.0, 1.0);
+      let pd_lcb = clamp(param_b("light_color"), 0.0, 1.0);
+      pd_or = pd_or * pd_shade * pd_lcr;
+      pd_og = pd_og * pd_shade * pd_lcg;
+      pd_ob = pd_ob * pd_shade * pd_lcb;
+    }
+    let pd_fa = clamp(pd_oa, 0.0, 1.0);
+    r = clamp(min(pd_or, pd_fa), 0.0, 1.0);
+    g = clamp(min(pd_og, pd_fa), 0.0, 1.0);
+    b = clamp(min(pd_ob, pd_fa), 0.0, 1.0);
+    a = pd_fa;
+  }
+}

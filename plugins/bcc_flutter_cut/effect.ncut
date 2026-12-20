@@ -1,0 +1,291 @@
+// BCC+ Flutter Cut - NinoCut MainFX (v3, clean-room)
+// Single shader pass, no buffers. Closed-form flutter selection; optional motion blur averages up to 4 selections; directional blur uses 5 bounded taps; all sampling nearest. Exact 0/1 early-outs.
+output rgba8;
+
+fn fl_os() = round(param_int("outgoing_start_frames"));
+fn fl_oe() = round(param_int("outgoing_end_frames"));
+fn fl_is() = round(param_int("incoming_start_frames"));
+fn fl_ie() = round(param_int("incoming_end_frames"));
+fn fl_c1() = max(round(param_int("color1_frames")), 0.0);
+fn fl_c2() = max(round(param_int("color2_frames")), 0.0);
+fn fl_o1() = param_enum("color1_order");
+fn fl_o2() = param_enum("color2_order");
+fn fl_c1a() = ((fl_o1() < 0.5) || ((fl_o1() > 1.5) && (fl_o1() < 3.5))) ? fl_c1() : 0.0;
+fn fl_c1b() = (((fl_o1() > 0.5) && (fl_o1() < 1.5)) || ((fl_o1() > 2.5) && (fl_o1() < 3.5))) ? fl_c1() : 0.0;
+fn fl_c2a() = ((fl_o2() < 0.5) || ((fl_o2() > 1.5) && (fl_o2() < 3.5))) ? fl_c2() : 0.0;
+fn fl_c2b() = (((fl_o2() > 0.5) && (fl_o2() < 1.5)) || ((fl_o2() > 2.5) && (fl_o2() < 3.5))) ? fl_c2() : 0.0;
+fn fl_cycles() = clamp(round(max(duration * fps, 1.0) / max(0.5 * (fl_os() + fl_oe()) + 0.5 * (fl_is() + fl_ie()) + fl_c1a() + fl_c1b() + fl_c2a() + fl_c2b(), 1.0)), 1.0, 64.0);
+fn fl_cyc(pp) = clamp(floor(clamp(pp, 0.0, 0.999999) * fl_cycles()), 0.0, fl_cycles() - 1.0);
+fn fl_nout(ci) = max(round(mix(fl_os(), fl_oe(), 1.0 - pow(1.0 - ((fl_cycles() > 1.5) ? (ci / (fl_cycles() - 1.0)) : 0.0), max(param("outgoing_acceleration"), 1.0)))), 1.0);
+fn fl_nin(ci) = max(round(mix(fl_is(), fl_ie(), 1.0 - pow(1.0 - ((fl_cycles() > 1.5) ? (ci / (fl_cycles() - 1.0)) : 0.0), max(param("incoming_acceleration"), 1.0)))), 1.0);
+fn fl_lc(ci) = max(fl_nout(ci) + fl_nin(ci) + fl_c1a() + fl_c2a() + fl_c1b() + fl_c2b(), 1.0);
+fn fl_pick(pos, t1, t2, t3, t4, t5, t6) = (pos < t1) ? 2.0 : ((pos < t2) ? 0.0 : ((pos < t3) ? 1.0 : ((pos < t4) ? 3.0 : ((pos < t5) ? 0.0 : ((pos < t6) ? 1.0 : 3.0)))));
+fn fl_cr(k) = (k < 0.5) ? param_r("color1") : ((k < 1.5) ? param_r("color2") : 0.0);
+fn fl_cg(k) = (k < 0.5) ? param_g("color1") : ((k < 1.5) ? param_g("color2") : 0.0);
+fn fl_cb(k) = (k < 0.5) ? param_b("color1") : ((k < 1.5) ? param_b("color2") : 0.0);
+fn fl_shift(px, py, ci) = (
+  (hash2(floor(py / max(round(height * 0.015), 2.0)), clamp(param("glitch_seed"), 0.0, 9999.0) + ci * 17.0) - 0.5) * 0.16 * clamp(param("glitch_intensity"), 0.0, 100.0) / 100.0 * width
+  + ((hash2(floor(px / 64.0) + floor(py / 32.0) * 37.0, clamp(param("glitch_seed"), 0.0, 9999.0) + 5.0 + ci * 3.0) > (1.0 - 0.25 * clamp(param("glitch_intensity"), 0.0, 100.0) / 100.0)) ? ((hash2(floor(py / 32.0), clamp(param("glitch_seed"), 0.0, 9999.0) + 9.0 + ci) - 0.5) * 0.24 * clamp(param("glitch_intensity"), 0.0, 100.0) / 100.0 * width) : 0.0)
+);
+
+shader {
+  let flx_raw = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  if (flx_raw <= 0.000001) {
+    r = r; g = g; b = b; a = a;
+  } else if (flx_raw >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    // Animation tuning: eased progress drives the cycle timeline.
+    let flx_ei = clamp(param("ease_in"), 0.0, 100.0) / 100.0;
+    let flx_eo = clamp(param("ease_out"), 0.0, 100.0) / 100.0;
+    let flx_te = mix(flx_raw, flx_raw * flx_raw, flx_ei);
+    flx_te = mix(flx_te, 1.0 - (1.0 - flx_te) * (1.0 - flx_te), flx_eo);
+
+    // Final selection at flx_te: cycle index, per-cycle counts, slot layout and kind (0 color1, 1 color2, 2 outgoing, 3 incoming).
+    let flx_ci = fl_cyc(flx_te);
+    let flx_v = (fl_cycles() > 1.5) ? (flx_ci / (fl_cycles() - 1.0)) : 0.0;
+    let flx_on = max(round(mix(fl_os(), fl_oe(), 1.0 - pow(1.0 - flx_v, max(param("outgoing_acceleration"), 1.0)))), 1.0);
+    let flx_in = max(round(mix(fl_is(), fl_ie(), 1.0 - pow(1.0 - flx_v, max(param("incoming_acceleration"), 1.0)))), 1.0);
+    let flx_ca1 = fl_c1a();
+    let flx_ca2 = fl_c2a();
+    let flx_cb1 = fl_c1b();
+    let flx_cb2 = fl_c2b();
+    let flx_len = max(flx_on + flx_in + flx_ca1 + flx_ca2 + flx_cb1 + flx_cb2, 1.0);
+    let flx_pos = clamp(floor((flx_te * fl_cycles() - flx_ci) * flx_len + 0.000001), 0.0, flx_len - 1.0);
+    let flx_t1 = flx_on;
+    let flx_t2 = flx_t1 + flx_ca1;
+    let flx_t3 = flx_t2 + flx_ca2;
+    let flx_t4 = flx_t3 + flx_in;
+    let flx_t5 = flx_t4 + flx_cb1;
+    let flx_t6 = flx_t5 + flx_cb2;
+    let flx_kind = fl_pick(flx_pos, flx_t1, flx_t2, flx_t3, flx_t4, flx_t5, flx_t6);
+
+    // Temporal motion blur: average up to 4 flutter selections across the shutter window (or 1 when disabled).
+    let flx_samp = param_bool("mb_enable") ? clamp(round(param_int("mb_samples")), 1.0, 4.0) : 1.0;
+    let flx_nfr = max(round(duration * fps), 1.0);
+    let flx_sw = (flx_samp > 1.5) ? clamp(param("mb_shutter_angle"), 0.0, 360.0) : 0.0;
+    let flx_spw = (flx_samp > 1.5) ? clamp(param("mb_shutter_phase"), -180.0, 180.0) : 0.0;
+    let flx_ar = 0.0;
+    let flx_ag = 0.0;
+    let flx_ab = 0.0;
+    let flx_aa = 0.0;
+    for (let flx_s = 0.0; flx_s < 4.0; flx_s += 1.0) {
+      if (flx_s < flx_samp) {
+        let flx_soff = (flx_samp > 1.5) ? ((flx_s / (flx_samp - 1.0)) - 0.5) : 0.0;
+        let flx_sp = clamp(flx_te + (flx_soff * flx_sw + flx_spw) / 360.0 / flx_nfr, 0.000001, 0.999999);
+        let flx_sci = fl_cyc(flx_sp);
+        let flx_svv = (fl_cycles() > 1.5) ? (flx_sci / (fl_cycles() - 1.0)) : 0.0;
+        let flx_son = max(round(mix(fl_os(), fl_oe(), 1.0 - pow(1.0 - flx_svv, max(param("outgoing_acceleration"), 1.0)))), 1.0);
+        let flx_sin = max(round(mix(fl_is(), fl_ie(), 1.0 - pow(1.0 - flx_svv, max(param("incoming_acceleration"), 1.0)))), 1.0);
+        let flx_slen = max(flx_son + flx_sin + flx_ca1 + flx_ca2 + flx_cb1 + flx_cb2, 1.0);
+        let flx_spos = clamp(floor((flx_sp * fl_cycles() - flx_sci) * flx_slen + 0.000001), 0.0, flx_slen - 1.0);
+        let flx_sk = fl_pick(flx_spos, flx_son, flx_son + flx_ca1, flx_son + flx_ca1 + flx_ca2, flx_son + flx_ca1 + flx_ca2 + flx_sin, flx_son + flx_ca1 + flx_ca2 + flx_sin + flx_cb1, flx_slen);
+        if (flx_sk < 1.5) {
+          flx_ar += fl_cr(flx_sk) / flx_samp;
+          flx_ag += fl_cg(flx_sk) / flx_samp;
+          flx_ab += fl_cb(flx_sk) / flx_samp;
+          flx_aa += 1.0 / flx_samp;
+        } else if (flx_sk < 2.5) {
+          flx_ar += input_r("source", x, y, 0.0, 0.0) / flx_samp;
+          flx_ag += input_g("source", x, y, 0.0, 0.0) / flx_samp;
+          flx_ab += input_b("source", x, y, 0.0, 0.0) / flx_samp;
+          flx_aa += input_a("source", x, y, 0.0, 0.0) / flx_samp;
+        } else {
+          flx_ar += input_r("to", x, y, 0.0, 0.0) / flx_samp;
+          flx_ag += input_g("to", x, y, 0.0, 0.0) / flx_samp;
+          flx_ab += input_b("to", x, y, 0.0, 0.0) / flx_samp;
+          flx_aa += input_a("to", x, y, 0.0, 0.0) / flx_samp;
+        }
+      }
+    }
+
+    // Effects Group eligibility and Custom Pattern gating.
+    let flx_et = param_enum("effect_type");
+    let flx_tg = param_enum("effect_target");
+    let flx_elig = (flx_kind > 1.5) && ((flx_tg > 2.5) || ((flx_kind < 2.5) && ((flx_tg < 0.5) || ((flx_tg > 1.5) && (flx_tg < 2.5)))) || ((flx_kind > 2.5) && ((flx_tg > 0.5) && (flx_tg < 2.5))));
+    let flx_nb = max(round(param_int("normal_frames_before")), 0.0);
+    let flx_ef = max(round(param_int("effect_frames")), 0.0);
+    let flx_na = max(round(param_int("normal_frames_after")), 0.0);
+    let flx_per = max(flx_nb + flx_ef + flx_na, 1.0);
+    let flx_pm = mod(flx_pos, flx_per);
+    let flx_pat = (flx_ef > 0.5) && (flx_pm >= flx_nb - 0.0001) && (flx_pm < flx_nb + flx_ef - 0.0001);
+    let flx_fx = (flx_et > 0.5) && flx_elig && ((flx_tg < 2.5) || flx_pat);
+    let flx_amt = clamp(param("effect_amount"), 0.0, 100.0) / 100.0;
+    let flx_er = flx_ar;
+    let flx_eg = flx_ag;
+    let flx_eb = flx_ab;
+    let flx_ea = flx_aa;
+
+    if (flx_fx && (flx_amt > 0.0001)) {
+      if (flx_et < 1.5) {
+        // Directional Blur: 5 bounded nearest taps along the direction.
+        let flx_ang = radians(clamp(param("db_direction"), -180.0, 180.0));
+        let flx_rad = clamp(param("db_blur"), 0.0, 100.0) / 100.0 * 0.08 * min(width, height);
+        let flx_dr = 0.0;
+        let flx_dg = 0.0;
+        let flx_db = 0.0;
+        let flx_da = 0.0;
+        for (let flx_q = 0.0; flx_q < 5.0; flx_q += 1.0) {
+          let flx_f = (flx_q - 2.0) * 0.5;
+          let flx_qx = x + cos(flx_ang) * flx_rad * flx_f;
+          let flx_qy = y + sin(flx_ang) * flx_rad * flx_f;
+          if (flx_kind < 2.5) {
+            flx_dr += input_r("source", flx_qx, flx_qy, 0.0, 0.0) * 0.2;
+            flx_dg += input_g("source", flx_qx, flx_qy, 0.0, 0.0) * 0.2;
+            flx_db += input_b("source", flx_qx, flx_qy, 0.0, 0.0) * 0.2;
+            flx_da += input_a("source", flx_qx, flx_qy, 0.0, 0.0) * 0.2;
+          } else {
+            flx_dr += input_r("to", flx_qx, flx_qy, 0.0, 0.0) * 0.2;
+            flx_dg += input_g("to", flx_qx, flx_qy, 0.0, 0.0) * 0.2;
+            flx_db += input_b("to", flx_qx, flx_qy, 0.0, 0.0) * 0.2;
+            flx_da += input_a("to", flx_qx, flx_qy, 0.0, 0.0) * 0.2;
+          }
+        }
+        flx_er = mix(flx_ar, flx_dr, flx_amt);
+        flx_eg = mix(flx_ag, flx_dg, flx_amt);
+        flx_eb = mix(flx_ab, flx_db, flx_amt);
+        flx_ea = mix(flx_aa, flx_da, flx_amt);
+      } else if (flx_et < 2.5) {
+        // Film Grunge: deterministic dirt specks and vertical scratch lines.
+        let flx_gs = clamp(param("grunge_randomize"), 0.0, 100.0) * 0.37 + 3.1;
+        let flx_g1 = hash2(floor(x / 2.0) + flx_gs, floor(y / 2.0) + flx_gs);
+        let flx_g2 = hash2(floor(x / 3.0) + flx_gs * 1.7, floor((frame + 1.0) * 0.73) + flx_gs);
+        let flx_dirt = (flx_g1 - 0.5) * 0.10 + ((flx_g1 > 0.93) ? ((flx_g1 - 0.93) * 8.0 * (flx_g2 - 0.5) * 1.6) : 0.0);
+        let flx_scr = (flx_g2 > 0.975) ? ((flx_g2 - 0.975) * 18.0 * 0.8) : 0.0;
+        let flx_dd = (flx_dirt + flx_scr) * flx_amt;
+        flx_er = clamp(flx_ar + flx_dd, 0.0, flx_aa);
+        flx_eg = clamp(flx_ag + flx_dd, 0.0, flx_aa);
+        flx_eb = clamp(flx_ab + flx_dd, 0.0, flx_aa);
+      } else if (flx_et < 3.5) {
+        // Invert (straight RGB inversion in premultiplied space).
+        flx_er = mix(flx_ar, flx_aa - flx_ar, flx_amt);
+        flx_eg = mix(flx_ag, flx_aa - flx_ag, flx_amt);
+        flx_eb = mix(flx_ab, flx_aa - flx_ab, flx_amt);
+      } else if (flx_et < 4.5) {
+        // Invert Monochrome.
+        let flx_il = clamp(0.2126 * flx_ar + 0.7152 * flx_ag + 0.0722 * flx_ab, 0.0, flx_aa);
+        let flx_iv = flx_aa - flx_il;
+        flx_er = mix(flx_ar, flx_iv, flx_amt);
+        flx_eg = mix(flx_ag, flx_iv, flx_amt);
+        flx_eb = mix(flx_ab, flx_iv, flx_amt);
+      } else if (flx_et < 5.5) {
+        // Monochrome.
+        let flx_ml = clamp(0.2126 * flx_ar + 0.7152 * flx_ag + 0.0722 * flx_ab, 0.0, flx_aa);
+        flx_er = mix(flx_ar, flx_ml, flx_amt);
+        flx_eg = mix(flx_ag, flx_ml, flx_amt);
+        flx_eb = mix(flx_ab, flx_ml, flx_amt);
+      } else if (flx_et < 6.5) {
+        // Video Glitch: nearest resample of the chosen clip at deterministic row/block horizontal shifts.
+        let flx_nx = x + fl_shift(x, y, flx_ci);
+        let flx_gr = 0.0;
+        let flx_gg = 0.0;
+        let flx_gb = 0.0;
+        let flx_ga = 0.0;
+        if (flx_kind < 2.5) {
+          flx_gr = input_r("source", flx_nx, y, 0.0, 0.0);
+          flx_gg = input_g("source", flx_nx, y, 0.0, 0.0);
+          flx_gb = input_b("source", flx_nx, y, 0.0, 0.0);
+          flx_ga = input_a("source", flx_nx, y, 0.0, 0.0);
+        } else {
+          flx_gr = input_r("to", flx_nx, y, 0.0, 0.0);
+          flx_gg = input_g("to", flx_nx, y, 0.0, 0.0);
+          flx_gb = input_b("to", flx_nx, y, 0.0, 0.0);
+          flx_ga = input_a("to", flx_nx, y, 0.0, 0.0);
+        }
+        flx_er = mix(flx_ar, flx_gr, flx_amt);
+        flx_eg = mix(flx_ag, flx_gg, flx_amt);
+        flx_eb = mix(flx_ab, flx_gb, flx_amt);
+        flx_ea = mix(flx_aa, flx_ga, flx_amt);
+      } else {
+        // X Ray: cool-tinted monochrome negative.
+        let flx_xl = (flx_aa > 0.000001) ? clamp((0.2126 * flx_ar + 0.7152 * flx_ag + 0.0722 * flx_ab) / flx_aa, 0.0, 1.0) : 0.0;
+        let flx_xv = 1.0 - flx_xl;
+        flx_er = mix(flx_ar, flx_xv * 0.85 * flx_aa, flx_amt);
+        flx_eg = mix(flx_ag, flx_xv * 0.95 * flx_aa, flx_amt);
+        flx_eb = mix(flx_ab, flx_xv * flx_aa, flx_amt);
+      }
+    }
+
+    // Outgoing Fadeout / Incoming Fadein soften the sequence into the plain clips.
+    let flx_of = clamp(param("outgoing_fadeout"), 0.0, 100.0) / 100.0;
+    let flx_if = clamp(param("incoming_fadein"), 0.0, 100.0) / 100.0;
+    let flx_fr = flx_er;
+    let flx_fg = flx_eg;
+    let flx_fb = flx_eb;
+    let flx_fa = clamp(flx_ea, 0.0, 1.0);
+    if (flx_of > 0.0001) {
+      let flx_ow = clamp(1.0 - flx_te / flx_of, 0.0, 1.0);
+      flx_fr = mix(flx_fr, sample_r(0.0, 0.0), flx_ow);
+      flx_fg = mix(flx_fg, sample_g(0.0, 0.0), flx_ow);
+      flx_fb = mix(flx_fb, sample_b(0.0, 0.0), flx_ow);
+      flx_fa = mix(flx_fa, sample_a(0.0, 0.0), flx_ow);
+    }
+    if (flx_if > 0.0001) {
+      let flx_iw = clamp(1.0 - (1.0 - flx_te) / flx_if, 0.0, 1.0);
+      flx_fr = mix(flx_fr, input_r("to", x, y, 0.0, 0.0), flx_iw);
+      flx_fg = mix(flx_fg, input_g("to", x, y, 0.0, 0.0), flx_iw);
+      flx_fb = mix(flx_fb, input_b("to", x, y, 0.0, 0.0), flx_iw);
+      flx_fa = mix(flx_fa, input_a("to", x, y, 0.0, 0.0), flx_iw);
+    }
+    flx_fa = clamp(flx_fa, 0.0, 1.0);
+
+    // Color Correct Group (weighted by the midpoint envelope).
+    let flx_env = max(4.0 * flx_te * (1.0 - flx_te), 0.0);
+    let flx_hue = clamp(param("hue"), -180.0, 180.0);
+    let flx_sat = clamp(param("saturation"), 0.0, 400.0) / 100.0;
+    let flx_bri = clamp(param("brightness"), -100.0, 100.0) / 100.0;
+    let flx_con = clamp(param("contrast"), 0.0, 400.0) / 100.0;
+    let flx_gam = clamp(param("gamma"), 0.1, 4.0);
+    let flx_tmp = clamp(param("temperature"), -100.0, 100.0) / 100.0;
+    let flx_cm = clamp(param("cyan_magenta"), -100.0, 100.0) / 100.0;
+    let flx_grg = clamp(param("red"), 0.0, 400.0) / 100.0;
+    let flx_ggg = clamp(param("green"), 0.0, 400.0) / 100.0;
+    let flx_gbg = clamp(param("blue"), 0.0, 400.0) / 100.0;
+    let flx_grade = (abs(flx_hue) > 0.0001) || (abs(flx_sat - 1.0) > 0.0001) || (abs(flx_bri) > 0.0001) || (abs(flx_con - 1.0) > 0.0001) || (abs(flx_gam - 1.0) > 0.0001) || (abs(flx_tmp) > 0.0001) || (abs(flx_cm) > 0.0001) || (abs(flx_grg - 1.0) > 0.0001) || (abs(flx_ggg - 1.0) > 0.0001) || (abs(flx_gbg - 1.0) > 0.0001);
+    if (flx_grade && (flx_env > 0.0001)) {
+      let flx_xr = flx_fr;
+      let flx_xg = flx_fg;
+      let flx_xb = flx_fb;
+      if (flx_fa > 0.000001) {
+        let flx_ia = 1.0 / flx_fa;
+        flx_xr = clamp(flx_fr * flx_ia, 0.0, 1.0);
+        flx_xg = clamp(flx_fg * flx_ia, 0.0, 1.0);
+        flx_xb = clamp(flx_fb * flx_ia, 0.0, 1.0);
+      }
+      let flx_yr = flx_xr * flx_grg * (1.0 + 0.20 * flx_tmp) + 0.10 * flx_cm;
+      let flx_yg = flx_xg * flx_ggg - 0.10 * flx_cm;
+      let flx_yb = flx_xb * flx_gbg * (1.0 - 0.20 * flx_tmp) + 0.10 * flx_cm;
+      let flx_luma = 0.213 * flx_yr + 0.715 * flx_yg + 0.072 * flx_yb;
+      flx_yr = mix(flx_luma, flx_yr, flx_sat);
+      flx_yg = mix(flx_luma, flx_yg, flx_sat);
+      flx_yb = mix(flx_luma, flx_yb, flx_sat);
+      if (abs(flx_hue) > 0.0001) {
+        let flx_ha = radians(flx_hue);
+        let flx_hc = cos(flx_ha);
+        let flx_hs = sin(flx_ha);
+        let flx_hr = (0.213 + flx_hc * 0.787 - flx_hs * 0.213) * flx_yr + (0.715 - flx_hc * 0.715 - flx_hs * 0.715) * flx_yg + (0.072 - flx_hc * 0.072 + flx_hs * 0.928) * flx_yb;
+        let flx_hg = (0.213 - flx_hc * 0.213 + flx_hs * 0.143) * flx_yr + (0.715 + flx_hc * 0.285 + flx_hs * 0.140) * flx_yg + (0.072 - flx_hc * 0.072 - flx_hs * 0.283) * flx_yb;
+        let flx_hb = (0.213 - flx_hc * 0.213 - flx_hs * 0.787) * flx_yr + (0.715 - flx_hc * 0.715 + flx_hs * 0.715) * flx_yg + (0.072 + flx_hc * 0.928 + flx_hs * 0.072) * flx_yb;
+        flx_yr = flx_hr;
+        flx_yg = flx_hg;
+        flx_yb = flx_hb;
+      }
+      flx_yr = (flx_yr + flx_bri - 0.5) * flx_con + 0.5;
+      flx_yg = (flx_yg + flx_bri - 0.5) * flx_con + 0.5;
+      flx_yb = (flx_yb + flx_bri - 0.5) * flx_con + 0.5;
+      flx_yr = pow(max(flx_yr, 0.0), 1.0 / flx_gam);
+      flx_yg = pow(max(flx_yg, 0.0), 1.0 / flx_gam);
+      flx_yb = pow(max(flx_yb, 0.0), 1.0 / flx_gam);
+      flx_fr = mix(flx_fr, clamp(flx_yr, 0.0, 1.0) * flx_fa, flx_env);
+      flx_fg = mix(flx_fg, clamp(flx_yg, 0.0, 1.0) * flx_fa, flx_env);
+      flx_fb = mix(flx_fb, clamp(flx_yb, 0.0, 1.0) * flx_fa, flx_env);
+    }
+    a = flx_fa;
+    r = clamp(flx_fr, 0.0, flx_fa);
+    g = clamp(flx_fg, 0.0, flx_fa);
+    b = clamp(flx_fb, 0.0, flx_fa);
+  }
+}

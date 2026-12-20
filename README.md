@@ -6,7 +6,7 @@ Official effect suite for **NinoCut** — clean-room After Effects and third-par
 
 - **Plugin sources:** `plugins/<slug>/` contains `marketplace.json`, `effect.ncut`, `README.md` and `SKILL.md` for each implemented plugin. Built `*.wasm` payloads are **not** committed here; they live in the GitHub Releases.
 - **Suite manifest:** root `marketplace.json` (`ninocut.plugin-suite/v1`) lists the **256** plugins allowed by the current SDK cap (`plugins.maxItems = 256`). Additional implemented plugins beyond that cap live under `plugins/<slug>/` and can be installed locally.
-- **Coverage:** 599 implemented plugins (229 native After Effects clean-room ports + 370 third-party clean-room remakes; 256 suite-listed + 343 beyond cap).
+- **Coverage:** 780 implemented plugins (229 native After Effects clean-room ports + 551 third-party clean-room remakes; 256 suite-listed + 524 beyond cap).
 - **Canonical coverage (v1.7.0):** **256 suite-listed plugins / 444 implemented**. Remaining catalog entries: 74 native After Effects effects skipped for SDK/host gaps (NinoCut issue #11/#20) and 643 third-party effects (336 in the clean-room backlog plus 307 documented as blocked by real SDK/host gaps; official suite listing beyond 256 is blocked by the manifest cap; implemented ones are installable from `plugins/<slug>/`).
 - **SDK / CLI:** built and validated with **NinoCut 1.8.0** / plugin SDK **1.8.0**.
 

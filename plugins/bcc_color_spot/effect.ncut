@@ -1,0 +1,76 @@
+// BCC+ Color Spot - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 documentation.
+// Photographic colour filter applied outside an adjustable elliptical protected spot.
+output rgba8;
+
+shader {
+  let cs_sa = clamp(a, 0.0, 1.0);
+  let cs_view = param_enum("view");
+
+  // ---- Spot geometry (normalised to the frame half-diagonal) ----
+  let cs_cx = clamp(param("position_x"), 0.0, 1.0) * max(width - 1.0, 1.0);
+  let cs_cy = clamp(param("position_y"), 0.0, 1.0) * max(height - 1.0, 1.0);
+  let cs_asp = clamp(param("aspect"), 0.1, 10.0);
+  let cs_half = max(0.5 * hypot(width, height), 0.0001);
+  let cs_dx = (x - cs_cx) / cs_asp;
+  let cs_dy = y - cs_cy;
+  let cs_dist = hypot(cs_dx, cs_dy) / cs_half;
+  let cs_rad = clamp(param("radius"), 0.0, 300.0) / 100.0;
+  let cs_fr = clamp(param("falloff_radius"), 0.0, 200.0) / 100.0;
+  let cs_fall = clamp(param("falloff"), 0.0, 100.0) / 100.0;
+  let cs_in = cs_rad - cs_fall * cs_fr;
+  let cs_out = cs_rad + (1.0 - cs_fall) * cs_fr;
+  let cs_spot0 = 0.0;
+  if (cs_out - cs_in > 0.000001) {
+    cs_spot0 = 1.0 - smoothstep(cs_in, cs_out, cs_dist);
+  } else {
+    cs_spot0 = (cs_dist <= cs_in) ? 1.0 : 0.0;
+  }
+  let cs_spot = param_bool("invert") ? (1.0 - cs_spot0) : cs_spot0;
+
+  if (cs_view > 0.5) {
+    // Diagnostic Spot matte: white = protected (untinted) spot, black = filtered surround.
+    r = cs_spot * cs_sa;
+    g = cs_spot * cs_sa;
+    b = cs_spot * cs_sa;
+    a = cs_sa;
+  } else {
+    let cs_cr = clamp(param_r("color"), 0.0, 1.0);
+    let cs_cg = clamp(param_g("color"), 0.0, 1.0);
+    let cs_cb = clamp(param_b("color"), 0.0, 1.0);
+    let cs_opac = clamp(param("opacity"), 0.0, 100.0) / 100.0;
+    let cs_ev = exp2(clamp(param("exposure_compensation"), -4.0, 4.0));
+    let cs_mix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+    let cs_white = (cs_cr >= 0.999999) && (cs_cg >= 0.999999) && (cs_cb >= 0.999999) && (abs(cs_ev - 1.0) <= 0.000001);
+
+    if (cs_sa <= 0.000001 || cs_opac <= 0.000001 || cs_mix >= 0.999999 || cs_white) {
+      // Neutral early-out: source untouched.
+      r = clamp(r, 0.0, 1.0);
+      g = clamp(g, 0.0, 1.0);
+      b = clamp(b, 0.0, 1.0);
+      a = cs_sa;
+    } else {
+      let cs_inv = 1.0 / cs_sa;
+      let cs_sr = clamp(r * cs_inv, 0.0, 1.0);
+      let cs_sg = clamp(g * cs_inv, 0.0, 1.0);
+      let cs_sb = clamp(b * cs_inv, 0.0, 1.0);
+
+      // Protected-spot matte: 1 inside the spot, fading to 0 outside; filter coverage is 1 - spot.
+      let cs_cov = 1.0 - cs_spot;
+      // Preserve Highlights: reduce filter weight smoothly on bright pixels (Rec.709 luma 0.5..1.0).
+      let cs_luma = 0.2126 * cs_sr + 0.7152 * cs_sg + 0.0722 * cs_sb;
+      let cs_ph = clamp(param("preserve_highlights"), 0.0, 100.0) / 100.0;
+      let cs_hp = 1.0 - cs_ph * smoothstep(0.5, 1.0, cs_luma);
+      let cs_w = cs_cov * cs_opac * cs_hp * (1.0 - cs_mix);
+
+      // Multiplicative photographic filter with exposure compensation.
+      let cs_fr2 = clamp(cs_sr * cs_cr * cs_ev, 0.0, 1.0);
+      let cs_fg2 = clamp(cs_sg * cs_cg * cs_ev, 0.0, 1.0);
+      let cs_fb2 = clamp(cs_sb * cs_cb * cs_ev, 0.0, 1.0);
+      r = clamp(mix(cs_sr, cs_fr2, cs_w), 0.0, 1.0) * cs_sa;
+      g = clamp(mix(cs_sg, cs_fg2, cs_w), 0.0, 1.0) * cs_sa;
+      b = clamp(mix(cs_sb, cs_fb2, cs_w), 0.0, 1.0) * cs_sa;
+      a = cs_sa;
+    }
+  }
+}

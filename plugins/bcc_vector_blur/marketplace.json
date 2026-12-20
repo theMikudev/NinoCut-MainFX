@@ -1,0 +1,426 @@
+{
+  "schema": "ninocut.plugin/v3",
+  "id": "com.themikudev.mainfx.bcc_vector_blur",
+  "name": "BCC+ Vector Blur",
+  "type": "effect",
+  "description": "Clean-room remake of Boris FX Continuum 2027 BCC+ Vector Blur: generates a per-pixel vector field from an optional vector_map (or the source) via Value or Gradient analysis across 7 channels, then averages 9 nearest source taps along each vector with 5 edge modes, prism distance tinting, 12 blend modes, Mix with Original and Output/Processed Map/Vectors views.",
+  "author": "theMikudev",
+  "license": "MIT",
+  "skills": [
+    "SKILL.md"
+  ],
+  "effect": {
+    "name": "BCC+ Vector Blur",
+    "description": "Moves pixels along a procedural vector field. A scalar channel (Red, Green, Blue, Alpha, Luminance, Hue, Saturation) from the optional vector_map input or the source is analyzed either as Value (angle = Angular Offset + 360*Cycles*m; strength from Bias peak + Falloff) or Gradient (central differences with stride 1+Map Softness, direction atan2(dy,dx)*Cycles + Angular Offset, compressed magnitude via Gradient Flattening, modulated by Bias/Falloff). Output averages up to 9 nearest taps along -0.5..+0.5 of Blur Length * strength; Edge Mode supports Transparent, Repeat, Reflect, Wrap and Ignore. Optional Prism Enable tints taps Short/Mid/Long Color by streak distance. Blend Mode/Blend Mix combine filtered RGB with source, Mix with Original blends last, and View selects Output, Processed Map or Vectors. RGBA8 same-size premultiplied output.",
+    "params": [
+      {
+        "name": "view",
+        "type": "enum",
+        "default": "Output",
+        "options": [
+          "Output",
+          "Processed Map",
+          "Vectors"
+        ],
+        "label": "View",
+        "group": "Effect controls",
+        "animatable": false,
+        "description": "Display mode. Output: final vector-blurred image. Processed Map: opaque grayscale visualization of generated vector strength (attained displacement fraction 0..1). Vectors: opaque RGB direction wheel (cos/sin phase colors) scaled by vector strength; zero strength is black."
+      },
+      {
+        "name": "vector_type",
+        "type": "enum",
+        "default": "Value",
+        "options": [
+          "Value",
+          "Gradient"
+        ],
+        "label": "Vector Type",
+        "group": "Effect controls",
+        "animatable": false,
+        "description": "How the scalar map channel becomes a vector field. Value: angle = Angular Offset + 360 deg * Cycles * map value, with strength from Bias/Falloff around the peak value. Gradient: angle = atan2(dy,dx) * Cycles + Angular Offset from central differences, magnitude from compressed gradient strength times Bias/Falloff."
+      },
+      {
+        "name": "blur_length",
+        "type": "float",
+        "default": 16,
+        "min": 0,
+        "max": 100,
+        "label": "Blur Length",
+        "group": "Effect controls",
+        "unit": "px",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Maximum displacement along the generated vector field in pixels (9 nearest taps span -0.5..+0.5 of the vector). Actual length = Blur Length * vector strength. 0 or values below 0.001 px pass the source through in Output view."
+      },
+      {
+        "name": "angular_offset",
+        "type": "float",
+        "default": 0,
+        "min": -180,
+        "max": 180,
+        "label": "Angular Offset",
+        "group": "Effect controls",
+        "unit": "deg",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Rotates the generated vector direction by this angle in degrees (added to both Value and Gradient angles)."
+      },
+      {
+        "name": "bias",
+        "type": "float",
+        "default": 0,
+        "min": -1,
+        "max": 1,
+        "label": "Bias",
+        "group": "Effect controls",
+        "unit": "normalized",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Shifts the peak map value that receives the strongest displacement: peak = 0.5*(1 + Bias). Bias +1 peaks at map value 1, -1 peaks at 0, 0 peaks at 0.5. Falloff attenuates values away from this peak."
+      },
+      {
+        "name": "falloff",
+        "type": "float",
+        "default": 0.5,
+        "min": 0,
+        "max": 1,
+        "label": "Falloff",
+        "group": "Effect controls",
+        "unit": "normalized",
+        "ui": "slider",
+        "animatable": true,
+        "description": "How strongly displacement diminishes away from the peak map value: attenuation = clamp(1 - Falloff * |m - peak| / max(peak, 1-peak), 0, 1). 0 = no attenuation; 1 = zero strength at the farthest extreme."
+      },
+      {
+        "name": "cycles",
+        "type": "float",
+        "default": 1,
+        "min": 0.125,
+        "max": 8,
+        "label": "Cycles",
+        "group": "Effect controls",
+        "unit": "cycles",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Directional cycle count. Value: full 360-degree turns per unit map value (angle = offset + 360*Cycles*m). Gradient: exponent-like multiplier on the gradient angle in radians (atan2(dy,dx)*Cycles + offset); 1 = pure gradient, larger values wrap direction more often."
+      },
+      {
+        "name": "gradient_flattening",
+        "type": "float",
+        "default": 0.25,
+        "min": 0,
+        "max": 1,
+        "label": "Gradient Flattening",
+        "group": "Effect controls",
+        "unit": "normalized",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Compresses gradient magnitude variation to make strong vectors more uniform: g_eff = g / (1 + 8*Flattening*g), then strength = clamp(8*g_eff, 0, 1). 0 = raw gradient response; higher values cap strong peaks while leaving weak gradients."
+      },
+      {
+        "name": "edge_mode",
+        "type": "enum",
+        "default": "Repeat",
+        "options": [
+          "Transparent",
+          "Repeat",
+          "Reflect",
+          "Wrap",
+          "Ignore"
+        ],
+        "label": "Edge Mode",
+        "group": "Effect controls",
+        "animatable": false,
+        "description": "Out-of-frame blur sample handling. Transparent: outside samples are zero but still counted in the denominator (edges fade transparent). Repeat (default): clamp/extend edge pixels outward. Reflect: mirror edge pixels. Wrap: tile from the opposite edge. Ignore: drop outside samples and renormalize over inside samples."
+      },
+      {
+        "name": "base_map_on",
+        "type": "enum",
+        "default": "Luminance",
+        "options": [
+          "Red",
+          "Green",
+          "Blue",
+          "Alpha",
+          "Luminance",
+          "Hue",
+          "Saturation"
+        ],
+        "label": "Base Map On",
+        "group": "Vector Map",
+        "animatable": false,
+        "description": "Scalar channel extracted from vector_map (or the source when no map is supplied). Luminance = Rec.709 luma; Hue = 0..1 HSV hue; Saturation = HSV (max-min)/max; Red/Green/Blue/Alpha read that channel."
+      },
+      {
+        "name": "map_softness",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 20,
+        "label": "Map Softness",
+        "group": "Vector Map",
+        "unit": "px",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Softens the vector map without extra filter taps. Gradient type always uses a 5-point probe with central-difference stride 1 + Map Softness pixels. Value type: when > 0, averages a 5-tap cross (center + 4 cardinal neighbours at radius 1 + 0.5*Map Softness); 0 uses one center sample."
+      },
+      {
+        "name": "prism_enable",
+        "type": "bool",
+        "default": false,
+        "label": "Enable",
+        "group": "Prism Group",
+        "animatable": false,
+        "description": "Enables prism color separation across the streak: each tap's RGB is multiplied by a distance tint (Short Color near the center of the vector, Mid Color halfway, Long Color at the ends). Alpha is not tinted. Short/Mid/Long Color weight = clamp(1-2d,0,1) / clamp(1-|2d-1|,0,1) / clamp(2d-1,0,1) for d = 2*|u| in 0..1."
+      },
+      {
+        "name": "short_color",
+        "type": "color",
+        "default": "#ff5a5a",
+        "label": "Short Color",
+        "group": "Prism Group",
+        "animatable": true,
+        "description": "RGB tint applied to the shortest-distance portion of the vector blur (near u = 0) when Prism Enable is on."
+      },
+      {
+        "name": "mid_color",
+        "type": "color",
+        "default": "#ffffff",
+        "label": "Mid Color",
+        "group": "Prism Group",
+        "animatable": true,
+        "description": "RGB tint applied to the middle-distance portion of the vector blur when Prism Enable is on."
+      },
+      {
+        "name": "long_color",
+        "type": "color",
+        "default": "#4aa8ff",
+        "label": "Long Color",
+        "group": "Prism Group",
+        "animatable": true,
+        "description": "RGB tint applied to the longest-distance ends of the vector blur when Prism Enable is on."
+      },
+      {
+        "name": "blend_mode",
+        "type": "enum",
+        "default": "Normal",
+        "options": [
+          "Normal",
+          "Add",
+          "Screen",
+          "Multiply",
+          "Overlay",
+          "Darken",
+          "Lighten",
+          "Difference",
+          "Soft Light",
+          "Hard Light",
+          "Color Dodge",
+          "Color Burn"
+        ],
+        "label": "Blend Mode",
+        "group": "Prism Group",
+        "animatable": false,
+        "description": "Clean-room 12-mode subset of the vendor blend modes used to composite the vector-blurred RGB (top) with the original source RGB (base): Normal, Add, Screen, Multiply, Overlay, Darken, Lighten, Difference, Soft Light, Hard Light, Color Dodge, Color Burn."
+      },
+      {
+        "name": "blend_mix",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 100,
+        "label": "Blend Mix",
+        "group": "Prism Group",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Blends the selected Blend Mode composite back toward Normal: 0 = pure filtered result, 100 = full blend-mode composite with the source. Alpha comes from the filtered image."
+      },
+      {
+        "name": "mix_with_original",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 100,
+        "label": "Mix with Original",
+        "group": "Prism Group",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Blends the final result with the original source: 0 = fully filtered, 100 = original source. Values at or above 99.999% take the zero-tap passthrough in Output view."
+      },
+      {
+        "name": "gpu_rendering",
+        "type": "enum",
+        "default": "Default",
+        "options": [
+          "Default",
+          "16 Bit Float",
+          "32 Bit Float",
+          "Disabled"
+        ],
+        "label": "GPU Rendering",
+        "group": "Prism Group",
+        "animatable": false,
+        "description": "Host rendering preference. Host-only control: NinoCut runs the shader in deterministic 32-bit float, so the value is accepted without changing output."
+      }
+    ],
+    "inputs": [
+      {
+        "name": "vector_map",
+        "role": "map",
+        "required": false,
+        "description": "Optional scalar/vector-map image (RGBA8) read through Base Map On. If omitted, the source image itself is analyzed. Sampled nearest, resampled to the source grid, clamped."
+      }
+    ],
+    "output": {
+      "formats": [
+        "rgba8"
+      ],
+      "dimensions": "same"
+    },
+    "presets": [
+      {
+        "name": "value_swirl",
+        "description": "Value-type swirl from luminance with slightly biased peak and soft 5-tap map average.",
+        "params": {
+          "vector_type": "Value",
+          "blur_length": 24,
+          "bias": 0.1,
+          "falloff": 0.35,
+          "cycles": 1,
+          "angular_offset": 20,
+          "gradient_flattening": 0.25,
+          "base_map_on": "Luminance",
+          "map_softness": 2,
+          "edge_mode": "Repeat"
+        }
+      },
+      {
+        "name": "gradient_streak",
+        "description": "Gradient-driven streaks along luminance edges with a wider probe and compressed peaks.",
+        "params": {
+          "vector_type": "Gradient",
+          "blur_length": 28,
+          "bias": 0,
+          "falloff": 0.2,
+          "cycles": 1,
+          "angular_offset": 0,
+          "gradient_flattening": 0.4,
+          "base_map_on": "Luminance",
+          "map_softness": 2,
+          "edge_mode": "Repeat"
+        }
+      },
+      {
+        "name": "prism_trails",
+        "description": "Double-cycle Value trails with short red / mid white / long blue prism tinting.",
+        "params": {
+          "vector_type": "Value",
+          "blur_length": 32,
+          "bias": 0.2,
+          "falloff": 0.5,
+          "cycles": 2,
+          "angular_offset": -15,
+          "base_map_on": "Luminance",
+          "map_softness": 0,
+          "edge_mode": "Repeat",
+          "prism_enable": true,
+          "short_color": "#ff5a5a",
+          "mid_color": "#ffffff",
+          "long_color": "#4aa8ff"
+        }
+      },
+      {
+        "name": "soft_value",
+        "description": "Gentle shorter Value streak biased toward darker map values.",
+        "params": {
+          "vector_type": "Value",
+          "blur_length": 12,
+          "bias": -0.2,
+          "falloff": 0.7,
+          "cycles": 0.5,
+          "angular_offset": -30,
+          "base_map_on": "Luminance",
+          "map_softness": 0,
+          "edge_mode": "Repeat"
+        }
+      },
+      {
+        "name": "gradient_wrap",
+        "description": "Double-frequency Gradient streaks with Wrap edges and a 90-degree offset.",
+        "params": {
+          "vector_type": "Gradient",
+          "blur_length": 20,
+          "bias": 0,
+          "falloff": 0.1,
+          "cycles": 2,
+          "angular_offset": 90,
+          "gradient_flattening": 0.25,
+          "base_map_on": "Luminance",
+          "map_softness": 3,
+          "edge_mode": "Wrap"
+        }
+      },
+      {
+        "name": "transparent_blur",
+        "description": "Value vector blur with fading Transparent borders.",
+        "params": {
+          "vector_type": "Value",
+          "blur_length": 18,
+          "bias": 0,
+          "falloff": 0.4,
+          "cycles": 1,
+          "angular_offset": 0,
+          "base_map_on": "Luminance",
+          "map_softness": 1,
+          "edge_mode": "Transparent"
+        }
+      },
+      {
+        "name": "screen_composite",
+        "description": "Gradient streaks from Saturation, Screen-blended 60% over the source and mixed 20% back.",
+        "params": {
+          "vector_type": "Gradient",
+          "blur_length": 22,
+          "bias": 0,
+          "falloff": 0.2,
+          "cycles": 1,
+          "angular_offset": 0,
+          "gradient_flattening": 0.35,
+          "base_map_on": "Saturation",
+          "map_softness": 2,
+          "edge_mode": "Repeat",
+          "blend_mode": "Screen",
+          "blend_mix": 60,
+          "mix_with_original": 20
+        }
+      },
+      {
+        "name": "processed_map_view",
+        "description": "Show the processed vector-strength map as opaque grayscale.",
+        "params": {
+          "view": "Processed Map",
+          "vector_type": "Gradient",
+          "blur_length": 20,
+          "base_map_on": "Luminance",
+          "map_softness": 2,
+          "gradient_flattening": 0.25
+        }
+      },
+      {
+        "name": "vectors_view",
+        "description": "Show the generated direction field as an RGB color wheel scaled by strength.",
+        "params": {
+          "view": "Vectors",
+          "vector_type": "Value",
+          "blur_length": 20,
+          "cycles": 1,
+          "base_map_on": "Luminance",
+          "map_softness": 0
+        }
+      }
+    ]
+  }
+}

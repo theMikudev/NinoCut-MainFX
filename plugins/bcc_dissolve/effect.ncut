@@ -1,0 +1,102 @@
+// BCC+ Dissolve - NinoCut MainFX (v3, clean-room)
+// Single pass; 2 nearest input reads/pixel; exact 0/1 early-outs; grade weighted by the midpoint envelope.
+output rgba8;
+
+shader {
+  let ds_t = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  if (ds_t <= 0.000001) {
+    r = r; g = g; b = b; a = a;
+  } else if (ds_t >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    // Animation Tuning: eased progress shapes the dissolve, Dissolve Duration times it around the midpoint.
+    let ds_ei = clamp(param("ease_in"), 0.0, 100.0) / 100.0;
+    let ds_em = clamp(param("ease_mid"), 0.0, 100.0) / 100.0;
+    let ds_eo = clamp(param("ease_out"), 0.0, 100.0) / 100.0;
+    let ds_u = mix(ds_t, ds_t * ds_t, ds_ei);
+    ds_u = mix(ds_u, 1.0 - (1.0 - ds_u) * (1.0 - ds_u), ds_eo);
+    ds_u = mix(ds_u, ds_u * ds_u * (3.0 - 2.0 * ds_u), ds_em);
+    let ds_dd = max(clamp(param("dissolve_duration"), 0.0, 100.0) / 100.0, 0.0001);
+    let ds_d = clamp(0.5 + (ds_u - 0.5) / ds_dd, 0.0, 1.0);
+
+    let ds_fr = sample_r(0.0, 0.0);
+    let ds_fg = sample_g(0.0, 0.0);
+    let ds_fb = sample_b(0.0, 0.0);
+    let ds_fa = sample_a(0.0, 0.0);
+    let ds_tr = input_r("to", x, y, 0.0, 0.0);
+    let ds_tg = input_g("to", x, y, 0.0, 0.0);
+    let ds_tb = input_b("to", x, y, 0.0, 0.0);
+    let ds_ta = input_a("to", x, y, 0.0, 0.0);
+    let ds_mr = mix(ds_fr, ds_tr, ds_d);
+    let ds_mg = mix(ds_fg, ds_tg, ds_d);
+    let ds_mb = mix(ds_fb, ds_tb, ds_d);
+    let ds_ma = clamp(mix(ds_fa, ds_ta, ds_d), 0.0, 1.0);
+
+    // Color Correct Group: weighted by the midpoint envelope so the grade peaks mid-transition.
+    let ds_env = max(4.0 * ds_d * (1.0 - ds_d), 0.0);
+    let ds_hue = clamp(param("hue"), -180.0, 180.0);
+    let ds_sat = clamp(param("saturation"), 0.0, 400.0) / 100.0;
+    let ds_bri = clamp(param("brightness"), -100.0, 100.0) / 100.0;
+    let ds_con = clamp(param("contrast"), 0.0, 400.0) / 100.0;
+    let ds_gam = clamp(param("gamma"), 0.1, 4.0);
+    let ds_tmp = clamp(param("temperature"), -100.0, 100.0) / 100.0;
+    let ds_cm = clamp(param("cyan_magenta"), -100.0, 100.0) / 100.0;
+    let ds_gr = clamp(param("red"), 0.0, 400.0) / 100.0;
+    let ds_gg = clamp(param("green"), 0.0, 400.0) / 100.0;
+    let ds_gb = clamp(param("blue"), 0.0, 400.0) / 100.0;
+    let ds_grade = (abs(ds_hue) > 0.0001) || (abs(ds_sat - 1.0) > 0.0001) || (abs(ds_bri) > 0.0001) || (abs(ds_con - 1.0) > 0.0001) || (abs(ds_gam - 1.0) > 0.0001) || (abs(ds_tmp) > 0.0001) || (abs(ds_cm) > 0.0001) || (abs(ds_gr - 1.0) > 0.0001) || (abs(ds_gg - 1.0) > 0.0001) || (abs(ds_gb - 1.0) > 0.0001);
+    if (ds_grade && (ds_env > 0.0001)) {
+      let ds_fr2 = ds_mr;
+      let ds_fg2 = ds_mg;
+      let ds_fb2 = ds_mb;
+      let ds_cr = ds_mr;
+      let ds_cg = ds_mg;
+      let ds_cb = ds_mb;
+      if (ds_ma > 0.000001) {
+        let ds_ia = 1.0 / ds_ma;
+        ds_cr = clamp(ds_mr * ds_ia, 0.0, 1.0);
+        ds_cg = clamp(ds_mg * ds_ia, 0.0, 1.0);
+        ds_cb = clamp(ds_mb * ds_ia, 0.0, 1.0);
+      }
+      let ds_xr = ds_cr * ds_gr * (1.0 + 0.20 * ds_tmp) + 0.10 * ds_cm;
+      let ds_xg = ds_cg * ds_gg - 0.10 * ds_cm;
+      let ds_xb = ds_cb * ds_gb * (1.0 - 0.20 * ds_tmp) + 0.10 * ds_cm;
+      let ds_luma = 0.213 * ds_xr + 0.715 * ds_xg + 0.072 * ds_xb;
+      ds_xr = mix(ds_luma, ds_xr, ds_sat);
+      ds_xg = mix(ds_luma, ds_xg, ds_sat);
+      ds_xb = mix(ds_luma, ds_xb, ds_sat);
+      if (abs(ds_hue) > 0.0001) {
+        let ds_ha = radians(ds_hue);
+        let ds_hc = cos(ds_ha);
+        let ds_hs = sin(ds_ha);
+        let ds_hr = (0.213 + ds_hc * 0.787 - ds_hs * 0.213) * ds_xr + (0.715 - ds_hc * 0.715 - ds_hs * 0.715) * ds_xg + (0.072 - ds_hc * 0.072 + ds_hs * 0.928) * ds_xb;
+        let ds_hg = (0.213 - ds_hc * 0.213 + ds_hs * 0.143) * ds_xr + (0.715 + ds_hc * 0.285 + ds_hs * 0.140) * ds_xg + (0.072 - ds_hc * 0.072 - ds_hs * 0.283) * ds_xb;
+        let ds_hb = (0.213 - ds_hc * 0.213 - ds_hs * 0.787) * ds_xr + (0.715 - ds_hc * 0.715 + ds_hs * 0.715) * ds_xg + (0.072 + ds_hc * 0.928 + ds_hs * 0.072) * ds_xb;
+        ds_xr = ds_hr;
+        ds_xg = ds_hg;
+        ds_xb = ds_hb;
+      }
+      ds_xr = (ds_xr + ds_bri - 0.5) * ds_con + 0.5;
+      ds_xg = (ds_xg + ds_bri - 0.5) * ds_con + 0.5;
+      ds_xb = (ds_xb + ds_bri - 0.5) * ds_con + 0.5;
+      ds_xr = pow(max(ds_xr, 0.0), 1.0 / ds_gam);
+      ds_xg = pow(max(ds_xg, 0.0), 1.0 / ds_gam);
+      ds_xb = pow(max(ds_xb, 0.0), 1.0 / ds_gam);
+      ds_fr2 = mix(ds_mr, clamp(ds_xr, 0.0, 1.0) * ds_ma, ds_env);
+      ds_fg2 = mix(ds_mg, clamp(ds_xg, 0.0, 1.0) * ds_ma, ds_env);
+      ds_fb2 = mix(ds_mb, clamp(ds_xb, 0.0, 1.0) * ds_ma, ds_env);
+      r = clamp(ds_fr2, 0.0, ds_ma);
+      g = clamp(ds_fg2, 0.0, ds_ma);
+      b = clamp(ds_fb2, 0.0, ds_ma);
+      a = ds_ma;
+    } else {
+      r = clamp(ds_mr, 0.0, ds_ma);
+      g = clamp(ds_mg, 0.0, ds_ma);
+      b = clamp(ds_mb, 0.0, ds_ma);
+      a = ds_ma;
+    }
+  }
+}

@@ -1,0 +1,89 @@
+// Rowbyte Dot Pixels - NinoCut MainFX (v3)
+// Clean-room circles/rings pixelation built from public Rowbyte Dot Pixels controls.
+// One nearest cell-center sample (4 channel taps) plus analytic dot/ring coverage and shading.
+output rgba8;
+
+shader {
+  let dp_dim = max(param("dimension_factor"), 1.0);
+  let dp_outer = clamp(1.0 - param("outer_radius") * 0.01, 0.02, 1.0);
+  let dp_inner = clamp(param("inner_radius") * 0.01, 0.0, 0.98) * dp_outer;
+  let dp_sh = clamp(param("shading"), 0.0, 100.0) * 0.01;
+  let dp_fill = param_bool("fill_background");
+  let dp_blend = clamp(param("blend_original"), 0.0, 100.0) * 0.01;
+  let dp_ring = param_enum_is("shading_type", "Ring");
+
+  // Square pixel-block grid in pixel coordinates.
+  let dp_cx = x / dp_dim;
+  let dp_cy = y / dp_dim;
+  let dp_ix = floor(dp_cx);
+  let dp_iy = floor(dp_cy);
+  let dp_lx = (dp_cx - dp_ix) - 0.5;
+  let dp_ly = (dp_cy - dp_iy) - 0.5;
+  let dp_dist = hypot(dp_lx, dp_ly) * 2.0;
+
+  // Cell color: nearest source at the block center.
+  let dp_sx = clamp((dp_ix + 0.5) * dp_dim - 0.5, 0.0, max(width - 1.0, 0.0));
+  let dp_sy = clamp((dp_iy + 0.5) * dp_dim - 0.5, 0.0, max(height - 1.0, 0.0));
+  let dp_cr = clamp(input_r("source", dp_sx, dp_sy, 0.0, 0.0), 0.0, 1.0);
+  let dp_cg = clamp(input_g("source", dp_sx, dp_sy, 0.0, 0.0), 0.0, 1.0);
+  let dp_cb = clamp(input_b("source", dp_sx, dp_sy, 0.0, 0.0), 0.0, 1.0);
+  let dp_ca = clamp(input_a("source", dp_sx, dp_sy, 0.0, 0.0), 0.0, 1.0);
+
+  // Analytic outer circle and inner hole coverage (about one pixel of antialiasing).
+  let dp_aa = max(0.75 / dp_dim, 0.001);
+  let dp_ocov = 1.0 - smoothstep(max(dp_outer - dp_aa, 0.0001), dp_outer + dp_aa, dp_dist);
+  let dp_hcov = 1.0;
+  if (dp_inner > 0.001) {
+    dp_hcov = smoothstep(max(dp_inner - dp_aa, 0.0001), dp_inner + dp_aa, dp_dist);
+  }
+  let dp_cov = dp_ocov * dp_hcov;
+
+  // Shading (no shading at 0): spherical dot or radial ring profile, lit from upper-left.
+  let dp_sfac = 1.0;
+  if (dp_sh > 0.0001) {
+    if (dp_ring) {
+      let dp_t = clamp((dp_dist - dp_inner) / max(dp_outer - dp_inner, 0.0001), 0.0, 1.0);
+      let dp_prof = 1.0 - abs(2.0 * dp_t - 1.0);
+      let dp_dir = clamp((dp_lx * -0.64 + dp_ly * -0.77) / max(dp_dist * 0.5, 0.0001), -1.0, 1.0);
+      let dp_rs = clamp(0.35 + 0.55 * dp_prof + 0.25 * dp_dir * dp_prof, 0.1, 1.25);
+      dp_sfac = mix(1.0, dp_rs, dp_sh);
+    } else {
+      let dp_rn = clamp(dp_dist / dp_outer, 0.0, 1.0);
+      let dp_nz = sqrt(max(0.0, 1.0 - dp_rn * dp_rn));
+      let dp_lam = clamp((dp_lx * -1.1 + dp_ly * -1.3 + dp_nz * 0.52), 0.0, 1.0);
+      let dp_ss = mix(1.0, 0.22 + 1.05 * dp_lam, dp_sh);
+      dp_sfac = dp_ss;
+    }
+  }
+
+  // Premultiplied dot color + optional background fill in the gaps.
+  let dp_dr = dp_cr * dp_sfac * dp_cov;
+  let dp_dg = dp_cg * dp_sfac * dp_cov;
+  let dp_db = dp_cb * dp_sfac * dp_cov;
+  let dp_da = dp_ca * dp_cov;
+  let dp_br = 0.0;
+  let dp_bg = 0.0;
+  let dp_bb = 0.0;
+  let dp_ba = 0.0;
+  if (dp_fill) {
+    let dp_bgc_a = clamp(param_a("bg_color"), 0.0, 1.0);
+    let dp_gap = 1.0 - dp_cov;
+    dp_br = clamp(param_r("bg_color"), 0.0, 1.0) * dp_bgc_a * dp_gap;
+    dp_bg = clamp(param_g("bg_color"), 0.0, 1.0) * dp_bgc_a * dp_gap;
+    dp_bb = clamp(param_b("bg_color"), 0.0, 1.0) * dp_bgc_a * dp_gap;
+    dp_ba = dp_bgc_a * dp_gap;
+  }
+  let dp_or = clamp(dp_dr + dp_br, 0.0, 1.0);
+  let dp_og = clamp(dp_dg + dp_bg, 0.0, 1.0);
+  let dp_ob = clamp(dp_db + dp_bb, 0.0, 1.0);
+  let dp_oa = clamp(dp_da + dp_ba, 0.0, 1.0);
+  let dp_lim = dp_oa;
+  dp_or = min(dp_or, dp_lim);
+  dp_og = min(dp_og, dp_lim);
+  dp_ob = min(dp_ob, dp_lim);
+
+  r = clamp(mix(dp_or, clamp(r, 0.0, 1.0), dp_blend), 0.0, 1.0);
+  g = clamp(mix(dp_og, clamp(g, 0.0, 1.0), dp_blend), 0.0, 1.0);
+  b = clamp(mix(dp_ob, clamp(b, 0.0, 1.0), dp_blend), 0.0, 1.0);
+  a = clamp(mix(dp_oa, clamp(a, 0.0, 1.0), dp_blend), 0.0, 1.0);
+}

@@ -1,0 +1,69 @@
+// BCC+ Wide Angle Lens - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 documentation (BCC Lens).
+// Single nearest inverse-mapped RGBA tap per pixel; identity (no distortion/X/Y correction) leaves source untouched.
+output rgba8;
+
+fn wa_clamp(v, size) = min(max(v, 0.0), size - 1.0);
+fn wa_mirror(v, size) =
+  (size <= 1.0) ? 0.0 : ((mod(v, 2.0 * (size - 1.0)) <= (size - 1.0)) ? mod(v, 2.0 * (size - 1.0)) : (2.0 * (size - 1.0) - mod(v, 2.0 * (size - 1.0))));
+
+shader {
+  let wa_dist = clamp(param("distortion"), 0.0, 100.0);
+  let wa_xc = clamp(param("x_correction"), -100.0, 100.0) * 0.01;
+  let wa_yc = clamp(param("y_correction"), -100.0, 100.0) * 0.01;
+  let wa_active = (wa_dist + abs(wa_xc) + abs(wa_yc)) > 0.000001;
+
+  if (wa_active) {
+    let wa_rad = max(0.5 * hypot(width, height), 0.0001);
+    let wa_cx = width * 0.5;
+    let wa_cy = height * 0.5;
+    let wa_ux = (x - wa_cx) / wa_rad;
+    let wa_uy = (y - wa_cy) / wa_rad;
+
+    // X and Y Correction: anisotropic scale of the sampling grid (sx = 1 + x/100, sy = 1 + y/100, clamped >= 0.05).
+    // Positive X widens horizontally, positive Y stretches vertically; it also refines the radial field shape.
+    let wa_sx = max(1.0 + wa_xc, 0.05);
+    let wa_sy = max(1.0 + wa_yc, 0.05);
+    let wa_vx = wa_ux / wa_sx;
+    let wa_vy = wa_uy / wa_sy;
+
+    // Distortion: factor = 1 / max(1 + distortion*0.005*r^2, 0.12) < 1 for positive values,
+    // so corners sample closer to centre and are pulled outward for the wide-angle look.
+    let wa_f = 1.0 / max(1.0 + wa_dist * 0.005 * (wa_vx * wa_vx + wa_vy * wa_vy), 0.12);
+    let wa_px = wa_cx + wa_vx * wa_f * wa_rad;
+    let wa_py = wa_cy + wa_vy * wa_f * wa_rad;
+
+    let wa_qx = wa_px;
+    let wa_qy = wa_py;
+    let wa_skip = 0.0 > 1.0;
+    if ((wa_px < -0.0005) || (wa_px > width - 1.0 + 0.0005) || (wa_py < -0.0005) || (wa_py > height - 1.0 + 0.0005)) {
+      if (param_enum_is("edge_mode", "Transparent")) {
+        wa_skip = 0.0 < 1.0;
+      } else if (param_enum_is("edge_mode", "Repeat")) {
+        wa_qx = wa_clamp(wa_px, width);
+        wa_qy = wa_clamp(wa_py, height);
+      } else if (param_enum_is("edge_mode", "Reflect")) {
+        wa_qx = wa_mirror(wa_px, width);
+        wa_qy = wa_mirror(wa_py, height);
+      } else {
+        wa_qx = mod(wa_px, width);
+        wa_qy = mod(wa_py, height);
+      }
+    } else {
+      wa_qx = wa_clamp(wa_px, width);
+      wa_qy = wa_clamp(wa_py, height);
+    }
+
+    if (wa_skip) {
+      r = 0.0;
+      g = 0.0;
+      b = 0.0;
+      a = 0.0;
+    } else {
+      r = clamp(input_r("source", wa_qx, wa_qy, 0.0, 0.0), 0.0, 1.0);
+      g = clamp(input_g("source", wa_qx, wa_qy, 0.0, 0.0), 0.0, 1.0);
+      b = clamp(input_b("source", wa_qx, wa_qy, 0.0, 0.0), 0.0, 1.0);
+      a = clamp(input_a("source", wa_qx, wa_qy, 0.0, 0.0), 0.0, 1.0);
+    }
+  }
+}

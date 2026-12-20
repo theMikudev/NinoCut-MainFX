@@ -1,0 +1,182 @@
+// BCC Night Vision - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 documentation of the controls.
+// Six stages: nv_prep (B&W, highlight, matte), separable 5-tap glow blur (G), separable 5-tap
+// matte blur (B), final shader (color correct, procedural grain, tint, glow, matte, mix).
+output rgba8;
+
+pass nv_prep : rgba32f {
+  let nv_psa = clamp(a, 0.0, 1.0);
+  let nv_pinv = (nv_psa > 0.00001) ? 1.0 / nv_psa : 0.0;
+  let nv_pr = clamp(r * nv_pinv, 0.0, 1.0);
+  let nv_pg = clamp(g * nv_pinv, 0.0, 1.0);
+  let nv_pb = clamp(b * nv_pinv, 0.0, 1.0);
+
+  // Photographic B&W filter weights (public filter names; numeric weights are clean-room).
+  let nv_wr = 0.2126;
+  let nv_wg = 0.7152;
+  let nv_wb = 0.0722;
+  if (param_enum_is("black_and_white", "Red")) { nv_wr = 0.60; nv_wg = 0.30; nv_wb = 0.10; }
+  if (param_enum_is("black_and_white", "Green")) { nv_wr = 0.20; nv_wg = 0.65; nv_wb = 0.15; }
+  if (param_enum_is("black_and_white", "Blue")) { nv_wr = 0.10; nv_wg = 0.25; nv_wb = 0.65; }
+  if (param_enum_is("black_and_white", "Yellow")) { nv_wr = 0.45; nv_wg = 0.45; nv_wb = 0.10; }
+  if (param_enum_is("black_and_white", "Orange")) { nv_wr = 0.55; nv_wg = 0.35; nv_wb = 0.10; }
+  let nv_pm = clamp(nv_wr * nv_pr + nv_wg * nv_pg + nv_wb * nv_pb, 0.0, 1.0);
+
+  // Glow source: highlights above 0.5 rescaled to 0..1.
+  let nv_phl = clamp((nv_pm - 0.5) * 2.0, 0.0, 1.0);
+
+  // Luma-band matte [position-range, position+range] with 0.08 smoothstep edges.
+  let nv_ppos = clamp(param("position"), 0.0, 1.0);
+  let nv_prng = clamp(param("range"), 0.0, 1.0);
+  let nv_plo = nv_ppos - nv_prng;
+  let nv_phi = nv_ppos + nv_prng;
+  let nv_pmatte = smoothstep(nv_plo - 0.08, nv_plo + 0.08, nv_pm) * (1.0 - smoothstep(nv_phi - 0.08, nv_phi + 0.08, nv_pm));
+
+  r = nv_pm;
+  g = nv_phl;
+  b = nv_pmatte;
+  a = nv_psa;
+}
+
+pass nv_glow_h : rgba32f {
+  let nv_ghsp = clamp(param("glow_blur"), 0.0, 100.0) * 0.5;
+  let nv_ghv = 0.0;
+  if (nv_ghsp < 0.0001) {
+    nv_ghv = pass_g("nv_prep", 0.0, 0.0, 1.0, 0.0);
+  } else {
+    nv_ghv = (pass_g("nv_prep", -2.0 * nv_ghsp, 0.0, 1.0, 0.0)
+            + 4.0 * pass_g("nv_prep", -nv_ghsp, 0.0, 1.0, 0.0)
+            + 6.0 * pass_g("nv_prep", 0.0, 0.0, 1.0, 0.0)
+            + 4.0 * pass_g("nv_prep", nv_ghsp, 0.0, 1.0, 0.0)
+            + pass_g("nv_prep", 2.0 * nv_ghsp, 0.0, 1.0, 0.0)) / 16.0;
+  }
+  r = 0.0;
+  g = nv_ghv;
+  b = 0.0;
+  a = 1.0;
+}
+
+pass nv_glow_v : rgba32f {
+  let nv_gvsp = clamp(param("glow_blur"), 0.0, 100.0) * 0.5;
+  let nv_gvv = 0.0;
+  if (nv_gvsp < 0.0001) {
+    nv_gvv = pass_g("nv_glow_h", 0.0, 0.0, 1.0, 0.0);
+  } else {
+    nv_gvv = (pass_g("nv_glow_h", 0.0, -2.0 * nv_gvsp, 1.0, 0.0)
+            + 4.0 * pass_g("nv_glow_h", 0.0, -nv_gvsp, 1.0, 0.0)
+            + 6.0 * pass_g("nv_glow_h", 0.0, 0.0, 1.0, 0.0)
+            + 4.0 * pass_g("nv_glow_h", 0.0, nv_gvsp, 1.0, 0.0)
+            + pass_g("nv_glow_h", 0.0, 2.0 * nv_gvsp, 1.0, 0.0)) / 16.0;
+  }
+  r = 0.0;
+  g = nv_gvv;
+  b = 0.0;
+  a = 1.0;
+}
+
+pass nv_matte_h : rgba32f {
+  let nv_mhsp = clamp(param("matte_blur"), 0.0, 100.0) * 0.5;
+  let nv_mhv = 0.0;
+  if (nv_mhsp < 0.0001) {
+    nv_mhv = pass_b("nv_prep", 0.0, 0.0, 1.0, 0.0);
+  } else {
+    nv_mhv = (pass_b("nv_prep", -2.0 * nv_mhsp, 0.0, 1.0, 0.0)
+            + 4.0 * pass_b("nv_prep", -nv_mhsp, 0.0, 1.0, 0.0)
+            + 6.0 * pass_b("nv_prep", 0.0, 0.0, 1.0, 0.0)
+            + 4.0 * pass_b("nv_prep", nv_mhsp, 0.0, 1.0, 0.0)
+            + pass_b("nv_prep", 2.0 * nv_mhsp, 0.0, 1.0, 0.0)) / 16.0;
+  }
+  r = 0.0;
+  g = 0.0;
+  b = nv_mhv;
+  a = 1.0;
+}
+
+pass nv_matte_v : rgba32f {
+  let nv_mvsp = clamp(param("matte_blur"), 0.0, 100.0) * 0.5;
+  let nv_mvv = 0.0;
+  if (nv_mvsp < 0.0001) {
+    nv_mvv = pass_b("nv_matte_h", 0.0, 0.0, 1.0, 0.0);
+  } else {
+    nv_mvv = (pass_b("nv_matte_h", 0.0, -2.0 * nv_mvsp, 1.0, 0.0)
+            + 4.0 * pass_b("nv_matte_h", 0.0, -nv_mvsp, 1.0, 0.0)
+            + 6.0 * pass_b("nv_matte_h", 0.0, 0.0, 1.0, 0.0)
+            + 4.0 * pass_b("nv_matte_h", 0.0, nv_mvsp, 1.0, 0.0)
+            + pass_b("nv_matte_h", 0.0, 2.0 * nv_mvsp, 1.0, 0.0)) / 16.0;
+  }
+  r = 0.0;
+  g = 0.0;
+  b = nv_mvv;
+  a = 1.0;
+}
+
+shader {
+  let nv_sa = clamp(a, 0.0, 1.0);
+  let nv_keep = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+
+  // Color Correct Group on monochrome.
+  let nv_mono = clamp(pass_r("nv_prep", 0.0, 0.0, 1.0, 0.0), 0.0, 1.0);
+  let nv_gain = 1.0 + clamp(param("contrast"), -100.0, 100.0) / 100.0;
+  let nv_off = clamp(param("brightness"), -100.0, 100.0) / 200.0;
+  let nv_exp = pow(2.0, -clamp(param("gamma"), -100.0, 100.0) / 100.0);
+  let nv_cc = pow(clamp((nv_mono - 0.5) * nv_gain + 0.5 + nv_off, 0.0, 1.0), nv_exp);
+
+  // Grain Group: procedural signed grain at grain_size cells; softness blends sharp cell hash to smooth noise.
+  let nv_gamt = clamp(param("grain_amount"), 0.0, 100.0) / 100.0;
+  let nv_mc = nv_cc;
+  if (nv_gamt > 0.0001) {
+    let nv_gsize = max(clamp(param("grain_size"), 1.0, 16.0), 0.001);
+    let nv_gsoft = clamp(param("grain_softness"), 0.0, 100.0) / 100.0;
+    let nv_gu = x / nv_gsize;
+    let nv_gv = y / nv_gsize;
+    let nv_sharp = hash3(floor(nv_gu) * 0.731 + 1.3, floor(nv_gv) * 0.917 + 5.7, frame * 1.37 + 11.3) * 2.0 - 1.0;
+    let nv_smooth = noise2(nv_gu + 0.5, nv_gv + 0.5, frame * 1.93 + 5.1) * 2.0 - 1.0;
+    let nv_gn = mix(nv_sharp, nv_smooth, nv_gsoft);
+    nv_mc = clamp(nv_cc + nv_gn * nv_gamt * 0.5, 0.0, 1.0);
+  }
+
+  // Tint Group: grayscale multiplied by tint color at tint_opacity.
+  let nv_tr = clamp(param_r("tint_color"), 0.0, 1.0);
+  let nv_tg = clamp(param_g("tint_color"), 0.0, 1.0);
+  let nv_tb = clamp(param_b("tint_color"), 0.0, 1.0);
+  let nv_to = clamp(param("tint_opacity"), 0.0, 100.0) / 100.0;
+  let nv_br = mix(nv_mc, nv_mc * nv_tr, nv_to);
+  let nv_bg = mix(nv_mc, nv_mc * nv_tg, nv_to);
+  let nv_bb = mix(nv_mc, nv_mc * nv_tb, nv_to);
+
+  // Glow Group: blurred highlight times gain, tinted, blended Add or Screen.
+  let nv_ggain = clamp(param("glow_brightness"), 0.0, 100.0) / 50.0;
+  let nv_glow = clamp(pass_g("nv_glow_v", 0.0, 0.0, 1.0, 0.0), 0.0, 1.0) * nv_ggain;
+  let nv_glr = clamp(nv_glow * nv_tr, 0.0, 1.0);
+  let nv_glg = clamp(nv_glow * nv_tg, 0.0, 1.0);
+  let nv_glb = clamp(nv_glow * nv_tb, 0.0, 1.0);
+  let nv_fr = nv_br;
+  let nv_fg = nv_bg;
+  let nv_fb = nv_bb;
+  if (param_enum_is("glow_blend", "Add")) {
+    nv_fr = clamp(nv_br + nv_glow * nv_tr, 0.0, 1.0);
+    nv_fg = clamp(nv_bg + nv_glow * nv_tg, 0.0, 1.0);
+    nv_fb = clamp(nv_bb + nv_glow * nv_tb, 0.0, 1.0);
+  } else {
+    nv_fr = 1.0 - (1.0 - nv_br) * (1.0 - nv_glr);
+    nv_fg = 1.0 - (1.0 - nv_bg) * (1.0 - nv_glg);
+    nv_fb = 1.0 - (1.0 - nv_bb) * (1.0 - nv_glb);
+  }
+
+  // Matte gate: selected luma band (blurred by matte_blur) blends original mono -> filtered night vision.
+  let nv_matte = clamp(pass_b("nv_matte_v", 0.0, 0.0, 1.0, 0.0), 0.0, 1.0);
+  let nv_or = mix(nv_mono, clamp(nv_fr, 0.0, 1.0), nv_matte);
+  let nv_og = mix(nv_mono, clamp(nv_fg, 0.0, 1.0), nv_matte);
+  let nv_ob = mix(nv_mono, clamp(nv_fb, 0.0, 1.0), nv_matte);
+  if (param_enum_is("view", "Matte")) {
+    nv_or = nv_matte;
+    nv_og = nv_matte;
+    nv_ob = nv_matte;
+  }
+
+  // Premultiplied output; alpha preserved; Mix with Original blends back to source.
+  r = clamp(mix(nv_or * nv_sa, r, nv_keep), 0.0, 1.0);
+  g = clamp(mix(nv_og * nv_sa, g, nv_keep), 0.0, 1.0);
+  b = clamp(mix(nv_ob * nv_sa, b, nv_keep), 0.0, 1.0);
+  a = nv_sa;
+}

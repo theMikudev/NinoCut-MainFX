@@ -1,0 +1,236 @@
+// Magic Bullet Mojo II - NinoCut MainFX clean-room remake (v3)
+// Clean-room single-pass cinematic color grade from public Maxon Magic Bullet Mojo II
+// control documentation. Direct color math, no camera LUTs, alpha preserved.
+output rgba8;
+
+fn mj_luma(rr, gg, bb) = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
+fn mj_max(rr, gg, bb) = max(max(rr, gg), bb);
+fn mj_min(rr, gg, bb) = min(min(rr, gg), bb);
+fn mj_hue(rr, gg, bb) =
+  (mj_max(rr, gg, bb) - mj_min(rr, gg, bb) < 0.00001) ? 0.0 :
+  ((mj_max(rr, gg, bb) == rr)
+    ? mod((gg - bb) / (mj_max(rr, gg, bb) - mj_min(rr, gg, bb)), 6.0) / 6.0
+    : ((mj_max(rr, gg, bb) == gg)
+      ? ((bb - rr) / (mj_max(rr, gg, bb) - mj_min(rr, gg, bb)) + 2.0) / 6.0
+      : ((rr - gg) / (mj_max(rr, gg, bb) - mj_min(rr, gg, bb)) + 4.0) / 6.0));
+fn mj_skin(rr, gg, bb) =
+  smoothstep(0.015, 0.04, mj_hue(rr, gg, bb)) * (1.0 - smoothstep(0.115, 0.15, mj_hue(rr, gg, bb)))
+  * smoothstep(0.04, 0.12, mj_max(rr, gg, bb) - mj_min(rr, gg, bb))
+  * smoothstep(0.08, 0.22, mj_luma(rr, gg, bb)) * (1.0 - smoothstep(0.88, 1.0, mj_luma(rr, gg, bb)));
+fn mj_sc(vv, kk) = mix(clamp(vv, 0.0, 1.0), clamp(vv, 0.0, 1.0) * clamp(vv, 0.0, 1.0) * (3.0 - 2.0 * clamp(vv, 0.0, 1.0)), kk);
+fn mj_dec(vv, pf) =
+  (pf == 1.0) ? mj_sc(vv, 0.42)
+  : (pf == 2.0) ? mj_sc(pow(clamp((vv - 0.05) / 0.90, 0.0, 1.0), 1.18), 0.60)
+  : (pf == 3.0) ? mj_sc(pow(clamp((vv - 0.08) / 0.86, 0.0, 1.0), 1.35), 0.68)
+  : vv;
+
+shader {
+  let mj_sa = clamp(a, 0.0, 1.0);
+  let mj_inv = (mj_sa > 0.00001) ? 1.0 / mj_sa : 0.0;
+  let mj_sr = clamp(r * mj_inv, 0.0, 1.0);
+  let mj_sg = clamp(g * mj_inv, 0.0, 1.0);
+  let mj_sb = clamp(b * mj_inv, 0.0, 1.0);
+
+  // Effective controls: preset overrides the manual parameters unless preset == None.
+  let mj_pe = param_enum("preset");
+  let mj_mv = param("mojo");
+  let mj_tv = param("mojo_tint");
+  let mj_pv = param("punch");
+  let mj_bv = param("bleach");
+  let mj_fv = param("fade");
+  let mj_bsv = param("blue_squeeze");
+  let mj_ssv = param("skin_squeeze");
+  let mj_vgv = param("vignette");
+  let mj_exv = param("exposure");
+  let mj_wv = param("cool_warm");
+  let mj_gmv = param("green_magenta");
+  let mj_syv = param("skin_yellow_pink");
+  if (mj_pe == 1.0) {
+    mj_mv = 60.0; mj_tv = 35.0; mj_pv = 30.0; mj_bv = 10.0; mj_fv = 0.0;
+    mj_bsv = 25.0; mj_ssv = 30.0; mj_vgv = 15.0; mj_exv = 0.0; mj_wv = 5.0; mj_gmv = 0.0; mj_syv = 10.0;
+  } else if (mj_pe == 2.0) {
+    mj_mv = 80.0; mj_tv = 15.0; mj_pv = 55.0; mj_bv = 20.0; mj_fv = 0.0;
+    mj_bsv = 40.0; mj_ssv = 40.0; mj_vgv = 30.0; mj_exv = 5.0; mj_wv = 10.0; mj_gmv = -3.0; mj_syv = 15.0;
+  } else if (mj_pe == 3.0) {
+    mj_mv = 45.0; mj_tv = 0.0; mj_pv = 45.0; mj_bv = 75.0; mj_fv = 5.0;
+    mj_bsv = 10.0; mj_ssv = 15.0; mj_vgv = 20.0; mj_exv = 0.0; mj_wv = 0.0; mj_gmv = 0.0; mj_syv = 0.0;
+  } else if (mj_pe == 4.0) {
+    mj_mv = 40.0; mj_tv = 60.0; mj_pv = 25.0; mj_bv = 15.0; mj_fv = 0.0;
+    mj_bsv = 55.0; mj_ssv = 20.0; mj_vgv = 10.0; mj_exv = 0.0; mj_wv = -20.0; mj_gmv = 4.0; mj_syv = 5.0;
+  } else if (mj_pe == 5.0) {
+    mj_mv = 25.0; mj_tv = -25.0; mj_pv = -15.0; mj_bv = 20.0; mj_fv = 55.0;
+    mj_bsv = 15.0; mj_ssv = 20.0; mj_vgv = 35.0; mj_exv = 3.0; mj_wv = 12.0; mj_gmv = 5.0; mj_syv = -10.0;
+  }
+  let mj_stv = clamp(param("strength"), 0.0, 100.0) / 100.0;
+
+  if ((mj_stv <= 0.0001) || (mj_sa <= 0.00001)) {
+    // Neutral early-out: Strength 0 (or fully transparent pixel) returns the source unchanged.
+    r = clamp(sample_r(0.0, 0.0), 0.0, 1.0);
+    g = clamp(sample_g(0.0, 0.0), 0.0, 1.0);
+    b = clamp(sample_b(0.0, 0.0), 0.0, 1.0);
+    a = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+  } else {
+    // 1) Footage interpretation ("My Footage Is").
+    let mj_pf = param_enum("footage");
+    let mj_r = mj_dec(mj_sr, mj_pf);
+    let mj_g = mj_dec(mj_sg, mj_pf);
+    let mj_b = mj_dec(mj_sb, mj_pf);
+    let mj_fs = (mj_pf == 1.0) ? 1.06 : ((mj_pf == 2.0) ? 1.14 : ((mj_pf == 3.0) ? 1.18 : 1.0));
+    if (mj_fs > 1.0001) {
+      let mj_fl = mj_luma(mj_r, mj_g, mj_b);
+      mj_r = clamp(mix(mj_fl, mj_r, mj_fs), 0.0, 1.0);
+      mj_g = clamp(mix(mj_fl, mj_g, mj_fs), 0.0, 1.0);
+      mj_b = clamp(mix(mj_fl, mj_b, mj_fs), 0.0, 1.0);
+    }
+
+    // 2) Corrections: exposure, cool/warm, green/magenta.
+    let mj_eg = exp2(clamp(mj_exv, -100.0, 100.0) / 50.0);
+    let mj_wt = clamp(mj_wv, -100.0, 100.0) / 100.0;
+    let mj_gm = clamp(mj_gmv, -100.0, 100.0) / 100.0;
+    mj_r = mj_r * mj_eg * (1.0 + 0.20 * mj_wt) * (1.0 + 0.06 * mj_gm);
+    mj_g = mj_g * mj_eg * (1.0 + 0.02 * mj_wt) * (1.0 - 0.15 * mj_gm);
+    mj_b = mj_b * mj_eg * (1.0 - 0.20 * mj_wt) * (1.0 + 0.06 * mj_gm);
+    mj_r = clamp(mj_r, 0.0, 1.5);
+    mj_g = clamp(mj_g, 0.0, 1.5);
+    mj_b = clamp(mj_b, 0.0, 1.5);
+
+    // 3) Mojo: contrast, warm highlights, tinted cool shadows, skin-protected.
+    let mj_m = clamp(mj_mv, 0.0, 100.0) / 100.0;
+    let mj_t = clamp(mj_tv, -100.0, 100.0) / 100.0;
+    let mj_sk = mj_skin(mj_r, mj_g, mj_b);
+    if (mj_m > 0.0001) {
+      let mj_l0 = clamp(mj_luma(mj_r, mj_g, mj_b), 0.0, 1.0);
+      let mj_ck = mj_m * 0.62 * (1.0 - 0.30 * mj_sk);
+      mj_r = mj_sc(mj_r, mj_ck);
+      mj_g = mj_sc(mj_g, mj_ck);
+      mj_b = mj_sc(mj_b, mj_ck);
+      let mj_hw = smoothstep(0.42, 1.0, mj_l0) * mj_m * (1.0 - 0.45 * mj_sk) * 0.75;
+      mj_r = mj_r * (1.0 + 0.22 * mj_hw) + 0.035 * mj_hw;
+      mj_g = mj_g * (1.0 + 0.04 * mj_hw);
+      mj_b = mj_b * (1.0 - 0.18 * mj_hw);
+      let mj_sw = (1.0 - smoothstep(0.0, 0.52, mj_l0)) * mj_m * (1.0 - 0.55 * mj_sk) * 0.85;
+      let mj_shr = (mj_t >= 0.0) ? (-0.05 - 0.02 * mj_t) : (-0.05 + 0.14 * (-mj_t));
+      let mj_shg = (mj_t >= 0.0) ? (0.01 + 0.05 * mj_t) : 0.01;
+      let mj_shb = (mj_t >= 0.0) ? (0.09 - 0.06 * mj_t) : (0.09 - 0.15 * (-mj_t));
+      mj_r = mj_r + mj_shr * mj_sw;
+      mj_g = mj_g + mj_shg * mj_sw;
+      mj_b = mj_b + mj_shb * mj_sw;
+    }
+    let mj_sk2 = mj_skin(clamp(mj_r, 0.0, 1.0), clamp(mj_g, 0.0, 1.0), clamp(mj_b, 0.0, 1.0));
+
+    // 4) Punch It: shadow contrast, skin protected.
+    let mj_p = clamp(mj_pv, -100.0, 100.0) / 100.0;
+    if (abs(mj_p) > 0.0001) {
+      let mj_pl = clamp(mj_luma(mj_r, mj_g, mj_b), 0.0, 1.0);
+      let mj_pw = (1.0 - smoothstep(0.0, 0.55, mj_pl)) * (1.0 - 0.55 * mj_sk2);
+      let mj_pd = -0.16 * mj_p * mj_pw;
+      mj_r = mj_r + mj_pd;
+      mj_g = mj_g + mj_pd;
+      mj_b = mj_b + mj_pd;
+    }
+
+    // 5) Bleach It: saturation (positive = bleach, negative = richer color).
+    let mj_bv2 = clamp(mj_bv, -100.0, 100.0) / 100.0;
+    if (abs(mj_bv2) > 0.0001) {
+      let mj_bl = clamp(mj_luma(mj_r, mj_g, mj_b), 0.0, 1.0);
+      let mj_bsf = (mj_bv2 >= 0.0) ? (1.0 - 0.78 * mj_bv2) : (1.0 + 0.70 * (-mj_bv2));
+      mj_r = mix(mj_bl, mj_r, mj_bsf);
+      mj_g = mix(mj_bl, mj_g, mj_bsf);
+      mj_b = mix(mj_bl, mj_b, mj_bsf);
+      if (mj_bv2 > 0.0) {
+        let mj_bck = 0.20 * mj_bv2;
+        mj_r = mix(mj_r, mj_sc(mj_r, 1.0), mj_bck);
+        mj_g = mix(mj_g, mj_sc(mj_g, 1.0), mj_bck);
+        mj_b = mix(mj_b, mj_sc(mj_b, 1.0), mj_bck);
+      }
+    }
+
+    // 6) Fade It: lifted matte blacks.
+    let mj_f = clamp(mj_fv, 0.0, 100.0) / 100.0;
+    if (mj_f > 0.0001) {
+      mj_r = mj_r * (1.0 - 0.20 * mj_f) + 0.12 * mj_f;
+      mj_g = mj_g * (1.0 - 0.20 * mj_f) + 0.12 * mj_f;
+      mj_b = mj_b * (1.0 - 0.20 * mj_f) + 0.12 * mj_f;
+    }
+
+    // 7) Blue Squeeze: compress blue-hued pixels toward a single azure chroma direction.
+    let mj_bs = clamp(mj_bsv, 0.0, 100.0) / 100.0;
+    if (mj_bs > 0.0001) {
+      let mj_cr = clamp(mj_r, 0.0, 1.0);
+      let mj_cg = clamp(mj_g, 0.0, 1.0);
+      let mj_cb = clamp(mj_b, 0.0, 1.0);
+      let mj_bh = mj_hue(mj_cr, mj_cg, mj_cb);
+      let mj_bw = (1.0 - smoothstep(0.06, 0.12, abs(mj_bh - 0.62))) * smoothstep(0.06, 0.16, mj_max(mj_cr, mj_cg, mj_cb) - mj_min(mj_cr, mj_cg, mj_cb));
+      if (mj_bw > 0.0001) {
+        let mj_bl2 = mj_luma(mj_cr, mj_cg, mj_cb);
+        let mj_ba = max(mj_cb - mj_bl2, 0.0);
+        let mj_tq = 0.58 * mj_bs * mj_bw;
+        mj_r = mix(mj_r, mj_bl2 - 0.154 * mj_ba, mj_tq);
+        mj_g = mix(mj_g, mj_bl2 - 0.055 * mj_ba, mj_tq);
+        mj_b = mix(mj_b, mj_bl2 + 1.000 * mj_ba, mj_tq);
+      }
+    }
+
+    // 8) Skin Squeeze: pull skin chroma toward one unified warm direction.
+    let mj_ss = clamp(mj_ssv, 0.0, 100.0) / 100.0;
+    if ((mj_ss > 0.0001) && (mj_sk2 > 0.001)) {
+      let mj_cr2 = clamp(mj_r, 0.0, 1.0);
+      let mj_cg2 = clamp(mj_g, 0.0, 1.0);
+      let mj_cb2 = clamp(mj_b, 0.0, 1.0);
+      let mj_sl = mj_luma(mj_cr2, mj_cg2, mj_cb2);
+      let mj_rm = max(mj_cr2 - mj_sl, 0.0);
+      let mj_ssq = 0.62 * mj_ss * mj_sk2;
+      let mj_tr = mj_sl + 0.50 * mj_rm;
+      let mj_tg = mj_sl - 0.05 * mj_rm;
+      let mj_tb = mj_sl - 0.95 * mj_rm;
+      mj_r = mix(mj_r, mj_tr, mj_ssq);
+      mj_g = mix(mj_g, mj_tg, mj_ssq);
+      mj_b = mix(mj_b, mj_tb, mj_ssq);
+      let mj_sd = 1.0 - 0.12 * mj_ss * mj_sk2;
+      mj_r = mj_sl + (mj_r - mj_sl) * mj_sd;
+      mj_g = mj_sl + (mj_g - mj_sl) * mj_sd;
+      mj_b = mj_sl + (mj_b - mj_sl) * mj_sd;
+    }
+
+    // 9) Skin Yellow/Pink (negative = yellower, positive = pinker), targeted to skin hues.
+    let mj_sy = clamp(mj_syv, -100.0, 100.0) / 100.0;
+    if ((abs(mj_sy) > 0.0001) && (mj_sk2 > 0.001)) {
+      let mj_syp = max(mj_sy, 0.0) * mj_sk2;
+      let mj_syn = max(-mj_sy, 0.0) * mj_sk2;
+      mj_r = mj_r + 0.050 * mj_syp + 0.020 * mj_syn;
+      mj_g = mj_g - 0.025 * mj_syp + 0.045 * mj_syn;
+      mj_b = mj_b + 0.040 * mj_syp - 0.055 * mj_syn;
+    }
+
+    // 10) Vignette It.
+    let mj_vg = clamp(mj_vgv, 0.0, 100.0) / 100.0;
+    if (mj_vg > 0.0001) {
+      let mj_u = ((x + 0.5) / max(width, 1.0)) * 2.0 - 1.0;
+      let mj_v = ((y + 0.5) / max(height, 1.0)) * 2.0 - 1.0;
+      let mj_vd = sqrt(mj_u * mj_u + mj_v * mj_v);
+      let mj_vw = smoothstep(0.55, 1.30, mj_vd);
+      let mj_vk = 1.0 - 0.48 * mj_vg * mj_vw;
+      mj_r = mj_r * mj_vk;
+      mj_g = mj_g * mj_vk;
+      mj_b = mj_b * mj_vk;
+    }
+
+    // 11) Strength blend and premultiply.
+    let mj_or = clamp(mix(mj_sr, clamp(mj_r, 0.0, 1.0), mj_stv), 0.0, 1.0);
+    let mj_og = clamp(mix(mj_sg, clamp(mj_g, 0.0, 1.0), mj_stv), 0.0, 1.0);
+    let mj_ob = clamp(mix(mj_sb, clamp(mj_b, 0.0, 1.0), mj_stv), 0.0, 1.0);
+
+    // 12) Show Skin Overlay (diagnostic grid over recognized skin hues).
+    if (param_bool("show_skin_overlay")) {
+      if ((mj_sk2 > 0.35) && ((mod(floor(x), 8.0) < 1.0) || (mod(floor(y), 8.0) < 1.0))) {
+        mj_or = mix(mj_or, 0.15, 0.85);
+        mj_og = mix(mj_og, 1.00, 0.85);
+        mj_ob = mix(mj_ob, 0.35, 0.85);
+      }
+    }
+    r = clamp(mj_or * mj_sa, 0.0, 1.0);
+    g = clamp(mj_og * mj_sa, 0.0, 1.0);
+    b = clamp(mj_ob * mj_sa, 0.0, 1.0);
+    a = mj_sa;
+  }
+}

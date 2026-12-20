@@ -1,0 +1,133 @@
+// Flashbulbs - NinoCut MainFX (v3)
+// Clean-room remake from public Boris FX Sapphire 2027 documentation (S_Flashbulbs, Other Lighting).
+// Single pass: procedural press-camera flashbulbs. Per-frame seeded flashes with style profiles
+// (Classic, Soft, Star, Ring), per-flash size/brightness variation, Hold Frames decay trail,
+// optional restricting matte, Combine modes and Affect Alpha.
+output rgba8;
+
+fn fb_luma(c0, c1, c2) = 0.2126 * c0 + 0.7152 * c1 + 0.0722 * c2;
+
+fn fb_mluma(px, py, ft) =
+  input_r("matte", px, py, ft, 0.0) * 0.2126 +
+  input_g("matte", px, py, ft, 0.0) * 0.7152 +
+  input_b("matte", px, py, ft, 0.0) * 0.0722;
+
+// Radial flash profile by style: 0 Classic (core + halo + cross spikes), 1 Soft (broad halo),
+// 2 Star (core + 4 long thin diffraction spikes), 3 Ring (annular halo + core).
+// dxn/dyn are pixel offsets normalized by the flash radii; d = sqrt(dxn^2 + dyn^2).
+fn fb_profile(st, dxn, dyn, d) =
+  (st < 0.5) ? (exp(-3.2 * d * d) + 0.30 / (1.0 + 2.5 * d * d) + 0.34 / ((1.0 + 64.0 * dxn * dxn) * (1.0 + 3.0 * dyn * dyn)) + 0.34 / ((1.0 + 64.0 * dyn * dyn) * (1.0 + 3.0 * dxn * dxn))) :
+  (st < 1.5) ? (exp(-2.0 * d * d) + 0.16 / (1.0 + 1.2 * d * d) + 0.06 / ((1.0 + 16.0 * dxn * dxn) * (1.0 + 4.0 * dyn * dyn)) + 0.06 / ((1.0 + 16.0 * dyn * dyn) * (1.0 + 4.0 * dxn * dxn))) :
+  (st < 2.5) ? (0.75 * exp(-6.0 * d * d) + 0.55 / ((1.0 + 90.0 * dxn * dxn) * (1.0 + 2.2 * dyn * dyn)) + 0.55 / ((1.0 + 90.0 * dyn * dyn) * (1.0 + 2.2 * dxn * dxn)) + 0.30 / ((1.0 + 45.0 * (dxn + dyn) * (dxn + dyn)) * (1.0 + 1.1 * (dxn - dyn) * (dxn - dyn))) + 0.30 / ((1.0 + 45.0 * (dxn - dyn) * (dxn - dyn)) * (1.0 + 1.1 * (dxn + dyn) * (dxn + dyn)))) :
+  (0.85 * exp(-pow((d - 0.72) / 0.18, 2.0)) + 0.45 * exp(-7.0 * d * d));
+
+shader {
+  let fb_all = param_enum_is("opacity", "All Opaque");
+  let fb_sa = fb_all ? 1.0 : clamp(a, 0.0, 1.0);
+  let fb_sr = clamp(r, 0.0, 1.0);
+  let fb_sg = clamp(g, 0.0, 1.0);
+  let fb_sb = clamp(b, 0.0, 1.0);
+
+  let fb_bri = clamp(param("brightness"), 0.0, 50.0);
+  let fb_flashes = clamp(round(param_int("flashes")), 0.0, 8.0);
+  let fb_bgb = clamp(param("bg_brightness"), 0.0, 10.0);
+
+  // Flash radiance (white) accumulated over the Hold Frames trail.
+  let fb_f = 0.0;
+  if ((fb_bri > 0.0) && (fb_flashes >= 0.5)) {
+    // Optional restricting matte: white areas get flashbulbs, black none; full coverage when absent.
+    let fb_mat = 1.0;
+    if (input_available("matte")) {
+      let fb_mv = 0.0;
+      if (param_enum_is("matte_use", "Alpha")) {
+        fb_mv = clamp(input_a("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+      } else {
+        fb_mv = clamp(fb_mluma(x, y, 0.0), 0.0, 1.0);
+      }
+      if (param_bool("invert_matte")) {
+        fb_mv = 1.0 - fb_mv;
+      }
+      fb_mat = fb_mv;
+    }
+    let fb_energy = fb_bri * fb_mat;
+    if (fb_energy > 0.000001) {
+      let fb_seed = clamp(param("seed"), 0.0, 1000.0);
+      let fb_vary = clamp(param("vary_brightness"), 0.0, 1.0);
+      let fb_rand = clamp(param("flash_randomness"), 0.0, 1.0);
+      let fb_size = clamp(param("flash_size"), 0.0, 8.0);
+      let fb_relx = clamp(param_x("flash_size_rel"), 0.0, 8.0);
+      let fb_rely = clamp(param_y("flash_size_rel"), 0.0, 8.0);
+      let fb_gamma = clamp(param("flash_gamma"), 0.1, 10.0);
+      let fb_hold = clamp(round(param_int("hold_frames")), 0.0, 3.0);
+      let fb_decay = clamp(param("flash_decay_rate"), 0.0, 1.0);
+      let fb_style = param_enum("flash_style");
+      let fb_flip = param_bool("flip_vertically");
+      // Base flash radius: Flash Size * 6.5% of the shorter frame side (at least 1 px).
+      let fb_base = max(1.0, fb_size * 0.065 * min(width, height));
+      let fb_age = 0.0;
+      let fb_dec = 1.0;
+      while ((fb_age <= fb_hold) && (fb_age <= frame)) {
+        let fb_ff = frame - fb_age;
+        // Per-frame active count: Flash Randomness interpolates between always Flashes and random 0..Flashes.
+        let fb_n = min(round(fb_flashes * mix(1.0, hash1(fb_ff * 1.37 + fb_seed * 9.13 + 0.5), fb_rand)), 8.0);
+        for (let fb_j = 0.0; fb_j < fb_n; fb_j += 1.0) {
+          let fb_cell = fb_ff + fb_seed * 17.31;
+          let fb_h1 = hash3(fb_j * 1.73 + 0.13, fb_cell * 2.11 + 1.7, fb_seed * 3.17 + 0.4);
+          let fb_h2 = hash3(fb_j * 2.39 + 4.21, fb_cell * 1.57 + 9.2, fb_seed * 1.91 + 8.8);
+          let fb_h3 = hash3(fb_j * 3.11 + 7.77, fb_cell * 0.93 + 4.4, fb_seed * 2.63 + 2.1);
+          let fb_px = fb_h1 * width;
+          let fb_py = fb_flip ? ((1.0 - fb_h2) * height) : (fb_h2 * height);
+          let fb_sj = fb_base * mix(0.55, 1.45, fract(fb_h3 * 7.13));
+          let fb_rx = max(fb_sj * fb_relx, 0.25);
+          let fb_ry = max(fb_sj * fb_rely, 0.25);
+          let fb_dxn = (x + 0.5 - fb_px) / fb_rx;
+          let fb_dyn = (y + 0.5 - fb_py) / fb_ry;
+          let fb_d = sqrt(fb_dxn * fb_dxn + fb_dyn * fb_dyn);
+          if (fb_d < 4.5) {
+            let fb_p = pow(clamp(fb_profile(fb_style, fb_dxn, fb_dyn, fb_d), 0.0, 1.0), fb_gamma);
+            let fb_ev = fb_dec * mix(1.0 - fb_vary, 1.0 + fb_vary, fract(fb_h3 * 13.7));
+            fb_f += fb_energy * fb_ev * fb_p;
+          }
+        }
+        fb_age += 1.0;
+        fb_dec = fb_dec * fb_decay;
+      }
+    }
+  }
+
+  // Clamp flash radiance to a sane range for compositing.
+  let fb_light = clamp(fb_f, 0.0, 8.0);
+
+  // Background is the current layer; premultiplied RGBA8 channels, scaled by Bg Brightness.
+  let fb_bgr = fb_sr * fb_bgb;
+  let fb_bgg = fb_sg * fb_bgb;
+  let fb_bgbv = fb_sb * fb_bgb;
+
+  // Combine: Add (default), Screen, or Flashes Only (flashes over transparent black).
+  let fb_cr = 0.0;
+  let fb_cg = 0.0;
+  let fb_cb = 0.0;
+  let fb_base_a = fb_sa;
+  if (param_enum_is("combine", "Add")) {
+    fb_cr = fb_bgr + fb_light;
+    fb_cg = fb_bgg + fb_light;
+    fb_cb = fb_bgbv + fb_light;
+  } else if (param_enum_is("combine", "Screen")) {
+    fb_cr = fb_bgr + fb_light - fb_bgr * fb_light;
+    fb_cg = fb_bgg + fb_light - fb_bgg * fb_light;
+    fb_cb = fb_bgbv + fb_light - fb_bgbv * fb_light;
+  } else {
+    fb_base_a = 0.0;
+  }
+
+  // Affect Alpha: max flash RGB (the white radiance) * Affect Alpha combined with background alpha.
+  let fb_fa = clamp(fb_light * max(param("affect_alpha"), 0.0), 0.0, 1.0);
+  let fb_oa = clamp(fb_base_a + fb_fa * (1.0 - fb_base_a), 0.0, 1.0);
+  if (fb_all) {
+    fb_oa = 1.0;
+  }
+  r = clamp(fb_cr, 0.0, fb_oa);
+  g = clamp(fb_cg, 0.0, fb_oa);
+  b = clamp(fb_cb, 0.0, fb_oa);
+  a = fb_oa;
+}

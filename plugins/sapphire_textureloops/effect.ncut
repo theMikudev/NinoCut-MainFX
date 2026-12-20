@@ -1,0 +1,318 @@
+// TextureLoops - NinoCut MainFX (v3)
+// Clean-room remake of Boris FX Sapphire 2027 TextureLoops (S_TextureLoops) from public documentation.
+// Overlapping loop shapes: three noise-field contour sets (unrolled, no loops) with shared/relative frequency,
+// per-set thickness and colour, Combine Loops (Add/Screen/Diff/Comp), ramped noise background, invert, grade,
+// combine and mask.
+output rgba8;
+
+fn lp_ramp(a0, a1, a2, a3, a4, tt, f1, f2, f3) =
+  ((f1 < 0.5) && (f2 < 0.5) && (f3 < 0.5)) ? mix(a0, a4, tt) :
+  ((f1 > 0.5) && (f2 < 0.5) && (f3 < 0.5)) ? ((tt < 0.5) ? mix(a0, a1, tt * 2.0) : mix(a1, a4, (tt - 0.5) * 2.0)) :
+  ((f1 < 0.5) && (f2 > 0.5) && (f3 < 0.5)) ? ((tt < 0.5) ? mix(a0, a2, tt * 2.0) : mix(a2, a4, (tt - 0.5) * 2.0)) :
+  ((f1 < 0.5) && (f2 < 0.5) && (f3 > 0.5)) ? ((tt < 0.5) ? mix(a0, a3, tt * 2.0) : mix(a3, a4, (tt - 0.5) * 2.0)) :
+  (f3 < 0.5) ? ((tt < 0.33333334) ? mix(a0, a1, tt * 3.0) : ((tt < 0.6666667) ? mix(a1, a2, (tt - 0.33333334) * 3.0) : mix(a2, a4, (tt - 0.6666667) * 3.0))) :
+  (f2 < 0.5) ? ((tt < 0.33333334) ? mix(a0, a1, tt * 3.0) : ((tt < 0.6666667) ? mix(a1, a3, (tt - 0.33333334) * 3.0) : mix(a3, a4, (tt - 0.6666667) * 3.0))) :
+  (f1 < 0.5) ? ((tt < 0.33333334) ? mix(a0, a2, tt * 3.0) : ((tt < 0.6666667) ? mix(a2, a3, (tt - 0.33333334) * 3.0) : mix(a3, a4, (tt - 0.6666667) * 3.0))) :
+  ((tt < 0.25) ? mix(a0, a1, tt * 4.0) : ((tt < 0.5) ? mix(a1, a2, (tt - 0.25) * 4.0) : ((tt < 0.75) ? mix(a2, a3, (tt - 0.5) * 4.0) : mix(a3, a4, (tt - 0.75) * 4.0))));
+
+// Pass 1-3: optional Mask input -> monochrome matte (Luma of straight RGB, or Alpha), 5-tap separable blur.
+pass lp_mask_prep : rgba32f {
+  let lp_mp = 0.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    let lp_mpa = clamp(input_a("mask", x, y, 0.0, 0.0), 0.0, 1.0);
+    if (param_enum_is("mask_use", "Alpha")) {
+      lp_mp = lp_mpa;
+    } else {
+      let lp_minv = (lp_mpa > 0.00001) ? (1.0 / lp_mpa) : 0.0;
+      let lp_mr = clamp(input_r("mask", x, y, 0.0, 0.0) * lp_minv, 0.0, 1.0);
+      let lp_mg = clamp(input_g("mask", x, y, 0.0, 0.0) * lp_minv, 0.0, 1.0);
+      let lp_mb = clamp(input_b("mask", x, y, 0.0, 0.0) * lp_minv, 0.0, 1.0);
+      lp_mp = clamp(0.2126 * lp_mr + 0.7152 * lp_mg + 0.0722 * lp_mb, 0.0, 1.0);
+    }
+  }
+  r = lp_mp;
+  g = lp_mp;
+  b = lp_mp;
+  a = 1.0;
+}
+
+pass lp_mask_h : rgba32f {
+  let lp_mhs = clamp(param("blur_mask"), 0.0, 100.0);
+  let lp_mha = 0.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    if (lp_mhs < 0.0001) {
+      lp_mha = pass_r("lp_mask_prep", 0.0, 0.0, 1.0, 0.0);
+    } else {
+      let lp_mhw = 0.0;
+      for (let lp_mhi = -2.0; lp_mhi <= 2.0; lp_mhi = lp_mhi + 1.0) {
+        let lp_mhwt = exp(-0.5 * lp_mhi * lp_mhi);
+        lp_mhw = lp_mhw + lp_mhwt;
+        lp_mha = lp_mha + lp_mhwt * pass_r("lp_mask_prep", lp_mhi * lp_mhs, 0.0, 1.0, 0.0);
+      }
+      lp_mha = lp_mha / max(lp_mhw, 0.000001);
+    }
+  }
+  r = clamp(lp_mha, 0.0, 1.0);
+  g = clamp(lp_mha, 0.0, 1.0);
+  b = clamp(lp_mha, 0.0, 1.0);
+  a = 1.0;
+}
+
+pass lp_mask_v : rgba32f {
+  let lp_mvs = clamp(param("blur_mask"), 0.0, 100.0);
+  let lp_mva = 0.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    if (lp_mvs < 0.0001) {
+      lp_mva = pass_r("lp_mask_h", 0.0, 0.0, 1.0, 0.0);
+    } else {
+      let lp_mvw = 0.0;
+      for (let lp_mvi = -2.0; lp_mvi <= 2.0; lp_mvi = lp_mvi + 1.0) {
+        let lp_mvwt = exp(-0.5 * lp_mvi * lp_mvi);
+        lp_mvw = lp_mvw + lp_mvwt;
+        lp_mva = lp_mva + lp_mvwt * pass_r("lp_mask_h", 0.0, lp_mvi * lp_mvs, 1.0, 0.0);
+      }
+      lp_mva = lp_mva / max(lp_mvw, 0.000001);
+    }
+  }
+  r = clamp(lp_mva, 0.0, 1.0);
+  g = clamp(lp_mva, 0.0, 1.0);
+  b = clamp(lp_mva, 0.0, 1.0);
+  a = 1.0;
+}
+
+shader {
+  let lp_sr = r;
+  let lp_sg = g;
+  let lp_sb = b;
+  let lp_sa = clamp(a, 0.0, 1.0);
+  let lp_w = max(width, 1.0);
+  let lp_h = max(height, 1.0);
+  let lp_min = min(lp_w, lp_h);
+  let lp_ux = (x - (lp_w - 1.0) * 0.5) / lp_min;
+  let lp_uy = (y - (lp_h - 1.0) * 0.5) / lp_min;
+  let lp_sx = clamp(param_x("shift"), -100.0, 100.0);
+  let lp_sy = clamp(param_y("shift"), -100.0, 100.0);
+
+  // Shared pattern/loop settings.
+  let lp_freq = clamp(param("frequency"), 0.01, 100.0);
+  let lp_fe = min(lp_freq, 0.5 * lp_min);
+  let lp_relx = clamp(param("frequency_rel_x"), 0.01, 100.0);
+  let lp_lf = clamp(param("loop_freq"), 1.0, 100.0);
+  let lp_phase = clamp(param("phase_start"), -1000.0, 1000.0) + clamp(param("phase_speed"), -64.0, 64.0) * time;
+  let lp_seed = clamp(param("seed"), 0.0, 10000.0) * 53.0 + 3.0;
+  let lp_th = clamp(param("thickness"), -1.0, 2.0);
+  let lp_soft = clamp(param("softness"), 0.01, 4.0);
+  let lp_sm = clamp(param("smooth"), 0.0, 8.0);
+  let lp_seff = clamp(lp_soft * (0.35 + 0.25 * lp_sm), 0.005, 2.0);
+  let lp_gain = 1.0 / (1.0 + 0.18 * lp_sm);
+  let lp_qx = (lp_ux + lp_sx) * lp_fe * lp_relx;
+  let lp_qy = (lp_uy + lp_sy) * lp_fe;
+
+  // Base noise scalar for the five-stop ramp background.
+  let lp_bn0 = noise2(lp_qx * 0.5 + 0.7, lp_qy * 0.5 - 0.4, lp_seed + 5.1);
+  let lp_bn1 = noise2(lp_qx * 0.85 - 3.1, lp_qy * 0.85 + 2.3, lp_seed + 23.7);
+  let lp_bt = clamp(((0.65 * lp_bn0 + 0.35 * lp_bn1) - 0.5) * 1.9 + 0.5, 0.0, 1.0);
+
+  // Three loop sets: each has its own noise field, relative frequency, phase offset, thickness and colour.
+  let lp_n1 = clamp((noise2(lp_qx + 0.31, lp_qy - 0.27, lp_seed + 11.3) - 0.5) * 1.7 + 0.5, 0.0, 1.0);
+  let lp_n2 = clamp((noise2(lp_qx * 0.97 - 1.37, lp_qy * 1.03 + 2.11, lp_seed + 47.9) - 0.5) * 1.7 + 0.5, 0.0, 1.0);
+  let lp_n3 = clamp((noise2(lp_qx * 1.05 + 3.41, lp_qy * 0.96 - 1.73, lp_seed + 83.3) - 0.5) * 1.7 + 0.5, 0.0, 1.0);
+  let lp_ring1 = 0.5 + 0.5 * cos(6.28318530718 * (lp_n1 * lp_lf * clamp(param("loops1_freq"), 0.01, 100.0) + lp_phase));
+  let lp_ring2 = 0.5 + 0.5 * cos(6.28318530718 * (lp_n2 * lp_lf * clamp(param("loops2_freq"), 0.01, 100.0) + lp_phase + 0.17));
+  let lp_ring3 = 0.5 + 0.5 * cos(6.28318530718 * (lp_n3 * lp_lf * clamp(param("loops3_freq"), 0.01, 100.0) + lp_phase + 0.33));
+  let lp_h1 = clamp(0.06 + 0.22 * (lp_th + clamp(param("loops1_thick"), -1.0, 1.0)), 0.01, 0.75);
+  let lp_h2 = clamp(0.06 + 0.22 * (lp_th + clamp(param("loops2_thick"), -1.0, 1.0)), 0.01, 0.75);
+  let lp_h3 = clamp(0.06 + 0.22 * (lp_th + clamp(param("loops3_thick"), -1.0, 1.0)), 0.01, 0.75);
+  let lp_p1 = clamp(smoothstep(1.0 - lp_h1 - lp_seff, 1.0 - lp_h1 + lp_seff, lp_ring1) * lp_gain, 0.0, 1.0);
+  let lp_p2 = clamp(smoothstep(1.0 - lp_h2 - lp_seff, 1.0 - lp_h2 + lp_seff, lp_ring2) * lp_gain, 0.0, 1.0);
+  let lp_p3 = clamp(smoothstep(1.0 - lp_h3 - lp_seff, 1.0 - lp_h3 + lp_seff, lp_ring3) * lp_gain, 0.0, 1.0);
+
+  // Per-set tinted loop layers (colour * brightness * ring profile).
+  let lp_l1r = lp_p1 * clamp(param("loops1_bright"), 0.0, 8.0) * clamp(param_r("loops1_color"), 0.0, 1.0);
+  let lp_l1g = lp_p1 * clamp(param("loops1_bright"), 0.0, 8.0) * clamp(param_g("loops1_color"), 0.0, 1.0);
+  let lp_l1b = lp_p1 * clamp(param("loops1_bright"), 0.0, 8.0) * clamp(param_b("loops1_color"), 0.0, 1.0);
+  let lp_l2r = lp_p2 * clamp(param("loops2_bright"), 0.0, 8.0) * clamp(param_r("loops2_color"), 0.0, 1.0);
+  let lp_l2g = lp_p2 * clamp(param("loops2_bright"), 0.0, 8.0) * clamp(param_g("loops2_color"), 0.0, 1.0);
+  let lp_l2b = lp_p2 * clamp(param("loops2_bright"), 0.0, 8.0) * clamp(param_b("loops2_color"), 0.0, 1.0);
+  let lp_l3r = lp_p3 * clamp(param("loops3_bright"), 0.0, 8.0) * clamp(param_r("loops3_color"), 0.0, 1.0);
+  let lp_l3g = lp_p3 * clamp(param("loops3_bright"), 0.0, 8.0) * clamp(param_g("loops3_color"), 0.0, 1.0);
+  let lp_l3b = lp_p3 * clamp(param("loops3_bright"), 0.0, 8.0) * clamp(param_b("loops3_color"), 0.0, 1.0);
+
+  // Combine Loops: Add (0), Screen (1), Diff (2, default), Comp (3: 1 over 2 over 3).
+  let lp_lm = param_enum("combine_loops");
+  let lp_lr = 0.0;
+  let lp_lg = 0.0;
+  let lp_lb = 0.0;
+  if (lp_lm == 0.0) {
+    lp_lr = lp_l1r + lp_l2r + lp_l3r;
+    lp_lg = lp_l1g + lp_l2g + lp_l3g;
+    lp_lb = lp_l1b + lp_l2b + lp_l3b;
+  } else if (lp_lm == 1.0) {
+    lp_lr = 1.0 - (1.0 - clamp(lp_l1r, 0.0, 1.0)) * (1.0 - clamp(lp_l2r, 0.0, 1.0)) * (1.0 - clamp(lp_l3r, 0.0, 1.0));
+    lp_lg = 1.0 - (1.0 - clamp(lp_l1g, 0.0, 1.0)) * (1.0 - clamp(lp_l2g, 0.0, 1.0)) * (1.0 - clamp(lp_l3g, 0.0, 1.0));
+    lp_lb = 1.0 - (1.0 - clamp(lp_l1b, 0.0, 1.0)) * (1.0 - clamp(lp_l2b, 0.0, 1.0)) * (1.0 - clamp(lp_l3b, 0.0, 1.0));
+  } else if (lp_lm == 2.0) {
+    lp_lr = abs(abs(lp_l1r - lp_l2r) - lp_l3r);
+    lp_lg = abs(abs(lp_l1g - lp_l2g) - lp_l3g);
+    lp_lb = abs(abs(lp_l1b - lp_l2b) - lp_l3b);
+  } else {
+    let lp_c23r = lp_l2r + lp_l3r * (1.0 - lp_p2);
+    let lp_c23g = lp_l2g + lp_l3g * (1.0 - lp_p2);
+    let lp_c23b = lp_l2b + lp_l3b * (1.0 - lp_p2);
+    lp_lr = lp_l1r + lp_c23r * (1.0 - lp_p1);
+    lp_lg = lp_l1g + lp_c23g * (1.0 - lp_p1);
+    lp_lb = lp_l1b + lp_c23b * (1.0 - lp_p1);
+  }
+
+  // Pre Scale Lights / Pre Offset Darks on the procedural scalar.
+  lp_bt = lp_bt * clamp(param("pre_scale_lights"), 0.0, 8.0);
+  lp_bt = lp_bt + clamp(param("pre_offset_darks"), -8.0, 8.0) * (1.0 - clamp(lp_bt, 0.0, 1.0));
+  lp_bt = clamp(lp_bt, 0.0, 1.0);
+
+  // Five-stop colour ramp: Color0 (0) -> Mid Color3 (0.25) -> Mid Color2 (0.5) -> Mid Color1 (0.75) -> Color1 (1).
+  let lp_b1 = clamp(param("brightness1"), 0.0, 8.0);
+  let lp_off0 = clamp(param("offset0"), -8.0, 8.0);
+  let lp_c0r = clamp(param_r("color0") + lp_off0, 0.0, 1.0);
+  let lp_c0g = clamp(param_g("color0") + lp_off0, 0.0, 1.0);
+  let lp_c0b = clamp(param_b("color0") + lp_off0, 0.0, 1.0);
+  let lp_c1r = clamp(param_r("color1") * lp_b1, 0.0, 1.0);
+  let lp_c1g = clamp(param_g("color1") * lp_b1, 0.0, 1.0);
+  let lp_c1b = clamp(param_b("color1") * lp_b1, 0.0, 1.0);
+  let lp_m3r = clamp(param_r("mid_color3"), 0.0, 1.0);
+  let lp_m3g = clamp(param_g("mid_color3"), 0.0, 1.0);
+  let lp_m3b = clamp(param_b("mid_color3"), 0.0, 1.0);
+  let lp_m2r = clamp(param_r("mid_color2"), 0.0, 1.0);
+  let lp_m2g = clamp(param_g("mid_color2"), 0.0, 1.0);
+  let lp_m2b = clamp(param_b("mid_color2"), 0.0, 1.0);
+  let lp_m1r = clamp(param_r("mid_color1"), 0.0, 1.0);
+  let lp_m1g = clamp(param_g("mid_color1"), 0.0, 1.0);
+  let lp_m1b = clamp(param_b("mid_color1"), 0.0, 1.0);
+  let lp_r1 = param_bool("mid_color3_enable") ? 1.0 : 0.0;
+  let lp_r2 = param_bool("mid_color2_enable") ? 1.0 : 0.0;
+  let lp_r3 = param_bool("mid_color1_enable") ? 1.0 : 0.0;
+  let lp_cr = lp_ramp(lp_c0r, lp_m3r, lp_m2r, lp_m1r, lp_c1r, lp_bt, lp_r1, lp_r2, lp_r3);
+  let lp_cg = lp_ramp(lp_c0g, lp_m3g, lp_m2g, lp_m1g, lp_c1g, lp_bt, lp_r1, lp_r2, lp_r3);
+  let lp_cb = lp_ramp(lp_c0b, lp_m3b, lp_m2b, lp_m1b, lp_c1b, lp_bt, lp_r1, lp_r2, lp_r3);
+
+  // Add the combined loop colours onto the ramped base texture, then optional Invert.
+  let lp_sumr = clamp(lp_cr + lp_lr, 0.0, 1.0);
+  let lp_sumg = clamp(lp_cg + lp_lg, 0.0, 1.0);
+  let lp_sumb = clamp(lp_cb + lp_lb, 0.0, 1.0);
+  if (param_bool("invert")) {
+    lp_cr = 1.0 - lp_sumr;
+    lp_cg = 1.0 - lp_sumg;
+    lp_cb = 1.0 - lp_sumb;
+  } else {
+    lp_cr = lp_sumr;
+    lp_cg = lp_sumg;
+    lp_cb = lp_sumb;
+  }
+
+  // Grade: Scale Lights -> Offset Darks -> Hue Shift -> Saturation.
+  let lp_scl = clamp(param("scale_lights"), 0.0, 8.0);
+  lp_cr = lp_cr * lp_scl;
+  lp_cg = lp_cg * lp_scl;
+  lp_cb = lp_cb * lp_scl;
+  let lp_dk = 1.0 - clamp(0.2126 * lp_cr + 0.7152 * lp_cg + 0.0722 * lp_cb, 0.0, 1.0);
+  let lp_od = clamp(param("offset_darks"), -8.0, 2.0) * lp_dk;
+  lp_cr = lp_cr + lp_od;
+  lp_cg = lp_cg + lp_od;
+  lp_cb = lp_cb + lp_od;
+  let lp_hue = clamp(param("hue_shift"), -8.0, 8.0);
+  if (abs(lp_hue) > 0.00001) {
+    let lp_ha = lp_hue * 6.28318530718;
+    let lp_hc = cos(lp_ha);
+    let lp_hs = sin(lp_ha);
+    let lp_hq = 0.57735026919 * lp_hs;
+    let lp_hx = (1.0 + 2.0 * lp_hc) / 3.0;
+    let lp_hb0 = (1.0 - lp_hc) / 3.0;
+    let lp_hm = lp_hb0 - lp_hq;
+    let lp_hp = lp_hb0 + lp_hq;
+    let lp_hr = lp_hx * lp_cr + lp_hm * lp_cg + lp_hp * lp_cb;
+    let lp_hg = lp_hp * lp_cr + lp_hx * lp_cg + lp_hm * lp_cb;
+    let lp_hb = lp_hm * lp_cr + lp_hp * lp_cg + lp_hx * lp_cb;
+    lp_cr = lp_hr;
+    lp_cg = lp_hg;
+    lp_cb = lp_hb;
+  }
+  let lp_sat = clamp(param("saturation"), -2.0, 8.0);
+  let lp_yl = 0.2126 * lp_cr + 0.7152 * lp_cg + 0.0722 * lp_cb;
+  lp_cr = clamp(lp_yl + (lp_cr - lp_yl) * lp_sat, 0.0, 1.0);
+  lp_cg = clamp(lp_yl + (lp_cg - lp_yl) * lp_sat, 0.0, 1.0);
+  lp_cb = clamp(lp_yl + (lp_cb - lp_yl) * lp_sat, 0.0, 1.0);
+
+  // Texture colour already graded (straight, clamped).
+  let lp_tr = clamp(lp_cr, 0.0, 1.0);
+  let lp_tg = clamp(lp_cg, 0.0, 1.0);
+  let lp_tb = clamp(lp_cb, 0.0, 1.0);
+
+  // Background layer: optional background input, else the implicit source.
+  let lp_bgon = input_available("background");
+  let lp_br0 = lp_bgon ? input_r("background", x, y, 0.0, 0.0) : lp_sr;
+  let lp_bg0 = lp_bgon ? input_g("background", x, y, 0.0, 0.0) : lp_sg;
+  let lp_bb0 = lp_bgon ? input_b("background", x, y, 0.0, 0.0) : lp_sb;
+  let lp_ba0 = lp_bgon ? clamp(input_a("background", x, y, 0.0, 0.0), 0.0, 1.0) : lp_sa;
+  let lp_in_all = param_enum_is("input_opacity", "All Opaque");
+  let lp_in_pre = param_enum_is("input_opacity", "As Premult");
+  let lp_bi = (lp_ba0 > 0.00001) ? (1.0 / lp_ba0) : 0.0;
+  let lp_bgr0 = (lp_in_all || lp_in_pre) ? clamp(lp_br0, 0.0, 1.0) : clamp(lp_br0 * lp_bi, 0.0, 1.0);
+  let lp_bgg0 = (lp_in_all || lp_in_pre) ? clamp(lp_bg0, 0.0, 1.0) : clamp(lp_bg0 * lp_bi, 0.0, 1.0);
+  let lp_bgb0 = (lp_in_all || lp_in_pre) ? clamp(lp_bb0, 0.0, 1.0) : clamp(lp_bb0 * lp_bi, 0.0, 1.0);
+  let lp_bgb = clamp(param("bg_brightness"), 0.0, 8.0);
+  let lp_bkr = clamp(lp_bgr0 * lp_bgb, 0.0, 1.0);
+  let lp_bkg = clamp(lp_bgg0 * lp_bgb, 0.0, 1.0);
+  let lp_bkb = clamp(lp_bgb0 * lp_bgb, 0.0, 1.0);
+
+  // Combine texture with Background (straight channels); mode 0 = Texture Only.
+  let lp_cmode = param_enum("combine");
+  let lp_or = lp_tr;
+  let lp_og = lp_tg;
+  let lp_ob = lp_tb;
+  if (lp_cmode == 1.0) {
+    lp_or = lp_tr * lp_bkr;
+    lp_og = lp_tg * lp_bkg;
+    lp_ob = lp_tb * lp_bkb;
+  } else if (lp_cmode == 2.0) {
+    lp_or = lp_tr + lp_bkr;
+    lp_og = lp_tg + lp_bkg;
+    lp_ob = lp_tb + lp_bkb;
+  } else if (lp_cmode == 3.0) {
+    lp_or = lp_tr + lp_bkr - lp_tr * lp_bkr;
+    lp_og = lp_tg + lp_bkg - lp_tg * lp_bkg;
+    lp_ob = lp_tb + lp_bkb - lp_tb * lp_bkb;
+  } else if (lp_cmode == 4.0) {
+    lp_or = abs(lp_tr - lp_bkr);
+    lp_og = abs(lp_tg - lp_bkg);
+    lp_ob = abs(lp_tb - lp_bkb);
+  } else if (lp_cmode == 5.0) {
+    lp_or = (lp_bkr < 0.5) ? (2.0 * lp_bkr * lp_tr) : (1.0 - 2.0 * (1.0 - lp_bkr) * (1.0 - lp_tr));
+    lp_og = (lp_bkg < 0.5) ? (2.0 * lp_bkg * lp_tg) : (1.0 - 2.0 * (1.0 - lp_bkg) * (1.0 - lp_tg));
+    lp_ob = (lp_bkb < 0.5) ? (2.0 * lp_bkb * lp_tb) : (1.0 - 2.0 * (1.0 - lp_bkb) * (1.0 - lp_tb));
+  }
+  lp_or = clamp(lp_or, 0.0, 1.0);
+  lp_og = clamp(lp_og, 0.0, 1.0);
+  lp_ob = clamp(lp_ob, 0.0, 1.0);
+
+  // Output opacity: All Opaque forces alpha 1; Copy From Input copies source alpha.
+  let lp_oa = (param_enum_is("output_opacity", "All Opaque") || lp_in_all) ? 1.0 : lp_sa;
+
+  // Mask blend: white uses the texture result, black keeps the Source clip.
+  let lp_use = param_bool("use_mask") && input_available("mask");
+  if (lp_use) {
+    let lp_sinv = (lp_sa > 0.00001) ? (1.0 / lp_sa) : 0.0;
+    let lp_ssr = (lp_in_all || lp_in_pre) ? clamp(lp_sr, 0.0, 1.0) : clamp(lp_sr * lp_sinv, 0.0, 1.0);
+    let lp_ssg = (lp_in_all || lp_in_pre) ? clamp(lp_sg, 0.0, 1.0) : clamp(lp_sg * lp_sinv, 0.0, 1.0);
+    let lp_ssb = (lp_in_all || lp_in_pre) ? clamp(lp_sb, 0.0, 1.0) : clamp(lp_sb * lp_sinv, 0.0, 1.0);
+    let lp_mv = clamp(pass_r("lp_mask_v", 0.0, 0.0, 1.0, 0.0), 0.0, 1.0);
+    let lp_mf = param_bool("invert_mask") ? (1.0 - lp_mv) : lp_mv;
+    lp_or = mix(lp_ssr, lp_or, lp_mf);
+    lp_og = mix(lp_ssg, lp_og, lp_mf);
+    lp_ob = mix(lp_ssb, lp_ob, lp_mf);
+  }
+
+  // Premultiplied RGBA8 output.
+  r = clamp(lp_or * lp_oa, 0.0, 1.0);
+  g = clamp(lp_og * lp_oa, 0.0, 1.0);
+  b = clamp(lp_ob * lp_oa, 0.0, 1.0);
+  a = clamp(lp_oa, 0.0, 1.0);
+}

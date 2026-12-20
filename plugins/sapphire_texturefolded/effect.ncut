@@ -1,0 +1,283 @@
+// TextureFolded - NinoCut MainFX (v3)
+// Clean-room remake of Boris FX Sapphire 2027 TextureFolded (S_TextureFolded) from public documentation.
+// Folded cloth/liquid texture: a bounded value-noise fold field rotates a circular displacement map (Fold Amp/Freq/
+// Octaves, Fold Start/Speed) applied to the domain of a base fBm; five-stop ramp, grade, combine and mask.
+output rgba8;
+
+fn fo_ramp(a0, a1, a2, a3, a4, tt, f1, f2, f3) =
+  ((f1 < 0.5) && (f2 < 0.5) && (f3 < 0.5)) ? mix(a0, a4, tt) :
+  ((f1 > 0.5) && (f2 < 0.5) && (f3 < 0.5)) ? ((tt < 0.5) ? mix(a0, a1, tt * 2.0) : mix(a1, a4, (tt - 0.5) * 2.0)) :
+  ((f1 < 0.5) && (f2 > 0.5) && (f3 < 0.5)) ? ((tt < 0.5) ? mix(a0, a2, tt * 2.0) : mix(a2, a4, (tt - 0.5) * 2.0)) :
+  ((f1 < 0.5) && (f2 < 0.5) && (f3 > 0.5)) ? ((tt < 0.5) ? mix(a0, a3, tt * 2.0) : mix(a3, a4, (tt - 0.5) * 2.0)) :
+  (f3 < 0.5) ? ((tt < 0.33333334) ? mix(a0, a1, tt * 3.0) : ((tt < 0.6666667) ? mix(a1, a2, (tt - 0.33333334) * 3.0) : mix(a2, a4, (tt - 0.6666667) * 3.0))) :
+  (f2 < 0.5) ? ((tt < 0.33333334) ? mix(a0, a1, tt * 3.0) : ((tt < 0.6666667) ? mix(a1, a3, (tt - 0.33333334) * 3.0) : mix(a3, a4, (tt - 0.6666667) * 3.0))) :
+  (f1 < 0.5) ? ((tt < 0.33333334) ? mix(a0, a2, tt * 3.0) : ((tt < 0.6666667) ? mix(a2, a3, (tt - 0.33333334) * 3.0) : mix(a3, a4, (tt - 0.6666667) * 3.0))) :
+  ((tt < 0.25) ? mix(a0, a1, tt * 4.0) : ((tt < 0.5) ? mix(a1, a2, (tt - 0.25) * 4.0) : ((tt < 0.75) ? mix(a2, a3, (tt - 0.5) * 4.0) : mix(a3, a4, (tt - 0.75) * 4.0))));
+
+// Pass 1-3: optional Mask input -> monochrome matte (Luma of straight RGB, or Alpha), 5-tap separable blur.
+pass fo_mask_prep : rgba32f {
+  let fo_mp = 0.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    let fo_mpa = clamp(input_a("mask", x, y, 0.0, 0.0), 0.0, 1.0);
+    if (param_enum_is("mask_use", "Alpha")) {
+      fo_mp = fo_mpa;
+    } else {
+      let fo_minv = (fo_mpa > 0.00001) ? (1.0 / fo_mpa) : 0.0;
+      let fo_mr = clamp(input_r("mask", x, y, 0.0, 0.0) * fo_minv, 0.0, 1.0);
+      let fo_mg = clamp(input_g("mask", x, y, 0.0, 0.0) * fo_minv, 0.0, 1.0);
+      let fo_mb = clamp(input_b("mask", x, y, 0.0, 0.0) * fo_minv, 0.0, 1.0);
+      fo_mp = clamp(0.2126 * fo_mr + 0.7152 * fo_mg + 0.0722 * fo_mb, 0.0, 1.0);
+    }
+  }
+  r = fo_mp;
+  g = fo_mp;
+  b = fo_mp;
+  a = 1.0;
+}
+
+pass fo_mask_h : rgba32f {
+  let fo_mhs = clamp(param("blur_mask"), 0.0, 100.0);
+  let fo_mha = 0.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    if (fo_mhs < 0.0001) {
+      fo_mha = pass_r("fo_mask_prep", 0.0, 0.0, 1.0, 0.0);
+    } else {
+      let fo_mhw = 0.0;
+      for (let fo_mhi = -2.0; fo_mhi <= 2.0; fo_mhi = fo_mhi + 1.0) {
+        let fo_mhwt = exp(-0.5 * fo_mhi * fo_mhi);
+        fo_mhw = fo_mhw + fo_mhwt;
+        fo_mha = fo_mha + fo_mhwt * pass_r("fo_mask_prep", fo_mhi * fo_mhs, 0.0, 1.0, 0.0);
+      }
+      fo_mha = fo_mha / max(fo_mhw, 0.000001);
+    }
+  }
+  r = clamp(fo_mha, 0.0, 1.0);
+  g = clamp(fo_mha, 0.0, 1.0);
+  b = clamp(fo_mha, 0.0, 1.0);
+  a = 1.0;
+}
+
+pass fo_mask_v : rgba32f {
+  let fo_mvs = clamp(param("blur_mask"), 0.0, 100.0);
+  let fo_mva = 0.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    if (fo_mvs < 0.0001) {
+      fo_mva = pass_r("fo_mask_h", 0.0, 0.0, 1.0, 0.0);
+    } else {
+      let fo_mvw = 0.0;
+      for (let fo_mvi = -2.0; fo_mvi <= 2.0; fo_mvi = fo_mvi + 1.0) {
+        let fo_mvwt = exp(-0.5 * fo_mvi * fo_mvi);
+        fo_mvw = fo_mvw + fo_mvwt;
+        fo_mva = fo_mva + fo_mvwt * pass_r("fo_mask_h", 0.0, fo_mvi * fo_mvs, 1.0, 0.0);
+      }
+      fo_mva = fo_mva / max(fo_mvw, 0.000001);
+    }
+  }
+  r = clamp(fo_mva, 0.0, 1.0);
+  g = clamp(fo_mva, 0.0, 1.0);
+  b = clamp(fo_mva, 0.0, 1.0);
+  a = 1.0;
+}
+
+shader {
+  let fo_sr = r;
+  let fo_sg = g;
+  let fo_sb = b;
+  let fo_sa = clamp(a, 0.0, 1.0);
+  let fo_w = max(width, 1.0);
+  let fo_h = max(height, 1.0);
+  let fo_min = min(fo_w, fo_h);
+  let fo_ux = (x - (fo_w - 1.0) * 0.5) / fo_min;
+  let fo_uy = (y - (fo_h - 1.0) * 0.5) / fo_min;
+  let fo_sx = clamp(param_x("shift"), -100.0, 100.0);
+  let fo_sy = clamp(param_y("shift"), -100.0, 100.0);
+
+  // Base fBm frequency and seed (finest octave kept >= ~2 px).
+  let fo_oct = clamp(floor(param("octaves") + 0.5), 1.0, 10.0);
+  let fo_fmax = 0.5 * fo_min / pow(2.0, fo_oct - 1.0);
+  let fo_fbase = clamp(min(clamp(param("frequency"), 0.01, 100.0), fo_fmax), 0.001, 100.0);
+  let fo_relx = clamp(param("frequency_rel_x"), 0.01, 100.0);
+  let fo_seed = clamp(param("seed"), 0.0, 10000.0) * 53.0 + 3.0;
+
+  // Folding distortion field: Fold Octaves of value noise at Fold Freq, translated by Fold Start + Fold Speed * time.
+  let fo_amp = clamp(param("fold_amp"), -1440.0, 1440.0);
+  let fo_foct = clamp(floor(param("fold_octaves") + 0.5), 1.0, 10.0);
+  let fo_ffmax = 0.5 * fo_min / pow(2.0, fo_foct - 1.0);
+  let fo_ffbase = clamp(min(clamp(param("fold_freq"), 0.01, 100.0), fo_ffmax), 0.001, 100.0);
+  let fo_fsx = clamp(param_x("fold_start"), -100.0, 100.0) + clamp(param_x("fold_speed"), -32.0, 32.0) * time;
+  let fo_fsy = clamp(param_y("fold_start"), -100.0, 100.0) + clamp(param_y("fold_speed"), -32.0, 32.0) * time;
+  let fo_fdx = (fo_ux * fo_relx + fo_fsx) * fo_ffbase;
+  let fo_fdy = (fo_uy + fo_fsy) * fo_ffbase;
+  let fo_F = 0.5;
+  if (abs(fo_amp) > 0.00001) {
+    let fo_facc = 0.0;
+    let fo_famps = 0.0;
+    let fo_famp = 1.0;
+    let fo_ffrq = 1.0;
+    for (let fo_fi = 0.0; fo_fi < fo_foct; fo_fi += 1.0) {
+      fo_facc = fo_facc + fo_famp * noise2(fo_fdx * fo_ffrq, fo_fdy * fo_ffrq, fo_seed + 91.7 + fo_fi * 17.31);
+      fo_famps = fo_famps + fo_famp;
+      fo_famp = fo_famp * 0.5;
+      fo_ffrq = fo_ffrq * 2.0;
+    }
+    fo_F = clamp((fo_facc / max(fo_famps, 0.0001) - 0.5) * 1.7 + 0.5, 0.0, 1.0);
+  }
+
+  // Circular fold warp: signed fold noise rotates the displacement angle by Fold Amp degrees; 0 amp = no distortion.
+  let fo_th = radians(fo_amp) * (2.0 * fo_F - 1.0);
+  let fo_wdx = 0.85 * (cos(fo_th) - 1.0);
+  let fo_wdy = 0.85 * sin(fo_th);
+  let fo_bx = (fo_ux + fo_sx) * fo_fbase * fo_relx + fo_wdx;
+  let fo_by = (fo_uy + fo_sy) * fo_fbase + fo_wdy;
+
+  // Folded base fBm (bounded octaves, no source resampling).
+  let fo_acc = 0.0;
+  let fo_amps = 0.0;
+  let fo_a = 1.0;
+  let fo_frq = 1.0;
+  for (let fo_i = 0.0; fo_i < fo_oct; fo_i += 1.0) {
+    fo_acc = fo_acc + fo_a * noise2(fo_bx * fo_frq, fo_by * fo_frq, fo_seed + fo_i * 17.31);
+    fo_amps = fo_amps + fo_a;
+    fo_a = fo_a * 0.5;
+    fo_frq = fo_frq * 2.0;
+  }
+  let fo_t = clamp((fo_acc / max(fo_amps, 0.0001) - 0.5) * 1.9 + 0.5, 0.0, 1.0);
+
+  // Pre Scale Lights / Pre Offset Darks on the procedural scalar.
+  fo_t = fo_t * clamp(param("pre_scale_lights"), 0.0, 8.0);
+  fo_t = fo_t + clamp(param("pre_offset_darks"), -8.0, 8.0) * (1.0 - clamp(fo_t, 0.0, 1.0));
+  fo_t = clamp(fo_t, 0.0, 1.0);
+
+  // Five-stop colour ramp: Color0 (0) -> Mid Color3 (0.25) -> Mid Color2 (0.5) -> Mid Color1 (0.75) -> Color1 (1).
+  let fo_b1 = clamp(param("brightness1"), 0.0, 8.0);
+  let fo_off0 = clamp(param("offset0"), -8.0, 8.0);
+  let fo_c0r = clamp(param_r("color0") + fo_off0, 0.0, 1.0);
+  let fo_c0g = clamp(param_g("color0") + fo_off0, 0.0, 1.0);
+  let fo_c0b = clamp(param_b("color0") + fo_off0, 0.0, 1.0);
+  let fo_c1r = clamp(param_r("color1") * fo_b1, 0.0, 1.0);
+  let fo_c1g = clamp(param_g("color1") * fo_b1, 0.0, 1.0);
+  let fo_c1b = clamp(param_b("color1") * fo_b1, 0.0, 1.0);
+  let fo_m3r = clamp(param_r("mid_color3"), 0.0, 1.0);
+  let fo_m3g = clamp(param_g("mid_color3"), 0.0, 1.0);
+  let fo_m3b = clamp(param_b("mid_color3"), 0.0, 1.0);
+  let fo_m2r = clamp(param_r("mid_color2"), 0.0, 1.0);
+  let fo_m2g = clamp(param_g("mid_color2"), 0.0, 1.0);
+  let fo_m2b = clamp(param_b("mid_color2"), 0.0, 1.0);
+  let fo_m1r = clamp(param_r("mid_color1"), 0.0, 1.0);
+  let fo_m1g = clamp(param_g("mid_color1"), 0.0, 1.0);
+  let fo_m1b = clamp(param_b("mid_color1"), 0.0, 1.0);
+  let fo_r1 = param_bool("mid_color3_enable") ? 1.0 : 0.0;
+  let fo_r2 = param_bool("mid_color2_enable") ? 1.0 : 0.0;
+  let fo_r3 = param_bool("mid_color1_enable") ? 1.0 : 0.0;
+  let fo_cr = fo_ramp(fo_c0r, fo_m3r, fo_m2r, fo_m1r, fo_c1r, fo_t, fo_r1, fo_r2, fo_r3);
+  let fo_cg = fo_ramp(fo_c0g, fo_m3g, fo_m2g, fo_m1g, fo_c1g, fo_t, fo_r1, fo_r2, fo_r3);
+  let fo_cb = fo_ramp(fo_c0b, fo_m3b, fo_m2b, fo_m1b, fo_c1b, fo_t, fo_r1, fo_r2, fo_r3);
+
+  // Grade: Scale Lights -> Offset Darks -> Hue Shift -> Saturation.
+  let fo_scl = clamp(param("scale_lights"), 0.0, 8.0);
+  fo_cr = fo_cr * fo_scl;
+  fo_cg = fo_cg * fo_scl;
+  fo_cb = fo_cb * fo_scl;
+  let fo_dk = 1.0 - clamp(0.2126 * fo_cr + 0.7152 * fo_cg + 0.0722 * fo_cb, 0.0, 1.0);
+  let fo_od = clamp(param("offset_darks"), -8.0, 2.0) * fo_dk;
+  fo_cr = fo_cr + fo_od;
+  fo_cg = fo_cg + fo_od;
+  fo_cb = fo_cb + fo_od;
+  let fo_hue = clamp(param("hue_shift"), -8.0, 8.0);
+  if (abs(fo_hue) > 0.00001) {
+    let fo_ha = fo_hue * 6.28318530718;
+    let fo_hc = cos(fo_ha);
+    let fo_hs = sin(fo_ha);
+    let fo_hq = 0.57735026919 * fo_hs;
+    let fo_hx = (1.0 + 2.0 * fo_hc) / 3.0;
+    let fo_hb0 = (1.0 - fo_hc) / 3.0;
+    let fo_hm = fo_hb0 - fo_hq;
+    let fo_hp = fo_hb0 + fo_hq;
+    let fo_hr = fo_hx * fo_cr + fo_hm * fo_cg + fo_hp * fo_cb;
+    let fo_hg = fo_hp * fo_cr + fo_hx * fo_cg + fo_hm * fo_cb;
+    let fo_hb = fo_hm * fo_cr + fo_hp * fo_cg + fo_hx * fo_cb;
+    fo_cr = fo_hr;
+    fo_cg = fo_hg;
+    fo_cb = fo_hb;
+  }
+  let fo_sat = clamp(param("saturation"), -2.0, 8.0);
+  let fo_yl = 0.2126 * fo_cr + 0.7152 * fo_cg + 0.0722 * fo_cb;
+  fo_cr = clamp(fo_yl + (fo_cr - fo_yl) * fo_sat, 0.0, 1.0);
+  fo_cg = clamp(fo_yl + (fo_cg - fo_yl) * fo_sat, 0.0, 1.0);
+  fo_cb = clamp(fo_yl + (fo_cb - fo_yl) * fo_sat, 0.0, 1.0);
+
+  // Texture colour already graded (straight, clamped).
+  let fo_tr = clamp(fo_cr, 0.0, 1.0);
+  let fo_tg = clamp(fo_cg, 0.0, 1.0);
+  let fo_tb = clamp(fo_cb, 0.0, 1.0);
+
+  // Background layer: optional background input, else the implicit source.
+  let fo_bgon = input_available("background");
+  let fo_br0 = fo_bgon ? input_r("background", x, y, 0.0, 0.0) : fo_sr;
+  let fo_bg0 = fo_bgon ? input_g("background", x, y, 0.0, 0.0) : fo_sg;
+  let fo_bb0 = fo_bgon ? input_b("background", x, y, 0.0, 0.0) : fo_sb;
+  let fo_ba0 = fo_bgon ? clamp(input_a("background", x, y, 0.0, 0.0), 0.0, 1.0) : fo_sa;
+  let fo_in_all = param_enum_is("input_opacity", "All Opaque");
+  let fo_in_pre = param_enum_is("input_opacity", "As Premult");
+  let fo_bi = (fo_ba0 > 0.00001) ? (1.0 / fo_ba0) : 0.0;
+  let fo_bgr0 = (fo_in_all || fo_in_pre) ? clamp(fo_br0, 0.0, 1.0) : clamp(fo_br0 * fo_bi, 0.0, 1.0);
+  let fo_bgg0 = (fo_in_all || fo_in_pre) ? clamp(fo_bg0, 0.0, 1.0) : clamp(fo_bg0 * fo_bi, 0.0, 1.0);
+  let fo_bgb0 = (fo_in_all || fo_in_pre) ? clamp(fo_bb0, 0.0, 1.0) : clamp(fo_bb0 * fo_bi, 0.0, 1.0);
+  let fo_bgb = clamp(param("bg_brightness"), 0.0, 8.0);
+  let fo_bkr = clamp(fo_bgr0 * fo_bgb, 0.0, 1.0);
+  let fo_bkg = clamp(fo_bgg0 * fo_bgb, 0.0, 1.0);
+  let fo_bkb = clamp(fo_bgb0 * fo_bgb, 0.0, 1.0);
+
+  // Combine texture with Background (straight channels); mode 0 = Texture Only.
+  let fo_cmode = param_enum("combine");
+  let fo_or = fo_tr;
+  let fo_og = fo_tg;
+  let fo_ob = fo_tb;
+  if (fo_cmode == 1.0) {
+    fo_or = fo_tr * fo_bkr;
+    fo_og = fo_tg * fo_bkg;
+    fo_ob = fo_tb * fo_bkb;
+  } else if (fo_cmode == 2.0) {
+    fo_or = fo_tr + fo_bkr;
+    fo_og = fo_tg + fo_bkg;
+    fo_ob = fo_tb + fo_bkb;
+  } else if (fo_cmode == 3.0) {
+    fo_or = fo_tr + fo_bkr - fo_tr * fo_bkr;
+    fo_og = fo_tg + fo_bkg - fo_tg * fo_bkg;
+    fo_ob = fo_tb + fo_bkb - fo_tb * fo_bkb;
+  } else if (fo_cmode == 4.0) {
+    fo_or = abs(fo_tr - fo_bkr);
+    fo_og = abs(fo_tg - fo_bkg);
+    fo_ob = abs(fo_tb - fo_bkb);
+  } else if (fo_cmode == 5.0) {
+    fo_or = (fo_bkr < 0.5) ? (2.0 * fo_bkr * fo_tr) : (1.0 - 2.0 * (1.0 - fo_bkr) * (1.0 - fo_tr));
+    fo_og = (fo_bkg < 0.5) ? (2.0 * fo_bkg * fo_tg) : (1.0 - 2.0 * (1.0 - fo_bkg) * (1.0 - fo_tg));
+    fo_ob = (fo_bkb < 0.5) ? (2.0 * fo_bkb * fo_tb) : (1.0 - 2.0 * (1.0 - fo_bkb) * (1.0 - fo_tb));
+  }
+  fo_or = clamp(fo_or, 0.0, 1.0);
+  fo_og = clamp(fo_og, 0.0, 1.0);
+  fo_ob = clamp(fo_ob, 0.0, 1.0);
+
+  // Output opacity: All Opaque forces alpha 1; Copy From Input copies source alpha.
+  let fo_oa = (param_enum_is("output_opacity", "All Opaque") || fo_in_all) ? 1.0 : fo_sa;
+
+  // Mask blend: white uses the texture result, black keeps the Source clip.
+  let fo_use = param_bool("use_mask") && input_available("mask");
+  if (fo_use) {
+    let fo_sinv = (fo_sa > 0.00001) ? (1.0 / fo_sa) : 0.0;
+    let fo_ssr = (fo_in_all || fo_in_pre) ? clamp(fo_sr, 0.0, 1.0) : clamp(fo_sr * fo_sinv, 0.0, 1.0);
+    let fo_ssg = (fo_in_all || fo_in_pre) ? clamp(fo_sg, 0.0, 1.0) : clamp(fo_sg * fo_sinv, 0.0, 1.0);
+    let fo_ssb = (fo_in_all || fo_in_pre) ? clamp(fo_sb, 0.0, 1.0) : clamp(fo_sb * fo_sinv, 0.0, 1.0);
+    let fo_mv = clamp(pass_r("fo_mask_v", 0.0, 0.0, 1.0, 0.0), 0.0, 1.0);
+    let fo_mf = param_bool("invert_mask") ? (1.0 - fo_mv) : fo_mv;
+    fo_or = mix(fo_ssr, fo_or, fo_mf);
+    fo_og = mix(fo_ssg, fo_og, fo_mf);
+    fo_ob = mix(fo_ssb, fo_ob, fo_mf);
+  }
+
+  // Premultiplied RGBA8 output.
+  r = clamp(fo_or * fo_oa, 0.0, 1.0);
+  g = clamp(fo_og * fo_oa, 0.0, 1.0);
+  b = clamp(fo_ob * fo_oa, 0.0, 1.0);
+  a = clamp(fo_oa, 0.0, 1.0);
+}

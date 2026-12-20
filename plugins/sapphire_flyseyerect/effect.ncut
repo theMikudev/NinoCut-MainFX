@@ -1,0 +1,103 @@
+// FlysEyeRect - NinoCut MainFX (v3) - clean-room Sapphire 2027 S_FlysEyeRect
+// Single shader, one nearest source sample per pixel: rectangular tile grid, inside zoom/rotate, radial overall zoom.
+output rgba8;
+
+fn fer_reflect_idx(q, n) = max(n - 1.0, 0.0001) - abs(mod(q, 2.0 * max(n - 1.0, 0.0001)) - max(n - 1.0, 0.0001));
+fn fer_wrap_axis(q, n, mode) = (mode > 1.5) ? fer_reflect_idx(q, n) : ((mode > 0.5) ? mod(q, max(n, 1.0)) : clamp(q, 0.0, max(n - 1.0, 0.0)));
+fn fer_ok_axis(q, n, mode) = (mode > 0.5) ? 1.0 : (((q >= -0.0001) && (q <= n - 1.0 + 0.0001)) ? 1.0 : 0.0);
+fn fer_luma(cr, cg, cb) = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
+
+shader {
+  let fer_or = r;
+  let fer_og = g;
+  let fer_ob = b;
+  let fer_oa = a;
+  let fer_use_m = param_bool("use_mask");
+  let fer_mask = 1.0;
+  if (fer_use_m) {
+    let fer_alpha_mode = param_enum_is("mask_use", "Alpha");
+    let fer_blur = clamp(param("blur_mask"), 0.0, 8.0);
+    let fer_sig = fer_blur * 0.5 * min(width, height);
+    if (fer_sig < 0.001) {
+      if (fer_alpha_mode) {
+        fer_mask = clamp(input_a("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+      } else {
+        let fer_lr = clamp(input_r("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        let fer_lg = clamp(input_g("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        let fer_lb = clamp(input_b("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        fer_mask = fer_luma(fer_lr, fer_lg, fer_lb);
+      }
+    } else {
+      let fer_mw1 = exp(-0.5);
+      let fer_msum = 0.0;
+      let fer_mwsum = 0.0;
+      for (let fer_mi = 0.0; fer_mi < 5.0; fer_mi += 1.0) {
+        let fer_mox = 0.0;
+        let fer_moy = 0.0;
+        if (fer_mi == 1.0) { fer_mox = fer_sig; }
+        else if (fer_mi == 2.0) { fer_mox = -fer_sig; }
+        else if (fer_mi == 3.0) { fer_moy = fer_sig; }
+        else if (fer_mi == 4.0) { fer_moy = -fer_sig; }
+        let fer_mw = (fer_mi == 0.0) ? 1.0 : fer_mw1;
+        let fer_mv = 0.0;
+        if (fer_alpha_mode) {
+          fer_mv = clamp(input_a("matte", x + fer_mox, y + fer_moy, 0.0, 0.0), 0.0, 1.0);
+        } else {
+          let fer_mr = clamp(input_r("matte", x + fer_mox, y + fer_moy, 0.0, 0.0), 0.0, 1.0);
+          let fer_mg = clamp(input_g("matte", x + fer_mox, y + fer_moy, 0.0, 0.0), 0.0, 1.0);
+          let fer_mb = clamp(input_b("matte", x + fer_mox, y + fer_moy, 0.0, 0.0), 0.0, 1.0);
+          fer_mv = fer_luma(fer_mr, fer_mg, fer_mb);
+        }
+        fer_msum += fer_mv * fer_mw;
+        fer_mwsum += fer_mw;
+      }
+      fer_mask = fer_msum / fer_mwsum;
+    }
+    if (param_bool("invert_mask")) { fer_mask = 1.0 - fer_mask; }
+    fer_mask = clamp(fer_mask, 0.0, 1.0);
+  }
+  let fer_iz = clamp(param("inside_zdist"), 0.0, 64.0);
+  let fer_irot = clamp(param("inside_rotate"), -3600.0, 3600.0);
+  let fer_oz = clamp(param("overall_zdist"), -64.0, 64.0);
+  let fer_rot_mod = abs(mod(fer_irot + 180.0, 360.0) - 180.0);
+  // Early-out: documented identity (Inside Zdist 1, Inside Rotate 0, Overall Zdist 1) or zero active matte weight.
+  let fer_identity = ((abs(fer_iz - 1.0) < 0.00001) && (abs(fer_oz - 1.0) < 0.00001) && (fer_rot_mod < 0.0001));
+  if ((!fer_identity) && (fer_mask > 0.00001)) {
+    let fer_freq = clamp(param("tile_frequency"), 0.1, 64.0);
+    let fer_relh = clamp(param("tile_rel_height"), 0.01, 16.0);
+    let fer_cw = max(width, 1.0) / fer_freq;
+    let fer_ch = fer_cw * fer_relh;
+    let fer_shx = clamp(param_x("tile_shift"), -8.0, 8.0) * max(width, 1.0);
+    let fer_shy = clamp(param_y("tile_shift"), -8.0, 8.0) * max(width, 1.0);
+    let fer_ci = floor((x - fer_shx) / fer_cw);
+    let fer_cj = floor((y - fer_shy) / fer_ch);
+    let fer_ccx = (fer_ci + 0.5) * fer_cw + fer_shx;
+    let fer_ccy = (fer_cj + 0.5) * fer_ch + fer_shy;
+    let fer_fcx = (width - 1.0) * 0.5;
+    let fer_fcy = (height - 1.0) * 0.5;
+    // Overall Zdist: 1 anchors each tile at its own center; 0 anchors every tile at the frame center (identical images); >1 looks outward (zoom out); <1 looks inward (zoom in).
+    let fer_ax = fer_fcx + (fer_ccx - fer_fcx) * fer_oz;
+    let fer_ay = fer_fcy + (fer_ccy - fer_fcy) * fer_oz;
+    // Inside transform: scale local offset by Inside Zdist and rotate by -Inside Rotate (positive = clockwise).
+    let fer_lx = (x - fer_ccx) * fer_iz;
+    let fer_ly = (y - fer_ccy) * fer_iz;
+    let fer_ra = radians(fer_irot);
+    let fer_rc = cos(fer_ra);
+    let fer_rs = sin(fer_ra);
+    let fer_fx = fer_ax + fer_lx * fer_rc + fer_ly * fer_rs;
+    let fer_fy = fer_ay - fer_lx * fer_rs + fer_ly * fer_rc;
+    let fer_wm = param_enum("wrap");
+    let fer_wx = fer_wrap_axis(fer_fx, width, fer_wm);
+    let fer_wy = fer_wrap_axis(fer_fy, height, fer_wm);
+    let fer_ok = fer_ok_axis(fer_fx, width, fer_wm) * fer_ok_axis(fer_fy, height, fer_wm);
+    let fer_sr = clamp(input_r("source", fer_wx, fer_wy, 0.0, 0.0), 0.0, 1.0) * fer_ok;
+    let fer_sg = clamp(input_g("source", fer_wx, fer_wy, 0.0, 0.0), 0.0, 1.0) * fer_ok;
+    let fer_sb = clamp(input_b("source", fer_wx, fer_wy, 0.0, 0.0), 0.0, 1.0) * fer_ok;
+    let fer_sa = clamp(input_a("source", fer_wx, fer_wy, 0.0, 0.0), 0.0, 1.0) * fer_ok;
+    r = clamp(mix(fer_or, fer_sr, fer_mask), 0.0, 1.0);
+    g = clamp(mix(fer_og, fer_sg, fer_mask), 0.0, 1.0);
+    b = clamp(mix(fer_ob, fer_sb, fer_mask), 0.0, 1.0);
+    a = clamp(mix(fer_oa, fer_sa, fer_mask), 0.0, 1.0);
+  }
+  if (param_enum("opacity") < 0.5) { a = 1.0; }
+}

@@ -1,0 +1,127 @@
+// BCC Infrared - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 documentation of the controls.
+// Four stages: ir_prep (B&W channel, highlight, matte), two separable 5-tap binomial blur passes
+// (only highlight G and matte B are filtered), and a zero-tap final color/glow/matte shader.
+output rgba8;
+
+pass ir_prep : rgba32f {
+  let ir_psa = clamp(a, 0.0, 1.0);
+  let ir_pinv = (ir_psa > 0.00001) ? 1.0 / ir_psa : 0.0;
+  let ir_pr = clamp(r * ir_pinv, 0.0, 1.0);
+  let ir_pg = clamp(g * ir_pinv, 0.0, 1.0);
+  let ir_pb = clamp(b * ir_pinv, 0.0, 1.0);
+
+  // Photographic B&W filter weights (publicly documented filter names; numeric weights are clean-room).
+  let ir_wr = 0.2126;
+  let ir_wg = 0.7152;
+  let ir_wb = 0.0722;
+  if (param_enum_is("black_and_white", "Red")) { ir_wr = 0.60; ir_wg = 0.30; ir_wb = 0.10; }
+  if (param_enum_is("black_and_white", "Green")) { ir_wr = 0.20; ir_wg = 0.65; ir_wb = 0.15; }
+  if (param_enum_is("black_and_white", "Blue")) { ir_wr = 0.10; ir_wg = 0.25; ir_wb = 0.65; }
+  if (param_enum_is("black_and_white", "Yellow")) { ir_wr = 0.45; ir_wg = 0.45; ir_wb = 0.10; }
+  if (param_enum_is("black_and_white", "Orange")) { ir_wr = 0.55; ir_wg = 0.35; ir_wb = 0.10; }
+  let ir_pm = clamp(ir_wr * ir_pr + ir_wg * ir_pg + ir_wb * ir_pb, 0.0, 1.0);
+
+  // Highlight source for the glow: mono values above 0.5, rescaled to 0..1.
+  let ir_phl = clamp((ir_pm - 0.5) * 2.0, 0.0, 1.0);
+
+  // Luma-band matte [position-range, position+range] with 0.08 smoothstep edges.
+  let ir_ppos = clamp(param("position"), 0.0, 1.0);
+  let ir_prng = clamp(param("range"), 0.0, 1.0);
+  let ir_plo = ir_ppos - ir_prng;
+  let ir_phi = ir_ppos + ir_prng;
+  let ir_pmatte = smoothstep(ir_plo - 0.08, ir_plo + 0.08, ir_pm) * (1.0 - smoothstep(ir_phi - 0.08, ir_phi + 0.08, ir_pm));
+
+  // G carries the highlight source, B carries the matte; both share the blur passes.
+  r = ir_pm;
+  g = ir_phl;
+  b = ir_pmatte;
+  a = ir_psa;
+}
+
+pass ir_blur_h : rgba32f {
+  let ir_hsp = clamp(param("blur"), 0.0, 100.0) * 0.5;
+  let ir_hglow = 0.0;
+  let ir_hmat = 0.0;
+  if (ir_hsp < 0.0001) {
+    ir_hglow = pass_g("ir_prep", 0.0, 0.0, 1.0, 0.0);
+    ir_hmat = pass_b("ir_prep", 0.0, 0.0, 1.0, 0.0);
+  } else {
+    ir_hglow = (pass_g("ir_prep", -2.0 * ir_hsp, 0.0, 1.0, 0.0)
+              + 4.0 * pass_g("ir_prep", -ir_hsp, 0.0, 1.0, 0.0)
+              + 6.0 * pass_g("ir_prep", 0.0, 0.0, 1.0, 0.0)
+              + 4.0 * pass_g("ir_prep", ir_hsp, 0.0, 1.0, 0.0)
+              + pass_g("ir_prep", 2.0 * ir_hsp, 0.0, 1.0, 0.0)) / 16.0;
+    ir_hmat = (pass_b("ir_prep", -2.0 * ir_hsp, 0.0, 1.0, 0.0)
+             + 4.0 * pass_b("ir_prep", -ir_hsp, 0.0, 1.0, 0.0)
+             + 6.0 * pass_b("ir_prep", 0.0, 0.0, 1.0, 0.0)
+             + 4.0 * pass_b("ir_prep", ir_hsp, 0.0, 1.0, 0.0)
+             + pass_b("ir_prep", 2.0 * ir_hsp, 0.0, 1.0, 0.0)) / 16.0;
+  }
+  r = 0.0;
+  g = ir_hglow;
+  b = ir_hmat;
+  a = 1.0;
+}
+
+pass ir_blur_v : rgba32f {
+  let ir_vsp = clamp(param("blur"), 0.0, 100.0) * 0.5;
+  let ir_vglow = 0.0;
+  let ir_vmat = 0.0;
+  if (ir_vsp < 0.0001) {
+    ir_vglow = pass_g("ir_blur_h", 0.0, 0.0, 1.0, 0.0);
+    ir_vmat = pass_b("ir_blur_h", 0.0, 0.0, 1.0, 0.0);
+  } else {
+    ir_vglow = (pass_g("ir_blur_h", 0.0, -2.0 * ir_vsp, 1.0, 0.0)
+              + 4.0 * pass_g("ir_blur_h", 0.0, -ir_vsp, 1.0, 0.0)
+              + 6.0 * pass_g("ir_blur_h", 0.0, 0.0, 1.0, 0.0)
+              + 4.0 * pass_g("ir_blur_h", 0.0, ir_vsp, 1.0, 0.0)
+              + pass_g("ir_blur_h", 0.0, 2.0 * ir_vsp, 1.0, 0.0)) / 16.0;
+    ir_vmat = (pass_b("ir_blur_h", 0.0, -2.0 * ir_vsp, 1.0, 0.0)
+             + 4.0 * pass_b("ir_blur_h", 0.0, -ir_vsp, 1.0, 0.0)
+             + 6.0 * pass_b("ir_blur_h", 0.0, 0.0, 1.0, 0.0)
+             + 4.0 * pass_b("ir_blur_h", 0.0, ir_vsp, 1.0, 0.0)
+             + pass_b("ir_blur_h", 0.0, 2.0 * ir_vsp, 1.0, 0.0)) / 16.0;
+  }
+  r = 0.0;
+  g = ir_vglow;
+  b = ir_vmat;
+  a = 1.0;
+}
+
+shader {
+  let ir_sa = clamp(a, 0.0, 1.0);
+  let ir_keep = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+
+  // Color Correct Group: brightness, contrast around 0.5, midtone gamma.
+  let ir_mono = clamp(pass_r("ir_prep", 0.0, 0.0, 1.0, 0.0), 0.0, 1.0);
+  let ir_gain = 1.0 + clamp(param("contrast"), -100.0, 100.0) / 100.0;
+  let ir_off = clamp(param("brightness"), -100.0, 100.0) / 200.0;
+  let ir_exp = pow(2.0, -clamp(param("gamma"), -100.0, 100.0) / 100.0);
+  let ir_cc = pow(clamp((ir_mono - 0.5) * ir_gain + 0.5 + ir_off, 0.0, 1.0), ir_exp);
+
+  // Mist Group: blurred highlight times gain (50 = 1x), Add or Screen.
+  let ir_mist = clamp(pass_g("ir_blur_v", 0.0, 0.0, 1.0, 0.0), 0.0, 1.0)
+              * clamp(param("mist_brightness"), 0.0, 100.0) / 50.0;
+  let ir_mistc = clamp(ir_mist, 0.0, 1.0);
+  let ir_glow = 0.0;
+  if (param_enum_is("mist_blend", "Add")) {
+    ir_glow = clamp(ir_cc + ir_mist, 0.0, 1.0);
+  } else {
+    ir_glow = 1.0 - (1.0 - ir_cc) * (1.0 - ir_mistc);
+  }
+  ir_glow = clamp(ir_glow, 0.0, 1.0);
+
+  // Matte Group: blurred luma-band matte gates original mono -> filtered glow.
+  let ir_matte = clamp(pass_b("ir_blur_v", 0.0, 0.0, 1.0, 0.0), 0.0, 1.0);
+  let ir_out = mix(ir_mono, ir_glow, ir_matte);
+  if (param_enum_is("view", "Matte")) {
+    ir_out = ir_matte;
+  }
+
+  // Premultiplied output; source alpha preserved; Mix with Original blends back to source.
+  r = clamp(mix(ir_out * ir_sa, r, ir_keep), 0.0, 1.0);
+  g = clamp(mix(ir_out * ir_sa, g, ir_keep), 0.0, 1.0);
+  b = clamp(mix(ir_out * ir_sa, b, ir_keep), 0.0, 1.0);
+  a = ir_sa;
+}

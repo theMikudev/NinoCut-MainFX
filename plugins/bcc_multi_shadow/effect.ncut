@@ -1,0 +1,386 @@
+// BCC Multi-Shadow - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 documentation of the controls.
+// Five passes: pre blur H/V (3-tap) on Alpha/Luma, edge/cartoon matte, post blur H/V (5-tap).
+// Final shader: up to three shifted compact-kernel shadows, procedural noise, source compositing.
+output rgba8;
+
+// Channel matte for source edges: Alpha or un-premultiplied Rec.709 luma.
+fn ms_luma_n(px, py) =
+  (input_a("source", px, py, 0.0, 0.0) > 0.00001)
+  ? clamp(0.2126 * clamp(input_r("source", px, py, 0.0, 0.0) / input_a("source", px, py, 0.0, 0.0), 0.0, 1.0)
+        + 0.7152 * clamp(input_g("source", px, py, 0.0, 0.0) / input_a("source", px, py, 0.0, 0.0), 0.0, 1.0)
+        + 0.0722 * clamp(input_b("source", px, py, 0.0, 0.0) / input_a("source", px, py, 0.0, 0.0), 0.0, 1.0), 0.0, 1.0)
+  : 0.0;
+
+fn ms_chan(px, py, use_alpha) =
+  (use_alpha > 0.5) ? clamp(input_a("source", px, py, 0.0, 0.0), 0.0, 1.0) : ms_luma_n(px, py);
+
+// Signed noise sample for the shadow-noise field.
+fn ms_nh(px, py, sd) =
+  hash3(px * 1.13 + sd * 0.137 + 7.1, py * 1.37 + sd * 0.211 + 2.3, sd * 0.071 + 5.7) * 2.0 - 1.0;
+
+// Shadow softness kernels are evaluated inline in the shader (pass_r is not allowed inside functions).
+
+// 12 channel-wise apply modes: Normal, Add, Screen, Multiply, Overlay, Soft Light,
+// Hard Light, Darken, Lighten, Difference, Exclusion, Color Dodge.
+fn ms_hard(b, s) = (s < 0.5) ? (2.0 * b * s) : (1.0 - 2.0 * (1.0 - b) * (1.0 - s));
+fn ms_over(b, s) = ms_hard(s, b);
+fn ms_soft(b, s) = (1.0 - 2.0 * s) * b * b + 2.0 * s * b;
+fn ms_dodge(b, s) = (b <= 0.00001) ? 0.0 : ((s >= 0.99999) ? 1.0 : min(1.0, b / (1.0 - s)));
+fn ms_blend_ch(b, s, m) =
+  (m < 0.5) ? s :
+  ((m < 1.5) ? clamp(b + s, 0.0, 1.0) :
+  ((m < 2.5) ? (b + s - b * s) :
+  ((m < 3.5) ? (b * s) :
+  ((m < 4.5) ? ms_over(b, s) :
+  ((m < 5.5) ? ms_soft(b, s) :
+  ((m < 6.5) ? ms_hard(b, s) :
+  ((m < 7.5) ? min(b, s) :
+  ((m < 8.5) ? max(b, s) :
+  ((m < 9.5) ? abs(b - s) :
+  ((m < 10.5) ? (b + s - 2.0 * b * s) : ms_dodge(b, s)))))))))));
+
+pass ms_pre_h : rgba32f {
+  let ms_ph_use_alpha = (mod(param_enum("shadows_from"), 2.0) < 0.5) ? 1.0 : 0.0;
+  let ms_ph_blur = clamp(param("edge_pre_blur"), 0.0, 100.0);
+  let ms_ph_v = 0.0;
+  if (ms_ph_blur < 0.0001) {
+    ms_ph_v = ms_chan(x, y, ms_ph_use_alpha);
+  } else {
+    ms_ph_v = 0.25 * ms_chan(x - ms_ph_blur, y, ms_ph_use_alpha)
+            + 0.50 * ms_chan(x, y, ms_ph_use_alpha)
+            + 0.25 * ms_chan(x + ms_ph_blur, y, ms_ph_use_alpha);
+  }
+  r = clamp(ms_ph_v, 0.0, 1.0);
+  g = 0.0;
+  b = 0.0;
+  a = 1.0;
+}
+
+pass ms_pre_v : rgba32f {
+  let ms_pv_blur = clamp(param("edge_pre_blur"), 0.0, 100.0);
+  let ms_pv_v = 0.0;
+  if (ms_pv_blur < 0.0001) {
+    ms_pv_v = pass_r("ms_pre_h", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    ms_pv_v = 0.25 * pass_r("ms_pre_h", 0.0, -ms_pv_blur, 0.0, 0.0)
+            + 0.50 * pass_r("ms_pre_h", 0.0, 0.0, 0.0, 0.0)
+            + 0.25 * pass_r("ms_pre_h", 0.0, ms_pv_blur, 0.0, 0.0);
+  }
+  r = clamp(ms_pv_v, 0.0, 1.0);
+  g = 0.0;
+  b = 0.0;
+  a = 1.0;
+}
+
+pass ms_edge : rgba32f {
+  let ms_e_mode = param_enum("shadows_from");
+  let ms_e_base = clamp(pass_r("ms_pre_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+  let ms_e_out = ms_e_base;
+  if (ms_e_mode > 1.5) {
+    // 4-neighbour central-difference gradient magnitude scaled so a hard 0..1 step reaches 1.
+    let ms_e_l = pass_r("ms_pre_v", -1.0, 0.0, 0.0, 0.0);
+    let ms_e_r = pass_r("ms_pre_v", 1.0, 0.0, 0.0, 0.0);
+    let ms_e_u = pass_r("ms_pre_v", 0.0, -1.0, 0.0, 0.0);
+    let ms_e_d = pass_r("ms_pre_v", 0.0, 1.0, 0.0, 0.0);
+    let ms_e_raw = clamp(hypot((ms_e_r - ms_e_l) * 0.5, (ms_e_d - ms_e_u) * 0.5) * 2.0, 0.0, 1.0);
+    if (ms_e_mode > 3.5) {
+      // Cartoon edges: thickness-scaled gradient through a smooth threshold.
+      let ms_e_gain = clamp(param("cartoon_thickness"), 0.0, 100.0) / 50.0;
+      let ms_e_thr = clamp(param("cartoon_threshold"), 0.0, 1.0);
+      let ms_e_val = 0.0;
+      if (ms_e_gain > 0.0001) {
+        ms_e_val = smoothstep(max(ms_e_thr - 0.08, 0.0), ms_e_thr + 0.08, ms_e_raw * ms_e_gain);
+      }
+      ms_e_out = clamp(ms_e_val, 0.0, 1.0);
+    } else {
+      let ms_e_int = clamp(param("edge_intensity"), 0.0, 100.0);
+      ms_e_out = clamp(ms_e_raw * ms_e_int / 50.0, 0.0, 1.0);
+    }
+  }
+  r = clamp(ms_e_out, 0.0, 1.0);
+  g = 0.0;
+  b = 0.0;
+  a = 1.0;
+}
+
+pass ms_edge_h : rgba32f {
+  let ms_eh_sp = clamp(param("edge_post_blur"), 0.0, 100.0) * 0.5;
+  let ms_eh_v = 0.0;
+  if (ms_eh_sp < 0.0001) {
+    ms_eh_v = pass_r("ms_edge", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    ms_eh_v = (pass_r("ms_edge", -2.0 * ms_eh_sp, 0.0, 0.0, 0.0)
+             + 4.0 * pass_r("ms_edge", -ms_eh_sp, 0.0, 0.0, 0.0)
+             + 6.0 * pass_r("ms_edge", 0.0, 0.0, 0.0, 0.0)
+             + 4.0 * pass_r("ms_edge", ms_eh_sp, 0.0, 0.0, 0.0)
+             + pass_r("ms_edge", 2.0 * ms_eh_sp, 0.0, 0.0, 0.0)) / 16.0;
+  }
+  r = clamp(ms_eh_v, 0.0, 1.0);
+  g = 0.0;
+  b = 0.0;
+  a = 1.0;
+}
+
+pass ms_edge_v : rgba32f {
+  let ms_ev_sp = clamp(param("edge_post_blur"), 0.0, 100.0) * 0.5;
+  let ms_ev_v = 0.0;
+  if (ms_ev_sp < 0.0001) {
+    ms_ev_v = pass_r("ms_edge_h", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    ms_ev_v = (pass_r("ms_edge_h", 0.0, -2.0 * ms_ev_sp, 0.0, 0.0)
+             + 4.0 * pass_r("ms_edge_h", 0.0, -ms_ev_sp, 0.0, 0.0)
+             + 6.0 * pass_r("ms_edge_h", 0.0, 0.0, 0.0, 0.0)
+             + 4.0 * pass_r("ms_edge_h", 0.0, ms_ev_sp, 0.0, 0.0)
+             + pass_r("ms_edge_h", 0.0, 2.0 * ms_ev_sp, 0.0, 0.0)) / 16.0;
+  }
+  r = clamp(ms_ev_v, 0.0, 1.0);
+  g = 0.0;
+  b = 0.0;
+  a = 1.0;
+}
+
+shader {
+  let ms_s1on = param_bool("shadow1_on");
+  let ms_s2on = param_bool("shadow2_on");
+  let ms_s3on = param_bool("shadow3_on");
+  let ms_src_op = clamp(param("source_opacity"), 0.0, 100.0) / 100.0;
+  let ms_src_mode = param_enum("source_apply_mode");
+  let ms_src_mix = clamp(param("source_apply_mix"), 0.0, 100.0) / 100.0;
+  let ms_src_plain = (ms_src_op > 0.9999) && ((ms_src_mode < 0.5) || (ms_src_mix <= 0.0001));
+
+  if (ms_s1on || ms_s2on || ms_s3on || (!ms_src_plain)) {
+    // Straight source color and alpha.
+    let ms_sa = clamp(a, 0.0, 1.0);
+    let ms_sinv = (ms_sa > 0.00001) ? 1.0 / ms_sa : 0.0;
+    let ms_sr = clamp(r * ms_sinv, 0.0, 1.0);
+    let ms_sg = clamp(g * ms_sinv, 0.0, 1.0);
+    let ms_sb = clamp(b * ms_sinv, 0.0, 1.0);
+
+    // Global procedural shadow-noise field (signed), early-out when off or zero intensity/density.
+    let ms_mst_int = clamp(param("master_intensity"), 0.0, 100.0) / 100.0;
+    let ms_mst_dist = clamp(param("master_distance"), 0.0, 500.0);
+    let ms_mst_ang = clamp(param("master_angle"), -360.0, 360.0);
+    let ms_mst_soft = clamp(param("master_softness"), 0.0, 100.0);
+    let ms_mst_gam = clamp(param("master_gamma"), 0.1, 4.0);
+    let ms_bq = param_enum("blur_quality");
+    let ms_nmi = clamp(param("noise_master_intensity"), 0.0, 100.0) / 100.0;
+    let ms_ndens = clamp(param("noise_density"), 0.0, 100.0) / 100.0;
+    let ms_nfield = 0.0;
+    if (param_bool("shadow_noise_on") && (ms_nmi > 0.0001) && (ms_ndens > 0.0001)) {
+      let ms_nseed = param("seed") * 0.137 + (param_bool("auto_animate") ? frame * 37.0 : 0.0);
+      let ms_ngate = hash3(x * 0.731 + ms_nseed * 0.137 + 1.7, y * 0.917 + ms_nseed * 0.211 + 3.1, ms_nseed * 0.071 + 0.5);
+      if (ms_ngate < ms_ndens) {
+        let ms_nb = clamp(param("noise_blur"), 0.0, 100.0) * 0.25;
+        if (ms_nb <= 0.0001) {
+          ms_nfield = ms_nh(x, y, ms_nseed);
+        } else {
+          ms_nfield = 0.36 * ms_nh(x, y, ms_nseed)
+                    + 0.16 * (ms_nh(x + ms_nb, y, ms_nseed) + ms_nh(x - ms_nb, y, ms_nseed)
+                            + ms_nh(x, y + ms_nb, ms_nseed) + ms_nh(x, y - ms_nb, ms_nseed));
+        }
+      }
+    }
+
+    // Backdrop starts transparent; shadows composite bottom-to-top: Shadow 3, Shadow 2, Shadow 1.
+    let ms_cr = 0.0;
+    let ms_cg = 0.0;
+    let ms_cb = 0.0;
+    let ms_ca = 0.0;
+
+    // ---- Shadow 3 (bottom layer, Normal source-over) ----
+    if (ms_s3on) {
+      let ms_s3_dist = max(ms_mst_dist + clamp(param("shadow3_distance"), 0.0, 500.0), 0.0);
+      let ms_s3_ang = radians(ms_mst_ang + clamp(param("shadow3_angle"), -360.0, 360.0));
+      let ms_s3_dx = cos(ms_s3_ang) * ms_s3_dist;
+      let ms_s3_dy = sin(ms_s3_ang) * ms_s3_dist;
+      let ms_s3_soft = max(ms_mst_soft + clamp(param("shadow3_softness"), 0.0, 100.0), 0.0);
+      let ms_s3_ox = -ms_s3_dx;
+      let ms_s3_oy = -ms_s3_dy;
+      let ms_s3_mat = 0.0;
+      if (ms_s3_soft <= 0.0001) {
+        ms_s3_mat = clamp(pass_r("ms_edge_v", ms_s3_ox, ms_s3_oy, 1.0, 0.0), 0.0, 1.0);
+      } else {
+        // Compact softness kernel: 5-tap cross for Pyramid/Pyramid Smoother/Gaussian Low, 9-tap for Gaussian Medium..Highest.
+        let ms_s3_r = ms_s3_soft * 0.5;
+        let ms_s3_kc = 0.50;
+        let ms_s3_ka = 0.125;
+        let ms_s3_kd = 0.0;
+        if (ms_bq >= 2.5) {
+          ms_s3_kc = 0.25;
+          ms_s3_ka = 0.125;
+          ms_s3_kd = 0.0625;
+          if (ms_bq >= 4.5) { ms_s3_kc = 0.32; ms_s3_ka = 0.11; ms_s3_kd = 0.06; }
+          if (ms_bq >= 5.5) { ms_s3_kc = 0.14; ms_s3_ka = 0.15; ms_s3_kd = 0.065; }
+          if (ms_bq >= 6.5) { ms_s3_kc = 0.08; ms_s3_ka = 0.16; ms_s3_kd = 0.07; }
+        } else if (ms_bq < 0.5) { ms_s3_kc = 0.36; ms_s3_ka = 0.16; }
+        else if (ms_bq < 1.5) { ms_s3_kc = 0.28; ms_s3_ka = 0.18; }
+        ms_s3_mat = ms_s3_kc * clamp(pass_r("ms_edge_v", ms_s3_ox, ms_s3_oy, 1.0, 0.0), 0.0, 1.0)
+                + ms_s3_ka * (clamp(pass_r("ms_edge_v", ms_s3_ox + ms_s3_r, ms_s3_oy, 1.0, 0.0), 0.0, 1.0)
+                         + clamp(pass_r("ms_edge_v", ms_s3_ox - ms_s3_r, ms_s3_oy, 1.0, 0.0), 0.0, 1.0)
+                         + clamp(pass_r("ms_edge_v", ms_s3_ox, ms_s3_oy + ms_s3_r, 1.0, 0.0), 0.0, 1.0)
+                         + clamp(pass_r("ms_edge_v", ms_s3_ox, ms_s3_oy - ms_s3_r, 1.0, 0.0), 0.0, 1.0));
+        if (ms_s3_kd > 0.0001) {
+          ms_s3_mat += ms_s3_kd * (clamp(pass_r("ms_edge_v", ms_s3_ox + ms_s3_r, ms_s3_oy + ms_s3_r, 1.0, 0.0), 0.0, 1.0)
+                             + clamp(pass_r("ms_edge_v", ms_s3_ox - ms_s3_r, ms_s3_oy + ms_s3_r, 1.0, 0.0), 0.0, 1.0)
+                             + clamp(pass_r("ms_edge_v", ms_s3_ox + ms_s3_r, ms_s3_oy - ms_s3_r, 1.0, 0.0), 0.0, 1.0)
+                             + clamp(pass_r("ms_edge_v", ms_s3_ox - ms_s3_r, ms_s3_oy - ms_s3_r, 1.0, 0.0), 0.0, 1.0));
+        }
+        ms_s3_mat = clamp(ms_s3_mat, 0.0, 1.0);
+      }
+      let ms_s3_noise = ms_nfield * (clamp(param("shadow3_noise"), 0.0, 100.0) / 100.0) * ms_nmi;
+      let ms_s3_m = clamp(ms_s3_mat + ms_s3_noise, 0.0, 1.0);
+      let ms_s3_gam = clamp(ms_mst_gam + clamp(param("shadow3_gamma"), 0.1, 4.0) - 1.0, 0.1, 4.0);
+      let ms_s3_int = clamp(ms_mst_int * clamp(param("shadow3_intensity"), 0.0, 100.0) / 100.0 * clamp(param_a("shadow3_color"), 0.0, 1.0), 0.0, 1.0);
+      let ms_s3_a = pow(ms_s3_m, ms_s3_gam) * ms_s3_int;
+      let ms_s3_r = clamp(param_r("shadow3_color"), 0.0, 1.0);
+      let ms_s3_g = clamp(param_g("shadow3_color"), 0.0, 1.0);
+      let ms_s3_b = clamp(param_b("shadow3_color"), 0.0, 1.0);
+      ms_cr = ms_s3_r * ms_s3_a;
+      ms_cg = ms_s3_g * ms_s3_a;
+      ms_cb = ms_s3_b * ms_s3_a;
+      ms_ca = ms_s3_a;
+    }
+
+    // ---- Shadow 2 (over Shadow 3; supports Apply Mode / Apply Mix) ----
+    if (ms_s2on) {
+      let ms_s2_dist = max(ms_mst_dist + clamp(param("shadow2_distance"), 0.0, 500.0), 0.0);
+      let ms_s2_ang = radians(ms_mst_ang + clamp(param("shadow2_angle"), -360.0, 360.0));
+      let ms_s2_dx = cos(ms_s2_ang) * ms_s2_dist;
+      let ms_s2_dy = sin(ms_s2_ang) * ms_s2_dist;
+      let ms_s2_soft = max(ms_mst_soft + clamp(param("shadow2_softness"), 0.0, 100.0), 0.0);
+      let ms_s2_ox = -ms_s2_dx;
+      let ms_s2_oy = -ms_s2_dy;
+      let ms_s2_mat = 0.0;
+      if (ms_s2_soft <= 0.0001) {
+        ms_s2_mat = clamp(pass_r("ms_edge_v", ms_s2_ox, ms_s2_oy, 1.0, 0.0), 0.0, 1.0);
+      } else {
+        // Compact softness kernel: 5-tap cross for Pyramid/Pyramid Smoother/Gaussian Low, 9-tap for Gaussian Medium..Highest.
+        let ms_s2_r = ms_s2_soft * 0.5;
+        let ms_s2_kc = 0.50;
+        let ms_s2_ka = 0.125;
+        let ms_s2_kd = 0.0;
+        if (ms_bq >= 2.5) {
+          ms_s2_kc = 0.25;
+          ms_s2_ka = 0.125;
+          ms_s2_kd = 0.0625;
+          if (ms_bq >= 4.5) { ms_s2_kc = 0.32; ms_s2_ka = 0.11; ms_s2_kd = 0.06; }
+          if (ms_bq >= 5.5) { ms_s2_kc = 0.14; ms_s2_ka = 0.15; ms_s2_kd = 0.065; }
+          if (ms_bq >= 6.5) { ms_s2_kc = 0.08; ms_s2_ka = 0.16; ms_s2_kd = 0.07; }
+        } else if (ms_bq < 0.5) { ms_s2_kc = 0.36; ms_s2_ka = 0.16; }
+        else if (ms_bq < 1.5) { ms_s2_kc = 0.28; ms_s2_ka = 0.18; }
+        ms_s2_mat = ms_s2_kc * clamp(pass_r("ms_edge_v", ms_s2_ox, ms_s2_oy, 1.0, 0.0), 0.0, 1.0)
+                + ms_s2_ka * (clamp(pass_r("ms_edge_v", ms_s2_ox + ms_s2_r, ms_s2_oy, 1.0, 0.0), 0.0, 1.0)
+                         + clamp(pass_r("ms_edge_v", ms_s2_ox - ms_s2_r, ms_s2_oy, 1.0, 0.0), 0.0, 1.0)
+                         + clamp(pass_r("ms_edge_v", ms_s2_ox, ms_s2_oy + ms_s2_r, 1.0, 0.0), 0.0, 1.0)
+                         + clamp(pass_r("ms_edge_v", ms_s2_ox, ms_s2_oy - ms_s2_r, 1.0, 0.0), 0.0, 1.0));
+        if (ms_s2_kd > 0.0001) {
+          ms_s2_mat += ms_s2_kd * (clamp(pass_r("ms_edge_v", ms_s2_ox + ms_s2_r, ms_s2_oy + ms_s2_r, 1.0, 0.0), 0.0, 1.0)
+                             + clamp(pass_r("ms_edge_v", ms_s2_ox - ms_s2_r, ms_s2_oy + ms_s2_r, 1.0, 0.0), 0.0, 1.0)
+                             + clamp(pass_r("ms_edge_v", ms_s2_ox + ms_s2_r, ms_s2_oy - ms_s2_r, 1.0, 0.0), 0.0, 1.0)
+                             + clamp(pass_r("ms_edge_v", ms_s2_ox - ms_s2_r, ms_s2_oy - ms_s2_r, 1.0, 0.0), 0.0, 1.0));
+        }
+        ms_s2_mat = clamp(ms_s2_mat, 0.0, 1.0);
+      }
+      let ms_s2_noise = ms_nfield * (clamp(param("shadow2_noise"), 0.0, 100.0) / 100.0) * ms_nmi;
+      let ms_s2_m = clamp(ms_s2_mat + ms_s2_noise, 0.0, 1.0);
+      let ms_s2_gam = clamp(ms_mst_gam + clamp(param("shadow2_gamma"), 0.1, 4.0) - 1.0, 0.1, 4.0);
+      let ms_s2_int = clamp(ms_mst_int * clamp(param("shadow2_intensity"), 0.0, 100.0) / 100.0 * clamp(param_a("shadow2_color"), 0.0, 1.0), 0.0, 1.0);
+      let ms_s2_a = pow(ms_s2_m, ms_s2_gam) * ms_s2_int;
+      let ms_s2_lr = clamp(param_r("shadow2_color"), 0.0, 1.0);
+      let ms_s2_lg = clamp(param_g("shadow2_color"), 0.0, 1.0);
+      let ms_s2_lb = clamp(param_b("shadow2_color"), 0.0, 1.0);
+      let ms_s2_binv = (ms_ca > 0.00001) ? 1.0 / ms_ca : 0.0;
+      let ms_s2_br = ms_cr * ms_s2_binv;
+      let ms_s2_bg = ms_cg * ms_s2_binv;
+      let ms_s2_bb = ms_cb * ms_s2_binv;
+      let ms_s2_mode = param_enum("shadow2_apply_mode");
+      let ms_s2_amix = clamp(param("shadow2_apply_mix"), 0.0, 100.0) / 100.0;
+      let ms_s2_fr = mix(ms_s2_lr, ms_blend_ch(ms_s2_br, ms_s2_lr, ms_s2_mode), ms_s2_amix);
+      let ms_s2_fg = mix(ms_s2_lg, ms_blend_ch(ms_s2_bg, ms_s2_lg, ms_s2_mode), ms_s2_amix);
+      let ms_s2_fb = mix(ms_s2_lb, ms_blend_ch(ms_s2_bb, ms_s2_lb, ms_s2_mode), ms_s2_amix);
+      ms_cr = ms_s2_fr * ms_s2_a + ms_cr * (1.0 - ms_s2_a);
+      ms_cg = ms_s2_fg * ms_s2_a + ms_cg * (1.0 - ms_s2_a);
+      ms_cb = ms_s2_fb * ms_s2_a + ms_cb * (1.0 - ms_s2_a);
+      ms_ca = ms_s2_a + ms_ca * (1.0 - ms_s2_a);
+    }
+
+    // ---- Shadow 1 (top shadow; supports Apply Mode / Apply Mix) ----
+    if (ms_s1on) {
+      let ms_s1_dist = max(ms_mst_dist + clamp(param("shadow1_distance"), 0.0, 500.0), 0.0);
+      let ms_s1_ang = radians(ms_mst_ang + clamp(param("shadow1_angle"), -360.0, 360.0));
+      let ms_s1_dx = cos(ms_s1_ang) * ms_s1_dist;
+      let ms_s1_dy = sin(ms_s1_ang) * ms_s1_dist;
+      let ms_s1_soft = max(ms_mst_soft + clamp(param("shadow1_softness"), 0.0, 100.0), 0.0);
+      let ms_s1_ox = -ms_s1_dx;
+      let ms_s1_oy = -ms_s1_dy;
+      let ms_s1_mat = 0.0;
+      if (ms_s1_soft <= 0.0001) {
+        ms_s1_mat = clamp(pass_r("ms_edge_v", ms_s1_ox, ms_s1_oy, 1.0, 0.0), 0.0, 1.0);
+      } else {
+        // Compact softness kernel: 5-tap cross for Pyramid/Pyramid Smoother/Gaussian Low, 9-tap for Gaussian Medium..Highest.
+        let ms_s1_r = ms_s1_soft * 0.5;
+        let ms_s1_kc = 0.50;
+        let ms_s1_ka = 0.125;
+        let ms_s1_kd = 0.0;
+        if (ms_bq >= 2.5) {
+          ms_s1_kc = 0.25;
+          ms_s1_ka = 0.125;
+          ms_s1_kd = 0.0625;
+          if (ms_bq >= 4.5) { ms_s1_kc = 0.32; ms_s1_ka = 0.11; ms_s1_kd = 0.06; }
+          if (ms_bq >= 5.5) { ms_s1_kc = 0.14; ms_s1_ka = 0.15; ms_s1_kd = 0.065; }
+          if (ms_bq >= 6.5) { ms_s1_kc = 0.08; ms_s1_ka = 0.16; ms_s1_kd = 0.07; }
+        } else if (ms_bq < 0.5) { ms_s1_kc = 0.36; ms_s1_ka = 0.16; }
+        else if (ms_bq < 1.5) { ms_s1_kc = 0.28; ms_s1_ka = 0.18; }
+        ms_s1_mat = ms_s1_kc * clamp(pass_r("ms_edge_v", ms_s1_ox, ms_s1_oy, 1.0, 0.0), 0.0, 1.0)
+                + ms_s1_ka * (clamp(pass_r("ms_edge_v", ms_s1_ox + ms_s1_r, ms_s1_oy, 1.0, 0.0), 0.0, 1.0)
+                         + clamp(pass_r("ms_edge_v", ms_s1_ox - ms_s1_r, ms_s1_oy, 1.0, 0.0), 0.0, 1.0)
+                         + clamp(pass_r("ms_edge_v", ms_s1_ox, ms_s1_oy + ms_s1_r, 1.0, 0.0), 0.0, 1.0)
+                         + clamp(pass_r("ms_edge_v", ms_s1_ox, ms_s1_oy - ms_s1_r, 1.0, 0.0), 0.0, 1.0));
+        if (ms_s1_kd > 0.0001) {
+          ms_s1_mat += ms_s1_kd * (clamp(pass_r("ms_edge_v", ms_s1_ox + ms_s1_r, ms_s1_oy + ms_s1_r, 1.0, 0.0), 0.0, 1.0)
+                             + clamp(pass_r("ms_edge_v", ms_s1_ox - ms_s1_r, ms_s1_oy + ms_s1_r, 1.0, 0.0), 0.0, 1.0)
+                             + clamp(pass_r("ms_edge_v", ms_s1_ox + ms_s1_r, ms_s1_oy - ms_s1_r, 1.0, 0.0), 0.0, 1.0)
+                             + clamp(pass_r("ms_edge_v", ms_s1_ox - ms_s1_r, ms_s1_oy - ms_s1_r, 1.0, 0.0), 0.0, 1.0));
+        }
+        ms_s1_mat = clamp(ms_s1_mat, 0.0, 1.0);
+      }
+      let ms_s1_noise = ms_nfield * (clamp(param("shadow1_noise"), 0.0, 100.0) / 100.0) * ms_nmi;
+      let ms_s1_m = clamp(ms_s1_mat + ms_s1_noise, 0.0, 1.0);
+      let ms_s1_gam = clamp(ms_mst_gam + clamp(param("shadow1_gamma"), 0.1, 4.0) - 1.0, 0.1, 4.0);
+      let ms_s1_int = clamp(ms_mst_int * clamp(param("shadow1_intensity"), 0.0, 100.0) / 100.0 * clamp(param_a("shadow1_color"), 0.0, 1.0), 0.0, 1.0);
+      let ms_s1_a = pow(ms_s1_m, ms_s1_gam) * ms_s1_int;
+      let ms_s1_lr = clamp(param_r("shadow1_color"), 0.0, 1.0);
+      let ms_s1_lg = clamp(param_g("shadow1_color"), 0.0, 1.0);
+      let ms_s1_lb = clamp(param_b("shadow1_color"), 0.0, 1.0);
+      let ms_s1_binv = (ms_ca > 0.00001) ? 1.0 / ms_ca : 0.0;
+      let ms_s1_br = ms_cr * ms_s1_binv;
+      let ms_s1_bg = ms_cg * ms_s1_binv;
+      let ms_s1_bb = ms_cb * ms_s1_binv;
+      let ms_s1_mode = param_enum("shadow1_apply_mode");
+      let ms_s1_amix = clamp(param("shadow1_apply_mix"), 0.0, 100.0) / 100.0;
+      let ms_s1_fr = mix(ms_s1_lr, ms_blend_ch(ms_s1_br, ms_s1_lr, ms_s1_mode), ms_s1_amix);
+      let ms_s1_fg = mix(ms_s1_lg, ms_blend_ch(ms_s1_bg, ms_s1_lg, ms_s1_mode), ms_s1_amix);
+      let ms_s1_fb = mix(ms_s1_lb, ms_blend_ch(ms_s1_bb, ms_s1_lb, ms_s1_mode), ms_s1_amix);
+      ms_cr = ms_s1_fr * ms_s1_a + ms_cr * (1.0 - ms_s1_a);
+      ms_cg = ms_s1_fg * ms_s1_a + ms_cg * (1.0 - ms_s1_a);
+      ms_cb = ms_s1_fb * ms_s1_a + ms_cb * (1.0 - ms_s1_a);
+      ms_ca = ms_s1_a + ms_ca * (1.0 - ms_s1_a);
+    }
+
+    // ---- Source over shadow stack, with optional Source Opacity / Apply Mode / Apply Mix ----
+    let ms_src_effa = ms_sa * ms_src_op;
+    let ms_src_binv = (ms_ca > 0.00001) ? 1.0 / ms_ca : 0.0;
+    let ms_src_br = ms_cr * ms_src_binv;
+    let ms_src_bg = ms_cg * ms_src_binv;
+    let ms_src_bb = ms_cb * ms_src_binv;
+    let ms_src_fr = mix(ms_sr, ms_blend_ch(ms_src_br, ms_sr, ms_src_mode), ms_src_mix);
+    let ms_src_fg = mix(ms_sg, ms_blend_ch(ms_src_bg, ms_sg, ms_src_mode), ms_src_mix);
+    let ms_src_fb = mix(ms_sb, ms_blend_ch(ms_src_bb, ms_sb, ms_src_mode), ms_src_mix);
+
+    r = clamp(ms_src_fr * ms_src_effa + ms_cr * (1.0 - ms_src_effa), 0.0, 1.0);
+    g = clamp(ms_src_fg * ms_src_effa + ms_cg * (1.0 - ms_src_effa), 0.0, 1.0);
+    b = clamp(ms_src_fb * ms_src_effa + ms_cb * (1.0 - ms_src_effa), 0.0, 1.0);
+    a = clamp(ms_src_effa + ms_ca * (1.0 - ms_src_effa), 0.0, 1.0);
+  }
+}

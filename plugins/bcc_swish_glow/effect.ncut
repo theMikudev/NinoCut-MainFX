@@ -1,0 +1,215 @@
+// BCC+ Swish Glow - NinoCut MainFX (v3, clean-room)
+// Passes: pan (7-tap directional swish between tiled clips) -> glow_src (highlight extraction/desaturation)
+// -> blur1_h/v (primary 9-tap) -> blur2_h/v (secondary 9-tap) -> final Screen/Add film glow. Exact 0/1 completion early-outs.
+output rgba8;
+
+fn swg_luma(rr, gg, bb) = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
+fn swg_w(k) = 5.0 - abs(k - 4.0);
+
+pass pan : rgba32f {
+  let sg_t = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  if (sg_t <= 0.000001) {
+    r = sample_r(0.0, 0.0); g = sample_g(0.0, 0.0); b = sample_b(0.0, 0.0); a = sample_a(0.0, 0.0);
+  } else if (sg_t >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0); g = input_g("to", x, y, 0.0, 0.0); b = input_b("to", x, y, 0.0, 0.0); a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    let sg_ei = clamp(param("ease_in"), 0.0, 100.0) / 100.0;
+    let sg_em = clamp(param("ease_mid"), 0.0, 100.0) / 100.0;
+    let sg_eo = clamp(param("ease_out"), 0.0, 100.0) / 100.0;
+    let sg_u = mix(sg_t, sg_t * sg_t, sg_ei);
+    sg_u = mix(sg_u, 1.0 - (1.0 - sg_u) * (1.0 - sg_u), sg_eo);
+    sg_u = mix(sg_u, sg_u * sg_u * (3.0 - 2.0 * sg_u), sg_em);
+    let sg_env = pow(max(4.0 * sg_u * (1.0 - sg_u), 0.0), 1.0 + 0.5 * sg_em);
+    let sg_dir = param_enum("pan_direction");
+    if (param_bool("invert_wipe")) { sg_dir = 3.0 - sg_dir; }
+    let sg_gap = clamp(param("separation"), 0.0, 200.0) / 100.0 * 0.5;
+    let sg_tot = 1.0 + sg_gap;
+    let sg_roll = clamp(param("roll_speed"), 0.0, 200.0) / 100.0;
+    let sg_ua = clamp(sg_u * (0.6 + 0.4 * sg_roll), 0.0, 1.0);
+    let sg_camA = sg_ua * sg_tot;
+    let sg_camB = sg_u * sg_tot;
+    let sg_blur = (clamp(param("motion_blur"), 0.0, 100.0) / 100.0) * 0.085 * sg_env;
+    let sg_q = 0.0;
+    if (sg_dir < 0.5) { sg_q = x / max(width - 1.0, 1.0); }
+    else if (sg_dir < 1.5) { sg_q = 1.0 - x / max(width - 1.0, 1.0); }
+    else if (sg_dir < 2.5) { sg_q = 1.0 - y / max(height - 1.0, 1.0); }
+    else { sg_q = y / max(height - 1.0, 1.0); }
+    let sg_bgr = 0.0; let sg_bgg = 0.0; let sg_bgb = 0.0;
+    if (param_bool("use_colored_background")) {
+      sg_bgr = param_r("background_color"); sg_bgg = param_g("background_color"); sg_bgb = param_b("background_color");
+    }
+    let sg_ar = 0.0; let sg_ag = 0.0; let sg_ab = 0.0; let sg_aa = 0.0;
+    let sg_ws = 0.0;
+    for (let sg_k = 0.0; sg_k < 7.0; sg_k += 1.0) {
+      let sg_off = ((sg_k - 3.0) / 3.0) * sg_blur;
+      let sg_qs = clamp(sg_q + sg_off, 0.0, 1.0);
+      let sg_la = sg_qs + sg_camA;
+      let sg_lb = sg_qs + sg_camB - sg_tot;
+      let sg_wk = swg_w(sg_k);
+      let sg_pr = sg_bgr; let sg_pg = sg_bgg; let sg_pb = sg_bgb; let sg_pa = 1.0;
+      if (sg_la >= 0.0 && sg_la <= 1.0) {
+        let sg_px = x; let sg_py = y;
+        if (sg_dir < 0.5) { sg_px = sg_la * (width - 1.0); sg_py = y; }
+        else if (sg_dir < 1.5) { sg_px = (1.0 - sg_la) * (width - 1.0); sg_py = y; }
+        else if (sg_dir < 2.5) { sg_px = x; sg_py = (1.0 - sg_la) * (height - 1.0); }
+        else { sg_px = x; sg_py = sg_la * (height - 1.0); }
+        sg_pr = input_r("source", sg_px, sg_py, 0.0, 0.0);
+        sg_pg = input_g("source", sg_px, sg_py, 0.0, 0.0);
+        sg_pb = input_b("source", sg_px, sg_py, 0.0, 0.0);
+        sg_pa = input_a("source", sg_px, sg_py, 0.0, 0.0);
+      } else if (sg_lb >= 0.0 && sg_lb <= 1.0) {
+        let sg_qx = x; let sg_qy = y;
+        if (sg_dir < 0.5) { sg_qx = sg_lb * (width - 1.0); sg_qy = y; }
+        else if (sg_dir < 1.5) { sg_qx = (1.0 - sg_lb) * (width - 1.0); sg_qy = y; }
+        else if (sg_dir < 2.5) { sg_qx = x; sg_qy = (1.0 - sg_lb) * (height - 1.0); }
+        else { sg_qx = x; sg_qy = sg_lb * (height - 1.0); }
+        sg_pr = input_r("to", sg_qx, sg_qy, 0.0, 0.0);
+        sg_pg = input_g("to", sg_qx, sg_qy, 0.0, 0.0);
+        sg_pb = input_b("to", sg_qx, sg_qy, 0.0, 0.0);
+        sg_pa = input_a("to", sg_qx, sg_qy, 0.0, 0.0);
+      }
+      sg_ar += sg_wk * sg_pr; sg_ag += sg_wk * sg_pg; sg_ab += sg_wk * sg_pb; sg_aa += sg_wk * sg_pa;
+      sg_ws += sg_wk;
+    }
+    let sg_inv = 1.0 / max(sg_ws, 0.0001);
+    sg_aa = clamp(sg_aa * sg_inv, 0.0, 1.0);
+    r = clamp(sg_ar * sg_inv, 0.0, sg_aa);
+    g = clamp(sg_ag * sg_inv, 0.0, sg_aa);
+    b = clamp(sg_ab * sg_inv, 0.0, sg_aa);
+    a = sg_aa;
+  }
+}
+
+pass glow_src : rgba32f {
+  let sg2_t = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  if (sg2_t <= 0.000001 || sg2_t >= 0.999999) {
+    r = 0.0; g = 0.0; b = 0.0; a = 0.0;
+  } else {
+    let gs_r = pass_r("pan", 0.0, 0.0, 0.0, 0.0);
+    let gs_g = pass_g("pan", 0.0, 0.0, 0.0, 0.0);
+    let gs_b = pass_b("pan", 0.0, 0.0, 0.0, 0.0);
+    let gs_a = pass_a("pan", 0.0, 0.0, 0.0, 0.0);
+    let gs_lum = swg_luma(gs_r, gs_g, gs_b);
+    if (param_bool("glow_from_alpha")) { gs_lum = max(gs_lum, gs_a); }
+    let gs_thr = clamp(param("glow_threshold"), 0.0, 100.0) / 100.0;
+    let gs_exc = clamp((gs_lum - gs_thr) / max(1.0 - gs_thr, 0.0001), 0.0, 1.0);
+    gs_exc = gs_exc * gs_exc * (3.0 - 2.0 * gs_exc);
+    let gs_ds = clamp(param("glow_desaturation"), 0.0, 100.0) / 100.0;
+    r = max(mix(gs_r, gs_lum, gs_ds), 0.0) * gs_exc;
+    g = max(mix(gs_g, gs_lum, gs_ds), 0.0) * gs_exc;
+    b = max(mix(gs_b, gs_lum, gs_ds), 0.0) * gs_exc;
+    a = gs_exc;
+  }
+}
+
+pass blur1_h : rgba32f {
+  let bh_sc = max(min(width, height), 1.0);
+  let bh_st = max(1.0, bh_sc * (0.0015 + 0.0007 * clamp(param("glow_radius"), 0.0, 100.0)));
+  let bh_r = 0.0; let bh_g = 0.0; let bh_b = 0.0; let bh_a = 0.0;
+  for (let bh_k = 0.0; bh_k < 9.0; bh_k += 1.0) {
+    let bh_o = (bh_k - 4.0) * bh_st;
+    let bh_w = swg_w(bh_k);
+    bh_r += bh_w * pass_r("glow_src", bh_o, 0.0, 0.0, 0.0);
+    bh_g += bh_w * pass_g("glow_src", bh_o, 0.0, 0.0, 0.0);
+    bh_b += bh_w * pass_b("glow_src", bh_o, 0.0, 0.0, 0.0);
+    bh_a += bh_w * pass_a("glow_src", bh_o, 0.0, 0.0, 0.0);
+  }
+  r = bh_r / 25.0; g = bh_g / 25.0; b = bh_b / 25.0; a = bh_a / 25.0;
+}
+
+pass blur1_v : rgba32f {
+  let bv_sc = max(min(width, height), 1.0);
+  let bv_st = max(1.0, bv_sc * (0.0015 + 0.0007 * clamp(param("glow_radius"), 0.0, 100.0)));
+  let bv_r = 0.0; let bv_g = 0.0; let bv_b = 0.0; let bv_a = 0.0;
+  for (let bv_k = 0.0; bv_k < 9.0; bv_k += 1.0) {
+    let bv_o = (bv_k - 4.0) * bv_st;
+    let bv_w = swg_w(bv_k);
+    bv_r += bv_w * pass_r("blur1_h", 0.0, bv_o, 0.0, 0.0);
+    bv_g += bv_w * pass_g("blur1_h", 0.0, bv_o, 0.0, 0.0);
+    bv_b += bv_w * pass_b("blur1_h", 0.0, bv_o, 0.0, 0.0);
+    bv_a += bv_w * pass_a("blur1_h", 0.0, bv_o, 0.0, 0.0);
+  }
+  r = bv_r / 25.0; g = bv_g / 25.0; b = bv_b / 25.0; a = bv_a / 25.0;
+}
+
+pass blur2_h : rgba32f {
+  let ch_sc = max(min(width, height), 1.0);
+  let ch_st = max(1.0, ch_sc * (0.0015 + 0.0007 * clamp(param("secondary_radius"), 0.0, 100.0)));
+  let ch_r = 0.0; let ch_g = 0.0; let ch_b = 0.0; let ch_a = 0.0;
+  for (let ch_k = 0.0; ch_k < 9.0; ch_k += 1.0) {
+    let ch_o = (ch_k - 4.0) * ch_st;
+    let ch_w = swg_w(ch_k);
+    ch_r += ch_w * pass_r("blur1_v", ch_o, 0.0, 0.0, 0.0);
+    ch_g += ch_w * pass_g("blur1_v", ch_o, 0.0, 0.0, 0.0);
+    ch_b += ch_w * pass_b("blur1_v", ch_o, 0.0, 0.0, 0.0);
+    ch_a += ch_w * pass_a("blur1_v", ch_o, 0.0, 0.0, 0.0);
+  }
+  r = ch_r / 25.0; g = ch_g / 25.0; b = ch_b / 25.0; a = ch_a / 25.0;
+}
+
+pass blur2_v : rgba32f {
+  let cv_sc = max(min(width, height), 1.0);
+  let cv_st = max(1.0, cv_sc * (0.0015 + 0.0007 * clamp(param("secondary_radius"), 0.0, 100.0)));
+  let cv_r = 0.0; let cv_g = 0.0; let cv_b = 0.0; let cv_a = 0.0;
+  for (let cv_k = 0.0; cv_k < 9.0; cv_k += 1.0) {
+    let cv_o = (cv_k - 4.0) * cv_st;
+    let cv_w = swg_w(cv_k);
+    cv_r += cv_w * pass_r("blur2_h", 0.0, cv_o, 0.0, 0.0);
+    cv_g += cv_w * pass_g("blur2_h", 0.0, cv_o, 0.0, 0.0);
+    cv_b += cv_w * pass_b("blur2_h", 0.0, cv_o, 0.0, 0.0);
+    cv_a += cv_w * pass_a("blur2_h", 0.0, cv_o, 0.0, 0.0);
+  }
+  r = cv_r / 25.0; g = cv_g / 25.0; b = cv_b / 25.0; a = cv_a / 25.0;
+}
+
+shader {
+  let sx_t = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  if (sx_t <= 0.000001 || sx_t >= 0.999999) {
+    r = pass_r("pan", 0.0, 0.0, 0.0, 0.0);
+    g = pass_g("pan", 0.0, 0.0, 0.0, 0.0);
+    b = pass_b("pan", 0.0, 0.0, 0.0, 0.0);
+    a = pass_a("pan", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    let sx_ei = clamp(param("ease_in"), 0.0, 100.0) / 100.0;
+    let sx_em = clamp(param("ease_mid"), 0.0, 100.0) / 100.0;
+    let sx_eo = clamp(param("ease_out"), 0.0, 100.0) / 100.0;
+    let sx_u = mix(sx_t, sx_t * sx_t, sx_ei);
+    sx_u = mix(sx_u, 1.0 - (1.0 - sx_u) * (1.0 - sx_u), sx_eo);
+    sx_u = mix(sx_u, sx_u * sx_u * (3.0 - 2.0 * sx_u), sx_em);
+    let sx_env = pow(max(4.0 * sx_u * (1.0 - sx_u), 0.0), 1.0 + 0.5 * sx_em);
+    let sx_floor = 0.45 + 0.55 * sx_env;
+    let sx_ba = clamp(pass_a("pan", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    let sx_br = pass_r("pan", 0.0, 0.0, 0.0, 0.0);
+    let sx_bg = pass_g("pan", 0.0, 0.0, 0.0, 0.0);
+    let sx_bb = pass_b("pan", 0.0, 0.0, 0.0, 0.0);
+    let sx_i1 = clamp(param("glow_intensity"), 0.0, 200.0) / 100.0 * sx_floor;
+    let sx_i2 = 0.0;
+    if (param_bool("secondary_enable")) { sx_i2 = clamp(param("secondary_intensity"), 0.0, 200.0) / 100.0 * sx_floor; }
+    let sx_under = clamp(param("glow_under_source"), 0.0, 100.0) / 100.0;
+    let sx_att = 1.0 - 0.85 * sx_under * sx_ba;
+    let sx_g1r = pass_r("blur1_v", 0.0, 0.0, 0.0, 0.0) * param_r("glow_color") * sx_i1 * sx_att;
+    let sx_g1g = pass_g("blur1_v", 0.0, 0.0, 0.0, 0.0) * param_g("glow_color") * sx_i1 * sx_att;
+    let sx_g1b = pass_b("blur1_v", 0.0, 0.0, 0.0, 0.0) * param_b("glow_color") * sx_i1 * sx_att;
+    let sx_g2r = pass_r("blur2_v", 0.0, 0.0, 0.0, 0.0) * param_r("secondary_color") * sx_i2 * sx_att;
+    let sx_g2g = pass_g("blur2_v", 0.0, 0.0, 0.0, 0.0) * param_g("secondary_color") * sx_i2 * sx_att;
+    let sx_g2b = pass_b("blur2_v", 0.0, 0.0, 0.0, 0.0) * param_b("secondary_color") * sx_i2 * sx_att;
+    let sx_gr = sx_g1r + sx_g2r;
+    let sx_gg = sx_g1g + sx_g2g;
+    let sx_gb = sx_g1b + sx_g2b;
+    let sx_or = sx_br + sx_gr;
+    let sx_og = sx_bg + sx_gg;
+    let sx_ob = sx_bb + sx_gb;
+    if (param_enum_is("glow_apply_mode", "Screen")) {
+      sx_or = sx_br + sx_gr * (1.0 - clamp(sx_br, 0.0, 1.0));
+      sx_og = sx_bg + sx_gg * (1.0 - clamp(sx_bg, 0.0, 1.0));
+      sx_ob = sx_bb + sx_gb * (1.0 - clamp(sx_bb, 0.0, 1.0));
+    }
+    let sx_gl = max(swg_luma(sx_gr, sx_gg, sx_gb), 0.0);
+    let sx_boost = clamp(param("glow_boost_alpha"), 0.0, 100.0) / 100.0;
+    let sx_oa = clamp(sx_ba + sx_gl * (1.0 - sx_ba) * (1.0 + sx_boost), 0.0, 1.0);
+    r = clamp(sx_or, 0.0, sx_oa);
+    g = clamp(sx_og, 0.0, sx_oa);
+    b = clamp(sx_ob, 0.0, sx_oa);
+    a = sx_oa;
+  }
+}

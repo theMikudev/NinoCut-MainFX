@@ -1,0 +1,251 @@
+// BCC Caustics - NinoCut MainFX (v3)
+// Clean-room procedural caustics generator from public Boris FX Continuum 2027 control docs.
+// Passes: wave height map -> lensing/focusing light map -> colorized composite.
+output rgba8;
+
+fn ca_luma(rr, gg, bb) = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
+
+fn ca_blend(md, bb, ss) =
+  (md < 0.5) ? ss :
+  ((md < 1.5) ? clamp(bb + ss, 0.0, 1.0) :
+  ((md < 2.5) ? (1.0 - (1.0 - bb) * (1.0 - ss)) :
+  ((md < 3.5) ? (bb * ss) :
+  ((md < 4.5) ? ((bb < 0.5) ? (2.0 * bb * ss) : (1.0 - 2.0 * (1.0 - bb) * (1.0 - ss))) :
+  ((md < 5.5) ? min(bb, ss) :
+  ((md < 6.5) ? max(bb, ss) :
+  ((md < 7.5) ? ((ss < 0.5) ? (bb - (1.0 - 2.0 * ss) * bb * (1.0 - bb)) : (bb + (2.0 * ss - 1.0) * (sqrt(max(bb, 0.0)) - bb))) :
+  ((md < 8.5) ? ((ss < 0.5) ? (2.0 * bb * ss) : (1.0 - 2.0 * (1.0 - bb) * (1.0 - ss))) :
+  ((md < 9.5) ? abs(bb - ss) : bb)))))))));
+
+fn ca_wave(qx, qy, qz, sd, octs, wisp) =
+  clamp(
+    fbm3(qx, qy, qz, sd, octs)
+    + (wisp - 0.5) * 0.42 * ((1.0 - abs(2.0 * fbm3(qx * 2.3 + 17.1, qy * 2.3 + 5.7, qz * 1.7 + 3.0, sd + 37.0, 2.0) - 1.0)) - 0.45),
+    0.0, 1.0);
+
+pass ca_wave_pass : rgba32f {
+  let caw_skip = (param_enum("view") < 0.5) && (param("mix_with_original") >= 99.999);
+  if (caw_skip) {
+    // Early-out: 100% Mix with Original in Final Output needs no wave field.
+    r = 0.5;
+    g = 0.0;
+    b = 0.0;
+    a = 1.0;
+  } else {
+  let caw_w = max(width, 1.0);
+  let caw_h = max(height, 1.0);
+  let caw_src = param_enum("wave_source");
+  let caw_mode = 0.0;
+  if (caw_src > 0.5 && caw_src < 1.5) { caw_mode = 1.0; }
+  if (caw_src > 1.5) { caw_mode = input_available("aux_layer") ? 2.0 : 0.0; }
+  let caw_area = clamp(param("wave_area_scale"), 0.1, 5.0);
+  let caw_height = 0.0;
+  if (caw_mode < 0.5) {
+    let caw_freq = clamp(param("fractal_frequency"), 0.1, 10.0);
+    let caw_xp = clamp(param("x_position"), 0.0, 1.0);
+    let caw_yp = clamp(param("y_position"), 0.0, 1.0);
+    let caw_oct = clamp(round(param("fractal_detail")), 1.0, 8.0);
+    let caw_wisp = clamp(param("wispiness"), 0.0, 100.0) / 100.0;
+    let caw_seed = param("random_seed");
+    let caw_base = (1.0 + caw_freq * 0.9) / caw_area;
+    let caw_qx = ((x + 0.5) / caw_w - caw_xp) * (caw_w / caw_h) * caw_base * 2.0;
+    let caw_qy = ((y + 0.5) / caw_h - caw_yp) * caw_base * 2.0;
+    let caw_z = caw_seed * 1.371 + time * clamp(param("mutation_rate"), 0.0, 20.0) * 0.45;
+    let caw_wa = 0.30 + 0.55 * caw_wisp;
+    let caw_dx = (fbm3(caw_qx * 0.55 + 3.1, caw_qy * 0.55 + 7.7, caw_z * 0.6, caw_seed + 11.0, 2.0) - 0.5) * 2.0 * caw_wa;
+    let caw_dy = (fbm3(caw_qx * 0.55 + 13.3, caw_qy * 0.55 + 2.9, caw_z * 0.6 + 5.0, caw_seed + 23.0, 2.0) - 0.5) * 2.0 * caw_wa;
+    caw_height = ca_wave(caw_qx + caw_dx, caw_qy + caw_dy, caw_z, caw_seed + 5.0, caw_oct, caw_wisp);
+  } else {
+    let caw_cx = (caw_w - 1.0) * 0.5;
+    let caw_cy = (caw_h - 1.0) * 0.5;
+    let caw_sx = caw_cx + (x - caw_cx) / caw_area;
+    let caw_sy = caw_cy + (y - caw_cy) / caw_area;
+    let caw_ta = 0.0;
+    let caw_tr = 0.0;
+    let caw_tg = 0.0;
+    let caw_tb = 0.0;
+    if (caw_mode < 1.5) {
+      caw_ta = clamp(input_a("source", caw_sx, caw_sy, 1.0, 0.0), 0.0, 1.0);
+      caw_tr = input_r("source", caw_sx, caw_sy, 1.0, 0.0);
+      caw_tg = input_g("source", caw_sx, caw_sy, 1.0, 0.0);
+      caw_tb = input_b("source", caw_sx, caw_sy, 1.0, 0.0);
+    } else {
+      caw_ta = clamp(input_a("aux_layer", caw_sx, caw_sy, 1.0, 0.0), 0.0, 1.0);
+      caw_tr = input_r("aux_layer", caw_sx, caw_sy, 1.0, 0.0);
+      caw_tg = input_g("aux_layer", caw_sx, caw_sy, 1.0, 0.0);
+      caw_tb = input_b("aux_layer", caw_sx, caw_sy, 1.0, 0.0);
+    }
+    let caw_inv = (caw_ta > 0.000001) ? 1.0 / caw_ta : 0.0;
+    let caw_sr = clamp(caw_tr * caw_inv, 0.0, 1.0);
+    let caw_sg = clamp(caw_tg * caw_inv, 0.0, 1.0);
+    let caw_sb = clamp(caw_tb * caw_inv, 0.0, 1.0);
+    let caw_ch = param_enum("wave_channel");
+    if (caw_ch < 0.5) {
+      caw_height = ca_luma(caw_sr, caw_sg, caw_sb);
+    } else if (caw_ch < 1.5) {
+      caw_height = max(caw_sr, max(caw_sg, caw_sb));
+    } else if (caw_ch < 2.5) {
+      caw_height = caw_ta;
+    } else if (caw_ch < 3.5) {
+      caw_height = caw_sr;
+    } else if (caw_ch < 4.5) {
+      caw_height = caw_sg;
+    } else {
+      caw_height = caw_sb;
+    }
+  }
+  r = clamp(caw_height, 0.0, 1.0);
+  g = 0.0;
+  b = 0.0;
+  a = 1.0;
+  }
+}
+
+pass ca_light_pass : rgba32f {
+  let cal_sm = clamp(param("wave_smoothing"), 0.0, 100.0) / 100.0;
+  let cal_den = clamp(param("sampling_density"), 0.0, 100.0) / 100.0;
+  let cal_d = 1.0 + 3.0 * cal_den;
+  let cal_rs = 0.5 + 9.0 * cal_sm;
+  let cal_hc = pass_r("ca_wave_pass", 0.0, 0.0, 1.0, 0.0);
+  if (cal_rs > 0.75) {
+    let cal_hs = pass_r("ca_wave_pass", cal_rs, 0.0, 1.0, 0.0) + pass_r("ca_wave_pass", -cal_rs, 0.0, 1.0, 0.0) + pass_r("ca_wave_pass", 0.0, cal_rs, 1.0, 0.0) + pass_r("ca_wave_pass", 0.0, -cal_rs, 1.0, 0.0);
+    cal_hc = cal_hc * 0.5 + cal_hs * 0.125;
+  }
+  let cal_hl = pass_r("ca_wave_pass", -cal_d, 0.0, 1.0, 0.0);
+  let cal_hr = pass_r("ca_wave_pass", cal_d, 0.0, 1.0, 0.0);
+  let cal_hu = pass_r("ca_wave_pass", 0.0, -cal_d, 1.0, 0.0);
+  let cal_hd = pass_r("ca_wave_pass", 0.0, cal_d, 1.0, 0.0);
+  let cal_hh = max(height, 1.0);
+  let cal_gx = (cal_hr - cal_hl) / (2.0 * cal_d) * cal_hh;
+  let cal_gy = (cal_hd - cal_hu) / (2.0 * cal_d) * cal_hh;
+  let cal_lap = (cal_hl + cal_hr + cal_hu + cal_hd - 4.0 * cal_hc) / (cal_d * cal_d) * cal_hh * cal_hh;
+  let cal_gm = hypot(cal_gx, cal_gy);
+  let cal_wh = clamp(param("wave_height"), 0.0, 10.0);
+  let cal_pd = clamp(param("projection_distance"), 0.1, 5.0);
+  let cal_area = clamp(param("wave_area_scale"), 0.1, 5.0);
+  let cal_fq = (1.0 + 0.9 * clamp(param("fractal_frequency"), 0.1, 10.0)) / cal_area;
+  let cal_scale = (param_enum("wave_source") < 0.5) ? cal_fq : (1.0 / cal_area);
+  let cal_lens = 0.0045 * cal_wh * cal_pd / max(cal_scale * cal_scale, 0.001);
+  let cal_foc = clamp(1.0 / max(1.0 - cal_lens * cal_lap, 0.22), 0.25, 5.5);
+  let cal_gn = clamp(cal_gm / max(3.0 * cal_scale, 0.001), 0.0, 1.5);
+  let cal_wisp = clamp(param("wispiness"), 0.0, 100.0) / 100.0;
+  let cal_base = 0.14 + 0.44 * cal_foc + 0.16 * cal_gn;
+  r = clamp(cal_base * (0.72 + 0.56 * cal_wisp), 0.0, 4.0);
+  g = clamp(cal_foc / 5.5, 0.0, 1.0);
+  b = 0.0;
+  a = 1.0;
+}
+
+shader {
+  let c_sa = clamp(a, 0.0, 1.0);
+  let c_view = param_enum("view");
+
+  if ((c_view < 0.5) && (param("mix_with_original") >= 99.999)) {
+    // Neutral early-out: 100% Mix with Original returns the source in Final Output.
+    r = clamp(r, 0.0, 1.0);
+    g = clamp(g, 0.0, 1.0);
+    b = clamp(b, 0.0, 1.0);
+    a = c_sa;
+  } else if (c_view > 0.5 && c_view < 1.5) {
+    // Wave Source diagnostic: height field as grayscale, premultiplied by source alpha.
+    let c_wv = clamp(pass_r("ca_wave_pass", 0.0, 0.0, 1.0, 0.0), 0.0, 1.0);
+    r = c_wv * c_sa;
+    g = c_wv * c_sa;
+    b = c_wv * c_sa;
+    a = c_sa;
+  } else {
+    // Caustic intensity with optional 9-tap cross blur (Softness).
+    let c_raw = 0.0;
+    let c_soft = clamp(param("softness"), 0.0, 100.0);
+    if (c_soft > 0.5) {
+      let c_br = c_soft * 0.14;
+      let c_b0 = pass_r("ca_light_pass", 0.0, 0.0, 1.0, 0.0);
+      let c_bax = pass_r("ca_light_pass", c_br, 0.0, 1.0, 0.0) + pass_r("ca_light_pass", -c_br, 0.0, 1.0, 0.0) + pass_r("ca_light_pass", 0.0, c_br, 1.0, 0.0) + pass_r("ca_light_pass", 0.0, -c_br, 1.0, 0.0);
+      let c_bdg = pass_r("ca_light_pass", c_br, c_br, 1.0, 0.0) + pass_r("ca_light_pass", -c_br, c_br, 1.0, 0.0) + pass_r("ca_light_pass", c_br, -c_br, 1.0, 0.0) + pass_r("ca_light_pass", -c_br, -c_br, 1.0, 0.0);
+      c_raw = c_b0 * 0.25 + c_bax * 0.15 + c_bdg * 0.0375;
+    } else {
+      c_raw = pass_r("ca_light_pass", 0.0, 0.0, 1.0, 0.0);
+    }
+    let c_bright = clamp(param("brightness"), -100.0, 100.0) / 100.0;
+    let c_cont = clamp(param("contrast"), 0.0, 400.0) / 100.0;
+    let c_int = clamp((c_raw - 0.5) * c_cont + 0.5 + c_bright, 0.0, 4.0);
+
+    // Straight source and base tint from Color Control.
+    let c_inv = (c_sa > 0.000001) ? 1.0 / c_sa : 0.0;
+    let c_sr = clamp(r * c_inv, 0.0, 1.0);
+    let c_sg = clamp(g * c_inv, 0.0, 1.0);
+    let c_sb = clamp(b * c_inv, 0.0, 1.0);
+    let c_tr = clamp(param_r("color"), 0.0, 1.0);
+    let c_tg = clamp(param_g("color"), 0.0, 1.0);
+    let c_tb = clamp(param_b("color"), 0.0, 1.0);
+
+    // Color Source: 0 Color Control, 1 Filtered Layer, 2 Aux Layer (falls back to Color Control).
+    let c_colsrc = param_enum("color_source");
+    if (c_colsrc > 0.5 && c_colsrc < 1.5) {
+      c_tr = c_sr;
+      c_tg = c_sg;
+      c_tb = c_sb;
+    } else if (c_colsrc > 1.5 && input_available("aux_layer")) {
+      let c_aa = clamp(input_a("aux_layer", x, y, 1.0, 0.0), 0.0, 1.0);
+      if (c_aa > 0.000001) {
+        let c_ai = 1.0 / c_aa;
+        c_tr = clamp(input_r("aux_layer", x, y, 1.0, 0.0) * c_ai, 0.0, 1.0);
+        c_tg = clamp(input_g("aux_layer", x, y, 1.0, 0.0) * c_ai, 0.0, 1.0);
+        c_tb = clamp(input_b("aux_layer", x, y, 1.0, 0.0) * c_ai, 0.0, 1.0);
+      }
+    }
+
+    let c_ci = clamp(c_int, 0.0, 1.0);
+    let c_lr = clamp(c_tr * c_int, 0.0, 1.0);
+    let c_lg = clamp(c_tg * c_int, 0.0, 1.0);
+    let c_lb = clamp(c_tb * c_int, 0.0, 1.0);
+
+    if (c_view > 1.5) {
+      // Color Source diagnostic: caustic color layer over black, premultiplied by source alpha.
+      let c_vr = c_tr * c_ci;
+      let c_vg = c_tg * c_ci;
+      let c_vb = c_tb * c_ci;
+      r = clamp(c_vr, 0.0, 1.0) * c_sa;
+      g = clamp(c_vg, 0.0, 1.0) * c_sa;
+      b = clamp(c_vb, 0.0, 1.0) * c_sa;
+      a = c_sa;
+    } else {
+      let c_mode = param_enum("compositing");
+      let c_bg_r = clamp(param_r("color"), 0.0, 1.0);
+      let c_bg_g = clamp(param_g("color"), 0.0, 1.0);
+      let c_bg_b = clamp(param_b("color"), 0.0, 1.0);
+      let c_cr = 0.0;
+      let c_cg = 0.0;
+      let c_cb = 0.0;
+      if (c_mode > 10.5) {
+        // None: caustic light over a solid Color background (Screen), ignoring the filtered clip.
+        c_cr = ca_blend(2.0, c_bg_r, c_lr);
+        c_cg = ca_blend(2.0, c_bg_g, c_lg);
+        c_cb = ca_blend(2.0, c_bg_b, c_lb);
+      } else {
+        c_cr = ca_blend(c_mode, c_sr, c_lr);
+        c_cg = ca_blend(c_mode, c_sg, c_lg);
+        c_cb = ca_blend(c_mode, c_sb, c_lb);
+      }
+      let c_mix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+      let c_or = clamp(mix(c_cr, c_sr, c_mix), 0.0, 1.0);
+      let c_og = clamp(mix(c_cg, c_sg, c_mix), 0.0, 1.0);
+      let c_ob = clamp(mix(c_cb, c_sb, c_mix), 0.0, 1.0);
+
+      // Alpha Source: 0 Unmult Image, 1 Opaque, 2 Filtered Layer, 3 Aux Layer (falls back to Filtered Layer).
+      let c_asrc = param_enum("alpha_source");
+      let c_aout = 1.0;
+      if (c_asrc < 0.5) {
+        c_aout = c_ci;
+      } else if (c_asrc > 1.5 && c_asrc < 2.5) {
+        c_aout = c_sa;
+      } else if (c_asrc > 2.5) {
+        c_aout = input_available("aux_layer") ? clamp(input_a("aux_layer", x, y, 1.0, 0.0), 0.0, 1.0) : c_sa;
+      }
+      r = c_or * c_aout;
+      g = c_og * c_aout;
+      b = c_ob * c_aout;
+      a = c_aout;
+    }
+  }
+}

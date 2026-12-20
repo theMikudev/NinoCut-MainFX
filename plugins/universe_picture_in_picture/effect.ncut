@@ -1,0 +1,123 @@
+// Universe Picture in Picture - NinoCut MainFX (v3)
+// Clean-room implementation from public Maxon/Red Giant Universe documentation of the controls.
+// Composites an optional inset picture source over the base layer with transform, 3D tilt,
+// outside/centered/inside border, and analytic drop shadow. Direct single shader.
+output rgba8;
+
+fn pip_box_sdf(qx, qy, hx, hy) = hypot(max(abs(qx) - hx, 0.0), max(abs(qy) - hy, 0.0)) + min(max(abs(qx) - hx, abs(qy) - hy), 0.0);
+
+shader {
+  let pp_w = max(width, 1.0);
+  let pp_h = max(height, 1.0);
+  let pp_has = input_available("picture");
+  let pp_iw = pp_has ? input_width("picture") : pp_w;
+  let pp_ih = pp_has ? input_height("picture") : pp_h;
+  let pp_cx = clamp(param_x("position"), -2.0, 3.0) * pp_w;
+  let pp_cy = clamp(param_y("position"), -2.0, 3.0) * pp_h;
+  let pp_sx = clamp(param("scale_x"), 1.0, 1000.0) * 0.01;
+  let pp_sy0 = clamp(param("scale_y"), 1.0, 1000.0) * 0.01;
+  let pp_sy = param_bool("scale_proportional") ? pp_sx : pp_sy0;
+  let pp_hw = pp_w * pp_sx * 0.5;
+  let pp_hh = pp_h * pp_sy * 0.5;
+  let pp_rx = radians(clamp(param("rotate_x"), -75.0, 75.0));
+  let pp_ry = radians(clamp(param("rotate_y"), -75.0, 75.0));
+  let pp_rz = radians(clamp(param("rotate_z"), -180.0, 180.0));
+  let pp_bw = clamp(param("border_width"), 0.0, 500.0);
+  let pp_bt = param_enum("border_type");
+
+  // Outer half extents and border cutout for Outside / Centered / Inside stroke placement.
+  let pp_ohw = pp_hw + pp_bw;
+  let pp_ohh = pp_hh + pp_bw;
+  let pp_bhw = pp_hw;
+  let pp_bhh = pp_hh;
+  if (pp_bt > 0.5 && pp_bt < 1.5) {
+    pp_ohw = pp_hw + pp_bw * 0.5;
+    pp_ohh = pp_hh + pp_bw * 0.5;
+    pp_bhw = pp_hw - pp_bw * 0.5;
+    pp_bhh = pp_hh - pp_bw * 0.5;
+  } else if (pp_bt > 1.5) {
+    pp_ohw = pp_hw;
+    pp_ohh = pp_hh;
+    pp_bhw = pp_hw - pp_bw;
+    pp_bhh = pp_hh - pp_bw;
+  }
+
+  // Base layer.
+  let pp_base_r = clamp(r, 0.0, 1.0);
+  let pp_base_g = clamp(g, 0.0, 1.0);
+  let pp_base_b = clamp(b, 0.0, 1.0);
+  let pp_base_a = clamp(a, 0.0, 1.0);
+
+  // Drop shadow: offset silhouette, scale, analytic box SDF softness.
+  let pp_sdir = radians(clamp(param("shadow_direction"), -360.0, 360.0));
+  let pp_soff = clamp(param("shadow_offset"), -500.0, 500.0);
+  let pp_sscale = clamp(param("shadow_scale"), 1.0, 500.0) * 0.01;
+  let pp_ssoft = clamp(param("shadow_softness"), 0.0, 300.0);
+  let pp_sop = clamp(param("shadow_opacity"), 0.0, 100.0) * 0.01;
+  let pp_sdx = (x + 0.5) - pp_cx - cos(pp_sdir) * pp_soff;
+  let pp_sdy = (y + 0.5) - pp_cy - sin(pp_sdir) * pp_soff;
+  // Undo Z rotation for the shadow silhouette.
+  let pp_slx = pp_sdx * cos(pp_rz) + pp_sdy * sin(pp_rz);
+  let pp_sly = -pp_sdx * sin(pp_rz) + pp_sdy * cos(pp_rz);
+  let pp_ssd = pip_box_sdf(pp_slx, pp_sly, pp_ohw * pp_sscale, pp_ohh * pp_sscale);
+  let pp_scov = (pp_ssoft < 0.01) ? ((pp_ssd <= 0.0) ? 1.0 : 0.0) : (1.0 - smoothstep(-pp_ssoft, pp_ssoft, pp_ssd));
+  let pp_sa = clamp(pp_scov * pp_sop, 0.0, 1.0);
+  let pp_scr = clamp(param_r("shadow_color"), 0.0, 1.0);
+  let pp_scg = clamp(param_g("shadow_color"), 0.0, 1.0);
+  let pp_scb = clamp(param_b("shadow_color"), 0.0, 1.0);
+  let pp_back_a = 1.0 - pp_sa;
+  let pp_or = pp_scr * pp_sa + pp_base_r * pp_back_a;
+  let pp_og = pp_scg * pp_sa + pp_base_g * pp_back_a;
+  let pp_ob = pp_scb * pp_sa + pp_base_b * pp_back_a;
+  let pp_oa = pp_sa + pp_base_a * pp_back_a;
+
+  // Inverse Z / Y / X rotation of the destination pixel into the overlay frame plane.
+  let pp_dx0 = (x + 0.5) - pp_cx;
+  let pp_dy0 = (y + 0.5) - pp_cy;
+  let pp_x1 = pp_dx0 * cos(pp_rz) + pp_dy0 * sin(pp_rz);
+  let pp_y1 = -pp_dx0 * sin(pp_rz) + pp_dy0 * cos(pp_rz);
+  let pp_x2 = pp_x1 * cos(pp_ry);
+  let pp_z2 = pp_x1 * sin(pp_ry);
+  let pp_y3 = pp_y1 * cos(pp_rx) + pp_z2 * sin(pp_rx);
+  let pp_z3 = -pp_y1 * sin(pp_rx) + pp_z2 * cos(pp_rx);
+  let pp_persp = 1200.0 / max(1200.0 + pp_z3, 120.0);
+  let pp_qx = pp_x2 * pp_persp;
+  let pp_qy = pp_y3 * pp_persp;
+
+  // Inset picture inside the un-bordered frame extents.
+  if (abs(pp_qx) <= pp_hw && abs(pp_qy) <= pp_hh) {
+    let pp_u = (pp_qx / max(pp_hw, 0.0001) * 0.5 + 0.5) * pp_iw - 0.5;
+    let pp_v = (pp_qy / max(pp_hh, 0.0001) * 0.5 + 0.5) * pp_ih - 0.5;
+    let pp_ir = pp_has ? clamp(input_r("picture", pp_u, pp_v, 1.0, 0.0), 0.0, 1.0) : clamp(input_r("source", pp_u, pp_v, 1.0, 0.0), 0.0, 1.0);
+    let pp_ig = pp_has ? clamp(input_g("picture", pp_u, pp_v, 1.0, 0.0), 0.0, 1.0) : clamp(input_g("source", pp_u, pp_v, 1.0, 0.0), 0.0, 1.0);
+    let pp_ib = pp_has ? clamp(input_b("picture", pp_u, pp_v, 1.0, 0.0), 0.0, 1.0) : clamp(input_b("source", pp_u, pp_v, 1.0, 0.0), 0.0, 1.0);
+    let pp_ia = pp_has ? clamp(input_a("picture", pp_u, pp_v, 1.0, 0.0), 0.0, 1.0) : clamp(input_a("source", pp_u, pp_v, 1.0, 0.0), 0.0, 1.0);
+    let pp_inv = 1.0 - pp_ia;
+    pp_or = pp_ir + pp_or * pp_inv;
+    pp_og = pp_ig + pp_og * pp_inv;
+    pp_ob = pp_ib + pp_ob * pp_inv;
+    pp_oa = pp_ia + pp_oa * pp_inv;
+  }
+
+  // Border band drawn over the image edges (Outside / Centered / Inside).
+  let pp_bop = clamp(param("border_opacity"), 0.0, 100.0) * 0.01;
+  if (pp_bw > 0.001 && pp_bop > 0.0001) {
+    let pp_in_outer = (abs(pp_qx) <= pp_ohw) && (abs(pp_qy) <= pp_ohh);
+    let pp_in_cut = (abs(pp_qx) <= pp_bhw) && (abs(pp_qy) <= pp_bhh);
+    if (pp_in_outer && !pp_in_cut) {
+      let pp_br = clamp(param_r("border_color"), 0.0, 1.0);
+      let pp_bg = clamp(param_g("border_color"), 0.0, 1.0);
+      let pp_bb = clamp(param_b("border_color"), 0.0, 1.0);
+      let pp_kinv = 1.0 - pp_bop;
+      pp_or = pp_br * pp_bop + pp_or * pp_kinv;
+      pp_og = pp_bg * pp_bop + pp_og * pp_kinv;
+      pp_ob = pp_bb * pp_bop + pp_ob * pp_kinv;
+      pp_oa = pp_bop + pp_oa * pp_kinv;
+    }
+  }
+
+  r = clamp(pp_or, 0.0, 1.0);
+  g = clamp(pp_og, 0.0, 1.0);
+  b = clamp(pp_ob, 0.0, 1.0);
+  a = clamp(pp_oa, 0.0, 1.0);
+}

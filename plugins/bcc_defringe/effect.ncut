@@ -1,0 +1,79 @@
+// BCC+ DeFringe - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 documentation (BCC Lens).
+// Output: centre classification plus four orthogonal luma probes at sample_radius, only for candidate fringe pixels.
+// Matte views show the detected hue-excess matte as grayscale (alpha 1).
+output rgba8;
+
+fn df_luma(lr, lg, lb) = 0.2126 * lr + 0.7152 * lg + 0.0722 * lb;
+
+shader {
+  let df_strength = clamp(param("strength"), 0.0, 100.0) * 0.01;
+  let df_tol = clamp(param("hue_tolerance"), 0.0, 100.0) * 0.01;
+  let df_hl = clamp(param("highlight_threshold"), 0.0, 100.0) * 0.01;
+  let df_rad = clamp(param("sample_radius"), 1.0, 8.0);
+  let df_view_out = param_enum_is("view", "Output");
+
+  let df_oa = a;
+  let df_inv = (df_oa > 0.000001) ? (1.0 / df_oa) : 0.0;
+  let df_r = clamp(r * df_inv, 0.0, 1.0);
+  let df_g = clamp(g * df_inv, 0.0, 1.0);
+  let df_b = clamp(b * df_inv, 0.0, 1.0);
+
+  // Purple / blue excess used by the Output pass.
+  let df_pm = max(min(df_r, df_b) - df_g, 0.0);
+  let df_pb = max(df_b - max(df_r, df_g), 0.0);
+  let df_ex = df_pm + 0.5 * df_pb;
+  // Divisor scales with Hue Tolerance: wider tolerance detects fainter casts.
+  let df_div = max(mix(0.30, 0.04, df_tol), 0.01);
+
+  let df_sel = 0.0;
+  if (param_enum_is("view", "Red")) {
+    df_sel = max(df_r - max(df_g, df_b), 0.0);
+  } else if (param_enum_is("view", "Green")) {
+    df_sel = max(df_g - max(df_r, df_b), 0.0);
+  } else if (param_enum_is("view", "Blue")) {
+    df_sel = max(df_b - max(df_r, df_g), 0.0);
+  } else if (param_enum_is("view", "Cyan")) {
+    df_sel = max(min(df_g, df_b) - df_r, 0.0);
+  } else if (param_enum_is("view", "Magenta")) {
+    df_sel = max(min(df_r, df_b) - df_g, 0.0);
+  } else if (param_enum_is("view", "Yellow")) {
+    df_sel = max(min(df_r, df_g) - df_b, 0.0);
+  }
+
+  if (df_view_out) {
+    if ((df_strength > 0.000001) && (df_ex > 0.000001)) {
+      // Four orthogonal luma probes at sample_radius to find an overexposed neighbour.
+      let df_lxp = df_luma(input_r("source", x + df_rad, y, 0.0, 0.0), input_g("source", x + df_rad, y, 0.0, 0.0), input_b("source", x + df_rad, y, 0.0, 0.0));
+      let df_lxm = df_luma(input_r("source", x - df_rad, y, 0.0, 0.0), input_g("source", x - df_rad, y, 0.0, 0.0), input_b("source", x - df_rad, y, 0.0, 0.0));
+      let df_lyp = df_luma(input_r("source", x, y + df_rad, 0.0, 0.0), input_g("source", x, y + df_rad, 0.0, 0.0), input_b("source", x, y + df_rad, 0.0, 0.0));
+      let df_lym = df_luma(input_r("source", x, y - df_rad, 0.0, 0.0), input_g("source", x, y - df_rad, 0.0, 0.0), input_b("source", x, y - df_rad, 0.0, 0.0));
+      let df_nmax = max(max(df_lxp, df_lxm), max(df_lyp, df_lym));
+      let df_hmask = smoothstep(df_hl - 0.15, df_hl + 0.15, df_nmax);
+      let df_cov = clamp(df_ex / df_div, 0.0, 1.0) * df_hmask * df_strength;
+      let df_l = df_luma(df_r, df_g, df_b);
+      r = clamp(mix(df_r, df_l, df_cov), 0.0, 1.0) * df_oa;
+      g = clamp(mix(df_g, df_l, df_cov), 0.0, 1.0) * df_oa;
+      b = clamp(mix(df_b, df_l, df_cov), 0.0, 1.0) * df_oa;
+    }
+  } else {
+    if (df_sel > 0.000001) {
+      let df_mxp = df_luma(input_r("source", x + df_rad, y, 0.0, 0.0), input_g("source", x + df_rad, y, 0.0, 0.0), input_b("source", x + df_rad, y, 0.0, 0.0));
+      let df_mxm = df_luma(input_r("source", x - df_rad, y, 0.0, 0.0), input_g("source", x - df_rad, y, 0.0, 0.0), input_b("source", x - df_rad, y, 0.0, 0.0));
+      let df_myp = df_luma(input_r("source", x, y + df_rad, 0.0, 0.0), input_g("source", x, y + df_rad, 0.0, 0.0), input_b("source", x, y + df_rad, 0.0, 0.0));
+      let df_mym = df_luma(input_r("source", x, y - df_rad, 0.0, 0.0), input_g("source", x, y - df_rad, 0.0, 0.0), input_b("source", x, y - df_rad, 0.0, 0.0));
+      let df_mmax = max(max(df_mxp, df_mxm), max(df_myp, df_mym));
+      let df_mhl = smoothstep(df_hl - 0.15, df_hl + 0.15, df_mmax);
+      let df_m = clamp(df_sel / df_div, 0.0, 1.0) * df_mhl;
+      r = df_m;
+      g = df_m;
+      b = df_m;
+      a = 1.0;
+    } else {
+      r = 0.0;
+      g = 0.0;
+      b = 0.0;
+      a = 1.0;
+    }
+  }
+}

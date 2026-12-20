@@ -1,0 +1,96 @@
+// FXAA - NinoCut MainFX (v3, clean-room)
+// Compact 5-tap edge-directed luma antialiasing (clean-room FXAA-style approximation).
+// Taps (nearest): centre (implicit C) + N/S/W/E = 5 unique texels.
+// Early-outs: strength 0, local luma range <= threshold, or subpixel weight 0 -> source passthrough.
+output rgba8;
+
+fn fx_luma(cr, cg, cb) = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
+
+shader {
+  let fx_str = clamp(param("strength"), 0.0, 100.0) * 0.01;
+  let fx_thr = clamp(param("threshold"), 0.0, 50.0) * 0.01;
+  let fx_sub = clamp(param("subpixel"), 0.0, 100.0) * 0.01;
+
+  // Defaults: source passthrough (premultiplied RGBA8).
+  let fx_mr = r;
+  let fx_mg = g;
+  let fx_mb = b;
+  let fx_ma = a;
+
+  if (fx_str > 0.0001) {
+    // 5 unique texel taps: centre + N/S/W/E (nearest, clamped at borders).
+    let fx_mr_c = r;
+    let fx_mg_c = g;
+    let fx_mb_c = b;
+    let fx_ma_c = a;
+    let fx_nr = sample_r(0.0, -1.0);
+    let fx_ng = sample_g(0.0, -1.0);
+    let fx_nb = sample_b(0.0, -1.0);
+    let fx_na = sample_a(0.0, -1.0);
+    let fx_sr = sample_r(0.0, 1.0);
+    let fx_sg = sample_g(0.0, 1.0);
+    let fx_sb = sample_b(0.0, 1.0);
+    let fx_sa = sample_a(0.0, 1.0);
+    let fx_wr = sample_r(-1.0, 0.0);
+    let fx_wg = sample_g(-1.0, 0.0);
+    let fx_wb = sample_b(-1.0, 0.0);
+    let fx_wa = sample_a(-1.0, 0.0);
+    let fx_er = sample_r(1.0, 0.0);
+    let fx_eg = sample_g(1.0, 0.0);
+    let fx_eb = sample_b(1.0, 0.0);
+    let fx_ea = sample_a(1.0, 0.0);
+
+    let fx_lm = fx_luma(fx_mr_c, fx_mg_c, fx_mb_c);
+    let fx_ln = fx_luma(fx_nr, fx_ng, fx_nb);
+    let fx_ls = fx_luma(fx_sr, fx_sg, fx_sb);
+    let fx_lw = fx_luma(fx_wr, fx_wg, fx_wb);
+    let fx_le = fx_luma(fx_er, fx_eg, fx_eb);
+
+    let fx_lo = min(fx_lm, min(min(fx_ln, fx_ls), min(fx_lw, fx_le)));
+    let fx_hi = max(fx_lm, max(max(fx_ln, fx_ls), max(fx_lw, fx_le)));
+    let fx_rng = fx_hi - fx_lo;
+
+    // Early-out: flat / low-contrast neighbourhood -> untouched.
+    if ((fx_rng > fx_thr) && (fx_rng > 0.0001)) {
+      let fx_gx = fx_le - fx_lw;
+      let fx_gy = fx_ls - fx_ln;
+      let fx_agx = abs(fx_gx);
+      let fx_agy = abs(fx_gy);
+      let fx_avg = 0.25 * (fx_ln + fx_ls + fx_le + fx_lw);
+      let fx_dev = clamp(abs(fx_lm - fx_avg) / fx_rng, 0.0, 1.0);
+
+      // Dominant gradient axis: 1 = N/S pair (vertical gradient), 0 = E/W pair.
+      let fx_axis = 0.0;
+      if (fx_agy > fx_agx) {
+        fx_axis = 1.0;
+      }
+      let fx_across = max(fx_agx, fx_agy);
+      let fx_along = min(fx_agx, fx_agy);
+      let fx_dir = fx_across / max(fx_across + fx_along, 0.00001);
+      let fx_ew = clamp((fx_rng - fx_thr) / fx_rng, 0.0, 1.0);
+      let fx_prot = 1.0 - fx_sub * fx_dev * fx_dev;
+      let fx_w = clamp(fx_str * fx_ew * (0.35 + 0.65 * fx_dir) * fx_prot, 0.0, 1.0);
+
+      if (fx_w > 0.0001) {
+        if (fx_axis > 0.5) {
+          // Vertical gradient dominates: blend toward the N/S neighbour average.
+          fx_mr = mix(fx_mr_c, 0.5 * (fx_nr + fx_sr), fx_w);
+          fx_mg = mix(fx_mg_c, 0.5 * (fx_ng + fx_sg), fx_w);
+          fx_mb = mix(fx_mb_c, 0.5 * (fx_nb + fx_sb), fx_w);
+          fx_ma = mix(fx_ma_c, 0.5 * (fx_na + fx_sa), fx_w);
+        } else {
+          // Horizontal gradient dominates: blend toward the E/W neighbour average.
+          fx_mr = mix(fx_mr_c, 0.5 * (fx_er + fx_wr), fx_w);
+          fx_mg = mix(fx_mg_c, 0.5 * (fx_eg + fx_wg), fx_w);
+          fx_mb = mix(fx_mb_c, 0.5 * (fx_eb + fx_wb), fx_w);
+          fx_ma = mix(fx_ma_c, 0.5 * (fx_ea + fx_wa), fx_w);
+        }
+      }
+    }
+  }
+
+  r = clamp(fx_mr, 0.0, 1.0);
+  g = clamp(fx_mg, 0.0, 1.0);
+  b = clamp(fx_mb, 0.0, 1.0);
+  a = clamp(fx_ma, 0.0, 1.0);
+}

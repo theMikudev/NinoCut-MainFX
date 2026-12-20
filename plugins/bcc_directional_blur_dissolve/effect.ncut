@@ -1,0 +1,146 @@
+// BCC Directional Blur Dissolve - NinoCut MainFX (v3, clean-room)
+// Animated directional per-channel blur line over a cross-dissolve between source and to.
+// Single pass, 5-tap nearest line kernel per channel, no extra passes.
+output rgba8;
+
+shader {
+  let dld_t = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  if (dld_t <= 0.000001) {
+    r = r; g = g; b = b; a = a;
+  } else if (dld_t >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    // Eased progress drives the blur envelope; raw progress drives the underlying dissolve.
+    let dld_ei = clamp(param("ease_in"), 0.0, 100.0) / 100.0;
+    let dld_em = clamp(param("ease_mid"), 0.0, 100.0) / 100.0;
+    let dld_eo = clamp(param("ease_out"), 0.0, 100.0) / 100.0;
+    let dld_u = mix(dld_t, dld_t * dld_t, dld_ei);
+    dld_u = mix(dld_u, 1.0 - (1.0 - dld_u) * (1.0 - dld_u), dld_eo);
+    let dld_env = pow(max(4.0 * dld_u * (1.0 - dld_u), 0.0), 1.0 + dld_em);
+    let dld_dd = max(clamp(param("dissolve_duration"), 0.0, 100.0) / 100.0, 0.0001);
+    let dld_d = clamp(0.5 + (dld_t - 0.5) / dld_dd, 0.0, 1.0);
+
+    let dld_q = param_enum("blur_quality");
+    let dld_edge = param_enum("edge_mode");
+    let dld_trans = dld_edge < 0.5;
+    let dld_wrap = (dld_edge > 1.5) ? 2.0 : 0.0;
+    let dld_xmax = width - 0.5;
+    let dld_ymax = height - 0.5;
+
+    // Per-channel blur line extents along X and Y.
+    let dld_ang = radians(clamp(param("direction"), -360.0, 360.0));
+    let dld_dx = cos(dld_ang);
+    let dld_dy = sin(dld_ang);
+    let dld_len = clamp(param("blur"), 0.0, 100.0) * dld_env;
+    let dld_lx = dld_dx * dld_len * clamp(param("blur_x"), 0.0, 2.0);
+    let dld_ly = dld_dy * dld_len * clamp(param("blur_y"), 0.0, 2.0);
+    let dld_exr = dld_lx * clamp(param("blur_red"), 0.0, 2.0);
+    let dld_eyr = dld_ly * clamp(param("blur_red"), 0.0, 2.0);
+    let dld_exg = dld_lx * clamp(param("blur_green"), 0.0, 2.0);
+    let dld_eyg = dld_ly * clamp(param("blur_green"), 0.0, 2.0);
+    let dld_exb = dld_lx * clamp(param("blur_blue"), 0.0, 2.0);
+    let dld_eyb = dld_ly * clamp(param("blur_blue"), 0.0, 2.0);
+    let dld_exa = dld_lx * clamp(param("blur_alpha"), 0.0, 2.0);
+    let dld_eya = dld_ly * clamp(param("blur_alpha"), 0.0, 2.0);
+    let dld_on = (abs(dld_exr) + abs(dld_eyr) + abs(dld_exg) + abs(dld_eyg) + abs(dld_exb) + abs(dld_eyb) + abs(dld_exa) + abs(dld_eya)) > 0.0001;
+
+    let dld_ar = 0.0;
+    let dld_ag = 0.0;
+    let dld_ab = 0.0;
+    let dld_aa = 0.0;
+    if (dld_on) {
+      for (let dld_k = 0.0; dld_k < 5.0; dld_k += 1.0) {
+        // Tap positions -0.4, -0.2, 0, 0.2, 0.4; normalized weights by quality.
+        let dld_tk = (dld_k + 0.5) / 5.0 - 0.5;
+        let dld_at = abs(dld_tk);
+        let dld_wk = 0.2;
+        if (dld_q > 0.5 && dld_q < 1.5) { dld_wk = max(1.0 - 2.0 * dld_at, 0.0) / 2.6; }
+        if (dld_q > 1.5 && dld_q < 2.5) { dld_wk = (0.75 - dld_tk * dld_tk) / 3.35; }
+        if (dld_q > 2.5) { dld_wk = exp(-18.0 * dld_tk * dld_tk) / 2.085774; }
+        let dld_xr = x + dld_exr * dld_tk;
+        let dld_yr = y + dld_eyr * dld_tk;
+        if (!dld_trans || ((dld_xr >= -0.5) && (dld_xr <= dld_xmax) && (dld_yr >= -0.5) && (dld_yr <= dld_ymax))) {
+          dld_ar += dld_wk * mix(input_r("source", dld_xr, dld_yr, 0.0, dld_wrap), input_r("to", dld_xr, dld_yr, 0.0, dld_wrap), dld_d);
+        }
+        let dld_xg = x + dld_exg * dld_tk;
+        let dld_yg = y + dld_eyg * dld_tk;
+        if (!dld_trans || ((dld_xg >= -0.5) && (dld_xg <= dld_xmax) && (dld_yg >= -0.5) && (dld_yg <= dld_ymax))) {
+          dld_ag += dld_wk * mix(input_g("source", dld_xg, dld_yg, 0.0, dld_wrap), input_g("to", dld_xg, dld_yg, 0.0, dld_wrap), dld_d);
+        }
+        let dld_xb = x + dld_exb * dld_tk;
+        let dld_yb = y + dld_eyb * dld_tk;
+        if (!dld_trans || ((dld_xb >= -0.5) && (dld_xb <= dld_xmax) && (dld_yb >= -0.5) && (dld_yb <= dld_ymax))) {
+          dld_ab += dld_wk * mix(input_b("source", dld_xb, dld_yb, 0.0, dld_wrap), input_b("to", dld_xb, dld_yb, 0.0, dld_wrap), dld_d);
+        }
+        let dld_xa = x + dld_exa * dld_tk;
+        let dld_ya = y + dld_eya * dld_tk;
+        if (!dld_trans || ((dld_xa >= -0.5) && (dld_xa <= dld_xmax) && (dld_ya >= -0.5) && (dld_ya <= dld_ymax))) {
+          dld_aa += dld_wk * mix(input_a("source", dld_xa, dld_ya, 0.0, dld_wrap), input_a("to", dld_xa, dld_ya, 0.0, dld_wrap), dld_d);
+        }
+      }
+    } else {
+      dld_ar = mix(input_r("source", x, y, 0.0, 0.0), input_r("to", x, y, 0.0, 0.0), dld_d);
+      dld_ag = mix(input_g("source", x, y, 0.0, 0.0), input_g("to", x, y, 0.0, 0.0), dld_d);
+      dld_ab = mix(input_b("source", x, y, 0.0, 0.0), input_b("to", x, y, 0.0, 0.0), dld_d);
+      dld_aa = mix(input_a("source", x, y, 0.0, 0.0), input_a("to", x, y, 0.0, 0.0), dld_d);
+    }
+
+    let dld_outr = dld_ar;
+    let dld_outg = dld_ag;
+    let dld_outb = dld_ab;
+    let dld_outa = clamp(dld_aa, 0.0, 1.0);
+
+    let dld_hue = clamp(param("hue"), -180.0, 180.0);
+    let dld_sat = clamp(param("saturation"), 0.0, 400.0) / 100.0;
+    let dld_bri = clamp(param("brightness"), -100.0, 100.0) / 100.0;
+    let dld_con = clamp(param("contrast"), 0.0, 400.0) / 100.0;
+    let dld_gam = clamp(param("gamma"), 0.1, 4.0);
+    let dld_tmp = clamp(param("temperature"), -100.0, 100.0) / 100.0;
+    let dld_cm = clamp(param("cyan_magenta"), -100.0, 100.0) / 100.0;
+    let dld_gr = clamp(param("red"), 0.0, 400.0) / 100.0;
+    let dld_gg = clamp(param("green"), 0.0, 400.0) / 100.0;
+    let dld_gb = clamp(param("blue"), 0.0, 400.0) / 100.0;
+    let dld_grade = (abs(dld_hue) > 0.0001) || (abs(dld_sat - 1.0) > 0.0001) || (abs(dld_bri) > 0.0001) || (abs(dld_con - 1.0) > 0.0001) || (abs(dld_gam - 1.0) > 0.0001) || (abs(dld_tmp) > 0.0001) || (abs(dld_cm) > 0.0001) || (abs(dld_gr - 1.0) > 0.0001) || (abs(dld_gg - 1.0) > 0.0001) || (abs(dld_gb - 1.0) > 0.0001);
+    if (dld_grade && dld_outa > 0.000001) {
+      let dld_inva = 1.0 / dld_outa;
+      let dld_cr = clamp(dld_outr * dld_inva, 0.0, 1.0);
+      let dld_cg = clamp(dld_outg * dld_inva, 0.0, 1.0);
+      let dld_cb = clamp(dld_outb * dld_inva, 0.0, 1.0);
+      let dld_xr = dld_cr * dld_gr * (1.0 + 0.20 * dld_tmp) + 0.10 * dld_cm;
+      let dld_xg = dld_cg * dld_gg - 0.10 * dld_cm;
+      let dld_xb = dld_cb * dld_gb * (1.0 - 0.20 * dld_tmp) + 0.10 * dld_cm;
+      let dld_luma = 0.213 * dld_xr + 0.715 * dld_xg + 0.072 * dld_xb;
+      dld_xr = mix(dld_luma, dld_xr, dld_sat);
+      dld_xg = mix(dld_luma, dld_xg, dld_sat);
+      dld_xb = mix(dld_luma, dld_xb, dld_sat);
+      if (abs(dld_hue) > 0.0001) {
+        let dld_ha = radians(dld_hue);
+        let dld_hc = cos(dld_ha);
+        let dld_hs = sin(dld_ha);
+        let dld_hr = (0.213 + dld_hc * 0.787 - dld_hs * 0.213) * dld_xr + (0.715 - dld_hc * 0.715 - dld_hs * 0.715) * dld_xg + (0.072 - dld_hc * 0.072 + dld_hs * 0.928) * dld_xb;
+        let dld_hg = (0.213 - dld_hc * 0.213 + dld_hs * 0.143) * dld_xr + (0.715 + dld_hc * 0.285 + dld_hs * 0.140) * dld_xg + (0.072 - dld_hc * 0.072 - dld_hs * 0.283) * dld_xb;
+        let dld_hb = (0.213 - dld_hc * 0.213 - dld_hs * 0.787) * dld_xr + (0.715 - dld_hc * 0.715 + dld_hs * 0.715) * dld_xg + (0.072 + dld_hc * 0.928 + dld_hs * 0.072) * dld_xb;
+        dld_xr = dld_hr;
+        dld_xg = dld_hg;
+        dld_xb = dld_hb;
+      }
+      dld_xr = (dld_xr + dld_bri - 0.5) * dld_con + 0.5;
+      dld_xg = (dld_xg + dld_bri - 0.5) * dld_con + 0.5;
+      dld_xb = (dld_xb + dld_bri - 0.5) * dld_con + 0.5;
+      dld_xr = pow(max(dld_xr, 0.0), 1.0 / dld_gam);
+      dld_xg = pow(max(dld_xg, 0.0), 1.0 / dld_gam);
+      dld_xb = pow(max(dld_xb, 0.0), 1.0 / dld_gam);
+      dld_outr = clamp(dld_xr, 0.0, 1.0) * dld_outa;
+      dld_outg = clamp(dld_xg, 0.0, 1.0) * dld_outa;
+      dld_outb = clamp(dld_xb, 0.0, 1.0) * dld_outa;
+    }
+
+    a = dld_outa;
+    r = clamp(dld_outr, 0.0, dld_outa);
+    g = clamp(dld_outg, 0.0, dld_outa);
+    b = clamp(dld_outb, 0.0, dld_outa);
+  }
+}

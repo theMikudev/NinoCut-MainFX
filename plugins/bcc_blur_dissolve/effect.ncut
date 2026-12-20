@@ -1,0 +1,179 @@
+// BCC+ Blur Dissolve - NinoCut MainFX (v3, clean-room)
+// Clean-room BCC+ Blur Dissolve transition: dissolve mix pass, bounded 5/9-tap channel blur pass, color-correct shader.
+output rgba8;
+
+fn bd_w0(q) = (q < 0.5) ? 1.0 : ((q < 1.5) ? 2.0 : ((q < 2.5) ? 4.0 : 0.30));
+fn bd_w1(q) = (q < 0.5) ? 1.0 : ((q < 1.5) ? 2.0 : ((q < 2.5) ? 2.0 : 0.13));
+fn bd_w2(q) = (q < 0.5) ? 0.0 : ((q < 1.5) ? 1.0 : ((q < 2.5) ? 1.0 : 0.045));
+fn bd_in(px, py) = (px >= -0.5) && (px < width - 0.5) && (py >= -0.5) && (py < height - 0.5);
+
+// Pass 1: unblurred dissolve mix, timed by Dissolve Duration.
+pass bd_mix : rgba32f {
+  let bdm_t = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  if ((bdm_t > 0.000001) && (bdm_t < 0.999999)) {
+    let bdm_dd = max(clamp(param("dissolve_duration"), 0.0, 100.0) / 100.0, 0.0001);
+    let bdm_d = clamp(0.5 + (bdm_t - 0.5) / bdm_dd, 0.0, 1.0);
+    r = mix(sample_r(0.0, 0.0), input_r("to", x, y, 0.0, 0.0), bdm_d);
+    g = mix(sample_g(0.0, 0.0), input_g("to", x, y, 0.0, 0.0), bdm_d);
+    b = mix(sample_b(0.0, 0.0), input_b("to", x, y, 0.0, 0.0), bdm_d);
+    a = mix(sample_a(0.0, 0.0), input_a("to", x, y, 0.0, 0.0), bdm_d);
+  } else {
+    r = 0.0; g = 0.0; b = 0.0; a = 0.0;
+  }
+}
+
+// Pass 2: bounded 5/9-tap cross blur of the mixed dissolve with per-channel radii.
+pass bd_blur : rgba32f {
+  let bdb_t = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  if ((bdb_t > 0.000001) && (bdb_t < 0.999999)) {
+    let bdb_ei = clamp(param("ease_in"), 0.0, 100.0) / 100.0;
+    let bdb_em = clamp(param("ease_mid"), 0.0, 100.0) / 100.0;
+    let bdb_eo = clamp(param("ease_out"), 0.0, 100.0) / 100.0;
+    let bdb_u = mix(bdb_t, bdb_t * bdb_t, bdb_ei);
+    bdb_u = mix(bdb_u, 1.0 - (1.0 - bdb_u) * (1.0 - bdb_u), bdb_eo);
+    bdb_u = mix(bdb_u, bdb_u * bdb_u * (3.0 - 2.0 * bdb_u), bdb_em);
+    let bdb_env = pow(max(4.0 * bdb_u * (1.0 - bdb_u), 0.0), 1.0 + bdb_em);
+
+    let bdb_q = param_enum("blur_quality");
+    let bdb_b = clamp(param("blur"), 0.0, 100.0);
+    let bdb_rx = min(0.0035 * bdb_b * clamp(param("blur_x"), 0.0, 4.0) * bdb_env * width, 0.12 * width);
+    let bdb_ry = min(0.0035 * bdb_b * clamp(param("blur_y"), 0.0, 4.0) * bdb_env * height, 0.12 * height);
+    let bdb_rrx = bdb_rx * clamp(param("blur_red"), 0.0, 4.0);
+    let bdb_rry = bdb_ry * clamp(param("blur_red"), 0.0, 4.0);
+    let bdb_rgx = bdb_rx * clamp(param("blur_green"), 0.0, 4.0);
+    let bdb_rgy = bdb_ry * clamp(param("blur_green"), 0.0, 4.0);
+    let bdb_rbx = bdb_rx * clamp(param("blur_blue"), 0.0, 4.0);
+    let bdb_rby = bdb_ry * clamp(param("blur_blue"), 0.0, 4.0);
+    let bdb_rax = bdb_rx * clamp(param("blur_alpha"), 0.0, 4.0);
+    let bdb_ray = bdb_ry * clamp(param("blur_alpha"), 0.0, 4.0);
+    let bdb_w0 = bd_w0(bdb_q);
+    let bdb_w1 = bd_w1(bdb_q);
+    let bdb_w2 = bd_w2(bdb_q);
+    let bdb_inv = 1.0 / max(bdb_w0 + 4.0 * bdb_w1 + 4.0 * bdb_w2, 0.000001);
+    let bdb_trans = param_enum_is("edge_mode", "Transparent");
+    let bdb_wrap = param_enum_is("edge_mode", "Repeat") ? 1.0 : (param_enum_is("edge_mode", "Reflect") ? 2.0 : 0.0);
+
+    r = 0.0; g = 0.0; b = 0.0; a = 0.0;
+    for (let bdb_k = 0.0; bdb_k < 9.0; bdb_k += 1.0) {
+      let bdb_tx = 0.0;
+      let bdb_ty = 0.0;
+      let bdb_wt = 0.0;
+      if (bdb_k < 0.5) { bdb_wt = bdb_w0; }
+      else if (bdb_k < 1.5) { bdb_tx = -1.0; bdb_wt = bdb_w1; }
+      else if (bdb_k < 2.5) { bdb_tx = 1.0; bdb_wt = bdb_w1; }
+      else if (bdb_k < 3.5) { bdb_tx = -2.0; bdb_wt = bdb_w2; }
+      else if (bdb_k < 4.5) { bdb_tx = 2.0; bdb_wt = bdb_w2; }
+      else if (bdb_k < 5.5) { bdb_ty = -1.0; bdb_wt = bdb_w1; }
+      else if (bdb_k < 6.5) { bdb_ty = 1.0; bdb_wt = bdb_w1; }
+      else if (bdb_k < 7.5) { bdb_ty = -2.0; bdb_wt = bdb_w2; }
+      else { bdb_ty = 2.0; bdb_wt = bdb_w2; }
+      if (bdb_wt > 0.0000001) {
+        let bdb_dx = bdb_tx * bdb_rrx;
+        let bdb_dy = bdb_ty * bdb_rry;
+        let bdb_sr = 0.0;
+        if (!bdb_trans || bd_in(x + bdb_dx, y + bdb_dy)) {
+          bdb_sr = pass_r("bd_mix", bdb_dx, bdb_dy, 0.0, bdb_wrap);
+        }
+        r += bdb_wt * bdb_sr * bdb_inv;
+
+        let bdb_gx = bdb_tx * bdb_rgx;
+        let bdb_gy = bdb_ty * bdb_rgy;
+        let bdb_sg = 0.0;
+        if (!bdb_trans || bd_in(x + bdb_gx, y + bdb_gy)) {
+          bdb_sg = pass_g("bd_mix", bdb_gx, bdb_gy, 0.0, bdb_wrap);
+        }
+        g += bdb_wt * bdb_sg * bdb_inv;
+
+        let bdb_bx = bdb_tx * bdb_rbx;
+        let bdb_by = bdb_ty * bdb_rby;
+        let bdb_sb = 0.0;
+        if (!bdb_trans || bd_in(x + bdb_bx, y + bdb_by)) {
+          bdb_sb = pass_b("bd_mix", bdb_bx, bdb_by, 0.0, bdb_wrap);
+        }
+        b += bdb_wt * bdb_sb * bdb_inv;
+
+        let bdb_ax = bdb_tx * bdb_rax;
+        let bdb_ay = bdb_ty * bdb_ray;
+        let bdb_sa = 0.0;
+        if (!bdb_trans || bd_in(x + bdb_ax, y + bdb_ay)) {
+          bdb_sa = pass_a("bd_mix", bdb_ax, bdb_ay, 0.0, bdb_wrap);
+        }
+        a += bdb_wt * bdb_sa * bdb_inv;
+      }
+    }
+  } else {
+    r = 0.0; g = 0.0; b = 0.0; a = 0.0;
+  }
+}
+
+shader {
+  let bdf_t = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  if (bdf_t <= 0.000001) {
+    r = r; g = g; b = b; a = a;
+  } else if (bdf_t >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    let bdf_outr = clamp(pass_r("bd_blur", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    let bdf_outg = clamp(pass_g("bd_blur", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    let bdf_outb = clamp(pass_b("bd_blur", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    let bdf_outa = clamp(pass_a("bd_blur", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+
+    let bdf_hue = clamp(param("hue"), -180.0, 180.0);
+    let bdf_sat = clamp(param("saturation"), 0.0, 400.0) / 100.0;
+    let bdf_bri = clamp(param("brightness"), -100.0, 100.0) / 100.0;
+    let bdf_con = clamp(param("contrast"), 0.0, 400.0) / 100.0;
+    let bdf_gam = clamp(param("gamma"), 0.1, 4.0);
+    let bdf_tmp = clamp(param("temperature"), -100.0, 100.0) / 100.0;
+    let bdf_cm = clamp(param("cyan_magenta"), -100.0, 100.0) / 100.0;
+    let bdf_gr = clamp(param("red"), 0.0, 400.0) / 100.0;
+    let bdf_gg = clamp(param("green"), 0.0, 400.0) / 100.0;
+    let bdf_gb = clamp(param("blue"), 0.0, 400.0) / 100.0;
+    let bdf_grade = (abs(bdf_hue) > 0.0001) || (abs(bdf_sat - 1.0) > 0.0001) || (abs(bdf_bri) > 0.0001) || (abs(bdf_con - 1.0) > 0.0001) || (abs(bdf_gam - 1.0) > 0.0001) || (abs(bdf_tmp) > 0.0001) || (abs(bdf_cm) > 0.0001) || (abs(bdf_gr - 1.0) > 0.0001) || (abs(bdf_gg - 1.0) > 0.0001) || (abs(bdf_gb - 1.0) > 0.0001);
+    if (bdf_grade && (bdf_outa > 0.000001)) {
+      let bdf_ia = 1.0 / bdf_outa;
+      let bdf_cr = clamp(bdf_outr * bdf_ia, 0.0, 1.0);
+      let bdf_cg = clamp(bdf_outg * bdf_ia, 0.0, 1.0);
+      let bdf_cb = clamp(bdf_outb * bdf_ia, 0.0, 1.0);
+
+      let bdf_xr = bdf_cr * bdf_gr * (1.0 + 0.20 * bdf_tmp) + 0.10 * bdf_cm;
+      let bdf_xg = bdf_cg * bdf_gg - 0.10 * bdf_cm;
+      let bdf_xb = bdf_cb * bdf_gb * (1.0 - 0.20 * bdf_tmp) + 0.10 * bdf_cm;
+
+      let bdf_luma = 0.213 * bdf_xr + 0.715 * bdf_xg + 0.072 * bdf_xb;
+      bdf_xr = mix(bdf_luma, bdf_xr, bdf_sat);
+      bdf_xg = mix(bdf_luma, bdf_xg, bdf_sat);
+      bdf_xb = mix(bdf_luma, bdf_xb, bdf_sat);
+
+      if (abs(bdf_hue) > 0.0001) {
+        let bdf_ha = radians(bdf_hue);
+        let bdf_hc = cos(bdf_ha);
+        let bdf_hs = sin(bdf_ha);
+        let bdf_hr = (0.213 + bdf_hc * 0.787 - bdf_hs * 0.213) * bdf_xr + (0.715 - bdf_hc * 0.715 - bdf_hs * 0.715) * bdf_xg + (0.072 - bdf_hc * 0.072 + bdf_hs * 0.928) * bdf_xb;
+        let bdf_hg = (0.213 - bdf_hc * 0.213 + bdf_hs * 0.143) * bdf_xr + (0.715 + bdf_hc * 0.285 + bdf_hs * 0.140) * bdf_xg + (0.072 - bdf_hc * 0.072 - bdf_hs * 0.283) * bdf_xb;
+        let bdf_hb = (0.213 - bdf_hc * 0.213 - bdf_hs * 0.787) * bdf_xr + (0.715 - bdf_hc * 0.715 + bdf_hs * 0.715) * bdf_xg + (0.072 + bdf_hc * 0.928 + bdf_hs * 0.072) * bdf_xb;
+        bdf_xr = bdf_hr;
+        bdf_xg = bdf_hg;
+        bdf_xb = bdf_hb;
+      }
+
+      bdf_xr = (bdf_xr + bdf_bri - 0.5) * bdf_con + 0.5;
+      bdf_xg = (bdf_xg + bdf_bri - 0.5) * bdf_con + 0.5;
+      bdf_xb = (bdf_xb + bdf_bri - 0.5) * bdf_con + 0.5;
+
+      bdf_xr = pow(max(bdf_xr, 0.0), 1.0 / bdf_gam);
+      bdf_xg = pow(max(bdf_xg, 0.0), 1.0 / bdf_gam);
+      bdf_xb = pow(max(bdf_xb, 0.0), 1.0 / bdf_gam);
+
+      bdf_outr = clamp(bdf_xr, 0.0, 1.0) * bdf_outa;
+      bdf_outg = clamp(bdf_xg, 0.0, 1.0) * bdf_outa;
+      bdf_outb = clamp(bdf_xb, 0.0, 1.0) * bdf_outa;
+    }
+    a = bdf_outa;
+    r = clamp(bdf_outr, 0.0, bdf_outa);
+    g = clamp(bdf_outg, 0.0, bdf_outa);
+    b = clamp(bdf_outb, 0.0, bdf_outa);
+  }
+}

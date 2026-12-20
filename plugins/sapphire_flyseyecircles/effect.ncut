@@ -1,0 +1,210 @@
+// FlysEyeCircles - NinoCut MainFX (v3) - clean-room Sapphire 2027 S_FlysEyeCircles
+// Single shader, one nearest source sample per pixel: circular tiles on a rectangular lattice with 3x3 overlap weighting and combine modes.
+output rgba8;
+
+fn fec_reflect_idx(q, n) = max(n - 1.0, 0.0001) - abs(mod(q, 2.0 * max(n - 1.0, 0.0001)) - max(n - 1.0, 0.0001));
+fn fec_wrap_axis(q, n, mode) = (mode > 1.5) ? fec_reflect_idx(q, n) : ((mode > 0.5) ? mod(q, max(n, 1.0)) : clamp(q, 0.0, max(n - 1.0, 0.0)));
+fn fec_ok_axis(q, n, mode) = (mode > 0.5) ? 1.0 : (((q >= -0.0001) && (q <= n - 1.0 + 0.0001)) ? 1.0 : 0.0);
+fn fec_luma(cr, cg, cb) = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
+
+shader {
+  let fec_or = r;
+  let fec_og = g;
+  let fec_ob = b;
+  let fec_oa = a;
+  let fec_use_m = param_bool("use_mask");
+  let fec_mask = 1.0;
+  if (fec_use_m) {
+    let fec_alpha_mode = param_enum_is("mask_use", "Alpha");
+    let fec_blur = clamp(param("blur_mask"), 0.0, 8.0);
+    let fec_sig = fec_blur * 0.5 * min(width, height);
+    if (fec_sig < 0.001) {
+      if (fec_alpha_mode) {
+        fec_mask = clamp(input_a("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+      } else {
+        let fec_lr = clamp(input_r("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        let fec_lg = clamp(input_g("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        let fec_lb = clamp(input_b("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        fec_mask = fec_luma(fec_lr, fec_lg, fec_lb);
+      }
+    } else {
+      let fec_mw1 = exp(-0.5);
+      let fec_msum = 0.0;
+      let fec_mwsum = 0.0;
+      for (let fec_mi = 0.0; fec_mi < 5.0; fec_mi += 1.0) {
+        let fec_mox = 0.0;
+        let fec_moy = 0.0;
+        if (fec_mi == 1.0) { fec_mox = fec_sig; }
+        else if (fec_mi == 2.0) { fec_mox = -fec_sig; }
+        else if (fec_mi == 3.0) { fec_moy = fec_sig; }
+        else if (fec_mi == 4.0) { fec_moy = -fec_sig; }
+        let fec_mw = (fec_mi == 0.0) ? 1.0 : fec_mw1;
+        let fec_mv = 0.0;
+        if (fec_alpha_mode) {
+          fec_mv = clamp(input_a("matte", x + fec_mox, y + fec_moy, 0.0, 0.0), 0.0, 1.0);
+        } else {
+          let fec_mr = clamp(input_r("matte", x + fec_mox, y + fec_moy, 0.0, 0.0), 0.0, 1.0);
+          let fec_mg = clamp(input_g("matte", x + fec_mox, y + fec_moy, 0.0, 0.0), 0.0, 1.0);
+          let fec_mb = clamp(input_b("matte", x + fec_mox, y + fec_moy, 0.0, 0.0), 0.0, 1.0);
+          fec_mv = fec_luma(fec_mr, fec_mg, fec_mb);
+        }
+        fec_msum += fec_mv * fec_mw;
+        fec_mwsum += fec_mw;
+      }
+      fec_mask = fec_msum / fec_mwsum;
+    }
+    if (param_bool("invert_mask")) { fec_mask = 1.0 - fec_mask; }
+    fec_mask = clamp(fec_mask, 0.0, 1.0);
+  }
+  let fec_iz = clamp(param("inside_zdist"), 0.0, 64.0);
+  let fec_irot = clamp(param("inside_rotate"), -3600.0, 3600.0);
+  let fec_oz = clamp(param("overall_zdist"), -64.0, 64.0);
+  let fec_rot_mod = abs(mod(fec_irot + 180.0, 360.0) - 180.0);
+  let fec_cr = clamp(param("circle_radius"), 0.0, 1.0);
+  let fec_soft = clamp(param("edge_softness"), 0.0, 1.0);
+  let fec_identity = ((abs(fec_iz - 1.0) < 0.00001) && (abs(fec_oz - 1.0) < 0.00001) && (fec_rot_mod < 0.0001));
+  // Early-out: identity mapping with full guaranteed coverage (radius 1, crisp edges) or zero active matte weight.
+  let fec_neutral = fec_identity && (fec_cr >= 0.99999) && (fec_soft <= 0.0001);
+  if ((!fec_neutral) && (fec_mask > 0.00001)) {
+    let fec_freq = clamp(param("tile_frequency"), 0.1, 64.0);
+    let fec_relh = clamp(param("tile_rel_height"), 0.01, 16.0);
+    let fec_sx = max(width, 1.0) / fec_freq;
+    let fec_sy = fec_sx * fec_relh;
+    let fec_rad = 0.75 * max(fec_sx, fec_sy) * fec_cr;
+    let fec_shx = clamp(param_x("tile_shift"), -8.0, 8.0) * max(width, 1.0);
+    let fec_shy = clamp(param_y("tile_shift"), -8.0, 8.0) * max(width, 1.0);
+    let fec_fcx = (width - 1.0) * 0.5;
+    let fec_fcy = (height - 1.0) * 0.5;
+    let fec_i0 = floor((x - fec_shx) / fec_sx);
+    let fec_j0 = floor((y - fec_shy) / fec_sy);
+    let fec_ra = radians(fec_irot);
+    let fec_rc = cos(fec_ra);
+    let fec_rs = sin(fec_ra);
+    let fec_mode = param_enum("circle_overlap");
+    let fec_sumw = 0.0;
+    let fec_sxw = 0.0;
+    let fec_syw = 0.0;
+    let fec_prod1 = 1.0;
+    let fec_prodm = 1.0;
+    let fec_maxw = 0.0;
+    let fec_maxsx = 0.0;
+    let fec_maxsy = 0.0;
+    let fec_minw = 2.0;
+    let fec_minsx = 0.0;
+    let fec_minsy = 0.0;
+    let fec_cnt = 0.0;
+    if (fec_rad > 0.00001) {
+      // Constant 3x3 neighborhood: coverage weights only (no sampling yet); mapped coordinates are accumulated per combine mode.
+      for (let fec_jj = -1.0; fec_jj <= 1.0; fec_jj += 1.0) {
+        for (let fec_ii = -1.0; fec_ii <= 1.0; fec_ii += 1.0) {
+          let fec_cx = (fec_i0 + fec_ii + 0.5) * fec_sx + fec_shx;
+          let fec_cy = (fec_j0 + fec_jj + 0.5) * fec_sy + fec_shy;
+          let fec_d = hypot(x - fec_cx, y - fec_cy);
+          let fec_w = 0.0;
+          if (fec_soft <= 0.0001) {
+            fec_w = (fec_d <= fec_rad) ? 1.0 : 0.0;
+          } else {
+            let fec_inner = fec_rad * (1.0 - fec_soft);
+            if (fec_d <= fec_inner) { fec_w = 1.0; }
+            else if (fec_d < fec_rad) { fec_w = smoothstep(fec_rad, fec_inner, fec_d); }
+          }
+          let fec_ax = fec_fcx + (fec_cx - fec_fcx) * fec_oz;
+          let fec_ay = fec_fcy + (fec_cy - fec_fcy) * fec_oz;
+          let fec_lx = (x - fec_cx) * fec_iz;
+          let fec_ly = (y - fec_cy) * fec_iz;
+          let fec_msx = fec_ax + fec_lx * fec_rc + fec_ly * fec_rs;
+          let fec_msy = fec_ay - fec_lx * fec_rs + fec_ly * fec_rc;
+          fec_prod1 *= (1.0 - fec_w);
+          if (fec_w > 0.000001) {
+            fec_cnt += 1.0;
+            fec_sumw += fec_w;
+            fec_sxw += fec_w * fec_msx;
+            fec_syw += fec_w * fec_msy;
+            fec_prodm *= fec_w;
+            if (fec_w > fec_maxw) {
+              fec_maxw = fec_w;
+              fec_maxsx = fec_msx;
+              fec_maxsy = fec_msy;
+            }
+            if (fec_w < fec_minw) {
+              fec_minw = fec_w;
+              fec_minsx = fec_msx;
+              fec_minsy = fec_msy;
+            }
+          }
+        }
+      }
+    }
+    let fec_cov = 0.0;
+    let fec_fx = x;
+    let fec_fy = y;
+    if (fec_mode < 0.5) {
+      // Ave: coverage = summed weights clamped to 1; coordinate = weight-weighted average.
+      fec_cov = clamp(fec_sumw, 0.0, 1.0);
+      if (fec_sumw > 0.000001) {
+        fec_fx = fec_sxw / fec_sumw;
+        fec_fy = fec_syw / fec_sumw;
+      }
+    } else if (fec_mode < 1.5) {
+      // Screen: coverage = 1 - prod(1 - w); coordinate = weight-weighted average.
+      fec_cov = 1.0 - fec_prod1;
+      if (fec_sumw > 0.000001) {
+        fec_fx = fec_sxw / fec_sumw;
+        fec_fy = fec_syw / fec_sumw;
+      }
+    } else if (fec_mode < 2.5) {
+      // Max: lighter/strongest circle wins coverage and coordinate.
+      fec_cov = fec_maxw;
+      if (fec_cnt > 0.5) {
+        fec_fx = fec_maxsx;
+        fec_fy = fec_maxsy;
+      }
+    } else if (fec_mode < 3.5) {
+      // Min: darker/weakest contributing circle wins coverage and coordinate.
+      fec_cov = (fec_cnt > 0.5) ? fec_minw : 0.0;
+      if (fec_cnt > 0.5) {
+        fec_fx = fec_minsx;
+        fec_fy = fec_minsy;
+      }
+    } else {
+      // Mult: coverage = product of contributing circle weights; coordinate = weight-weighted average.
+      fec_cov = (fec_cnt > 0.5) ? clamp(fec_prodm, 0.0, 1.0) : 0.0;
+      if (fec_sumw > 0.000001) {
+        fec_fx = fec_sxw / fec_sumw;
+        fec_fy = fec_syw / fec_sumw;
+      }
+    }
+    fec_cov = clamp(fec_cov, 0.0, 1.0);
+    // Empty-space color depends on the combine mode: Ave transparent black (0,0,0,0); Screen/Max black (0,0,0,1); Min/Mult white (1,1,1,1).
+    let fec_er = 0.0;
+    let fec_eg = 0.0;
+    let fec_eb = 0.0;
+    let fec_ea = 0.0;
+    if ((fec_mode >= 0.5) && (fec_mode < 2.5)) { fec_ea = 1.0; }
+    else if (fec_mode >= 2.5) { fec_er = 1.0; fec_eg = 1.0; fec_eb = 1.0; fec_ea = 1.0; }
+    let fec_rr = fec_er;
+    let fec_rg = fec_eg;
+    let fec_rb = fec_eb;
+    let fec_ra_out = fec_ea;
+    // Single nearest source tap only when the combined coverage is nonzero.
+    if (fec_cov > 0.00001) {
+      let fec_wm = param_enum("wrap");
+      let fec_wx = fec_wrap_axis(fec_fx, width, fec_wm);
+      let fec_wy = fec_wrap_axis(fec_fy, height, fec_wm);
+      let fec_ok = fec_ok_axis(fec_fx, width, fec_wm) * fec_ok_axis(fec_fy, height, fec_wm);
+      let fec_pr = clamp(input_r("source", fec_wx, fec_wy, 0.0, 0.0), 0.0, 1.0) * fec_ok;
+      let fec_pg = clamp(input_g("source", fec_wx, fec_wy, 0.0, 0.0), 0.0, 1.0) * fec_ok;
+      let fec_pb = clamp(input_b("source", fec_wx, fec_wy, 0.0, 0.0), 0.0, 1.0) * fec_ok;
+      let fec_pa = clamp(input_a("source", fec_wx, fec_wy, 0.0, 0.0), 0.0, 1.0) * fec_ok;
+      fec_rr = mix(fec_er, fec_pr, fec_cov);
+      fec_rg = mix(fec_eg, fec_pg, fec_cov);
+      fec_rb = mix(fec_eb, fec_pb, fec_cov);
+      fec_ra_out = mix(fec_ea, fec_pa, fec_cov);
+    }
+    r = clamp(mix(fec_or, fec_rr, fec_mask), 0.0, 1.0);
+    g = clamp(mix(fec_og, fec_rg, fec_mask), 0.0, 1.0);
+    b = clamp(mix(fec_ob, fec_rb, fec_mask), 0.0, 1.0);
+    a = clamp(mix(fec_oa, fec_ra_out, fec_mask), 0.0, 1.0);
+  }
+  if (param_enum("opacity") < 0.5) { a = 1.0; }
+}

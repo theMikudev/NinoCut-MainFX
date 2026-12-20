@@ -1,0 +1,352 @@
+// Shadow - NinoCut MainFX (v3)
+// Clean-room implementation from public Maxon/Red Giant VFX Suite documentation of the controls.
+// Projects the source layer onto a shadow plane defined by a baseline axis and a Slant & Height
+// point, with source matte modes, color/second color, opacity, softness/aspect/type, fade,
+// scale/offset, optional bend + seam, gamma/brightness, optional displacement map, blend modes,
+// fade-noise dither and compatibility controls for clip/overlays/motion blur.
+output rgba8;
+
+// Per-channel blend mode between backdrop b (shadow color) and source s (source straight color).
+// Indices follow the manifest enum order:
+// 0 Normal, 1 Add, 2 Multiply, 3 Screen, 4 Overlay, 5 Soft Light, 6 Hard Light, 7 Darken,
+// 8 Lighten, 9 Color Dodge, 10 Color Burn, 11 Difference, 12 Exclusion, 13 Subtract.
+fn vs_bl(bm, b, s) =
+  (bm < 0.5) ? s :
+  (bm < 1.5) ? clamp(b + s, 0.0, 1.0) :
+  (bm < 2.5) ? (b * s) :
+  (bm < 3.5) ? (1.0 - (1.0 - b) * (1.0 - s)) :
+  (bm < 4.5) ? ((b < 0.5) ? (2.0 * b * s) : (1.0 - 2.0 * (1.0 - b) * (1.0 - s))) :
+  (bm < 5.5) ? ((1.0 - 2.0 * s) * b * b + 2.0 * s * b) :
+  (bm < 6.5) ? ((s < 0.5) ? (2.0 * b * s) : (1.0 - 2.0 * (1.0 - b) * (1.0 - s))) :
+  (bm < 7.5) ? min(b, s) :
+  (bm < 8.5) ? max(b, s) :
+  (bm < 9.5) ? ((s >= 0.9999) ? 1.0 : min(1.0, b / max(1.0 - s, 0.0001))) :
+  (bm < 10.5) ? ((s <= 0.0001) ? 0.0 : 1.0 - min(1.0, (1.0 - b) / max(s, 0.0001))) :
+  (bm < 11.5) ? abs(b - s) :
+  (bm < 12.5) ? (b + s - 2.0 * b * s) :
+  max(0.0, b - s);
+
+// Pass vs_matte (rgba32f): r = shadow matte, g = shadow progress along height (0 base..1 end),
+// b = normalized distance to bend seam (0 at seam, >= 1 outside, 2 when bend off), a = 0.
+// When Show Displacement Map is on: r = quantized displacement map grayscale diagnostic.
+pass vs_matte : rgba32f {
+  let vsm_w = max(width, 1.0);
+  let vsm_h = max(height, 1.0);
+  let vsm_show = param_bool("show_displacement_map");
+  let vsm_dh = clamp(param("displacement_horizontal"), -500.0, 500.0);
+  let vsm_dv = clamp(param("displacement_vertical"), -500.0, 500.0);
+  let vsm_hasmap = input_available("displacement_map");
+  let vsm_needmap = vsm_hasmap && (vsm_show || ((abs(vsm_dh) + abs(vsm_dv)) > 0.0001));
+  let vsm_mv = 0.5;
+  let vsm_mvalid = 0.0;
+
+  // Displacement map value (rec.709 luminance or selected channel), optional 5-tap smooth, quantized
+  // into contour_detail levels.
+  if (vsm_needmap) {
+    let vsm_iw = max(input_width("displacement_map"), 1.0);
+    let vsm_ih = max(input_height("displacement_map"), 1.0);
+    let vsm_center = param_enum_is("displacement_map_behavior", "Center Map");
+    let vsm_mx = vsm_center ? (x - (vsm_w - vsm_iw) * 0.5) : (((x + 0.5) / vsm_w) * vsm_iw - 0.5);
+    let vsm_my = vsm_center ? (y - (vsm_h - vsm_ih) * 0.5) : (((y + 0.5) / vsm_h) * vsm_ih - 0.5);
+    let vsm_min = (vsm_mx >= -0.5) && (vsm_mx <= vsm_iw - 0.5) && (vsm_my >= -0.5) && (vsm_my <= vsm_ih - 0.5);
+    if (!vsm_center || vsm_min) {
+      let vsm_chan = param_enum("use_for_displacement");
+      let vsm_msig = clamp(param("displacement_smooth"), 0.0, 50.0);
+      let vsm_macc = 0.0;
+      let vsm_mwsum = 0.0;
+      for (let vsm_i = 0.0; vsm_i < 5.0; vsm_i += 1.0) {
+        let vsm_take = (vsm_i < 0.5) || (vsm_msig > 0.001);
+        if (vsm_take) {
+          let vsm_ox = 0.0;
+          let vsm_oy = 0.0;
+          let vsm_wt = 0.4;
+          if ((vsm_i > 0.5) && (vsm_i < 1.5)) { vsm_ox = vsm_msig; vsm_wt = 0.15; }
+          if ((vsm_i > 1.5) && (vsm_i < 2.5)) { vsm_ox = -vsm_msig; vsm_wt = 0.15; }
+          if ((vsm_i > 2.5) && (vsm_i < 3.5)) { vsm_oy = vsm_msig; vsm_wt = 0.15; }
+          if (vsm_i > 3.5) { vsm_oy = -vsm_msig; vsm_wt = 0.15; }
+          let vsm_qx = vsm_mx + vsm_ox;
+          let vsm_qy = vsm_my + vsm_oy;
+          let vsm_qin = (vsm_qx >= -0.5) && (vsm_qx <= vsm_iw - 0.5) && (vsm_qy >= -0.5) && (vsm_qy <= vsm_ih - 0.5);
+          let vsm_sv = vsm_center ? 0.5 : 0.0;
+          if (!vsm_center || vsm_qin) {
+            if (vsm_chan > 3.5) {
+              vsm_sv = input_a("displacement_map", vsm_qx, vsm_qy, 0.0, 0.0);
+            }
+            if ((vsm_chan > 2.5) && (vsm_chan < 3.5)) {
+              vsm_sv = input_b("displacement_map", vsm_qx, vsm_qy, 0.0, 0.0);
+            }
+            if ((vsm_chan > 1.5) && (vsm_chan < 2.5)) {
+              vsm_sv = input_g("displacement_map", vsm_qx, vsm_qy, 0.0, 0.0);
+            }
+            if ((vsm_chan > 0.5) && (vsm_chan < 1.5)) {
+              vsm_sv = input_r("displacement_map", vsm_qx, vsm_qy, 0.0, 0.0);
+            }
+            if (vsm_chan < 0.5) {
+              vsm_sv = 0.2126 * input_r("displacement_map", vsm_qx, vsm_qy, 0.0, 0.0) + 0.7152 * input_g("displacement_map", vsm_qx, vsm_qy, 0.0, 0.0) + 0.0722 * input_b("displacement_map", vsm_qx, vsm_qy, 0.0, 0.0);
+            }
+          }
+          vsm_macc += vsm_wt * vsm_sv;
+          vsm_mwsum += vsm_wt;
+        }
+      }
+      let vsm_lv = max(param_int("contour_detail"), 1.0);
+      vsm_mv = floor(clamp(vsm_macc / max(vsm_mwsum, 0.0001), 0.0, 1.0) * vsm_lv + 0.5) / vsm_lv;
+      vsm_mvalid = 1.0;
+    }
+  }
+
+  if (vsm_show) {
+    r = vsm_mvalid * clamp(vsm_mv, 0.0, 1.0);
+    g = 0.0;
+    b = 0.0;
+    a = 0.0;
+  } else {
+    // Shadow plane: baseline axis (start..end) and Slant & Height point.
+    let vsm_custom = param_enum_is("axis_setup", "Custom");
+    let vsm_top = param_enum_is("axis_setup", "Top");
+    let vsm_left = param_enum_is("axis_setup", "Left");
+    let vsm_right = param_enum_is("axis_setup", "Right");
+    let vsm_x0 = vsm_custom ? (param_x("axis_start") * vsm_w) : ((vsm_left ? 0.1 : (vsm_right ? 0.9 : 0.0)) * vsm_w);
+    let vsm_y0 = vsm_custom ? (param_y("axis_start") * vsm_h) : ((vsm_top ? 0.1 : ((vsm_left || vsm_right) ? 0.0 : 0.90)) * vsm_h);
+    let vsm_x1 = vsm_custom ? (param_x("axis_end") * vsm_w) : ((vsm_left ? 0.1 : (vsm_right ? 0.9 : 1.0)) * vsm_w);
+    let vsm_y1 = vsm_custom ? (param_y("axis_end") * vsm_h) : ((vsm_top ? 0.1 : ((vsm_left || vsm_right) ? 1.0 : 0.90)) * vsm_h);
+    let vsm_sxp = vsm_custom ? (param_x("slant_height") * vsm_w) : ((vsm_right ? 0.42 : (vsm_left ? 0.58 : 0.68)) * vsm_w);
+    let vsm_syp = vsm_custom ? (param_y("slant_height") * vsm_h) : ((vsm_top ? 0.58 : ((vsm_left || vsm_right) ? 0.50 : 0.42)) * vsm_h);
+    let vsm_ax = vsm_x1 - vsm_x0;
+    let vsm_ay = vsm_y1 - vsm_y0;
+    let vsm_cx = (vsm_x0 + vsm_x1) * 0.5;
+    let vsm_cy = (vsm_y0 + vsm_y1) * 0.5;
+    let vsm_hx = vsm_sxp - vsm_cx;
+    let vsm_hy = vsm_syp - vsm_cy;
+    let vsm_det = vsm_ax * vsm_hy - vsm_ay * vsm_hx;
+    let vsm_mat = 0.0;
+    let vsm_prog = 0.0;
+    let vsm_seam = 2.0;
+
+    if (abs(vsm_det) > 0.0001) {
+      // Displacement shifts where the shadow matte is sampled (pixel space).
+      let vsm_dx = 0.0;
+      let vsm_dy = 0.0;
+      if (vsm_needmap && (vsm_mvalid > 0.5)) {
+        let vsm_fall = clamp(param("displacement_falloff"), 0.0, 100.0) * 0.01;
+        let vsm_fw = 1.0 / (1.0 + vsm_fall * 4.0 * abs(vsm_mv - 0.5));
+        vsm_dx = (vsm_mv - 0.5) * 2.0 * vsm_dh * vsm_fw;
+        vsm_dy = (vsm_mv - 0.5) * 2.0 * vsm_dv * vsm_fw;
+      }
+      let vsm_px = x + vsm_dx;
+      let vsm_py = y + vsm_dy;
+      let vsm_scale = max(clamp(param("scale_shadow"), 0.1, 4.0), 0.01);
+      let vsm_vx = (vsm_px - param_x("offset_shadow") * vsm_w - vsm_cx) / vsm_scale;
+      let vsm_vy = (vsm_py - param_y("offset_shadow") * vsm_h - vsm_cy) / vsm_scale;
+      let vsm_a = (vsm_vx * vsm_hy - vsm_vy * vsm_hx) / vsm_det;
+      let vsm_b = (vsm_ax * vsm_vy - vsm_ay * vsm_vx) / vsm_det;
+
+      // Optional bend: beyond the bend line along the height axis, the shadow continues along the
+      // Bend Slant & Height direction and the sampling basis switches to that second segment.
+      let vsm_pbend = 0.5;
+      let vsm_bend_ok = 0.0;
+      if (param_bool("enable_bend")) {
+        let vsm_bcx = param_x("bend_axis_center") * vsm_w;
+        let vsm_bcy = param_y("bend_axis_center") * vsm_h;
+        let vsm_bhx = param_x("bend_slant_height") * vsm_w - vsm_bcx;
+        let vsm_bhy = param_y("bend_slant_height") * vsm_h - vsm_bcy;
+        let vsm_detb = vsm_ax * vsm_bhy - vsm_ay * vsm_bhx;
+        if (((abs(vsm_hx) + abs(vsm_hy)) > 0.0001) && (abs(vsm_detb) > 0.0001)) {
+          vsm_pbend = clamp(((vsm_bcx - vsm_cx) * vsm_hx + (vsm_bcy - vsm_cy) * vsm_hy) / max(vsm_hx * vsm_hx + vsm_hy * vsm_hy, 0.0001), 0.05, 0.95);
+          vsm_bend_ok = 1.0;
+          if (vsm_b > vsm_pbend) {
+            let vsm_w2x = vsm_vx - vsm_hx * vsm_pbend;
+            let vsm_w2y = vsm_vy - vsm_hy * vsm_pbend;
+            let vsm_b2 = (vsm_ax * vsm_w2y - vsm_ay * vsm_w2x) / vsm_detb;
+            let vsm_a2 = (vsm_w2x * vsm_bhy - vsm_w2y * vsm_bhx) / vsm_detb;
+            vsm_a = vsm_a2;
+            vsm_b = vsm_pbend + vsm_b2;
+          }
+        }
+      }
+
+      let vsm_ss = vsm_a + 0.5;
+      let vsm_tt = 1.0 - vsm_b;
+      vsm_prog = clamp(vsm_b, 0.0, 1.0);
+      if (vsm_bend_ok > 0.5) {
+        let vsm_half = max(clamp(param("seam_size"), 0.0, 100.0) * 0.005, 0.0001);
+        vsm_seam = min(abs(vsm_b - vsm_pbend) / vsm_half, 2.0);
+      }
+
+      if ((vsm_ss >= 0.0) && (vsm_ss <= 1.0) && (vsm_tt >= 0.0) && (vsm_tt <= 1.0)) {
+        // Fade along shadow length (percentage of total length).
+        let vsm_fs = clamp(param("fade_start"), 0.0, 100.0) * 0.01;
+        let vsm_fl = max(clamp(param("fade_length"), 0.0, 100.0) * 0.01, 0.0001);
+        let vsm_ft = clamp((vsm_prog - vsm_fs) / vsm_fl, 0.0, 1.0);
+        let vsm_fade = 1.0;
+        if (param_enum_is("fade_type", "Square")) { vsm_fade = (1.0 - vsm_ft) * (1.0 - vsm_ft); }
+        if (param_enum_is("fade_type", "Inverse Square")) { vsm_fade = 1.0 - vsm_ft * vsm_ft; }
+        if (param_enum_is("fade_type", "Linear")) { vsm_fade = 1.0 - vsm_ft; }
+
+        // Source matte at the projected source coordinate.
+        let vsm_sx = clamp(vsm_ss, 0.0, 1.0) * vsm_w - 0.5;
+        let vsm_sy = clamp(vsm_tt, 0.0, 1.0) * vsm_h - 0.5;
+        let vsm_chan = param_enum("shadow_source");
+        let vsm_src = 0.0;
+        if (vsm_chan < 0.5) {
+          vsm_src = input_a("source", vsm_sx, vsm_sy, 0.0, 0.0);
+        }
+        if ((vsm_chan > 0.5) && (vsm_chan < 1.5)) {
+          vsm_src = (input_r("source", vsm_sx, vsm_sy, 0.0, 0.0) + input_g("source", vsm_sx, vsm_sy, 0.0, 0.0) + input_b("source", vsm_sx, vsm_sy, 0.0, 0.0)) / 3.0;
+        }
+        if ((vsm_chan > 1.5) && (vsm_chan < 2.5)) {
+          vsm_src = 0.2126 * input_r("source", vsm_sx, vsm_sy, 0.0, 0.0) + 0.7152 * input_g("source", vsm_sx, vsm_sy, 0.0, 0.0) + 0.0722 * input_b("source", vsm_sx, vsm_sy, 0.0, 0.0);
+        }
+        if ((vsm_chan > 2.5) && (vsm_chan < 3.5)) {
+          vsm_src = input_r("source", vsm_sx, vsm_sy, 0.0, 0.0);
+        }
+        if ((vsm_chan > 3.5) && (vsm_chan < 4.5)) {
+          vsm_src = input_g("source", vsm_sx, vsm_sy, 0.0, 0.0);
+        }
+        if (vsm_chan > 4.5) {
+          vsm_src = input_b("source", vsm_sx, vsm_sy, 0.0, 0.0);
+        }
+        vsm_src = clamp(vsm_src, 0.0, 1.0);
+
+        // Fade noise: deterministic value-noise dither in fade-out areas, optionally post-softened.
+        let vsm_seed = param_int("random_seed");
+        let vsm_ps = clamp(param("post_softness"), 0.0, 10.0);
+        let vsm_fnoise = clamp(param("fade_noise"), 0.0, 10.0);
+        let vsm_noise = 0.5;
+        if ((vsm_fnoise > 0.001) && (vsm_fade < 0.999)) {
+          let vsm_nx = vsm_px * 0.61 + vsm_seed * 17.31 + 3.7;
+          let vsm_ny = vsm_py * 0.61 - vsm_seed * 9.17 + 5.1;
+          let vsm_n1 = noise2(vsm_nx, vsm_ny, vsm_seed + 11.0);
+          if (vsm_ps > 0.01) {
+            let vsm_n2 = noise2(vsm_nx + vsm_ps * 1.159, vsm_ny - vsm_ps * 1.159, vsm_seed + 11.0);
+            vsm_noise = 0.5 * (vsm_n1 + vsm_n2);
+          } else {
+            vsm_noise = vsm_n1;
+          }
+        }
+        let vsm_nfac = clamp(1.0 + (vsm_noise - 0.5) * 0.04 * vsm_fnoise * (1.0 - vsm_fade), 0.0, 2.0);
+        vsm_mat = vsm_src * vsm_fade * vsm_nfac;
+      }
+    }
+    r = clamp(vsm_mat, 0.0, 1.0);
+    g = clamp(vsm_prog, 0.0, 1.0);
+    b = clamp(vsm_seam, 0.0, 2.0);
+    a = 0.0;
+  }
+}
+
+shader {
+  if (param_bool("show_displacement_map")) {
+    // Diagnostic overlay: quantized displacement map value as grayscale (black without map).
+    let sh_dv = clamp(pass_r("vs_matte", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    r = sh_dv;
+    g = sh_dv;
+    b = sh_dv;
+    a = 1.0;
+  } else {
+    let sh_soft = clamp(param("softness"), 0.0, 100.0);
+    let sh_m = 0.0;
+    if (sh_soft < 0.001) {
+      // Crisp early-out: single matte tap.
+      sh_m = pass_r("vs_matte", 0.0, 0.0, 0.0, 0.0);
+    } else {
+      // Compact 5-tap cross blur (0.36 centre + 0.16 per axis neighbour).
+      let sh_st = param_enum("softness_type");
+      let sh_eff = sh_soft;
+      if (sh_st > 0.5) {
+        let sh_p = clamp(pass_g("vs_matte", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+        if (sh_st < 1.5) { sh_eff = sh_soft * (0.35 + 0.65 * sqrt(sh_p)); }
+        if ((sh_st > 1.5) && (sh_st < 2.5)) { sh_eff = sh_soft * (0.25 + 0.75 * sh_p); }
+        if (sh_st > 2.5) { sh_eff = sh_soft * (0.25 + 1.5 * sh_p * sh_p); }
+      }
+      let sh_ox = sh_eff;
+      let sh_oy = sh_eff * clamp(param("softness_aspect"), 0.1, 10.0);
+      sh_m = 0.36 * pass_r("vs_matte", 0.0, 0.0, 0.0, 0.0)
+           + 0.16 * pass_r("vs_matte", sh_ox, 0.0, 0.0, 0.0)
+           + 0.16 * pass_r("vs_matte", -sh_ox, 0.0, 0.0, 0.0)
+           + 0.16 * pass_r("vs_matte", 0.0, sh_oy, 0.0, 0.0)
+           + 0.16 * pass_r("vs_matte", 0.0, -sh_oy, 0.0, 0.0);
+    }
+    let sh_mc = clamp(sh_m, 0.0, 1.0);
+    let sh_op = clamp(param("opacity"), 0.0, 100.0) * 0.01;
+
+    if (sh_mc < 0.0005) {
+      // Early-out: no shadow coverage.
+      if (param_bool("shadow_only")) {
+        r = 0.0;
+        g = 0.0;
+        b = 0.0;
+        a = 0.0;
+      } else {
+        let sh_so0 = clamp(param("source_opacity"), 0.0, 100.0) * 0.01;
+        r = clamp(r * sh_so0, 0.0, 1.0);
+        g = clamp(g * sh_so0, 0.0, 1.0);
+        b = clamp(b * sh_so0, 0.0, 1.0);
+        a = clamp(a * sh_so0, 0.0, 1.0);
+      }
+    } else {
+      // Shadow color: optional second color mapped by shadow matte, brightness gain, gamma.
+      let sh_col_r = clamp(param_r("shadow_color"), 0.0, 1.0);
+      let sh_col_g = clamp(param_g("shadow_color"), 0.0, 1.0);
+      let sh_col_b = clamp(param_b("shadow_color"), 0.0, 1.0);
+      let sh_col_a = clamp(param_a("shadow_color"), 0.0, 1.0);
+      if (param_bool("add_second_color")) {
+        sh_col_r = mix(sh_col_r, clamp(param_r("second_color"), 0.0, 1.0), sh_mc);
+        sh_col_g = mix(sh_col_g, clamp(param_g("second_color"), 0.0, 1.0), sh_mc);
+        sh_col_b = mix(sh_col_b, clamp(param_b("second_color"), 0.0, 1.0), sh_mc);
+      }
+      let sh_bright = clamp(param("brightness"), 0.0, 10.0);
+      let sh_gam = clamp(param("gamma"), 0.1, 10.0);
+      sh_col_r = pow(clamp(sh_col_r * sh_bright, 0.0, 1.0), sh_gam);
+      sh_col_g = pow(clamp(sh_col_g * sh_bright, 0.0, 1.0), sh_gam);
+      sh_col_b = pow(clamp(sh_col_b * sh_bright, 0.0, 1.0), sh_gam);
+
+      // Bend seam: screen Seam Color over the shadow color with Seam Intensity.
+      if (param_bool("enable_bend")) {
+        let sh_seamw = clamp(pass_b("vs_matte", 0.0, 0.0, 0.0, 0.0), 0.0, 2.0);
+        let sh_seam = 0.0;
+        if (sh_seamw < 1.0) {
+          if (param_enum_is("seam_style", "Constant")) { sh_seam = 1.0; }
+          if (param_enum_is("seam_style", "Linear")) { sh_seam = 1.0 - sh_seamw; }
+          if (param_enum_is("seam_style", "Square")) { sh_seam = (1.0 - sh_seamw) * (1.0 - sh_seamw); }
+          if (param_enum_is("seam_style", "Inverse Square")) { sh_seam = 1.0 - sh_seamw * sh_seamw; }
+        }
+        let sh_sev = sh_seam * clamp(param("seam_intensity"), -10.0, 10.0);
+        if (abs(sh_sev) > 0.0001) {
+          let sh_scr = clamp(param_r("seam_color") * sh_sev, -1.0, 1.0);
+          let sh_scg = clamp(param_g("seam_color") * sh_sev, -1.0, 1.0);
+          let sh_scb = clamp(param_b("seam_color") * sh_sev, -1.0, 1.0);
+          sh_col_r = clamp(1.0 - (1.0 - sh_col_r) * (1.0 - sh_scr), 0.0, 1.0);
+          sh_col_g = clamp(1.0 - (1.0 - sh_col_g) * (1.0 - sh_scg), 0.0, 1.0);
+          sh_col_b = clamp(1.0 - (1.0 - sh_col_b) * (1.0 - sh_scb), 0.0, 1.0);
+        }
+      }
+
+      let sh_sa = clamp(sh_mc * sh_op * sh_col_a, 0.0, 1.0);
+      if (param_bool("shadow_only")) {
+        r = clamp(sh_col_r * sh_sa, 0.0, 1.0);
+        g = clamp(sh_col_g * sh_sa, 0.0, 1.0);
+        b = clamp(sh_col_b * sh_sa, 0.0, 1.0);
+        a = sh_sa;
+      } else {
+        let sh_srcop = clamp(param("source_opacity"), 0.0, 100.0) * 0.01;
+        let sh_sr = r * sh_srcop;
+        let sh_sg = g * sh_srcop;
+        let sh_sb = b * sh_srcop;
+        let sh_so = clamp(a * sh_srcop, 0.0, 1.0);
+        let sh_bm = param_enum("blend_mode");
+        let sh_csr = (a > 0.0001) ? clamp(r / max(a, 0.0001), 0.0, 1.0) : 0.0;
+        let sh_csg = (a > 0.0001) ? clamp(g / max(a, 0.0001), 0.0, 1.0) : 0.0;
+        let sh_csb = (a > 0.0001) ? clamp(b / max(a, 0.0001), 0.0, 1.0) : 0.0;
+        let sh_br = vs_bl(sh_bm, sh_col_r, sh_csr);
+        let sh_bg = vs_bl(sh_bm, sh_col_g, sh_csg);
+        let sh_bb = vs_bl(sh_bm, sh_col_b, sh_csb);
+        let sh_ao = clamp(sh_sa + sh_so * (1.0 - sh_sa), 0.0, 1.0);
+        r = clamp((1.0 - sh_so) * sh_sa * sh_col_r + sh_sr * (1.0 - sh_sa) + sh_so * sh_sa * sh_br, 0.0, 1.0);
+        g = clamp((1.0 - sh_so) * sh_sa * sh_col_g + sh_sg * (1.0 - sh_sa) + sh_so * sh_sa * sh_bg, 0.0, 1.0);
+        b = clamp((1.0 - sh_so) * sh_sa * sh_col_b + sh_sb * (1.0 - sh_sa) + sh_so * sh_sa * sh_bb, 0.0, 1.0);
+        a = sh_ao;
+      }
+    }
+  }
+}

@@ -1,0 +1,157 @@
+// BCC Curl Dissolve 2 - NinoCut MainFX (v3, clean-room original)
+// Region-gated divergence-free curl-noise warp + glow peak over a cross-dissolve.
+// Single pass, nearest sampling only, closed-form displacement (4 fbm2 potential samples).
+output rgba8;
+
+shader {
+  let cld_t = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  if (cld_t <= 0.000001) {
+    r = r; g = g; b = b; a = a;
+  } else if (cld_t >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    // Glow/animation eases shape the envelope; raw progress drives the underlying dissolve.
+    let cld_ei = clamp(param("glow_ease_in"), 0.0, 100.0) / 100.0;
+    let cld_em = clamp(param("glow_ease_mid"), 0.0, 100.0) / 100.0;
+    let cld_eo = clamp(param("glow_ease_out"), 0.0, 100.0) / 100.0;
+    let cld_u = mix(cld_t, cld_t * cld_t, cld_ei);
+    cld_u = mix(cld_u, 1.0 - (1.0 - cld_u) * (1.0 - cld_u), cld_eo);
+    let cld_env = pow(max(4.0 * cld_u * (1.0 - cld_u), 0.0), 1.0 + cld_em);
+    let cld_dd = max(clamp(param("dissolve_duration"), 0.0, 100.0) / 100.0, 0.0001);
+    let cld_d = clamp(0.5 + (cld_t - 0.5) / cld_dd, 0.0, 1.0);
+
+    // Region coordinate r in 0..1 around Center Point: Circle radial or Line distance from angled line.
+    let cld_ccx = clamp(param_x("center_point"), 0.0, 1.0) * (width - 1.0);
+    let cld_ccy = clamp(param_y("center_point"), 0.0, 1.0) * (height - 1.0);
+    let cld_r = 0.0;
+    if (param_enum_is("region_type", "Line")) {
+      let cld_la = radians(clamp(param("direction"), -360.0, 360.0));
+      let cld_ldx = cos(cld_la);
+      let cld_ldy = sin(cld_la);
+      let cld_hs = max(0.5 * (abs(cld_ldx) * (width - 1.0) + abs(cld_ldy) * (height - 1.0)), 1.0);
+      cld_r = clamp(abs((x - cld_ccx) * cld_ldx + (y - cld_ccy) * cld_ldy) / cld_hs, 0.0, 1.0);
+    } else {
+      let cld_mr = max(0.5 * sqrt((width - 1.0) * (width - 1.0) + (height - 1.0) * (height - 1.0)), 1.0);
+      cld_r = clamp(sqrt((x - cld_ccx) * (x - cld_ccx) + (y - cld_ccy) * (y - cld_ccy)) / cld_mr, 0.0, 1.0);
+    }
+
+    // Region sweep gate m: 0 = outside the active region, 1 = inside. None keeps m = 1 everywhere.
+    let cld_sw = max(clamp(param("softness"), 0.0, 100.0) / 100.0 * 0.5, 0.001);
+    let cld_at = param_enum("animation_type");
+    let cld_m = 1.0;
+    if (cld_at > 0.5) {
+      if (cld_at < 1.5) {
+        // Out: front expands from center point to full coverage.
+        let cld_f = mix(-cld_sw, 1.0 + 2.0 * cld_sw, cld_u);
+        cld_m = 1.0 - smoothstep(cld_f - cld_sw, cld_f + cld_sw, cld_r);
+      } else if (cld_at < 2.5) {
+        // In: front contracts from outer edge toward center point.
+        let cld_f = mix(1.0 + 2.0 * cld_sw, -cld_sw, cld_u);
+        cld_m = smoothstep(cld_f - cld_sw, cld_f + cld_sw, cld_r);
+      } else if (cld_at < 3.5) {
+        // Out & In: expands outward in the first half, uncovers from the center on the rebound.
+        if (cld_u < 0.5) {
+          let cld_f = mix(-cld_sw, 1.0 + 2.0 * cld_sw, clamp(cld_u * 2.0, 0.0, 1.0));
+          cld_m = 1.0 - smoothstep(cld_f - cld_sw, cld_f + cld_sw, cld_r);
+        } else {
+          let cld_g = mix(-cld_sw, 1.0 + 2.0 * cld_sw, clamp(cld_u * 2.0 - 1.0, 0.0, 1.0));
+          cld_m = smoothstep(cld_g - cld_sw, cld_g + cld_sw, cld_r);
+        }
+      } else {
+        // In & Out: contracts inward in the first half, rebounds outward from the center.
+        if (cld_u < 0.5) {
+          let cld_f = mix(1.0 + 2.0 * cld_sw, -cld_sw, clamp(cld_u * 2.0, 0.0, 1.0));
+          cld_m = smoothstep(cld_f - cld_sw, cld_f + cld_sw, cld_r);
+        } else {
+          let cld_h = mix(1.0 + 2.0 * cld_sw, -cld_sw, clamp(cld_u * 2.0 - 1.0, 0.0, 1.0));
+          cld_m = 1.0 - smoothstep(cld_h - cld_sw, cld_h + cld_sw, cld_r);
+        }
+      }
+    }
+
+    // Divergence-free curl of an animated 2-octave fbm potential, blended toward tangential twist.
+    let cld_cs = clamp(param("curl_scale"), 0.25, 4.0);
+    let cld_cell = max(min(width, height) / (cld_cs * 4.0), 1.5);
+    let cld_ox = x / cld_cell;
+    let cld_oy = y / cld_cell;
+    let cld_fa = radians(clamp(param("flow_angle"), -360.0, 360.0));
+    let cld_dr = cld_u * clamp(param("curl_speed"), 0.0, 5.0) * 1.5;
+    let cld_px = cld_ox + cos(cld_fa) * cld_dr;
+    let cld_py = cld_oy + sin(cld_fa) * cld_dr;
+    let cld_sd = clamp(param_int("random_seed"), 0.0, 9999.0) + 3.0;
+    let cld_eps = 0.06;
+    let cld_pxp = fbm2(cld_px + cld_eps, cld_py, cld_sd, 2.0);
+    let cld_pxm = fbm2(cld_px - cld_eps, cld_py, cld_sd, 2.0);
+    let cld_pyp = fbm2(cld_px, cld_py + cld_eps, cld_sd, 2.0);
+    let cld_pym = fbm2(cld_px, cld_py - cld_eps, cld_sd, 2.0);
+    let cld_gx = (cld_pxp - cld_pxm) / (2.0 * cld_eps);
+    let cld_gy = (cld_pyp - cld_pym) / (2.0 * cld_eps);
+    let cld_cvx = cld_gy * 1.6;
+    let cld_cvy = -cld_gx * 1.6;
+    let cld_cm = sqrt(cld_cvx * cld_cvx + cld_cvy * cld_cvy);
+    let cld_inv = 1.0 / max(cld_cm, 1.0);
+    cld_cvx = cld_cvx * cld_inv;
+    cld_cvy = cld_cvy * cld_inv;
+
+    let cld_tw = clamp(param("twist"), 0.0, 180.0) / 180.0 * 0.85;
+    let cld_vx = x - cld_ccx;
+    let cld_vy = y - cld_ccy;
+    let cld_vl = max(sqrt(cld_vx * cld_vx + cld_vy * cld_vy), 0.0001);
+    let cld_dirx = mix(cld_cvx, -cld_vy / cld_vl, cld_tw);
+    let cld_diry = mix(cld_cvy, cld_vx / cld_vl, cld_tw);
+    let cld_dl = sqrt(cld_dirx * cld_dirx + cld_diry * cld_diry);
+    let cld_dinv = 1.0 / max(cld_dl, 1.0);
+    cld_dirx = cld_dirx * cld_dinv;
+    cld_diry = cld_diry * cld_dinv;
+
+    // Displacement gated by region coverage m and envelope env.
+    let cld_amp = clamp(param("curl_amount"), 0.0, 200.0) * cld_env * cld_m;
+    let cld_wx = x + cld_dirx * cld_amp;
+    let cld_wy = y + cld_diry * cld_amp;
+
+    // Edge mode: 0 Clamp, 1 Transparent, 2 Repeat, 3 Reflect.
+    let cld_edge = param_enum("edge_mode");
+    let cld_trans = (cld_edge > 0.5) && (cld_edge < 1.5);
+    let cld_wrap = (cld_edge > 2.5) ? 2.0 : ((cld_edge > 1.5) ? 1.0 : 0.0);
+    let cld_ok = !cld_trans || ((cld_wx >= -0.5) && (cld_wx <= width - 0.5) && (cld_wy >= -0.5) && (cld_wy <= height - 0.5));
+    let cld_outr = 0.0;
+    let cld_outg = 0.0;
+    let cld_outb = 0.0;
+    let cld_outa = 0.0;
+    if (cld_ok) {
+      cld_outr = mix(input_r("source", cld_wx, cld_wy, 0.0, cld_wrap), input_r("to", cld_wx, cld_wy, 0.0, cld_wrap), cld_d);
+      cld_outg = mix(input_g("source", cld_wx, cld_wy, 0.0, cld_wrap), input_g("to", cld_wx, cld_wy, 0.0, cld_wrap), cld_d);
+      cld_outb = mix(input_b("source", cld_wx, cld_wy, 0.0, cld_wrap), input_b("to", cld_wx, cld_wy, 0.0, cld_wrap), cld_d);
+      cld_outa = clamp(mix(input_a("source", cld_wx, cld_wy, 0.0, cld_wrap), input_a("to", cld_wx, cld_wy, 0.0, cld_wrap), cld_d), 0.0, 1.0);
+    }
+
+    // Glow peak: Brightness Peak / Contrast Peak at the region front (4m(1-m)) or globally for None.
+    let cld_gate = (cld_at < 0.5) ? 1.0 : 4.0 * cld_m * (1.0 - cld_m);
+    let cld_glow = cld_env * cld_gate;
+    let cld_bp = clamp(param("brightness_peak"), 0.0, 200.0) / 100.0;
+    let cld_cp = clamp(param("contrast_peak"), 0.0, 200.0) / 100.0;
+    let cld_gon = (cld_glow > 0.0001) && ((cld_bp > 0.0001) || (cld_cp > 0.0001));
+    if (cld_gon && cld_outa > 0.000001) {
+      let cld_ia = 1.0 / cld_outa;
+      let cld_cr = clamp(cld_outr * cld_ia, 0.0, 1.0);
+      let cld_cg = clamp(cld_outg * cld_ia, 0.0, 1.0);
+      let cld_cb = clamp(cld_outb * cld_ia, 0.0, 1.0);
+      let cld_con = 1.0 + cld_cp * cld_glow;
+      let cld_bri = 1.0 + cld_bp * cld_glow * 0.9;
+      cld_cr = clamp(((cld_cr - 0.5) * cld_con + 0.5) * cld_bri, 0.0, 1.0);
+      cld_cg = clamp(((cld_cg - 0.5) * cld_con + 0.5) * cld_bri, 0.0, 1.0);
+      cld_cb = clamp(((cld_cb - 0.5) * cld_con + 0.5) * cld_bri, 0.0, 1.0);
+      cld_outr = cld_cr * cld_outa;
+      cld_outg = cld_cg * cld_outa;
+      cld_outb = cld_cb * cld_outa;
+    }
+
+    a = cld_outa;
+    r = clamp(cld_outr, 0.0, cld_outa);
+    g = clamp(cld_outg, 0.0, cld_outa);
+    b = clamp(cld_outb, 0.0, cld_outa);
+  }
+}

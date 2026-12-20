@@ -1,0 +1,270 @@
+// BCC Reframer - NinoCut MainFX (v3, clean-room)
+// Vendor reference: Boris FX Continuum 2027, BCC Reframer (BCC Image Restoration).
+// Pass rf_bg renders the background fill (Scale / Stretch / Mirror source options,
+// BG transforms, mosaic, tint, brightness/contrast). Final shader softens the
+// background (5-tap cross blur), computes the cropped/rotated/transformed
+// foreground with feathered edges, optional 5-tap FG blur and drop shadow, and
+// composites FG over BG. Full neutral defaults early-out to the source.
+output rgba8;
+
+pass rf_bg : rgba32f {
+  let bg_has_alt = input_available("background");
+  let bg_sw = bg_has_alt ? max(input_width("background"), 1.0) : max(width, 1.0);
+  let bg_sh = bg_has_alt ? max(input_height("background"), 1.0) : max(height, 1.0);
+  let bg_w = max(width, 1.0);
+  let bg_h = max(height, 1.0);
+  let bg_cx = (bg_w - 1.0) * 0.5;
+  let bg_cy = (bg_h - 1.0) * 0.5;
+
+  // Mosaic: quantize output coordinates into square blocks before the BG transform.
+  let bg_px = x;
+  let bg_py = y;
+  let bg_mos = clamp(param("bg_mosaic"), 0.0, 200.0);
+  if (bg_mos >= 1.0) {
+    bg_px = (floor(x / bg_mos) + 0.5) * bg_mos - 0.5;
+    bg_py = (floor(y / bg_mos) + 0.5) * bg_mos - 0.5;
+  }
+
+  // Inverse BG transform (position, rotate, scale master * scale x/y) around frame center.
+  let bg_tx = bg_px - bg_cx - param_x("bg_position") * bg_w;
+  let bg_ty = bg_py - bg_cy - param_y("bg_position") * bg_h;
+  let bg_rot = radians(clamp(param("bg_rotate"), -180.0, 180.0));
+  let bg_rc = cos(bg_rot);
+  let bg_rs = sin(bg_rot);
+  let bg_rx = bg_tx * bg_rc + bg_ty * bg_rs;
+  let bg_ry = -bg_tx * bg_rs + bg_ty * bg_rc;
+  let bg_sm = clamp(param("bg_scale_master"), 10.0, 400.0) / 100.0;
+  let bg_sx = max(bg_sm * clamp(param("bg_scale_x"), 10.0, 400.0) / 100.0, 0.01);
+  let bg_sy = max(bg_sm * clamp(param("bg_scale_y"), 10.0, 400.0) / 100.0, 0.01);
+  let bg_ux = bg_rx / bg_sx + bg_cx;
+  let bg_uy = bg_ry / bg_sy + bg_cy;
+
+  // Map transformed output coordinates to BG source coordinates.
+  let bg_u = bg_ux * (bg_sw / bg_w);
+  let bg_v = bg_uy * (bg_sh / bg_h);
+  let bg_cwx = clamp(param("crop_source_width"), 0.0, 45.0) / 100.0 * bg_sw;
+  let bg_chy = clamp(param("crop_source_height"), 0.0, 45.0) / 100.0 * bg_sh;
+  let bg_hw = max(bg_sw * 0.5 - bg_cwx, 0.5);
+  let bg_hh = max(bg_sh * 0.5 - bg_chy, 0.5);
+  let bg_so = param_enum("source_options");
+  if (bg_so > 0.5 && bg_so < 1.5) {
+    // Stretch: map the full frame onto the cropped source rectangle (non-uniform).
+    bg_u = bg_cwx + (bg_ux / max(bg_w - 1.0, 1.0)) * max(bg_sw - 2.0 * bg_cwx, 1.0);
+    bg_v = bg_chy + (bg_uy / max(bg_h - 1.0, 1.0)) * max(bg_sh - 2.0 * bg_chy, 1.0);
+  } else if (bg_so > 1.5) {
+    // Mirror: fold offsets around the FG center into the logical cropped FG source rect.
+    let bg_pre = max(clamp(param("fg_scale_master_pre"), 10.0, 400.0) / 100.0 * clamp(param("fg_scale_master"), 10.0, 400.0) / 100.0, 0.01);
+    let bg_fcx = bg_cx + (param_x("fg_position_pre") + param_x("fg_position_post")) * bg_w;
+    let bg_fcy = bg_cy + (param_y("fg_position_pre") + param_y("fg_position_post")) * bg_h;
+    let bg_dx = (bg_ux - bg_fcx) / bg_pre;
+    let bg_dy = (bg_uy - bg_fcy) / bg_pre;
+    let bg_iswap = (param_enum("interpret_source") == 1.0) || (param_enum("interpret_source") == 2.0);
+    let bg_lhw = bg_iswap ? bg_hh : bg_hw;
+    let bg_lhh = bg_iswap ? bg_hw : bg_hh;
+    let bg_ax = abs(bg_dx);
+    let bg_ay = abs(bg_dy);
+    let bg_fx = bg_lhw - abs(mod(bg_ax, 2.0 * bg_lhw) - bg_lhw);
+    let bg_fy = bg_lhh - abs(mod(bg_ay, 2.0 * bg_lhh) - bg_lhh);
+    let bg_lx = (bg_dx >= 0.0) ? bg_fx : -bg_fx;
+    let bg_ly = (bg_dy >= 0.0) ? bg_fy : -bg_fy;
+    // Inverse interpret-source rotation back to raw source offsets.
+    let bg_thi = 0.0;
+    if (param_enum("interpret_source") == 1.0) { bg_thi = radians(90.0); }
+    else if (param_enum("interpret_source") == 2.0) { bg_thi = radians(-90.0); }
+    else if (param_enum("interpret_source") == 3.0) { bg_thi = radians(180.0); }
+    let bg_ci = cos(bg_thi);
+    let bg_si = sin(bg_thi);
+    bg_u = bg_sw * 0.5 + bg_lx * bg_ci + bg_ly * bg_si;
+    bg_v = bg_sh * 0.5 - bg_lx * bg_si + bg_ly * bg_ci;
+  }
+
+  // Sample the chosen background source.
+  let bg_r = 0.0;
+  let bg_g = 0.0;
+  let bg_b = 0.0;
+  let bg_a = 0.0;
+  if (bg_has_alt) {
+    bg_r = input_r("background", bg_u, bg_v, 1.0, 0.0);
+    bg_g = input_g("background", bg_u, bg_v, 1.0, 0.0);
+    bg_b = input_b("background", bg_u, bg_v, 1.0, 0.0);
+    bg_a = input_a("background", bg_u, bg_v, 1.0, 0.0);
+  } else {
+    bg_r = input_r("source", bg_u, bg_v, 1.0, 0.0);
+    bg_g = input_g("source", bg_u, bg_v, 1.0, 0.0);
+    bg_b = input_b("source", bg_u, bg_v, 1.0, 0.0);
+    bg_a = input_a("source", bg_u, bg_v, 1.0, 0.0);
+  }
+
+  // BG Tint, BG Color Correction (brightness in stops/2, contrast around 0.5).
+  let bg_sa = clamp(bg_a, 0.0, 1.0);
+  let bg_inv = (bg_sa > 0.00001) ? 1.0 / bg_sa : 0.0;
+  let bg_cr = clamp(bg_r * bg_inv, 0.0, 1.0);
+  let bg_cg = clamp(bg_g * bg_inv, 0.0, 1.0);
+  let bg_cb = clamp(bg_b * bg_inv, 0.0, 1.0);
+  let bg_tr = clamp(param_r("bg_tint"), 0.0, 1.0);
+  let bg_tg = clamp(param_g("bg_tint"), 0.0, 1.0);
+  let bg_tb = clamp(param_b("bg_tint"), 0.0, 1.0);
+  let bg_bri = exp2(clamp(param("bg_brightness"), -100.0, 100.0) / 50.0);
+  let bg_con = clamp(param("bg_contrast"), 0.0, 200.0) / 100.0;
+  let bg_or = clamp(((bg_cr * bg_tr - 0.5) * bg_con + 0.5) * bg_bri, 0.0, 1.0);
+  let bg_og = clamp(((bg_cg * bg_tg - 0.5) * bg_con + 0.5) * bg_bri, 0.0, 1.0);
+  let bg_ob = clamp(((bg_cb * bg_tb - 0.5) * bg_con + 0.5) * bg_bri, 0.0, 1.0);
+  r = bg_or * bg_sa;
+  g = bg_og * bg_sa;
+  b = bg_ob * bg_sa;
+  a = bg_sa;
+}
+
+shader {
+  // Full neutral check: identity framing, background fill, transforms and effects.
+  let rf_is_id = param_enum("interpret_source") < 0.5;
+  let rf_so_scale = param_enum("source_options") < 0.5;
+  let rf_tint_w = (param_r("bg_tint") >= 0.999999) && (param_g("bg_tint") >= 0.999999) && (param_b("bg_tint") >= 0.999999);
+  let rf_neutral = (clamp(param("crop_source_width"), 0.0, 45.0) <= 0.0001) && (clamp(param("crop_source_height"), 0.0, 45.0) <= 0.0001) && rf_is_id && (abs(clamp(param("fg_scale_master_pre"), 10.0, 400.0) - 100.0) <= 0.0001) && ((abs(param_x("fg_position_pre")) + abs(param_y("fg_position_pre"))) <= 0.00001) && (abs(clamp(param("fg_scale_master"), 10.0, 400.0) - 100.0) <= 0.0001) && ((abs(param_x("fg_position_post")) + abs(param_y("fg_position_post"))) <= 0.00001) && (abs(clamp(param("fg_rotate_post"), -180.0, 180.0)) <= 0.0001) && (clamp(param("fg_blend_edges"), 0.0, 100.0) <= 0.0001) && (clamp(param("fg_blur"), 0.0, 100.0) <= 0.0001) && (clamp(param("fg_drop_shadow"), 0.0, 100.0) <= 0.0001) && rf_so_scale && (!input_available("background")) && (abs(clamp(param("bg_scale_master"), 10.0, 400.0) - 100.0) <= 0.0001) && (abs(clamp(param("bg_scale_x"), 10.0, 400.0) - 100.0) <= 0.0001) && (abs(clamp(param("bg_scale_y"), 10.0, 400.0) - 100.0) <= 0.0001) && ((abs(param_x("bg_position")) + abs(param_y("bg_position"))) <= 0.00001) && (abs(clamp(param("bg_rotate"), -180.0, 180.0)) <= 0.0001) && (clamp(param("bg_blur"), 0.0, 100.0) <= 0.0001) && (clamp(param("bg_mosaic"), 0.0, 200.0) <= 0.0001) && rf_tint_w && (abs(clamp(param("bg_brightness"), -100.0, 100.0)) <= 0.0001) && (abs(clamp(param("bg_contrast"), 0.0, 200.0) - 100.0) <= 0.0001);
+
+  if (rf_neutral) {
+    // Neutral early-out: default Reframer is an exact pass-through.
+    r = clamp(r, 0.0, 1.0);
+    g = clamp(g, 0.0, 1.0);
+    b = clamp(b, 0.0, 1.0);
+    a = clamp(a, 0.0, 1.0);
+  } else {
+    let rf_w = max(width, 1.0);
+    let rf_h = max(height, 1.0);
+
+    // ---- Background from pass rf_bg, optional 5-tap cross blur (radius bg_blur*0.5 px) ----
+    let rf_bgb = clamp(param("bg_blur"), 0.0, 100.0) * 0.5;
+    let rf_bgr = 0.0;
+    let rf_bgg = 0.0;
+    let rf_bgb2 = 0.0;
+    let rf_bga = 0.0;
+    if (rf_bgb <= 0.01) {
+      rf_bgr = pass_r("rf_bg", 0.0, 0.0, 0.0, 0.0);
+      rf_bgg = pass_g("rf_bg", 0.0, 0.0, 0.0, 0.0);
+      rf_bgb2 = pass_b("rf_bg", 0.0, 0.0, 0.0, 0.0);
+      rf_bga = pass_a("rf_bg", 0.0, 0.0, 0.0, 0.0);
+    } else {
+      rf_bgr = 0.36 * pass_r("rf_bg", 0.0, 0.0, 0.0, 0.0) + 0.16 * (pass_r("rf_bg", rf_bgb, 0.0, 1.0, 0.0) + pass_r("rf_bg", -rf_bgb, 0.0, 1.0, 0.0) + pass_r("rf_bg", 0.0, rf_bgb, 1.0, 0.0) + pass_r("rf_bg", 0.0, -rf_bgb, 1.0, 0.0));
+      rf_bgg = 0.36 * pass_g("rf_bg", 0.0, 0.0, 0.0, 0.0) + 0.16 * (pass_g("rf_bg", rf_bgb, 0.0, 1.0, 0.0) + pass_g("rf_bg", -rf_bgb, 0.0, 1.0, 0.0) + pass_g("rf_bg", 0.0, rf_bgb, 1.0, 0.0) + pass_g("rf_bg", 0.0, -rf_bgb, 1.0, 0.0));
+      rf_bgb2 = 0.36 * pass_b("rf_bg", 0.0, 0.0, 0.0, 0.0) + 0.16 * (pass_b("rf_bg", rf_bgb, 0.0, 1.0, 0.0) + pass_b("rf_bg", -rf_bgb, 0.0, 1.0, 0.0) + pass_b("rf_bg", 0.0, rf_bgb, 1.0, 0.0) + pass_b("rf_bg", 0.0, -rf_bgb, 1.0, 0.0));
+      rf_bga = 0.36 * pass_a("rf_bg", 0.0, 0.0, 0.0, 0.0) + 0.16 * (pass_a("rf_bg", rf_bgb, 0.0, 1.0, 0.0) + pass_a("rf_bg", -rf_bgb, 0.0, 1.0, 0.0) + pass_a("rf_bg", 0.0, rf_bgb, 1.0, 0.0) + pass_a("rf_bg", 0.0, -rf_bgb, 1.0, 0.0));
+    }
+    rf_bgr = clamp(rf_bgr, 0.0, 1.0);
+    rf_bgg = clamp(rf_bgg, 0.0, 1.0);
+    rf_bgb2 = clamp(rf_bgb2, 0.0, 1.0);
+    rf_bga = clamp(rf_bga, 0.0, 1.0);
+
+    // ---- Foreground geometry ----
+    let rf_cwx = clamp(param("crop_source_width"), 0.0, 45.0) / 100.0 * rf_w;
+    let rf_chy = clamp(param("crop_source_height"), 0.0, 45.0) / 100.0 * rf_h;
+    let rf_hw = max(rf_w * 0.5 - rf_cwx, 0.5);
+    let rf_hh = max(rf_h * 0.5 - rf_chy, 0.5);
+    let rf_cxs = (rf_w - 1.0) * 0.5;
+    let rf_cys = (rf_h - 1.0) * 0.5;
+    let rf_ie = param_enum("interpret_source");
+    let rf_swap = (rf_ie == 1.0) || (rf_ie == 2.0);
+    let rf_lhw = rf_swap ? rf_hh : rf_hw;
+    let rf_lhh = rf_swap ? rf_hw : rf_hh;
+    let rf_thi = 0.0;
+    if (rf_ie == 1.0) { rf_thi = radians(90.0); }
+    else if (rf_ie == 2.0) { rf_thi = radians(-90.0); }
+    else if (rf_ie == 3.0) { rf_thi = radians(180.0); }
+    let rf_ci = cos(rf_thi);
+    let rf_si = sin(rf_thi);
+    let rf_sc = max(clamp(param("fg_scale_master_pre"), 10.0, 400.0) / 100.0 * clamp(param("fg_scale_master"), 10.0, 400.0) / 100.0, 0.01);
+    let rf_fcx = rf_cxs + (param_x("fg_position_pre") + param_x("fg_position_post")) * rf_w;
+    let rf_fcy = rf_cys + (param_y("fg_position_pre") + param_y("fg_position_post")) * rf_h;
+    let rf_rot = radians(clamp(param("fg_rotate_post"), -180.0, 180.0));
+    let rf_cr = cos(rf_rot);
+    let rf_sr = sin(rf_rot);
+    let rf_fw = clamp(param("fg_blend_edges"), 0.0, 100.0) / 100.0;
+
+    // Pixel in FG logical (pre-post-transform) space centered on the cropped source.
+    let rf_dx = x - rf_fcx;
+    let rf_dy = y - rf_fcy;
+    let rf_rx = rf_dx * rf_cr + rf_dy * rf_sr;
+    let rf_ry = -rf_dx * rf_sr + rf_dy * rf_cr;
+    let rf_lx = rf_rx / rf_sc;
+    let rf_ly = rf_ry / rf_sc;
+    let rf_ax = abs(rf_lx);
+    let rf_ay = abs(rf_ly);
+
+    let rf_cov = 0.0;
+    if ((rf_ax <= rf_lhw) && (rf_ay <= rf_lhh)) {
+      let rf_fex = rf_fw * rf_lhw * 0.5;
+      let rf_fey = rf_fw * rf_lhh * 0.5;
+      let rf_cxm = (rf_fex > 0.00001) ? (1.0 - smoothstep(rf_lhw - rf_fex, rf_lhw, rf_ax)) : 1.0;
+      let rf_cym = (rf_fey > 0.00001) ? (1.0 - smoothstep(rf_lhh - rf_fey, rf_lhh, rf_ay)) : 1.0;
+      rf_cov = rf_cxm * rf_cym;
+    }
+
+    // FG sample (premultiplied RGBA), optional 5-tap cross FG blur in source pixels.
+    let fg_r = 0.0;
+    let fg_g = 0.0;
+    let fg_b = 0.0;
+    let fg_a = 0.0;
+    if (rf_cov > 0.00001) {
+      let rf_u = rf_cxs + rf_lx * rf_ci + rf_ly * rf_si;
+      let rf_v = rf_cys - rf_lx * rf_si + rf_ly * rf_ci;
+      fg_r = input_r("source", rf_u, rf_v, 1.0, 0.0);
+      fg_g = input_g("source", rf_u, rf_v, 1.0, 0.0);
+      fg_b = input_b("source", rf_u, rf_v, 1.0, 0.0);
+      fg_a = input_a("source", rf_u, rf_v, 1.0, 0.0);
+      let rf_fbr = clamp(param("fg_blur"), 0.0, 100.0) * 0.5;
+      if (rf_fbr > 0.01) {
+        // Logical-space radius so the blur is 0.5*FG Blur output pixels regardless of FG scale.
+        let rf_lr = rf_fbr / rf_sc;
+        let rf_ox = rf_ci * rf_lr;
+        let rf_oy = -rf_si * rf_lr;
+        let rf_px = rf_si * rf_lr;
+        let rf_py = rf_ci * rf_lr;
+        fg_r = 0.36 * fg_r + 0.16 * (input_r("source", rf_u + rf_ox, rf_v + rf_oy, 1.0, 0.0) + input_r("source", rf_u - rf_ox, rf_v - rf_oy, 1.0, 0.0) + input_r("source", rf_u + rf_px, rf_v + rf_py, 1.0, 0.0) + input_r("source", rf_u - rf_px, rf_v - rf_py, 1.0, 0.0));
+        fg_g = 0.36 * fg_g + 0.16 * (input_g("source", rf_u + rf_ox, rf_v + rf_oy, 1.0, 0.0) + input_g("source", rf_u - rf_ox, rf_v - rf_oy, 1.0, 0.0) + input_g("source", rf_u + rf_px, rf_v + rf_py, 1.0, 0.0) + input_g("source", rf_u - rf_px, rf_v - rf_py, 1.0, 0.0));
+        fg_b = 0.36 * fg_b + 0.16 * (input_b("source", rf_u + rf_ox, rf_v + rf_oy, 1.0, 0.0) + input_b("source", rf_u - rf_ox, rf_v - rf_oy, 1.0, 0.0) + input_b("source", rf_u + rf_px, rf_v + rf_py, 1.0, 0.0) + input_b("source", rf_u - rf_px, rf_v - rf_py, 1.0, 0.0));
+        fg_a = 0.36 * fg_a + 0.16 * (input_a("source", rf_u + rf_ox, rf_v + rf_oy, 1.0, 0.0) + input_a("source", rf_u - rf_ox, rf_v - rf_oy, 1.0, 0.0) + input_a("source", rf_u + rf_px, rf_v + rf_py, 1.0, 0.0) + input_a("source", rf_u - rf_px, rf_v - rf_py, 1.0, 0.0));
+      }
+      fg_r = clamp(fg_r * rf_cov, 0.0, 1.0);
+      fg_g = clamp(fg_g * rf_cov, 0.0, 1.0);
+      fg_b = clamp(fg_b * rf_cov, 0.0, 1.0);
+      fg_a = clamp(fg_a * rf_cov, 0.0, 1.0);
+    }
+
+    // ---- FG Drop Shadow: black shadow offset by (1.5% W, 2% H) of the short side, behind FG ----
+    let rf_sh = clamp(param("fg_drop_shadow"), 0.0, 100.0) / 100.0;
+    let rf_sha = 0.0;
+    if (rf_sh > 0.0001) {
+      let rf_mind = max(min(rf_w, rf_h), 1.0);
+      let rf_sdx = x - 0.015 * rf_mind - rf_fcx;
+      let rf_sdy = y - 0.02 * rf_mind - rf_fcy;
+      let rf_srx = rf_sdx * rf_cr + rf_sdy * rf_sr;
+      let rf_sry = -rf_sdx * rf_sr + rf_sdy * rf_cr;
+      let rf_slx = rf_srx / rf_sc;
+      let rf_sly = rf_sry / rf_sc;
+      let rf_sax = abs(rf_slx);
+      let rf_say = abs(rf_sly);
+      if ((rf_sax <= rf_lhw) && (rf_say <= rf_lhh)) {
+        let rf_su = rf_cxs + rf_slx * rf_ci + rf_sly * rf_si;
+        let rf_sv = rf_cys - rf_slx * rf_si + rf_sly * rf_ci;
+        let rf_sa2 = clamp(input_a("source", rf_su, rf_sv, 1.0, 0.0), 0.0, 1.0);
+        let rf_sfw = max(rf_fw, 0.25);
+        let rf_shx = 1.0 - smoothstep(rf_lhw * (1.0 - rf_sfw * 0.5), rf_lhw, rf_sax);
+        let rf_shy = 1.0 - smoothstep(rf_lhh * (1.0 - rf_sfw * 0.5), rf_lhh, rf_say);
+        rf_sha = rf_sa2 * rf_shx * rf_shy * rf_sh;
+      }
+    }
+
+    // ---- Composite: shadow over BG, then FG over BG (premultiplied "over") ----
+    let rf_bg_ar = rf_bgr * (1.0 - rf_sha);
+    let rf_bg_ag = rf_bgg * (1.0 - rf_sha);
+    let rf_bg_ab = rf_bgb2 * (1.0 - rf_sha);
+    let rf_bg_aa = rf_sha + rf_bga * (1.0 - rf_sha);
+    let rf_out_a = clamp(fg_a + rf_bg_aa * (1.0 - fg_a), 0.0, 1.0);
+    let rf_out_r = clamp(fg_r + rf_bg_ar * (1.0 - fg_a), 0.0, 1.0);
+    let rf_out_g = clamp(fg_g + rf_bg_ag * (1.0 - fg_a), 0.0, 1.0);
+    let rf_out_b = clamp(fg_b + rf_bg_ab * (1.0 - fg_a), 0.0, 1.0);
+    r = min(rf_out_r, rf_out_a);
+    g = min(rf_out_g, rf_out_a);
+    b = min(rf_out_b, rf_out_a);
+    a = rf_out_a;
+  }
+}

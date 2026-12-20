@@ -1,0 +1,278 @@
+// RE:Map - NinoCut MainFX (v3)
+// Clean-room implementation from public RE:Vision Effects RE:Map documentation of the controls and
+// workflows. Three compact modes in one single-shader effect:
+//   UV Map  - rerender a texture through a UV map (Red = U, Green = V 0..1 bottom-to-top,
+//             alpha = transparency with straight UV unpremultiplication, tiling, check-UV view).
+//   Displace - 2D displacement mapping (R/G vector field modulated by a channel, warp amount,
+//             Show Vectors visualization, screen-coordinate UV ramp output mode).
+//   Planar  - four-corner perspective plane mapping (pin texture to quad, or unwrap planar quad
+//             to texture space) with blend.
+output rgba8;
+
+// Channel fetch helpers: ch 0=R, 1=G, 2=B, 3=A.
+fn rm_tex(ch, px, py, filt, wrap, use) =
+  (use > 0.5) ?
+    ((ch < 0.5) ? input_r("texture", px, py, filt, wrap) :
+     (ch < 1.5) ? input_g("texture", px, py, filt, wrap) :
+     (ch < 2.5) ? input_b("texture", px, py, filt, wrap) :
+                  input_a("texture", px, py, filt, wrap)) :
+    ((ch < 0.5) ? input_r("source", px, py, filt, wrap) :
+     (ch < 1.5) ? input_g("source", px, py, filt, wrap) :
+     (ch < 2.5) ? input_b("source", px, py, filt, wrap) :
+                  input_a("source", px, py, filt, wrap));
+
+fn rm_src(ch, px, py, filt, wrap) =
+  (ch < 0.5) ? input_r("source", px, py, filt, wrap) :
+  (ch < 1.5) ? input_g("source", px, py, filt, wrap) :
+  (ch < 2.5) ? input_b("source", px, py, filt, wrap) :
+               input_a("source", px, py, filt, wrap);
+
+fn rm_map(ch, px, py, filt, wrap) =
+  (ch < 0.5) ? input_r("map", px, py, filt, wrap) :
+  (ch < 1.5) ? input_g("map", px, py, filt, wrap) :
+  (ch < 2.5) ? input_b("map", px, py, filt, wrap) :
+               input_a("map", px, py, filt, wrap);
+
+fn rm_planar(ch, px, py, filt, wrap, use) =
+  (use > 0.5) ? rm_map(ch, px, py, filt, wrap) : rm_src(ch, px, py, filt, wrap);
+
+shader {
+  let rm_w = max(width, 1.0);
+  let rm_h = max(height, 1.0);
+  let rm_wm1 = max(width - 1.0, 1.0);
+  let rm_hm1 = max(height - 1.0, 1.0);
+  let rm_filt = param_enum_is("sampling", "Bilinear") ? 1.0 : 0.0;
+  let rm_wrap = param_enum_is("tiling", "Repeat") ? 1.0 : (param_enum_is("tiling", "Mirror") ? 2.0 : 0.0);
+  let rm_blend = clamp(param("blend"), 0.0, 100.0) * 0.01;
+  let rm_has_map = input_available("map");
+  let rm_has_tex = input_available("texture");
+  let rm_done = 0.0;
+
+  // ------------------------------------------------------------------ UV Map
+  if (param_enum_is("mode", "UV Map")) {
+    rm_done = 1.0;
+    let rm_check = param_bool("check_uv");
+    if (!rm_has_map) {
+      // Early-out: no UV map supplied -> identity. Diagnostic Check UV renders black.
+      if (rm_check) {
+        r = 0.0;
+        g = 0.0;
+        b = 0.0;
+        a = 1.0;
+      }
+    } else {
+      let rm_usealpha = param_bool("uv_alpha_transparency");
+      let rm_ma = clamp(input_a("map", x, y, 0.0, 0.0), 0.0, 1.0);
+      let rm_r0 = input_r("map", x, y, 0.0, 0.0);
+      let rm_g0 = input_g("map", x, y, 0.0, 0.0);
+      let rm_inv = rm_usealpha ? (1.0 / max(rm_ma, 0.0001)) : 1.0;
+      let rm_u = rm_r0 * rm_inv;
+      let rm_v = rm_g0 * rm_inv;
+      if (rm_check) {
+        // Check UV mode: debug view of the UV map (red = U, green = V, blue = 0).
+        r = clamp(rm_u, 0.0, 1.0);
+        g = clamp(rm_v, 0.0, 1.0);
+        b = 0.0;
+        a = rm_usealpha ? rm_ma : 1.0;
+      }
+      if (!rm_check && rm_usealpha && (rm_ma < 0.0001)) {
+        // Early-out: transparent UV texel.
+        r = 0.0;
+        g = 0.0;
+        b = 0.0;
+        a = 0.0;
+      }
+      if (!rm_check && (!rm_usealpha || (rm_ma >= 0.0001))) {
+        let rm_tw = rm_has_tex ? max(input_width("texture"), 1.0) : rm_w;
+        let rm_th = rm_has_tex ? max(input_height("texture"), 1.0) : rm_h;
+        // Green runs bottom-to-top (0 = bottom, 1 = top); texture pixel centers at integer coords.
+        let rm_tx = rm_u * rm_tw - 0.5;
+        let rm_ty = (1.0 - rm_v) * rm_th - 0.5;
+        let rm_cov = rm_usealpha ? rm_ma : 1.0;
+        let rm_ut = rm_has_tex ? 1.0 : 0.0;
+        r = clamp(rm_tex(0.0, rm_tx, rm_ty, rm_filt, rm_wrap, rm_ut) * rm_cov, 0.0, 1.0);
+        g = clamp(rm_tex(1.0, rm_tx, rm_ty, rm_filt, rm_wrap, rm_ut) * rm_cov, 0.0, 1.0);
+        b = clamp(rm_tex(2.0, rm_tx, rm_ty, rm_filt, rm_wrap, rm_ut) * rm_cov, 0.0, 1.0);
+        a = clamp(rm_tex(3.0, rm_tx, rm_ty, rm_filt, rm_wrap, rm_ut) * rm_cov, 0.0, 1.0);
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------- Displace
+  if (param_enum_is("mode", "Displace") && (rm_done < 0.5)) {
+    rm_done = 1.0;
+    let rm_warp = clamp(param("warp_amount"), 0.0, 4.0);
+    let rm_scale = clamp(param("displacement_scale"), 0.0, 500.0);
+    let rm_showvec = param_enum_is("process_mode", "Show Vectors");
+    let rm_scrcoords = param_bool("apply_to_screen_coords");
+    let rm_mch = param_enum("modulation_channel");
+    if (rm_showvec) {
+      // Show Vectors diagnostic: raw R/G vector field with the modulation channel in blue.
+      let rm_vr = 0.5;
+      let rm_vg = 0.5;
+      let rm_vmod = 0.0;
+      if (rm_has_map) {
+        rm_vr = input_r("map", x, y, 0.0, 0.0);
+        rm_vg = input_g("map", x, y, 0.0, 0.0);
+        rm_vmod = 1.0;
+        if (rm_mch < 0.5) { rm_vmod = 0.2126 * rm_vr + 0.7152 * rm_vg + 0.0722 * input_b("map", x, y, 0.0, 0.0); }
+        if ((rm_mch > 0.5) && (rm_mch < 1.5)) { rm_vmod = rm_vr; }
+        if ((rm_mch > 1.5) && (rm_mch < 2.5)) { rm_vmod = rm_vg; }
+        if ((rm_mch > 2.5) && (rm_mch < 3.5)) { rm_vmod = input_b("map", x, y, 0.0, 0.0); }
+        if ((rm_mch > 3.5) && (rm_mch < 4.5)) { rm_vmod = input_a("map", x, y, 0.0, 0.0); }
+      }
+      r = clamp(rm_vr, 0.0, 1.0);
+      g = clamp(rm_vg, 0.0, 1.0);
+      b = clamp(rm_vmod, 0.0, 1.0);
+      a = 1.0;
+    } else {
+      let rm_dx = 0.0;
+      let rm_dy = 0.0;
+      if (rm_has_map && (rm_warp > 0.0001)) {
+        let rm_mr = input_r("map", x, y, 0.0, 0.0);
+        let rm_mg = input_g("map", x, y, 0.0, 0.0);
+        let rm_mod = 1.0;
+        if (rm_mch < 0.5) { rm_mod = 0.2126 * rm_mr + 0.7152 * rm_mg + 0.0722 * input_b("map", x, y, 0.0, 0.0); }
+        if ((rm_mch > 0.5) && (rm_mch < 1.5)) { rm_mod = rm_mr; }
+        if ((rm_mch > 1.5) && (rm_mch < 2.5)) { rm_mod = rm_mg; }
+        if ((rm_mch > 2.5) && (rm_mch < 3.5)) { rm_mod = input_b("map", x, y, 0.0, 0.0); }
+        if ((rm_mch > 3.5) && (rm_mch < 4.5)) { rm_mod = input_a("map", x, y, 0.0, 0.0); }
+        let rm_gain = rm_warp * rm_scale * rm_mod;
+        rm_dx = (rm_mr - 0.5) * 2.0 * rm_gain;
+        rm_dy = (rm_mg - 0.5) * 2.0 * rm_gain;
+      }
+      if (rm_scrcoords) {
+        // Screen Coords output mode: UV ramp of the displaced screen coordinate (R = U left-to-right
+        // 0..1, G = V bottom-to-top 0..1, B = 0). With Disp Scale/Warp Amount 0 this is a pure ramp.
+        let rm_sx = x + rm_dx;
+        let rm_sy = y + rm_dy;
+        r = clamp(rm_sx / rm_wm1, 0.0, 1.0);
+        g = clamp(1.0 - rm_sy / rm_hm1, 0.0, 1.0);
+        b = 0.0;
+        a = 1.0;
+      }
+      if (!rm_scrcoords && ((abs(rm_dx) + abs(rm_dy)) > 0.0005)) {
+        // Early-out: zero vector leaves the default source pixel untouched.
+        let rm_qx = x + rm_dx;
+        let rm_qy = y + rm_dy;
+        r = clamp(rm_src(0.0, rm_qx, rm_qy, rm_filt, rm_wrap), 0.0, 1.0);
+        g = clamp(rm_src(1.0, rm_qx, rm_qy, rm_filt, rm_wrap), 0.0, 1.0);
+        b = clamp(rm_src(2.0, rm_qx, rm_qy, rm_filt, rm_wrap), 0.0, 1.0);
+        a = clamp(rm_src(3.0, rm_qx, rm_qy, rm_filt, rm_wrap), 0.0, 1.0);
+      }
+    }
+  }
+
+  // ------------------------------------------------------------------ Planar
+  if (param_enum_is("mode", "Planar") && (rm_done < 0.5)) {
+    rm_done = 1.0;
+    if (rm_blend > 0.0005) {
+      // Corner quad in continuous frame coordinates (pixel centers at +0.5).
+      let rm_q0x = param_x("corner_top_left") * rm_w;
+      let rm_q0y = param_y("corner_top_left") * rm_h;
+      let rm_q1x = param_x("corner_top_right") * rm_w;
+      let rm_q1y = param_y("corner_top_right") * rm_h;
+      let rm_q2x = param_x("corner_bottom_right") * rm_w;
+      let rm_q2y = param_y("corner_bottom_right") * rm_h;
+      let rm_q3x = param_x("corner_bottom_left") * rm_w;
+      let rm_q3y = param_y("corner_bottom_left") * rm_h;
+
+      // Forward homography M mapping unit square (u,v) -> frame: (0,0)->TL, (1,0)->TR, (1,1)->BR, (0,1)->BL.
+      let rm_dx1 = rm_q1x - rm_q2x;
+      let rm_dx2 = rm_q3x - rm_q2x;
+      let rm_dx3 = rm_q0x - rm_q1x + rm_q2x - rm_q3x;
+      let rm_dy1 = rm_q1y - rm_q2y;
+      let rm_dy2 = rm_q3y - rm_q2y;
+      let rm_dy3 = rm_q0y - rm_q1y + rm_q2y - rm_q3y;
+      let rm_den = rm_dx1 * rm_dy2 - rm_dx2 * rm_dy1;
+      let rm_ma = 0.0;
+      let rm_mb = 0.0;
+      let rm_mc = 0.0;
+      let rm_md = 0.0;
+      let rm_me = 0.0;
+      let rm_mf = 0.0;
+      let rm_mg = 0.0;
+      let rm_mh = 0.0;
+      if (abs(rm_den) < 0.000001) {
+        // Collinear/degenerate perspective term: affine parallelogram fallback.
+        rm_ma = rm_q1x - rm_q0x;
+        rm_mb = rm_q3x - rm_q0x;
+        rm_mc = rm_q0x;
+        rm_md = rm_q1y - rm_q0y;
+        rm_me = rm_q3y - rm_q0y;
+        rm_mf = rm_q0y;
+      } else {
+        rm_mg = (rm_dx3 * rm_dy2 - rm_dx2 * rm_dy3) / rm_den;
+        rm_mh = (rm_dx1 * rm_dy3 - rm_dx3 * rm_dy1) / rm_den;
+        rm_ma = rm_q1x - rm_q0x + rm_mg * rm_q1x;
+        rm_mb = rm_q3x - rm_q0x + rm_mh * rm_q3x;
+        rm_mc = rm_q0x;
+        rm_md = rm_q1y - rm_q0y + rm_mg * rm_q1y;
+        rm_me = rm_q3y - rm_q0y + rm_mh * rm_q3y;
+        rm_mf = rm_q0y;
+      }
+
+      if (param_enum_is("mapping_direction", "Pin Texture to Quad")) {
+        // Inverse homography (adjugate / determinant): output pixel -> texture UV.
+        let rm_detm = rm_ma * (rm_me - rm_mf * rm_mh) - rm_mb * (rm_md - rm_mf * rm_mg) + rm_mc * (rm_md * rm_mh - rm_me * rm_mg);
+        if (abs(rm_detm) > 0.0000001) {
+          let rm_i00 = (rm_me - rm_mf * rm_mh) / rm_detm;
+          let rm_i01 = (rm_mc * rm_mh - rm_mb) / rm_detm;
+          let rm_i02 = (rm_mb * rm_mf - rm_mc * rm_me) / rm_detm;
+          let rm_i10 = (rm_mf * rm_mg - rm_md) / rm_detm;
+          let rm_i11 = (rm_ma - rm_mc * rm_mg) / rm_detm;
+          let rm_i12 = (rm_mc * rm_md - rm_ma * rm_mf) / rm_detm;
+          let rm_i20 = (rm_md * rm_mh - rm_me * rm_mg) / rm_detm;
+          let rm_i21 = (rm_mb * rm_mg - rm_ma * rm_mh) / rm_detm;
+          let rm_i22 = (rm_ma * rm_me - rm_mb * rm_md) / rm_detm;
+          let rm_px = x + 0.5;
+          let rm_py = y + 0.5;
+          let rm_pw = rm_i20 * rm_px + rm_i21 * rm_py + rm_i22;
+          if (abs(rm_pw) > 0.0000001) {
+            let rm_u = (rm_i00 * rm_px + rm_i01 * rm_py + rm_i02) / rm_pw;
+            let rm_v = (rm_i10 * rm_px + rm_i11 * rm_py + rm_i12) / rm_pw;
+            let rm_in = (rm_u >= 0.0) && (rm_u <= 1.0) && (rm_v >= 0.0) && (rm_v <= 1.0);
+            if (rm_in || (rm_wrap > 0.5)) {
+              let rm_tw = rm_has_tex ? max(input_width("texture"), 1.0) : rm_w;
+              let rm_th = rm_has_tex ? max(input_height("texture"), 1.0) : rm_h;
+              let rm_tx = rm_u * rm_tw - 0.5;
+              let rm_ty = rm_v * rm_th - 0.5;
+              let rm_ut = rm_has_tex ? 1.0 : 0.0;
+              let rm_tr = rm_tex(0.0, rm_tx, rm_ty, rm_filt, rm_wrap, rm_ut);
+              let rm_tg = rm_tex(1.0, rm_tx, rm_ty, rm_filt, rm_wrap, rm_ut);
+              let rm_tb = rm_tex(2.0, rm_tx, rm_ty, rm_filt, rm_wrap, rm_ut);
+              let rm_ta = rm_tex(3.0, rm_tx, rm_ty, rm_filt, rm_wrap, rm_ut);
+              r = clamp(mix(r, rm_tr, rm_blend), 0.0, 1.0);
+              g = clamp(mix(g, rm_tg, rm_blend), 0.0, 1.0);
+              b = clamp(mix(b, rm_tb, rm_blend), 0.0, 1.0);
+              a = clamp(mix(a, rm_ta, rm_blend), 0.0, 1.0);
+            }
+          }
+        }
+      } else {
+        // Texture from Quad: output pixel (texture space) -> forward homography -> planar frame.
+        let rm_u = (x + 0.5) / rm_w;
+        let rm_v = (y + 0.5) / rm_h;
+        let rm_hw = rm_mg * rm_u + rm_mh * rm_v + 1.0;
+        if (abs(rm_hw) > 0.0000001) {
+          let rm_fx = (rm_ma * rm_u + rm_mb * rm_v + rm_mc) / rm_hw;
+          let rm_fy = (rm_md * rm_u + rm_me * rm_v + rm_mf) / rm_hw;
+          let rm_inf = (rm_fx >= 0.0) && (rm_fx <= rm_w) && (rm_fy >= 0.0) && (rm_fy <= rm_h);
+          if (rm_inf || (rm_wrap > 0.5)) {
+            let rm_spx = rm_fx - 0.5;
+            let rm_spy = rm_fy - 0.5;
+            let rm_pu = rm_has_map ? 1.0 : 0.0;
+            let rm_pr = rm_planar(0.0, rm_spx, rm_spy, rm_filt, rm_wrap, rm_pu);
+            let rm_pg = rm_planar(1.0, rm_spx, rm_spy, rm_filt, rm_wrap, rm_pu);
+            let rm_pb = rm_planar(2.0, rm_spx, rm_spy, rm_filt, rm_wrap, rm_pu);
+            let rm_pa = rm_planar(3.0, rm_spx, rm_spy, rm_filt, rm_wrap, rm_pu);
+            r = clamp(mix(r, rm_pr, rm_blend), 0.0, 1.0);
+            g = clamp(mix(g, rm_pg, rm_blend), 0.0, 1.0);
+            b = clamp(mix(b, rm_pb, rm_blend), 0.0, 1.0);
+            a = clamp(mix(a, rm_pa, rm_blend), 0.0, 1.0);
+          }
+        }
+      }
+    }
+  }
+}

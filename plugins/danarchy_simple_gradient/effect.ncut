@@ -1,0 +1,70 @@
+// Simple Gradient - NinoCut MainFX (v3, clean-room)
+// Digital Anarchy Simple Gradient approximation from the public product page.
+// Two-color generator: linear projection along Direction across Width% of max(width,height),
+// or circular radial gradient (Color A at Center Point, Color B at radius Width/2).
+// Colors are premultiplied before interpolation. Zero input taps; early-outs for equal
+// endpoints and clamped t=0/t=1; no loops, state or clock.
+output rgba8;
+
+shader {
+  let sg_ar = clamp(param_r("color_a"), 0.0, 1.0);
+  let sg_ag = clamp(param_g("color_a"), 0.0, 1.0);
+  let sg_ab = clamp(param_b("color_a"), 0.0, 1.0);
+  let sg_aa = clamp(param_a("color_a"), 0.0, 1.0);
+  let sg_br = clamp(param_r("color_b"), 0.0, 1.0);
+  let sg_bg = clamp(param_g("color_b"), 0.0, 1.0);
+  let sg_bb = clamp(param_b("color_b"), 0.0, 1.0);
+  let sg_ba = clamp(param_a("color_b"), 0.0, 1.0);
+
+  // Premultiplied endpoints.
+  let sg_apr = sg_ar * sg_aa;
+  let sg_apg = sg_ag * sg_aa;
+  let sg_apb = sg_ab * sg_aa;
+  let sg_bpr = sg_br * sg_ba;
+  let sg_bpg = sg_bg * sg_ba;
+  let sg_bpb = sg_bb * sg_ba;
+
+  // Default = Color A (also serves as the endpoint early-out at t=0).
+  let sg_or = clamp(sg_apr, 0.0, 1.0);
+  let sg_og = clamp(sg_apg, 0.0, 1.0);
+  let sg_ob = clamp(sg_apb, 0.0, 1.0);
+  let sg_oa = sg_aa;
+
+  // Early-out: identical endpoints produce a constant field (zero projection math).
+  let sg_same = (abs(sg_ar - sg_br) + abs(sg_ag - sg_bg) + abs(sg_ab - sg_bb) + abs(sg_aa - sg_ba)) < 0.00001;
+  if (!sg_same) {
+    let sg_cx = param_x("center") * width;
+    let sg_cy = param_y("center") * height;
+    let sg_dx = (x + 0.5) - sg_cx;
+    let sg_dy = (y + 0.5) - sg_cy;
+    let sg_span = max(max(width, height) * clamp(param("width"), 1.0, 200.0) * 0.01, 0.001);
+    let sg_t = 0.0;
+    if (param_bool("circular")) {
+      // Circular: Color A at center, Color B at radius span/2.
+      sg_t = clamp(hypot(sg_dx, sg_dy) / max(sg_span * 0.5, 0.001), 0.0, 1.0);
+    } else {
+      // Linear: Color A at -span/2, Color B at +span/2 along Direction.
+      let sg_ang = radians(clamp(param("direction"), -180.0, 180.0));
+      let sg_proj = sg_dx * cos(sg_ang) + sg_dy * sin(sg_ang);
+      sg_t = clamp(sg_proj / sg_span + 0.5, 0.0, 1.0);
+    }
+    if (sg_t >= 0.99999) {
+      // Endpoint early-out at Color B.
+      sg_or = clamp(sg_bpr, 0.0, 1.0);
+      sg_og = clamp(sg_bpg, 0.0, 1.0);
+      sg_ob = clamp(sg_bpb, 0.0, 1.0);
+      sg_oa = sg_ba;
+    } else if (sg_t > 0.00001) {
+      // Premultiplied linear interpolation between Color A and Color B.
+      sg_or = clamp(mix(sg_apr, sg_bpr, sg_t), 0.0, 1.0);
+      sg_og = clamp(mix(sg_apg, sg_bpg, sg_t), 0.0, 1.0);
+      sg_ob = clamp(mix(sg_apb, sg_bpb, sg_t), 0.0, 1.0);
+      sg_oa = clamp(mix(sg_aa, sg_ba, sg_t), 0.0, 1.0);
+    }
+  }
+
+  r = sg_or;
+  g = sg_og;
+  b = sg_ob;
+  a = sg_oa;
+}

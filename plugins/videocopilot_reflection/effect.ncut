@@ -1,0 +1,133 @@
+// VC Reflection - NinoCut MainFX (v3)
+// Clean-room implementation of the documented Video Copilot Reflection
+// plug-in (free reflection plug-in; "customize the look of the reflection in
+// 3D space"). Video Copilot publishes no parameter table or formulas, so the
+// mirror plane, perspective mapping, fade, blur, tint and composite controls
+// below are clean-room approximations.
+output rgba8;
+
+shader {
+  let rf_cx = width * 0.5;
+  let rf_hy = clamp(param("horizon"), 0.0, 100.0) / 100.0 * height;
+  let rf_ang = radians(clamp(param("angle"), -180.0, 180.0));
+  let rf_ca = cos(rf_ang);
+  let rf_sa = sin(rf_ang);
+  let rf_dx = x - rf_cx;
+  let rf_dy = y - rf_hy;
+  // (rf_u, rf_d): coordinates along / perpendicular to the mirror line; rf_d > 0 below it.
+  let rf_u = rf_dx * rf_ca + rf_dy * rf_sa;
+  let rf_d = -rf_dx * rf_sa + rf_dy * rf_ca;
+  let rf_op = clamp(param("opacity"), 0.0, 100.0) / 100.0;
+
+  // Early-out: above the mirror line, or zero opacity, copies the source.
+  if (rf_d <= 0.0 || rf_op <= 0.0001) {
+    r = clamp(r, 0.0, 1.0);
+    g = clamp(g, 0.0, 1.0);
+    b = clamp(b, 0.0, 1.0);
+    a = clamp(a, 0.0, 1.0);
+  } else {
+    let rf_vscale = clamp(param("vertical_scale"), 1.0, 200.0) / 100.0;
+    let rf_persp = clamp(param("perspective"), 0.0, 100.0) / 100.0;
+    let rf_depth = max(height, 1.0);
+    // Perspective: sample further outward from the vanishing point as depth increases.
+    let rf_fac = 1.0 / max(1.0 - rf_persp * 0.8 * (rf_d / rf_depth), 0.05);
+    let rf_uvp = (clamp(param("vanishing_x"), 0.0, 100.0) / 100.0 - 0.5) * width;
+    let rf_skewx = clamp(param("skew"), -100.0, 100.0) / 100.0 * rf_d;
+    let rf_up = rf_uvp + (rf_u - rf_uvp) * rf_fac + rf_skewx;
+    let rf_dp = -rf_d * rf_vscale;
+    let rf_qx = rf_cx + rf_up * rf_ca - rf_dp * rf_sa;
+    let rf_qy = rf_hy + rf_up * rf_sa + rf_dp * rf_ca;
+
+    // Depth fade: 1 at the mirror line, falling to 0 at Fade Length * height.
+    let rf_fade = clamp(param("fade"), 0.0, 100.0) / 100.0;
+    let rf_fall = clamp(param("falloff"), 0.2, 4.0);
+    let rf_f = 1.0;
+    if (rf_fade > 0.0001) {
+      let rf_span = max(rf_depth * rf_fade, 1.0);
+      let rf_t = clamp(rf_d / rf_span, 0.0, 1.0);
+      rf_f = pow(1.0 - rf_t, rf_fall);
+    }
+
+    // Optional matte: straight luma 1 = reflection visible, 0 = suppressed.
+    let rf_m = 1.0;
+    if (input_available("mask")) {
+      let rf_mr = input_r("mask", x, y, 1.0, 0.0);
+      let rf_mg = input_g("mask", x, y, 1.0, 0.0);
+      let rf_mb = input_b("mask", x, y, 1.0, 0.0);
+      let rf_ma = input_a("mask", x, y, 1.0, 0.0);
+      let rf_mi = (rf_ma > 0.000001) ? 1.0 / rf_ma : 0.0;
+      rf_m = clamp(0.2126 * clamp(rf_mr * rf_mi, 0.0, 1.0) + 0.7152 * clamp(rf_mg * rf_mi, 0.0, 1.0) + 0.0722 * clamp(rf_mb * rf_mi, 0.0, 1.0), 0.0, 1.0);
+    }
+    let rf_gain = rf_op * rf_f * rf_m;
+
+    // Reflection colour: single bilinear tap or 5-tap cross blur, then intensity and tint.
+    let rf_blur = clamp(param("blur"), 0.0, 32.0);
+    let rf_ir = clamp(param("intensity"), 0.0, 100.0) / 100.0;
+    let rf_tr = param_r("tint");
+    let rf_tg = param_g("tint");
+    let rf_tb = param_b("tint");
+    let rf_sr = 0.0;
+    let rf_sg = 0.0;
+    let rf_sb = 0.0;
+    let rf_sa = 0.0;
+    if (rf_gain > 0.000001) {
+      if (rf_blur > 0.05) {
+        rf_sr = input_r("source", rf_qx, rf_qy, 1.0, 0.0) * 0.4;
+        rf_sg = input_g("source", rf_qx, rf_qy, 1.0, 0.0) * 0.4;
+        rf_sb = input_b("source", rf_qx, rf_qy, 1.0, 0.0) * 0.4;
+        rf_sa = input_a("source", rf_qx, rf_qy, 1.0, 0.0) * 0.4;
+        rf_sr += input_r("source", rf_qx - rf_blur, rf_qy, 1.0, 0.0) * 0.15;
+        rf_sg += input_g("source", rf_qx - rf_blur, rf_qy, 1.0, 0.0) * 0.15;
+        rf_sb += input_b("source", rf_qx - rf_blur, rf_qy, 1.0, 0.0) * 0.15;
+        rf_sa += input_a("source", rf_qx - rf_blur, rf_qy, 1.0, 0.0) * 0.15;
+        rf_sr += input_r("source", rf_qx + rf_blur, rf_qy, 1.0, 0.0) * 0.15;
+        rf_sg += input_g("source", rf_qx + rf_blur, rf_qy, 1.0, 0.0) * 0.15;
+        rf_sb += input_b("source", rf_qx + rf_blur, rf_qy, 1.0, 0.0) * 0.15;
+        rf_sa += input_a("source", rf_qx + rf_blur, rf_qy, 1.0, 0.0) * 0.15;
+        rf_sr += input_r("source", rf_qx, rf_qy - rf_blur, 1.0, 0.0) * 0.15;
+        rf_sg += input_g("source", rf_qx, rf_qy - rf_blur, 1.0, 0.0) * 0.15;
+        rf_sb += input_b("source", rf_qx, rf_qy - rf_blur, 1.0, 0.0) * 0.15;
+        rf_sa += input_a("source", rf_qx, rf_qy - rf_blur, 1.0, 0.0) * 0.15;
+        rf_sr += input_r("source", rf_qx, rf_qy + rf_blur, 1.0, 0.0) * 0.15;
+        rf_sg += input_g("source", rf_qx, rf_qy + rf_blur, 1.0, 0.0) * 0.15;
+        rf_sb += input_b("source", rf_qx, rf_qy + rf_blur, 1.0, 0.0) * 0.15;
+        rf_sa += input_a("source", rf_qx, rf_qy + rf_blur, 1.0, 0.0) * 0.15;
+      } else {
+        rf_sr = input_r("source", rf_qx, rf_qy, 1.0, 0.0);
+        rf_sg = input_g("source", rf_qx, rf_qy, 1.0, 0.0);
+        rf_sb = input_b("source", rf_qx, rf_qy, 1.0, 0.0);
+        rf_sa = input_a("source", rf_qx, rf_qy, 1.0, 0.0);
+      }
+    }
+    let rf_ra = clamp(rf_sa * rf_gain, 0.0, 1.0);
+    let rf_rr = clamp(rf_sr * rf_tr * rf_ir * rf_gain, 0.0, rf_ra);
+    let rf_rg = clamp(rf_sg * rf_tg * rf_ir * rf_gain, 0.0, rf_ra);
+    let rf_rb = clamp(rf_sb * rf_tb * rf_ir * rf_gain, 0.0, rf_ra);
+
+    // Composite below the mirror line. r/g/b/a currently hold the premultiplied source pixel.
+    let rf_orig_r = clamp(r, 0.0, 1.0);
+    let rf_orig_g = clamp(g, 0.0, 1.0);
+    let rf_orig_b = clamp(b, 0.0, 1.0);
+    let rf_orig_a = clamp(a, 0.0, 1.0);
+    if (param_enum_is("composite", "Reflection")) {
+      r = rf_rr;
+      g = rf_rg;
+      b = rf_rb;
+      a = rf_ra;
+    }
+    if (param_enum_is("composite", "Over Source")) {
+      let rf_inv = 1.0 - rf_ra;
+      r = clamp(rf_rr + rf_orig_r * rf_inv, 0.0, 1.0);
+      g = clamp(rf_rg + rf_orig_g * rf_inv, 0.0, 1.0);
+      b = clamp(rf_rb + rf_orig_b * rf_inv, 0.0, 1.0);
+      a = clamp(rf_ra + rf_orig_a * rf_inv, 0.0, 1.0);
+    }
+    if (param_enum_is("composite", "Under Source")) {
+      let rf_inv2 = 1.0 - rf_orig_a;
+      r = clamp(rf_orig_r + rf_rr * rf_inv2, 0.0, 1.0);
+      g = clamp(rf_orig_g + rf_rg * rf_inv2, 0.0, 1.0);
+      b = clamp(rf_orig_b + rf_rb * rf_inv2, 0.0, 1.0);
+      a = clamp(rf_orig_a + rf_ra * rf_inv2, 0.0, 1.0);
+    }
+  }
+}

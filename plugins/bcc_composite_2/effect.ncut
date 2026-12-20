@@ -1,0 +1,193 @@
+// BCC Composite (classic) - NinoCut MainFX (v3, clean-room)
+// Source + required mix_layer; clean-room 2D geometry; Apply Mode/Apply Mix; Mix in Front/Behind;
+// Bright/Contrast; Levels/Gamma; Alpha mode; Mix Back (Slider / Original Alpha).
+output rgba8;
+
+fn c2_softlight(cb, cs) =
+  (cs <= 0.5) ? (cb - (1.0 - 2.0 * cs) * cb * (1.0 - cb)) :
+  ((cb <= 0.25) ? (cb + (2.0 * cs - 1.0) * ((((16.0 * cb - 12.0) * cb + 4.0) * cb) - cb)) :
+  (cb + (2.0 * cs - 1.0) * (sqrt(cb) - cb)));
+
+fn c2_mode(md, cb, cs) =
+  (md < 0.5) ? cs :
+  ((md < 1.5) ? clamp(cb + cs, 0.0, 1.0) :
+  ((md < 2.5) ? clamp(cb - cs, 0.0, 1.0) :
+  ((md < 3.5) ? cb * cs :
+  ((md < 4.5) ? cb + cs - cb * cs :
+  ((md < 5.5) ? min(cb, cs) :
+  ((md < 6.5) ? max(cb, cs) :
+  ((md < 7.5) ? abs(cb - cs) :
+  ((md < 8.5) ? cb + cs - 2.0 * cb * cs :
+  ((md < 9.5) ? ((cb <= 0.5) ? 2.0 * cb * cs : 1.0 - 2.0 * (1.0 - cb) * (1.0 - cs)) :
+  ((md < 10.5) ? c2_softlight(cb, cs) :
+  ((cs <= 0.5) ? 2.0 * cb * cs : 1.0 - 2.0 * (1.0 - cb) * (1.0 - cs))))))))))));
+
+fn c2_bc(vv, brig, con) =
+  clamp((vv + brig / 200.0 - 0.5) * (1.0 + con / 100.0) + 0.5, 0.0, 1.0);
+
+fn c2_lvl(vv, ib, iw, gm, ob, ow) =
+  clamp(ob + pow(clamp((vv - ib) / max(0.0001, iw - ib), 0.0, 1.0), 1.0 / max(0.05, gm)) * (ow - ob), 0.0, 1.0);
+
+shader {
+  let c2_sw = max(width, 1.0);
+  let c2_sh = max(height, 1.0);
+
+  // Source straight color + alpha.
+  let c2_sa = clamp(a, 0.0, 1.0);
+  let c2_invs = (c2_sa > 0.0) ? 1.0 / c2_sa : 0.0;
+  let c2_sr = clamp(r * c2_invs, 0.0, 1.0);
+  let c2_sg = clamp(g * c2_invs, 0.0, 1.0);
+  let c2_sb = clamp(b * c2_invs, 0.0, 1.0);
+
+  // Mix Layer sampling: 1:1 when geometry is off, 2D inverse transform + crop/feather when on.
+  let c2_ma_raw = 0.0;
+  let c2_mr = 0.0;
+  let c2_mg = 0.0;
+  let c2_mb = 0.0;
+  let c2_msk = 1.0;
+  let c2_qx = x;
+  let c2_qy = y;
+  if (param_bool("apply_geometrics_to_mix_layer")) {
+    let c2_px = param_x("position_xy");
+    let c2_py = param_y("position_xy");
+    let c2_ddx = (x + 0.5) - c2_px * c2_sw;
+    let c2_ddy = (y + 0.5) - c2_py * c2_sh;
+    let c2_ang = radians(clamp(param("rotate"), -180.0, 180.0));
+    let c2_co = cos(c2_ang);
+    let c2_si = sin(c2_ang);
+    let c2_rx = c2_co * c2_ddx + c2_si * c2_ddy;
+    let c2_ry = -c2_si * c2_ddx + c2_co * c2_ddy;
+    let c2_sx = clamp(param("scale_x"), 0.05, 4.0);
+    let c2_sy = param_bool("lock_scale_to_x") ? c2_sx : clamp(param("scale_y"), 0.05, 4.0);
+    let c2_mu = 0.5 + c2_rx / (c2_sx * c2_sw);
+    let c2_mv = 0.5 + c2_ry / (c2_sy * c2_sh);
+    let c2_cxa = clamp(param_x("crop_top_left"), 0.0, 1.0);
+    let c2_cya = clamp(param_y("crop_top_left"), 0.0, 1.0);
+    let c2_cxb = clamp(param_x("crop_bot_right"), 0.0, 1.0);
+    let c2_cyb = clamp(param_y("crop_bot_right"), 0.0, 1.0);
+    let c2_x0 = min(c2_cxa, c2_cxb);
+    let c2_x1 = max(c2_cxa, c2_cxb);
+    let c2_y0 = min(c2_cya, c2_cyb);
+    let c2_y1 = max(c2_cya, c2_cyb);
+    let c2_ed = min(min(c2_mu - c2_x0, c2_x1 - c2_mu), min(c2_mv - c2_y0, c2_y1 - c2_mv));
+    if (c2_ed < 0.0) {
+      c2_msk = 0.0;
+    } else {
+      let c2_fw = clamp(param("mix_layer_blend"), 0.0, 100.0) / 100.0 * 0.5 * min(c2_x1 - c2_x0, c2_y1 - c2_y0);
+      if (c2_fw <= 0.000001) {
+        c2_msk = 1.0;
+      } else {
+        c2_msk = smoothstep(0.0, c2_fw, c2_ed);
+      }
+    }
+    c2_qx = c2_mu * c2_sw - 0.5;
+    c2_qy = c2_mv * c2_sh - 0.5;
+  }
+  if (c2_msk > 0.000001) {
+    c2_ma_raw = clamp(input_a("mix_layer", c2_qx, c2_qy, 1.0, 0.0), 0.0, 1.0);
+    let c2_invm = (c2_ma_raw > 0.0) ? (1.0 / c2_ma_raw) : 0.0;
+    c2_mr = clamp(input_r("mix_layer", c2_qx, c2_qy, 1.0, 0.0) * c2_invm, 0.0, 1.0);
+    c2_mg = clamp(input_g("mix_layer", c2_qx, c2_qy, 1.0, 0.0) * c2_invm, 0.0, 1.0);
+    c2_mb = clamp(input_b("mix_layer", c2_qx, c2_qy, 1.0, 0.0) * c2_invm, 0.0, 1.0);
+  }
+  let c2_ma = c2_ma_raw * c2_msk;
+
+  // Apply Mode over backdrop = source (Cb), top = Mix Layer (Cs); Apply Mix blends with Normal.
+  let c2_md = param_enum("apply_mode");
+  let c2_am = clamp(param("apply_mix"), 0.0, 100.0) / 100.0;
+  let c2_ber = mix(c2_mr, c2_mode(c2_md, c2_sr, c2_mr), c2_am);
+  let c2_beg = mix(c2_mg, c2_mode(c2_md, c2_sg, c2_mg), c2_am);
+  let c2_beb = mix(c2_mb, c2_mode(c2_md, c2_sb, c2_mb), c2_am);
+
+  // Front: Mix Layer in front of source. Behind: source over Mix Layer.
+  let c2_fpr = c2_ma * c2_ber + (1.0 - c2_ma) * c2_sa * c2_sr;
+  let c2_fpg = c2_ma * c2_beg + (1.0 - c2_ma) * c2_sa * c2_sg;
+  let c2_fpb = c2_ma * c2_beb + (1.0 - c2_ma) * c2_sa * c2_sb;
+  let c2_fa = c2_ma + (1.0 - c2_ma) * c2_sa;
+  let c2_bpr = c2_sa * c2_sr + (1.0 - c2_sa) * c2_ma * c2_mr;
+  let c2_bpg = c2_sa * c2_sg + (1.0 - c2_sa) * c2_ma * c2_mg;
+  let c2_bpb = c2_sa * c2_sb + (1.0 - c2_sa) * c2_ma * c2_mb;
+  let c2_ba = c2_sa + (1.0 - c2_sa) * c2_ma;
+
+  // Front/Behind/Source weights (normalized when Front+Behind > 1).
+  let c2_wf0 = clamp(param("mix_in_front"), 0.0, 100.0) / 100.0;
+  let c2_wb0 = clamp(param("mix_behind"), 0.0, 100.0) / 100.0;
+  let c2_ws0 = c2_wf0 + c2_wb0;
+  let c2_nf = (c2_ws0 > 1.0) ? (c2_wf0 / c2_ws0) : c2_wf0;
+  let c2_nb = (c2_ws0 > 1.0) ? (c2_wb0 / c2_ws0) : c2_wb0;
+  let c2_ns = max(0.0, 1.0 - c2_nf - c2_nb);
+  let c2_pmr = c2_nf * c2_fpr + c2_nb * c2_bpr + c2_ns * c2_sa * c2_sr;
+  let c2_pmg = c2_nf * c2_fpg + c2_nb * c2_bpg + c2_ns * c2_sa * c2_sg;
+  let c2_pmb = c2_nf * c2_fpb + c2_nb * c2_bpb + c2_ns * c2_sa * c2_sb;
+  let c2_pa = clamp(c2_nf * c2_fa + c2_nb * c2_ba + c2_ns * c2_sa, 0.0, 1.0);
+
+  // Straight composite color.
+  let c2_inva = (c2_pa > 0.0) ? 1.0 / c2_pa : 0.0;
+  let c2_cr = clamp(c2_pmr * c2_inva, 0.0, 1.0);
+  let c2_cg = clamp(c2_pmg * c2_inva, 0.0, 1.0);
+  let c2_cb = clamp(c2_pmb * c2_inva, 0.0, 1.0);
+
+  // Optional Brightness/Contrast on the composite.
+  let c2_gr = c2_cr;
+  let c2_gg = c2_cg;
+  let c2_gb = c2_cb;
+  if (param_bool("enable_bright_contrast")) {
+    let c2_br = clamp(param("brightness"), -100.0, 100.0);
+    let c2_ct = clamp(param("contrast"), -100.0, 100.0);
+    c2_gr = c2_bc(c2_gr, c2_br, c2_ct);
+    c2_gg = c2_bc(c2_gg, c2_br, c2_ct);
+    c2_gb = c2_bc(c2_gb, c2_br, c2_ct);
+  }
+  // Optional Levels/Gamma on the composite.
+  if (param_bool("enable_levels_gamma")) {
+    let c2_ib = clamp(param("input_black"), 0.0, 1.0);
+    let c2_iw = clamp(param("input_white"), 0.0, 1.0);
+    let c2_ig = clamp(param("gamma"), 0.1, 4.0);
+    let c2_ob = clamp(param("output_black"), 0.0, 1.0);
+    let c2_ow = clamp(param("output_white"), 0.0, 1.0);
+    c2_gr = c2_lvl(c2_gr, c2_ib, c2_iw, c2_ig, c2_ob, c2_ow);
+    c2_gg = c2_lvl(c2_gg, c2_ib, c2_iw, c2_ig, c2_ob, c2_ow);
+    c2_gb = c2_lvl(c2_gb, c2_ib, c2_iw, c2_ig, c2_ob, c2_ow);
+  }
+
+  // Output Alpha selection, then repremultiply straight composite color.
+  let c2_alpha_mode = param_enum("alpha");
+  let c2_aout = c2_pa;
+  if (c2_alpha_mode < 0.5) {
+    c2_aout = c2_sa;
+  } else if (c2_alpha_mode > 1.5) {
+    c2_aout = c2_ma;
+  }
+  let c2_or = clamp(c2_gr, 0.0, 1.0) * c2_aout;
+  let c2_og = clamp(c2_gg, 0.0, 1.0) * c2_aout;
+  let c2_ob2 = clamp(c2_gb, 0.0, 1.0) * c2_aout;
+  let c2_oa = clamp(c2_aout, 0.0, 1.0);
+
+  // Mix Back: -100 source, 0 composite, +100 Mix Layer (Slider or Original Alpha weights).
+  if (param_bool("enable_mix_back")) {
+    let c2_w = 0.0;
+    if (param_enum_is("mix_back_from", "Original Alpha")) {
+      c2_w = mix(clamp(param("mix_back_min"), -100.0, 100.0), clamp(param("mix_back_max"), -100.0, 100.0), c2_sa);
+    } else {
+      c2_w = clamp(param("mix_back"), -100.0, 100.0);
+    }
+    if (c2_w <= 0.0) {
+      let c2_t = -c2_w / 100.0;
+      c2_or = mix(c2_or, sample_r(0.0, 0.0), c2_t);
+      c2_og = mix(c2_og, sample_g(0.0, 0.0), c2_t);
+      c2_ob2 = mix(c2_ob2, sample_b(0.0, 0.0), c2_t);
+      c2_oa = mix(c2_oa, c2_sa, c2_t);
+    } else {
+      let c2_t2 = c2_w / 100.0;
+      c2_or = mix(c2_or, c2_mr * c2_ma, c2_t2);
+      c2_og = mix(c2_og, c2_mg * c2_ma, c2_t2);
+      c2_ob2 = mix(c2_ob2, c2_mb * c2_ma, c2_t2);
+      c2_oa = mix(c2_oa, c2_ma, c2_t2);
+    }
+  }
+
+  r = clamp(c2_or, 0.0, 1.0);
+  g = clamp(c2_og, 0.0, 1.0);
+  b = clamp(c2_ob2, 0.0, 1.0);
+  a = clamp(c2_oa, 0.0, 1.0);
+}

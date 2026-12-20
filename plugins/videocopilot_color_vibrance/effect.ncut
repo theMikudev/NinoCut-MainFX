@@ -1,0 +1,97 @@
+// VC Color Vibrance - NinoCut MainFX (v3)
+// Clean-room implementation of the documented Video Copilot Color Vibrance
+// purpose (intense "hot colorization" with matte options for generating an
+// alpha channel). Video Copilot publishes no parameter table or formulas for
+// this free plug-in, so every control, bound and formula here is a clean-room
+// approximation.
+output rgba8;
+
+shader {
+  let cv_a = clamp(a, 0.0, 1.0);
+  // Early-out: fully transparent pixels carry no colour to grade.
+  if (cv_a <= 0.000001) {
+    r = 0.0;
+    g = 0.0;
+    b = 0.0;
+    a = 0.0;
+  } else {
+    let cv_inv = 1.0 / cv_a;
+    let cv_sr = clamp(r * cv_inv, 0.0, 1.0);
+    let cv_sg = clamp(g * cv_inv, 0.0, 1.0);
+    let cv_sb = clamp(b * cv_inv, 0.0, 1.0);
+    let cv_y0 = 0.2126 * cv_sr + 0.7152 * cv_sg + 0.0722 * cv_sb;
+    let cv_hi = max(cv_sr, max(cv_sg, cv_sb));
+    let cv_lo = min(cv_sr, min(cv_sg, cv_sb));
+    let cv_chroma = clamp(cv_hi - cv_lo, 0.0, 1.0);
+
+    // 1. Vibrance (chroma-weighted) followed by global saturation around Rec.709 luma.
+    let cv_vib = clamp(param("vibrance"), 0.0, 200.0) / 100.0;
+    let cv_sat = clamp(param("saturation"), 0.0, 300.0) / 100.0;
+    let cv_vfac = (1.0 + cv_vib * (1.0 - cv_chroma)) * cv_sat;
+    let cv_vr = clamp(cv_y0 + (cv_sr - cv_y0) * cv_vfac, 0.0, 1.0);
+    let cv_vg = clamp(cv_y0 + (cv_sg - cv_y0) * cv_vfac, 0.0, 1.0);
+    let cv_vb = clamp(cv_y0 + (cv_sb - cv_y0) * cv_vfac, 0.0, 1.0);
+
+    // 2. Hot colourisation: luminance-preserving duotone toward hot_color.
+    let cv_amt = clamp(param("hot_amount"), 0.0, 100.0) / 100.0;
+    let cv_y1 = 0.2126 * cv_vr + 0.7152 * cv_vg + 0.0722 * cv_vb;
+    let cv_hr = param_r("hot_color");
+    let cv_hg = param_g("hot_color");
+    let cv_hb = param_b("hot_color");
+    let cv_shade = clamp(0.18 + 0.95 * cv_y1, 0.0, 1.6);
+    let cv_dr = clamp(cv_hr * cv_shade * 1.25 + cv_vr * 0.12, 0.0, 1.0);
+    let cv_dg = clamp(cv_hg * cv_shade * 1.25 + cv_vg * 0.12, 0.0, 1.0);
+    let cv_db = clamp(cv_hb * cv_shade * 1.25 + cv_vb * 0.12, 0.0, 1.0);
+    let cv_cr = mix(cv_vr, cv_dr, cv_amt);
+    let cv_cg = mix(cv_vg, cv_dg, cv_amt);
+    let cv_cb = mix(cv_vb, cv_db, cv_amt);
+
+    // 3. Mix the colourised result back toward the source straight RGB.
+    let cv_mix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+    let cv_or = mix(cv_cr, cv_sr, cv_mix);
+    let cv_og = mix(cv_cg, cv_sg, cv_mix);
+    let cv_ob = mix(cv_cb, cv_sb, cv_mix);
+
+    // 4. Generated matte for alpha-channel output.
+    let cv_m = cv_y0;
+    if (param_enum_is("matte_mode", "Saturation")) {
+      cv_m = cv_chroma;
+    }
+    if (param_enum_is("matte_mode", "Hot Color")) {
+      let cv_chot = max(cv_cr, max(cv_cg, cv_cb)) - min(cv_cr, min(cv_cg, cv_cb));
+      cv_m = clamp(cv_chot * 1.15, 0.0, 1.0);
+    }
+    let cv_use_ext = input_available("matte") && !param_enum_is("matte_mode", "Matte Input");
+    let cv_ext = 1.0;
+    if (input_available("matte")) {
+      let cv_mr = input_r("matte", x, y, 1.0, 0.0);
+      let cv_mg = input_g("matte", x, y, 1.0, 0.0);
+      let cv_mb = input_b("matte", x, y, 1.0, 0.0);
+      let cv_ma = input_a("matte", x, y, 1.0, 0.0);
+      let cv_mi = (cv_ma > 0.000001) ? 1.0 / cv_ma : 0.0;
+      let cv_mval = clamp(0.2126 * clamp(cv_mr * cv_mi, 0.0, 1.0) + 0.7152 * clamp(cv_mg * cv_mi, 0.0, 1.0) + 0.0722 * clamp(cv_mb * cv_mi, 0.0, 1.0), 0.0, 1.0);
+      if (param_enum_is("matte_mode", "Matte Input")) {
+        cv_m = cv_mval;
+      } else {
+        cv_ext = cv_mval;
+      }
+    }
+    let cv_t = clamp(param("matte_threshold"), 0.0, 100.0) / 100.0;
+    let cv_s = clamp(param("matte_softness"), 0.0, 100.0) / 100.0;
+    let cv_matte = smoothstep(cv_t, cv_t + cv_s + 0.0001, cv_m);
+    if (cv_use_ext) {
+      cv_matte = cv_matte * cv_ext;
+    }
+    if (param_bool("matte_invert")) {
+      cv_matte = 1.0 - cv_matte;
+    }
+
+    // 5. Output alpha and premultiplied colour.
+    let cv_gen = param_enum_is("output_alpha", "Generated Matte");
+    let cv_outa = cv_gen ? cv_a * cv_matte : cv_a;
+    r = clamp(cv_or, 0.0, 1.0) * cv_outa;
+    g = clamp(cv_og, 0.0, 1.0) * cv_outa;
+    b = clamp(cv_ob, 0.0, 1.0) * cv_outa;
+    a = clamp(cv_outa, 0.0, 1.0);
+  }
+}

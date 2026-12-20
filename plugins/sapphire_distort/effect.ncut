@@ -1,0 +1,194 @@
+// Distort - NinoCut MainFX (v3)
+// Clean-room remake of Boris FX Sapphire 2027 Distort (S_Distort) from public documentation.
+// Pass 1 lens height (external lens input or source luminance), Pass 2 5-tap cross Gaussian
+// (Blur Lens), final shader: 4-tap gradient -> rotated lens displacement of the source sample
+// with Wrap X/Y, Filter, Fine, Amount Rel, Opacity, Apply Mask Post/Pre-effect, Mask Lens,
+// optional matte and Crop. Output is premultiplied RGBA8 at the same dimensions.
+output rgba8;
+
+fn dst_luma(cr, cg, cb) = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
+
+// Axis wrap mapping for mode 0 No, 1 Tile, 2 Reflect (pixel-centre mirroring).
+fn dst_map(q, size, mode) =
+  (mode < 0.5) ? q :
+  ((mode < 1.5) ? mod(q, max(size, 1.0)) :
+    ((size <= 1.0) ? 0.0 :
+      ((mod(q, 2.0 * (size - 1.0)) <= (size - 1.0)) ? mod(q, 2.0 * (size - 1.0)) : 2.0 * (size - 1.0) - mod(q, 2.0 * (size - 1.0)))));
+
+// Matte coverage at continuous pixel coordinates (am > 0.5 selects Alpha, else Rec.709 Luma).
+fn dst_mval(px, py, ft, am) =
+  (am > 0.5) ? clamp(input_a("matte", px, py, ft, 0.0), 0.0, 1.0) :
+  (0.2126 * clamp(input_r("matte", px, py, ft, 0.0), 0.0, 1.0) + 0.7152 * clamp(input_g("matte", px, py, ft, 0.0), 0.0, 1.0) + 0.0722 * clamp(input_b("matte", px, py, ft, 0.0), 0.0, 1.0));
+
+// Pass 1: raw lens height in [0,1]. External lens luminance when Use Lens Input is on
+// (straight RGB, unpremultiplied), else source straight luminance (Lens = None fallback).
+// Mask Lens multiplies the lens height by matte coverage at the lens pixel when Use Matte is on.
+pass dst_lens : rgba32f {
+  let dstl_h = 0.0;
+  if (param_bool("use_lens_input")) {
+    let dstl_la = clamp(input_a("lens", x, y, 0.0, 0.0), 0.0, 1.0);
+    let dstl_li = (dstl_la > 0.00001) ? (1.0 / dstl_la) : 0.0;
+    dstl_h = dst_luma(clamp(input_r("lens", x, y, 0.0, 0.0) * dstl_li, 0.0, 1.0), clamp(input_g("lens", x, y, 0.0, 0.0) * dstl_li, 0.0, 1.0), clamp(input_b("lens", x, y, 0.0, 0.0) * dstl_li, 0.0, 1.0));
+  } else {
+    let dstl_sa = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+    let dstl_si = (dstl_sa > 0.00001) ? (1.0 / dstl_sa) : 0.0;
+    dstl_h = dst_luma(clamp(sample_r(0.0, 0.0) * dstl_si, 0.0, 1.0), clamp(sample_g(0.0, 0.0) * dstl_si, 0.0, 1.0), clamp(sample_b(0.0, 0.0) * dstl_si, 0.0, 1.0));
+  }
+  if (param_bool("use_matte") && param_bool("mask_lens") && input_available("matte")) {
+    let dstl_am = param_enum_is("matte_use", "Alpha") ? 1.0 : 0.0;
+    dstl_h = dstl_h * dst_mval(x, y, 0.0, dstl_am);
+  }
+  r = clamp(dstl_h, 0.0, 1.0);
+  g = 0.0;
+  b = 0.0;
+  a = 0.0;
+}
+
+// Pass 2: Blur Lens 5-tap cross Gaussian (centre 1, four cardinal neighbours at +/-sigma px weight exp(-0.5)).
+pass dst_lens_blur : rgba32f {
+  let dstb_sig = clamp(param("blur_lens"), 0.0, 50.0);
+  let dstb_h = 0.0;
+  if (dstb_sig <= 0.0001) {
+    dstb_h = pass_r("dst_lens", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    let dstb_w = exp(-0.5);
+    let dstb_n = 1.0 + 4.0 * dstb_w;
+    dstb_h = (pass_r("dst_lens", 0.0, 0.0, 1.0, 0.0) + dstb_w * (pass_r("dst_lens", dstb_sig, 0.0, 1.0, 0.0) + pass_r("dst_lens", -dstb_sig, 0.0, 1.0, 0.0) + pass_r("dst_lens", 0.0, dstb_sig, 1.0, 0.0) + pass_r("dst_lens", 0.0, -dstb_sig, 1.0, 0.0))) / dstb_n;
+  }
+  r = dstb_h;
+  g = 0.0;
+  b = 0.0;
+  a = 0.0;
+}
+
+shader {
+  let d_cl = clamp(param("crop_left"), 0.0, max(width - 1.0, 0.0));
+  let d_cr = max(width - 1.0 - clamp(param("crop_right"), 0.0, max(width - 1.0, 0.0)), d_cl);
+  let d_ct = clamp(param("crop_top"), 0.0, max(height - 1.0, 0.0));
+  let d_cb = max(height - 1.0 - clamp(param("crop_bottom"), 0.0, max(height - 1.0, 0.0)), d_ct);
+  if ((x < d_cl) || (x > d_cr) || (y < d_ct) || (y > d_cb)) {
+    r = 0.0;
+    g = 0.0;
+    b = 0.0;
+    a = 0.0;
+  } else {
+    // Original centre source pixel (premultiplied RGBA8).
+    let d_or = clamp(sample_r(0.0, 0.0), 0.0, 1.0);
+    let d_og = clamp(sample_g(0.0, 0.0), 0.0, 1.0);
+    let d_ob = clamp(sample_b(0.0, 0.0), 0.0, 1.0);
+    let d_oa = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+
+    // Matte coverage at the output pixel (after optional 5-tap cross blur and Invert Matte).
+    let d_hasm = param_bool("use_matte") && input_available("matte");
+    let d_pre = param_enum_is("apply_mask", "Pre-effect");
+    let d_am = param_enum_is("matte_use", "Alpha") ? 1.0 : 0.0;
+    let d_cov = 1.0;
+    if (d_hasm) {
+      let d_msig = clamp(param("blur_matte"), 0.0, 50.0);
+      if (d_msig <= 0.0001) {
+        d_cov = dst_mval(x, y, 0.0, d_am);
+      } else {
+        let d_mw = exp(-0.5);
+        let d_mn = 1.0 + 4.0 * d_mw;
+        d_cov = (dst_mval(x, y, 1.0, d_am) + d_mw * (dst_mval(x + d_msig, y, 1.0, d_am) + dst_mval(x - d_msig, y, 1.0, d_am) + dst_mval(x, y + d_msig, 1.0, d_am) + dst_mval(x, y - d_msig, 1.0, d_am))) / d_mn;
+      }
+      if (param_bool("invert_matte")) { d_cov = 1.0 - d_cov; }
+      d_cov = clamp(d_cov, 0.0, 1.0);
+    }
+
+    // Post-effect mask black early-out: output stays the untouched source clip.
+    if (d_hasm && !d_pre && (d_cov < 0.00001)) {
+      r = d_or;
+      g = d_og;
+      b = d_ob;
+      a = d_oa;
+    } else {
+      // Lens gradient from four neighbouring blurred-lens height taps.
+      let d_hx = 0.5 * (pass_r("dst_lens_blur", 1.0, 0.0, 0.0, 0.0) - pass_r("dst_lens_blur", -1.0, 0.0, 0.0, 0.0));
+      let d_hy = 0.5 * (pass_r("dst_lens_blur", 0.0, 1.0, 0.0, 0.0) - pass_r("dst_lens_blur", 0.0, -1.0, 0.0, 0.0));
+
+      // Rotate Warp Dir rotates the gradient vector; Amount Rel then scales X and Y.
+      let d_rot = radians(clamp(param("rotate_warp_dir"), -360.0, 360.0));
+      let d_cr = cos(d_rot);
+      let d_sr = sin(d_rot);
+      let d_rx = d_hx * d_cr - d_hy * d_sr;
+      let d_ry = d_hx * d_sr + d_hy * d_cr;
+      let d_relx = clamp(param_x("amount_rel"), 0.0, 4.0);
+      let d_rely = clamp(param_y("amount_rel"), 0.0, 4.0);
+      let d_amt = clamp(param("amount"), -10.0, 10.0);
+      let d_fine = param_bool("fine") ? 0.01 : 1.0;
+      // 32 px displacement per unit height slope; Fine divides the warp by 100.
+      let d_dx = d_rx * d_relx * d_amt * 32.0 * d_fine;
+      let d_dy = d_ry * d_rely * d_amt * 32.0 * d_fine;
+
+      let d_wx = param_enum("wrap_x");
+      let d_wy = param_enum("wrap_y");
+      let d_filt = param_bool("filter") ? 1.0 : 0.0;
+      let d_px = x - d_dx;
+      let d_py = y - d_dy;
+      let d_spr = 0.0;
+      let d_spg = 0.0;
+      let d_spb = 0.0;
+      let d_spa = 0.0;
+      // Identity early-out: zero displacement reuses the centre pixel.
+      if ((abs(d_dx) + abs(d_dy)) <= 0.000001) {
+        d_spr = d_or;
+        d_spg = d_og;
+        d_spb = d_ob;
+        d_spa = d_oa;
+      } else {
+        let d_ok = ((d_wx >= 0.5) || ((d_px >= 0.0) && (d_px <= width - 1.0))) && ((d_wy >= 0.5) || ((d_py >= 0.0) && (d_py <= height - 1.0)));
+        if (d_ok) {
+          let d_mx = dst_map(d_px, width, d_wx);
+          let d_my = dst_map(d_py, height, d_wy);
+          d_spr = input_r("source", d_mx, d_my, d_filt, 0.0);
+          d_spg = input_g("source", d_mx, d_my, d_filt, 0.0);
+          d_spb = input_b("source", d_mx, d_my, d_filt, 0.0);
+          d_spa = input_a("source", d_mx, d_my, d_filt, 0.0);
+        }
+      }
+
+      // Opacity handling on the warped source sample.
+      let d_sa = clamp(d_spa, 0.0, 1.0);
+      let d_all = param_enum_is("opacity", "All Opaque");
+      let d_as = param_enum_is("opacity", "As Premult");
+      let d_outa = d_all ? 1.0 : d_sa;
+      let d_er = 0.0;
+      let d_eg = 0.0;
+      let d_eb = 0.0;
+      if (d_all) {
+        d_er = clamp(d_spr, 0.0, 1.0);
+        d_eg = clamp(d_spg, 0.0, 1.0);
+        d_eb = clamp(d_spb, 0.0, 1.0);
+      } else if (d_as) {
+        d_er = min(clamp(d_spr, 0.0, 1.0), d_outa);
+        d_eg = min(clamp(d_spg, 0.0, 1.0), d_outa);
+        d_eb = min(clamp(d_spb, 0.0, 1.0), d_outa);
+      } else {
+        let d_inv = (d_sa > 0.00001) ? (1.0 / d_sa) : 0.0;
+        d_er = clamp(d_spr * d_inv, 0.0, 1.0) * d_outa;
+        d_eg = clamp(d_spg * d_inv, 0.0, 1.0) * d_outa;
+        d_eb = clamp(d_spb * d_inv, 0.0, 1.0) * d_outa;
+      }
+
+      // Pre-effect: matte is folded into the warped source at the warped coordinate.
+      if (d_hasm && d_pre) {
+        let d_pc = dst_mval(d_px, d_py, 0.0, d_am);
+        if (param_bool("invert_matte")) { d_pc = 1.0 - d_pc; }
+        d_pc = clamp(d_pc, 0.0, 1.0);
+        if ((abs(d_dx) + abs(d_dy)) <= 0.000001) { d_pc = d_cov; }
+        d_er = d_er * d_pc;
+        d_eg = d_eg * d_pc;
+        d_eb = d_eb * d_pc;
+        d_outa = d_outa * d_pc;
+      }
+
+      // Post-effect: blend untouched source with the warped result by output-pixel matte coverage.
+      let d_m = d_pre ? 1.0 : d_cov;
+      r = clamp(mix(d_or, d_er, d_m), 0.0, 1.0);
+      g = clamp(mix(d_og, d_eg, d_m), 0.0, 1.0);
+      b = clamp(mix(d_ob, d_eb, d_m), 0.0, 1.0);
+      a = clamp(mix(d_oa, d_outa, d_m), 0.0, 1.0);
+    }
+  }
+}

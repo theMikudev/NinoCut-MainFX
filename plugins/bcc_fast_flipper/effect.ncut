@@ -1,0 +1,104 @@
+// BCC Fast Flipper - NinoCut MainFX (v3)
+// Clean-room implementation of the documented Boris FX Continuum BCC Perspective filter.
+// Pixel-for-pixel nearest sampling; one tap per pixel, no loops.
+output rgba8;
+
+shader {
+  let ff_or = r;
+  let ff_og = g;
+  let ff_ob = b;
+  let ff_oa = clamp(a, 0.0, 1.0);
+  let ff_mix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  let ff_use_matte = param_bool("use_matte");
+
+  // Early-out: fully mixed back to the original without a matte needs no sampling.
+  if (ff_mix >= 0.99999 && !ff_use_matte) {
+    r = ff_or;
+    g = ff_og;
+    b = ff_ob;
+    a = ff_oa;
+  } else {
+    let ff_sx = x;
+    let ff_sy = y;
+
+    // Full-frame flip modes.
+    if (param_enum_is("flip", "Horizontally")) {
+      ff_sx = width - 1.0 - x;
+    }
+    if (param_enum_is("flip", "Vertically")) {
+      ff_sy = height - 1.0 - y;
+    }
+    if (param_enum_is("flip", "Both")) {
+      ff_sx = width - 1.0 - x;
+      ff_sy = height - 1.0 - y;
+    }
+
+    // Mirror modes: one generic reflection about a movable mirror line.
+    let ff_lr = param_enum_is("flip", "Mirror Left to Right");
+    let ff_rl = param_enum_is("flip", "Mirror Right to Left");
+    let ff_tb = param_enum_is("flip", "Mirror Top to Bottom");
+    let ff_bt = param_enum_is("flip", "Mirror Bottom to Top");
+    if (ff_lr || ff_rl || ff_tb || ff_bt) {
+      let ff_axis_x = ff_lr || ff_rl;
+      let ff_dim = ff_axis_x ? max(width - 1.0, 0.0) : max(height - 1.0, 0.0);
+      let ff_pos = ff_axis_x ? x : y;
+      let ff_forward = ff_lr || ff_tb;
+      let ff_half = 0.5 * ff_dim;
+      let ff_off = clamp(param("mirror_offset"), -100.0, 100.0) / 100.0;
+      // Positive offset moves the line in the mirror direction; negative moves against it.
+      let ff_line = clamp(ff_half + (ff_forward ? ff_off : -ff_off) * ff_half, 0.0, ff_dim);
+      let ff_zone = (clamp(param("mirror_blend"), 0.0, 100.0) / 100.0) * ff_half;
+      // Left-to-right and top-to-bottom keep the low side; the other two keep the high side.
+      let ff_keep_low = ff_lr || ff_tb;
+      let ff_mirrored = ff_keep_low ? (ff_pos > ff_line) : (ff_pos < ff_line);
+      let ff_coord = ff_pos;
+      if (ff_mirrored) {
+        let ff_dist = abs(ff_pos - ff_line);
+        let ff_t = 1.0;
+        if (ff_zone > 0.000001) {
+          ff_t = smoothstep(0.0, ff_zone, ff_dist);
+        }
+        // Blend direct source near the seam into the reflected sample for a soft mirror edge.
+        ff_coord = mix(ff_pos, 2.0 * ff_line - ff_pos, ff_t);
+      }
+      if (ff_axis_x) {
+        ff_sx = ff_coord;
+      } else {
+        ff_sy = ff_coord;
+      }
+    }
+
+    // Pixel-for-pixel nearest sampling (filter 0), clamped to the source bounds (wrap 0).
+    let ff_px = round(clamp(ff_sx, 0.0, max(width - 1.0, 0.0)));
+    let ff_py = round(clamp(ff_sy, 0.0, max(height - 1.0, 0.0)));
+    let ff_fr = input_r("source", ff_px, ff_py, 0.0, 0.0);
+    let ff_fg = input_g("source", ff_px, ff_py, 0.0, 0.0);
+    let ff_fb = input_b("source", ff_px, ff_py, 0.0, 0.0);
+    let ff_fa = input_a("source", ff_px, ff_py, 0.0, 0.0);
+
+    // Mix with Original: 0 = flipped/mirrored, 100 = source at the same pixel.
+    let ff_mr = mix(ff_fr, ff_or, ff_mix);
+    let ff_mg = mix(ff_fg, ff_og, ff_mix);
+    let ff_mb = mix(ff_fb, ff_ob, ff_mix);
+    let ff_ma = mix(ff_fa, ff_oa, ff_mix);
+
+    // Optional matte restriction (simplified Pixel Chooser stand-in).
+    if (ff_use_matte) {
+      let ff_malpha = clamp(input_a("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+      let ff_minv = (ff_malpha > 0.0) ? 1.0 / ff_malpha : 0.0;
+      let ff_mr0 = clamp(input_r("matte", x, y, 0.0, 0.0) * ff_minv, 0.0, 1.0);
+      let ff_mg0 = clamp(input_g("matte", x, y, 0.0, 0.0) * ff_minv, 0.0, 1.0);
+      let ff_mb0 = clamp(input_b("matte", x, y, 0.0, 0.0) * ff_minv, 0.0, 1.0);
+      let ff_mask = clamp((0.2126 * ff_mr0 + 0.7152 * ff_mg0 + 0.0722 * ff_mb0) * ff_malpha, 0.0, 1.0);
+      ff_mr = mix(ff_or, ff_mr, ff_mask);
+      ff_mg = mix(ff_og, ff_mg, ff_mask);
+      ff_mb = mix(ff_ob, ff_mb, ff_mask);
+      ff_ma = mix(ff_oa, ff_ma, ff_mask);
+    }
+
+    r = clamp(ff_mr, 0.0, 1.0);
+    g = clamp(ff_mg, 0.0, 1.0);
+    b = clamp(ff_mb, 0.0, 1.0);
+    a = clamp(ff_ma, 0.0, 1.0);
+  }
+}

@@ -1,0 +1,246 @@
+// TextureMoire - NinoCut MainFX (v3)
+// Clean-room remake of Boris FX Sapphire 2027 TextureMoire (S_TextureMoire) from public documentation.
+// Two animated radial ring systems (A/B) with per-channel frequency/phase, double-spaced option, elliptical
+// rotation/width, colour ramp, saturation, combine and mask. Pure closed-form math; no sampling loops.
+output rgba8;
+
+fn mo_ramp(a0, a1, a2, a3, a4, tt, f1, f2, f3) =
+  ((f1 < 0.5) && (f2 < 0.5) && (f3 < 0.5)) ? mix(a0, a4, tt) :
+  ((f1 > 0.5) && (f2 < 0.5) && (f3 < 0.5)) ? ((tt < 0.5) ? mix(a0, a1, tt * 2.0) : mix(a1, a4, (tt - 0.5) * 2.0)) :
+  ((f1 < 0.5) && (f2 > 0.5) && (f3 < 0.5)) ? ((tt < 0.5) ? mix(a0, a2, tt * 2.0) : mix(a2, a4, (tt - 0.5) * 2.0)) :
+  ((f1 < 0.5) && (f2 < 0.5) && (f3 > 0.5)) ? ((tt < 0.5) ? mix(a0, a3, tt * 2.0) : mix(a3, a4, (tt - 0.5) * 2.0)) :
+  (f3 < 0.5) ? ((tt < 0.33333334) ? mix(a0, a1, tt * 3.0) : ((tt < 0.6666667) ? mix(a1, a2, (tt - 0.33333334) * 3.0) : mix(a2, a4, (tt - 0.6666667) * 3.0))) :
+  (f2 < 0.5) ? ((tt < 0.33333334) ? mix(a0, a1, tt * 3.0) : ((tt < 0.6666667) ? mix(a1, a3, (tt - 0.33333334) * 3.0) : mix(a3, a4, (tt - 0.6666667) * 3.0))) :
+  (f1 < 0.5) ? ((tt < 0.33333334) ? mix(a0, a2, tt * 3.0) : ((tt < 0.6666667) ? mix(a2, a3, (tt - 0.33333334) * 3.0) : mix(a3, a4, (tt - 0.6666667) * 3.0))) :
+  ((tt < 0.2) ? mix(a0, a1, tt * 5.0) : ((tt < 0.4) ? mix(a1, a2, (tt - 0.2) * 5.0) : ((tt < 0.6) ? mix(a2, a3, (tt - 0.4) * 5.0) : ((tt < 0.8) ? mix(a3, a4, (tt - 0.6) * 5.0) : a4))));
+
+// Mask passes: optional Mask input -> monochrome matte (Luma of straight RGB, or Alpha), capped 5-tap separable blur.
+pass mo_mask_prep : rgba32f {
+  let mo_mp = 0.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    let mo_mpa = clamp(input_a("mask", x, y, 0.0, 0.0), 0.0, 1.0);
+    if (param_enum_is("mask_use", "Alpha")) {
+      mo_mp = mo_mpa;
+    } else {
+      let mo_minv = (mo_mpa > 0.00001) ? (1.0 / mo_mpa) : 0.0;
+      let mo_mr = clamp(input_r("mask", x, y, 0.0, 0.0) * mo_minv, 0.0, 1.0);
+      let mo_mg = clamp(input_g("mask", x, y, 0.0, 0.0) * mo_minv, 0.0, 1.0);
+      let mo_mb = clamp(input_b("mask", x, y, 0.0, 0.0) * mo_minv, 0.0, 1.0);
+      mo_mp = clamp(0.2126 * mo_mr + 0.7152 * mo_mg + 0.0722 * mo_mb, 0.0, 1.0);
+    }
+  }
+  r = mo_mp;
+  g = mo_mp;
+  b = mo_mp;
+  a = 1.0;
+}
+
+pass mo_mask_h : rgba32f {
+  let mo_mhs = clamp(param("blur_mask"), 0.0, 100.0);
+  let mo_mha = 0.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    if (mo_mhs < 0.0001) {
+      mo_mha = pass_r("mo_mask_prep", 0.0, 0.0, 1.0, 0.0);
+    } else {
+      let mo_mhw = 0.0;
+      for (let mo_mhi = -2.0; mo_mhi <= 2.0; mo_mhi = mo_mhi + 1.0) {
+        let mo_mhwt = exp(-0.5 * mo_mhi * mo_mhi);
+        mo_mhw = mo_mhw + mo_mhwt;
+        mo_mha = mo_mha + mo_mhwt * pass_r("mo_mask_prep", mo_mhi * mo_mhs, 0.0, 1.0, 0.0);
+      }
+      mo_mha = mo_mha / max(mo_mhw, 0.000001);
+    }
+  }
+  r = clamp(mo_mha, 0.0, 1.0);
+  g = clamp(mo_mha, 0.0, 1.0);
+  b = clamp(mo_mha, 0.0, 1.0);
+  a = 1.0;
+}
+
+pass mo_mask_v : rgba32f {
+  let mo_mvs = clamp(param("blur_mask"), 0.0, 100.0);
+  let mo_mva = 0.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    if (mo_mvs < 0.0001) {
+      mo_mva = pass_r("mo_mask_h", 0.0, 0.0, 1.0, 0.0);
+    } else {
+      let mo_mvw = 0.0;
+      for (let mo_mvi = -2.0; mo_mvi <= 2.0; mo_mvi = mo_mvi + 1.0) {
+        let mo_mvwt = exp(-0.5 * mo_mvi * mo_mvi);
+        mo_mvw = mo_mvw + mo_mvwt;
+        mo_mva = mo_mva + mo_mvwt * pass_r("mo_mask_h", 0.0, mo_mvi * mo_mvs, 1.0, 0.0);
+      }
+      mo_mva = mo_mva / max(mo_mvw, 0.000001);
+    }
+  }
+  r = clamp(mo_mva, 0.0, 1.0);
+  g = clamp(mo_mva, 0.0, 1.0);
+  b = clamp(mo_mva, 0.0, 1.0);
+  a = 1.0;
+}
+
+shader {
+  let mo_w = max(width, 1.0);
+  let mo_h = max(height, 1.0);
+  let mo_min = min(mo_w, mo_h);
+  let mo_u = (x - (mo_w - 1.0) * 0.5) / mo_min;
+  let mo_v = (y - (mo_h - 1.0) * 0.5) / mo_min;
+
+  let mo_freq = clamp(param("frequency"), 0.5, 200.0);
+  let mo_rfr = clamp(param("rel_freq_red"), 0.1, 16.0);
+  let mo_rfg = clamp(param("rel_freq_green"), 0.1, 16.0);
+  let mo_rfb = clamp(param("rel_freq_blue"), 0.1, 16.0);
+  let mo_ph0 = clamp(param("phase_start"), -100.0, 100.0) + clamp(param("phase_speed"), -64.0, 64.0) * time;
+  let mo_phr = clamp(param("phase_red"), -100.0, 100.0);
+  let mo_phg = clamp(param("phase_green"), -100.0, 100.0);
+  let mo_phb = clamp(param("phase_blue"), -100.0, 100.0);
+  let mo_rel = clamp(param("moire_phase"), -100.0, 100.0) + clamp(param("moire_speed"), -64.0, 64.0) * time;
+  let mo_dbl = param_bool("double_space_rings");
+
+  // A ring pattern: frame-unit centre, horizontal relative width, rotation, relative frequency.
+  let mo_acx = clamp(param_x("a_center"), -100.0, 100.0);
+  let mo_acy = clamp(param_y("a_center"), -100.0, 100.0);
+  let mo_adx = (mo_u - mo_acx) / clamp(param("a_rel_width"), 0.2, 16.0);
+  let mo_ady = mo_v - mo_acy;
+  let mo_arot = radians(clamp(param("a_rotate"), -3600.0, 3600.0));
+  let mo_ac = cos(mo_arot);
+  let mo_as = sin(mo_arot);
+  let mo_adist = hypot(mo_adx * mo_ac - mo_ady * mo_as, mo_adx * mo_as + mo_ady * mo_ac);
+  let mo_afreq = mo_freq * clamp(param("a_rel_freq"), 0.1,16.0);
+  let mo_awr = sin(6.28318530718 * (mo_adist * mo_afreq * mo_rfr + mo_ph0 + mo_rel + mo_phr));
+  let mo_awg = sin(6.28318530718 * (mo_adist * mo_afreq * mo_rfg + mo_ph0 + mo_rel + mo_phg));
+  let mo_awb = sin(6.28318530718 * (mo_adist * mo_afreq * mo_rfb + mo_ph0 + mo_rel + mo_phb));
+  mo_awr = mo_dbl ? max(mo_awr, 0.0) : abs(mo_awr);
+  mo_awg = mo_dbl ? max(mo_awg, 0.0) : abs(mo_awg);
+  mo_awb = mo_dbl ? max(mo_awb, 0.0) : abs(mo_awb);
+  let mo_ab = clamp(param("a_brightness"), 0.0, 8.0);
+  let mo_ar = mo_awr * mo_ab * clamp(param_r("a_color"), 0.0, 8.0);
+  let mo_ag = mo_awg * mo_ab * clamp(param_g("a_color"), 0.0, 8.0);
+  let mo_abl = mo_awb * mo_ab * clamp(param_b("a_color"), 0.0, 8.0);
+
+  // B ring pattern.
+  let mo_bcx = clamp(param_x("b_center"), -100.0, 100.0);
+  let mo_bcy = clamp(param_y("b_center"), -100.0, 100.0);
+  let mo_bdx = (mo_u - mo_bcx) / clamp(param("b_rel_width"), 0.2, 16.0);
+  let mo_bdy = mo_v - mo_bcy;
+  let mo_brot = radians(clamp(param("b_rotate"), -3600.0, 3600.0));
+  let mo_bc = cos(mo_brot);
+  let mo_bs = sin(mo_brot);
+  let mo_bdist = hypot(mo_bdx * mo_bc - mo_bdy * mo_bs, mo_bdx * mo_bs + mo_bdy * mo_bc);
+  let mo_bfreq = mo_freq * clamp(param("b_rel_freq"), 0.1, 16.0);
+  let mo_bwr = sin(6.28318530718 * (mo_bdist * mo_bfreq * mo_rfr + mo_ph0 - mo_rel + mo_phr));
+  let mo_bwg = sin(6.28318530718 * (mo_bdist * mo_bfreq * mo_rfg + mo_ph0 - mo_rel + mo_phg));
+  let mo_bwb = sin(6.28318530718 * (mo_bdist * mo_bfreq * mo_rfb + mo_ph0 - mo_rel + mo_phb));
+  mo_bwr = mo_dbl ? max(mo_bwr, 0.0) : abs(mo_bwr);
+  mo_bwg = mo_dbl ? max(mo_bwg, 0.0) : abs(mo_bwg);
+  mo_bwb = mo_dbl ? max(mo_bwb, 0.0) : abs(mo_bwb);
+  let mo_bb = clamp(param("b_brightness"), 0.0, 8.0);
+  let mo_br = mo_bwr * mo_bb * clamp(param_r("b_color"), 0.0, 8.0);
+  let mo_bg = mo_bwg * mo_bb * clamp(param_g("b_color"), 0.0, 8.0);
+  let mo_bbl = mo_bwb * mo_bb * clamp(param_b("b_color"), 0.0, 8.0);
+
+  // Combined coloured ring signal (x2 so a single default grey ring peaks at 1.0). Raw peak channel drives
+  // Color0 -> Color1 while normalised channel ratios tint the peak with the A/B ring colours.
+  let mo_sr = (mo_ar + mo_br) * 2.0;
+  let mo_sg = (mo_ag + mo_bg) * 2.0;
+  let mo_sb = (mo_abl + mo_bbl) * 2.0;
+  let mo_rawmax = max(mo_sr, max(mo_sg, mo_sb));
+  let mo_peak = clamp(mo_rawmax, 0.0, 1.0);
+  let mo_inv = (mo_rawmax > 0.00001) ? (1.0 / mo_rawmax) : 0.0;
+  let mo_chr = clamp(mo_sr * mo_inv, 0.0, 1.0);
+  let mo_chg = clamp(mo_sg * mo_inv, 0.0, 1.0);
+  let mo_chb = clamp(mo_sb * mo_inv, 0.0, 1.0);
+
+  let mo_b1 = clamp(param("brightness1"), 0.0, 8.0);
+  let mo_o0 = clamp(param("offset0"), -4.0, 4.0);
+  let mo_c0r = clamp(param_r("color0") + mo_o0, 0.0, 1.0);
+  let mo_c0g = clamp(param_g("color0") + mo_o0, 0.0, 1.0);
+  let mo_c0b = clamp(param_b("color0") + mo_o0, 0.0, 1.0);
+  let mo_c1r = clamp(param_r("color1") * mo_b1, 0.0, 1.0);
+  let mo_c1g = clamp(param_g("color1") * mo_b1, 0.0, 1.0);
+  let mo_c1b = clamp(param_b("color1") * mo_b1, 0.0, 1.0);
+  let mo_cr = mo_c0r + (mo_c1r - mo_c0r) * mo_peak * mo_chr;
+  let mo_cg = mo_c0g + (mo_c1g - mo_c0g) * mo_peak * mo_chg;
+  let mo_cb = mo_c0b + (mo_c1b - mo_c0b) * mo_peak * mo_chb;
+
+  // Saturation around Rec.709 luma.
+  let mo_sat = clamp(param("saturation"), 0.0, 10.0);
+  let mo_yl = 0.2126 * mo_cr + 0.7152 * mo_cg + 0.0722 * mo_cb;
+  mo_cr = clamp(mo_yl + (mo_cr - mo_yl) * mo_sat, 0.0, 1.0);
+  mo_cg = clamp(mo_yl + (mo_cg - mo_yl) * mo_sat, 0.0, 1.0);
+  mo_cb = clamp(mo_yl + (mo_cb - mo_yl) * mo_sat, 0.0, 1.0);
+  let mo_tr = mo_cr;
+  let mo_tg = mo_cg;
+  let mo_tb = mo_cb;
+
+  // Background layer: optional background input, else the implicit source.
+  let mo_bgon = input_available("background");
+  let mo_br0 = mo_bgon ? input_r("background", x, y, 0.0, 0.0) : r;
+  let mo_bg0 = mo_bgon ? input_g("background", x, y, 0.0, 0.0) : g;
+  let mo_bb0 = mo_bgon ? input_b("background", x, y, 0.0, 0.0) : b;
+  let mo_ba0 = mo_bgon ? clamp(input_a("background", x, y, 0.0, 0.0), 0.0, 1.0) : clamp(a, 0.0, 1.0);
+  let mo_sa = clamp(a, 0.0, 1.0);
+  let mo_in_all = param_enum_is("input_opacity", "All Opaque");
+  let mo_in_pre = param_enum_is("input_opacity", "As Premult");
+  let mo_bi = (mo_ba0 > 0.00001) ? (1.0 / mo_ba0) : 0.0;
+  let mo_bgr0 = (mo_in_all || mo_in_pre) ? clamp(mo_br0, 0.0, 1.0) : clamp(mo_br0 * mo_bi, 0.0, 1.0);
+  let mo_bgg0 = (mo_in_all || mo_in_pre) ? clamp(mo_bg0, 0.0, 1.0) : clamp(mo_bg0 * mo_bi, 0.0, 1.0);
+  let mo_bgb0 = (mo_in_all || mo_in_pre) ? clamp(mo_bb0, 0.0, 1.0) : clamp(mo_bb0 * mo_bi, 0.0, 1.0);
+  let mo_bgb = clamp(param("bg_brightness"), 0.0, 8.0);
+  let mo_bkr = clamp(mo_bgr0 * mo_bgb, 0.0, 1.0);
+  let mo_bkg = clamp(mo_bgg0 * mo_bgb, 0.0, 1.0);
+  let mo_bkb = clamp(mo_bgb0 * mo_bgb, 0.0, 1.0);
+
+  // Combine texture with Background (straight channels).
+  let mo_cmode = param_enum("combine");
+  let mo_or = mo_tr;
+  let mo_og = mo_tg;
+  let mo_ob = mo_tb;
+  if (mo_cmode == 1.0) {
+    mo_or = mo_tr * mo_bkr;
+    mo_og = mo_tg * mo_bkg;
+    mo_ob = mo_tb * mo_bkb;
+  } else if (mo_cmode == 2.0) {
+    mo_or = mo_tr + mo_bkr;
+    mo_og = mo_tg + mo_bkg;
+    mo_ob = mo_tb + mo_bkb;
+  } else if (mo_cmode == 3.0) {
+    mo_or = mo_tr + mo_bkr - mo_tr * mo_bkr;
+    mo_og = mo_tg + mo_bkg - mo_tg * mo_bkg;
+    mo_ob = mo_tb + mo_bkb - mo_tb * mo_bkb;
+  } else if (mo_cmode == 4.0) {
+    mo_or = abs(mo_tr - mo_bkr);
+    mo_og = abs(mo_tg - mo_bkg);
+    mo_ob = abs(mo_tb - mo_bkb);
+  } else if (mo_cmode == 5.0) {
+    mo_or = (mo_bkr < 0.5) ? (2.0 * mo_bkr * mo_tr) : (1.0 - 2.0 * (1.0 - mo_bkr) * (1.0 - mo_tr));
+    mo_og = (mo_bkg < 0.5) ? (2.0 * mo_bkg * mo_tg) : (1.0 - 2.0 * (1.0 - mo_bkg) * (1.0 - mo_tg));
+    mo_ob = (mo_bkb < 0.5) ? (2.0 * mo_bkb * mo_tb) : (1.0 - 2.0 * (1.0 - mo_bkb) * (1.0 - mo_tb));
+  }
+  mo_or = clamp(mo_or, 0.0, 1.0);
+  mo_og = clamp(mo_og, 0.0, 1.0);
+  mo_ob = clamp(mo_ob, 0.0, 1.0);
+
+  // Output opacity: All Opaque forces alpha 1; Copy From Input copies source alpha.
+  let mo_oa = (param_enum_is("output_opacity", "All Opaque") || mo_in_all) ? 1.0 : mo_sa;
+
+  // Mask blend: white uses the texture result, black keeps the Source clip.
+  let mo_use = param_bool("use_mask") && input_available("mask");
+  if (mo_use) {
+    let mo_sinv = (mo_sa > 0.00001) ? (1.0 / mo_sa) : 0.0;
+    let mo_ssr = (mo_in_all || mo_in_pre) ? clamp(r, 0.0, 1.0) : clamp(r * mo_sinv, 0.0, 1.0);
+    let mo_ssg = (mo_in_all || mo_in_pre) ? clamp(g, 0.0, 1.0) : clamp(g * mo_sinv, 0.0, 1.0);
+    let mo_ssb = (mo_in_all || mo_in_pre) ? clamp(b, 0.0, 1.0) : clamp(b * mo_sinv, 0.0, 1.0);
+    let mo_mv = clamp(pass_r("mo_mask_v", 0.0, 0.0, 1.0, 0.0), 0.0, 1.0);
+    let mo_mf = param_bool("invert_mask") ? (1.0 - mo_mv) : mo_mv;
+    mo_or = mix(mo_ssr, mo_or, mo_mf);
+    mo_og = mix(mo_ssg, mo_og, mo_mf);
+    mo_ob = mix(mo_ssb, mo_ob, mo_mf);
+  }
+
+  // Premultiplied RGBA8 output.
+  r = clamp(mo_or * mo_oa, 0.0, 1.0);
+  g = clamp(mo_og * mo_oa, 0.0, 1.0);
+  b = clamp(mo_ob * mo_oa, 0.0, 1.0);
+  a = clamp(mo_oa, 0.0, 1.0);
+}

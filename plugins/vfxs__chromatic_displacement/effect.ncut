@@ -1,0 +1,187 @@
+// Chromatic Displacement - NinoCut MainFX (v3)
+// Clean-room implementation from public Maxon/Red Giant VFX Suite documentation of the controls.
+// Layer-guided prismatic refraction: an optional displacement map moves the source, Spread Chroma
+// separates R/G/B along the displacement vector and Chroma Tint shifts the spectrum warm/cool.
+output rgba8;
+
+// Optional pre-pass: softens the displacement map with a compact 5-tap cross blur (map space).
+// Zero cost when Soften Displacement Layer is 0 (pass writes zeros without sampling).
+pass cd_soft : rgba32f {
+  let cds_sig = clamp(param("soften_displacement_layer"), 0.0, 50.0);
+  if (cds_sig < 0.001) {
+    r = 0.0;
+    g = 0.0;
+    b = 0.0;
+    a = 0.0;
+  } else {
+    let cds_w = max(width, 1.0);
+    let cds_h = max(height, 1.0);
+    let cds_has = input_available("displacement");
+    let cds_iw = cds_has ? max(input_width("displacement"), 1.0) : cds_w;
+    let cds_ih = cds_has ? max(input_height("displacement"), 1.0) : cds_h;
+    let cds_stretch = param_enum_is("map_behavior", "Stretch Map to Fit");
+    let cds_tile = param_enum_is("map_behavior", "Tile Map");
+    let cds_mx = 0.0;
+    let cds_my = 0.0;
+    let cds_wm = 0.0;
+    if (cds_stretch) {
+      cds_mx = ((x + 0.5) / cds_w) * cds_iw - 0.5;
+      cds_my = ((y + 0.5) / cds_h) * cds_ih - 0.5;
+    } else {
+      if (cds_tile) {
+        cds_mx = mod(x, cds_iw);
+        cds_my = mod(y, cds_ih);
+        cds_wm = 1.0;
+      } else {
+        cds_mx = x - (cds_w - cds_iw) * 0.5;
+        cds_my = y - (cds_h - cds_ih) * 0.5;
+      }
+    }
+    let cds_sr = 0.0;
+    let cds_sg = 0.0;
+    let cds_sa = 0.0;
+    let cds_wsum = 0.0;
+    for (let cds_i = 0.0; cds_i < 5.0; cds_i += 1.0) {
+      let cds_ox = 0.0;
+      let cds_oy = 0.0;
+      let cds_wt = 0.4;
+      if ((cds_i > 0.5) && (cds_i < 1.5)) { cds_ox = cds_sig; cds_wt = 0.15; }
+      if ((cds_i > 1.5) && (cds_i < 2.5)) { cds_ox = -cds_sig; cds_wt = 0.15; }
+      if ((cds_i > 2.5) && (cds_i < 3.5)) { cds_oy = cds_sig; cds_wt = 0.15; }
+      if (cds_i > 3.5) { cds_oy = -cds_sig; cds_wt = 0.15; }
+      let cds_qx = cds_mx + cds_ox;
+      let cds_qy = cds_my + cds_oy;
+      let cds_in = (cds_qx >= -0.5) && (cds_qx <= cds_iw - 0.5) && (cds_qy >= -0.5) && (cds_qy <= cds_ih - 0.5);
+      let cds_rv = 0.5;
+      let cds_gv = 0.5;
+      let cds_av = 0.0;
+      if (cds_in || cds_stretch || cds_tile) {
+        if (cds_has) {
+          cds_rv = input_r("displacement", cds_qx, cds_qy, 0.0, cds_wm);
+          cds_gv = input_g("displacement", cds_qx, cds_qy, 0.0, cds_wm);
+          cds_av = input_a("displacement", cds_qx, cds_qy, 0.0, cds_wm);
+        } else {
+          cds_rv = input_r("source", cds_qx, cds_qy, 0.0, cds_wm);
+          cds_gv = input_g("source", cds_qx, cds_qy, 0.0, cds_wm);
+          cds_av = input_a("source", cds_qx, cds_qy, 0.0, cds_wm);
+        }
+      }
+      cds_sr += cds_wt * cds_rv;
+      cds_sg += cds_wt * cds_gv;
+      cds_sa += cds_wt * cds_av;
+      cds_wsum += cds_wt;
+    }
+    r = cds_sr / cds_wsum;
+    g = cds_sg / cds_wsum;
+    b = 0.0;
+    a = cds_sa / cds_wsum;
+  }
+}
+
+shader {
+  let cd_w = max(width, 1.0);
+  let cd_h = max(height, 1.0);
+  let cd_hasm = input_available("displacement");
+  let cd_iw = cd_hasm ? max(input_width("displacement"), 1.0) : cd_w;
+  let cd_ih = cd_hasm ? max(input_height("displacement"), 1.0) : cd_h;
+  let cd_stretch = param_enum_is("map_behavior", "Stretch Map to Fit");
+  let cd_tile = param_enum_is("map_behavior", "Tile Map");
+
+  // Map-space lookup coordinate for this output pixel.
+  let cd_mx = 0.0;
+  let cd_my = 0.0;
+  let cd_ok = 1.0;
+  let cd_wm = 0.0;
+  if (cd_stretch) {
+    cd_mx = ((x + 0.5) / cd_w) * cd_iw - 0.5;
+    cd_my = ((y + 0.5) / cd_h) * cd_ih - 0.5;
+  } else {
+    if (cd_tile) {
+      cd_mx = mod(x, cd_iw);
+      cd_my = mod(y, cd_ih);
+      cd_wm = 1.0;
+    } else {
+      cd_mx = x - (cd_w - cd_iw) * 0.5;
+      cd_my = y - (cd_h - cd_ih) * 0.5;
+      if (!((cd_mx >= -0.5) && (cd_mx <= cd_iw - 0.5) && (cd_my >= -0.5) && (cd_my <= cd_ih - 0.5))) {
+        cd_ok = 0.0;
+      }
+    }
+  }
+
+  let cd_softpx = clamp(param("soften_displacement_layer"), 0.0, 50.0);
+  let cd_mr = 0.5;
+  let cd_mg = 0.5;
+  let cd_ma = 0.0;
+  if (cd_ok > 0.5) {
+    if (cd_softpx > 0.0001) {
+      cd_mr = pass_r("cd_soft", 0.0, 0.0, 0.0, 0.0);
+      cd_mg = pass_g("cd_soft", 0.0, 0.0, 0.0, 0.0);
+      cd_ma = pass_a("cd_soft", 0.0, 0.0, 0.0, 0.0);
+    } else {
+      if (cd_hasm) {
+        cd_mr = input_r("displacement", cd_mx, cd_my, 0.0, cd_wm);
+        cd_mg = input_g("displacement", cd_mx, cd_my, 0.0, cd_wm);
+        cd_ma = input_a("displacement", cd_mx, cd_my, 0.0, cd_wm);
+      } else {
+        // No displacement layer supplied: fall back to the source layer itself as the map.
+        cd_mr = input_r("source", cd_mx, cd_my, 0.0, cd_wm);
+        cd_mg = input_g("source", cd_mx, cd_my, 0.0, cd_wm);
+        cd_ma = input_a("source", cd_mx, cd_my, 0.0, cd_wm);
+      }
+    }
+  }
+
+  // Displacement vector in pixels.
+  let cd_uniform = param_bool("uniform_displacement");
+  let cd_amount = clamp(param("displace_amount"), 0.0, 300.0) * 0.01;
+  let cd_ax = cd_uniform ? cd_amount : (clamp(param("displace_x"), -400.0, 400.0) * 0.01);
+  let cd_ay = cd_uniform ? cd_amount : (clamp(param("displace_y"), -400.0, 400.0) * 0.01);
+  let cd_spread = clamp(param("displace_spread"), 0.0, 200.0);
+  let cd_amode = param_enum("layer_alpha");
+  let cd_alpha = 1.0;
+  if (cd_amode < 0.5) {
+    cd_alpha = clamp(cd_ma, 0.0, 1.0);
+  }
+  if (cd_amode > 1.5) {
+    cd_alpha = smoothstep(0.0, 0.05, clamp(cd_ma, 0.0, 1.0));
+  }
+  let cd_dx = (cd_mr - 0.5) * 2.0 * cd_spread * cd_ax * cd_alpha;
+  let cd_dy = (cd_mg - 0.5) * 2.0 * cd_spread * cd_ay * cd_alpha;
+
+  // Early-out: zero displacement leaves the default source pixel untouched.
+  if ((abs(cd_dx) + abs(cd_dy)) > 0.0005) {
+    let cd_s = clamp(param("spread_chroma"), 0.0, 200.0) * 0.01;
+    if (cd_s < 0.0005) {
+      let cd_qx = x + cd_dx;
+      let cd_qy = y + cd_dy;
+      r = clamp(input_r("source", cd_qx, cd_qy, 0.0, 0.0), 0.0, 1.0);
+      g = clamp(input_g("source", cd_qx, cd_qy, 0.0, 0.0), 0.0, 1.0);
+      b = clamp(input_b("source", cd_qx, cd_qy, 0.0, 0.0), 0.0, 1.0);
+      a = clamp(input_a("source", cd_qx, cd_qy, 0.0, 0.0), 0.0, 1.0);
+    } else {
+      // Prismatic spectrum: channel spread coefficients shift from warm red (negative tint)
+      // to cool blue (positive tint); Spread Quality raises separation and organic detail.
+      let cd_t = clamp(param("chroma_tint"), -100.0, 100.0) * 0.01;
+      let cd_q = clamp(param_int("spread_quality"), 1.0, 8.0);
+      let cd_qs = 0.55 + 0.09 * cd_q;
+      let cd_se = cd_s * cd_qs;
+      let cd_n = noise2((x + 0.5) * 0.0035 * cd_q, (y + 0.5) * 0.0035 * cd_q, 23.0) - 0.5;
+      let cd_jit = 1.0 + cd_n * cd_s * (0.20 + 0.04 * cd_q);
+      let cd_tr = cd_t + cd_n * 0.5 * cd_s;
+      let cd_fr = 1.0 + cd_se * (0.65 - 0.35 * cd_tr) * cd_jit;
+      let cd_fg = 1.0 + cd_se * (0.20 - 0.05 * cd_tr) * cd_jit;
+      let cd_fb = 1.0 + cd_se * (0.45 + 0.45 * cd_tr) * cd_jit;
+      let cd_rx = x + cd_dx * cd_fr;
+      let cd_ry = y + cd_dy * cd_fr;
+      let cd_gx = x + cd_dx * cd_fg;
+      let cd_gy = y + cd_dy * cd_fg;
+      let cd_bx = x + cd_dx * cd_fb;
+      let cd_by = y + cd_dy * cd_fb;
+      r = clamp(input_r("source", cd_rx, cd_ry, 0.0, 0.0), 0.0, 1.0);
+      g = clamp(input_g("source", cd_gx, cd_gy, 0.0, 0.0), 0.0, 1.0);
+      b = clamp(input_b("source", cd_bx, cd_by, 0.0, 0.0), 0.0, 1.0);
+      a = clamp(input_a("source", cd_gx, cd_gy, 0.0, 0.0), 0.0, 1.0);
+    }
+  }
+}

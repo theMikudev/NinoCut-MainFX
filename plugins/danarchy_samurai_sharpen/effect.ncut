@@ -1,0 +1,147 @@
+// Samurai Sharpen - NinoCut MainFX (v3, clean-room)
+// Digital Anarchy Samurai Sharpen approximation from the public manual controls.
+// Kernel: center + 4 nearest neighbors at +/-Radius px (5 taps, nearest sampling).
+// Edge mask from luma gradient; shadow/highlight inverted-U curves (or optional layer
+// mask input); positive deltas scaled by Blend Highlight Opacity, negative deltas by
+// Blend Shadow Opacity; alpha preserved and RGB premultiplied. Early-outs skip the
+// 4 neighbor taps for amount 0, alpha 0, or zero luminance mask; Show Mask uses 0 taps.
+output rgba8;
+
+fn ssh_lum(r, g, b) = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+
+// Inverted-U mask curve: 0 at/below bl, smooth ramp to 1 at bm, white through wm,
+// smooth falloff to 0 at/below wl. Degenerate orderings fall back to steps.
+fn ssh_curve(v, bl, bm, wm, wl) =
+  ((bm > bl) ? smoothstep(bl, bm, v) : step(bl, v)) *
+  ((wl > wm) ? (1.0 - smoothstep(wm, wl, v)) : (1.0 - step(wm, v)));
+
+shader {
+  let ssh_amt = clamp(param("amount"), 0.0, 300.0) * 0.01;
+  let ssh_sa = clamp(a, 0.0, 1.0);
+  let ssh_pr = clamp(r, 0.0, 1.0);
+  let ssh_pg = clamp(g, 0.0, 1.0);
+  let ssh_pb = clamp(b, 0.0, 1.0);
+  let ssh_rad = clamp(param("radius"), 0.5, 4.0);
+  let ssh_view_edge = param_bool("show_sharpening");
+  let ssh_view_mask = param_bool("show_mask");
+
+  // Defaults: neutral pass-through.
+  let ssh_or = ssh_pr;
+  let ssh_og = ssh_pg;
+  let ssh_ob = ssh_pb;
+  let ssh_oa = ssh_sa;
+
+  // Center straight RGB and luma (unpremultiply).
+  let ssh_inv = (ssh_sa > 0.0001) ? (1.0 / ssh_sa) : 0.0;
+  let ssh_cr = clamp(ssh_pr * ssh_inv, 0.0, 1.0);
+  let ssh_cg = clamp(ssh_pg * ssh_inv, 0.0, 1.0);
+  let ssh_cb = clamp(ssh_pb * ssh_inv, 0.0, 1.0);
+  let ssh_cl = ssh_lum(ssh_cr, ssh_cg, ssh_cb);
+
+  // Luminance mask: optional layer mask input replaces the built-in curves.
+  let ssh_lm = 1.0;
+  if (input_available("mask")) {
+    let ssh_ml = ssh_lum(input_r("mask", x, y, 0.0, 0.0), input_g("mask", x, y, 0.0, 0.0), input_b("mask", x, y, 0.0, 0.0));
+    ssh_lm = clamp(ssh_ml, 0.0, 1.0);
+  } else {
+    if (param_bool("enable_shadow_mask")) {
+      let ssh_sc = ssh_curve(ssh_cl, clamp(param("shadow_black_level"), 0.0, 1.0), clamp(param("shadow_black_midpoint"), 0.0, 1.0), clamp(param("shadow_white_midpoint"), 0.0, 1.0), clamp(param("shadow_white_level"), 0.0, 1.0));
+      ssh_lm = ssh_lm * ssh_sc;
+    }
+    if (param_bool("enable_highlight_mask")) {
+      let ssh_hc = ssh_curve(ssh_cl, clamp(param("highlight_black_level"), 0.0, 1.0), clamp(param("highlight_black_midpoint"), 0.0, 1.0), clamp(param("highlight_white_midpoint"), 0.0, 1.0), clamp(param("highlight_white_level"), 0.0, 1.0));
+      ssh_lm = ssh_lm * ssh_hc;
+    }
+  }
+
+  if (ssh_view_mask && !ssh_view_edge) {
+    // Show Mask: opaque grayscale luminance/layer mask, zero neighbor taps.
+    let ssh_mv = clamp(ssh_lm, 0.0, 1.0);
+    ssh_or = ssh_mv;
+    ssh_og = ssh_mv;
+    ssh_ob = ssh_mv;
+    ssh_oa = 1.0;
+  } else if (ssh_view_edge || ((ssh_amt > 0.0001) && (ssh_sa > 0.0001) && (ssh_lm > 0.0001))) {
+    // 4 nearest neighbor taps at +/-Radius (center + 4 = 5-tap kernel).
+    let ssh_la = sample_a(-ssh_rad, 0.0);
+    let ssh_li = (ssh_la > 0.0001) ? (1.0 / ssh_la) : 0.0;
+    let ssh_lr = clamp(sample_r(-ssh_rad, 0.0) * ssh_li, 0.0, 1.0);
+    let ssh_lg = clamp(sample_g(-ssh_rad, 0.0) * ssh_li, 0.0, 1.0);
+    let ssh_lb = clamp(sample_b(-ssh_rad, 0.0) * ssh_li, 0.0, 1.0);
+    let ssh_ll = ssh_lum(ssh_lr, ssh_lg, ssh_lb);
+
+    let ssh_ra = sample_a(ssh_rad, 0.0);
+    let ssh_ri = (ssh_ra > 0.0001) ? (1.0 / ssh_ra) : 0.0;
+    let ssh_rr = clamp(sample_r(ssh_rad, 0.0) * ssh_ri, 0.0, 1.0);
+    let ssh_rg = clamp(sample_g(ssh_rad, 0.0) * ssh_ri, 0.0, 1.0);
+    let ssh_rb = clamp(sample_b(ssh_rad, 0.0) * ssh_ri, 0.0, 1.0);
+    let ssh_rl = ssh_lum(ssh_rr, ssh_rg, ssh_rb);
+
+    let ssh_ua = sample_a(0.0, -ssh_rad);
+    let ssh_ui = (ssh_ua > 0.0001) ? (1.0 / ssh_ua) : 0.0;
+    let ssh_ur = clamp(sample_r(0.0, -ssh_rad) * ssh_ui, 0.0, 1.0);
+    let ssh_ug = clamp(sample_g(0.0, -ssh_rad) * ssh_ui, 0.0, 1.0);
+    let ssh_ub = clamp(sample_b(0.0, -ssh_rad) * ssh_ui, 0.0, 1.0);
+    let ssh_ul = ssh_lum(ssh_ur, ssh_ug, ssh_ub);
+
+    let ssh_da = sample_a(0.0, ssh_rad);
+    let ssh_di = (ssh_da > 0.0001) ? (1.0 / ssh_da) : 0.0;
+    let ssh_dr = clamp(sample_r(0.0, ssh_rad) * ssh_di, 0.0, 1.0);
+    let ssh_dg = clamp(sample_g(0.0, ssh_rad) * ssh_di, 0.0, 1.0);
+    let ssh_db = clamp(sample_b(0.0, ssh_rad) * ssh_di, 0.0, 1.0);
+    let ssh_dl = ssh_lum(ssh_dr, ssh_dg, ssh_db);
+
+    // Edge magnitude from central luma differences.
+    let ssh_edge = hypot((ssh_rl - ssh_ll) * 0.5, (ssh_dl - ssh_ul) * 0.5);
+    let ssh_ems = clamp(param("edge_mask_strength"), 0.0, 20.0);
+    let ssh_em = 1.0;
+    if (ssh_ems > 0.25) {
+      let ssh_thr = ssh_ems * 0.015;
+      ssh_em = clamp(smoothstep(ssh_thr, ssh_thr + 0.10, ssh_edge), 0.0, 1.0);
+    }
+
+    if (ssh_view_edge) {
+      // Show Sharpening: opaque grayscale edge mask, zero extra taps.
+      ssh_or = ssh_em;
+      ssh_og = ssh_em;
+      ssh_ob = ssh_em;
+      ssh_oa = 1.0;
+    } else {
+      // Per-channel unsharp detail against the 4-neighbor mean.
+      let ssh_avgr = 0.25 * (ssh_lr + ssh_rr + ssh_ur + ssh_dr);
+      let ssh_avgg = 0.25 * (ssh_lg + ssh_rg + ssh_ug + ssh_dg);
+      let ssh_avgb = 0.25 * (ssh_lb + ssh_rb + ssh_ub + ssh_db);
+      let ssh_gain = ssh_em * ssh_lm;
+      let ssh_ksh = clamp(param("blend_shadow_opacity"), 0.0, 100.0) * 0.01;
+      let ssh_khi = clamp(param("blend_highlight_opacity"), 0.0, 100.0) * 0.01;
+
+      let ssh_ddr = ssh_amt * (ssh_cr - ssh_avgr) * ssh_gain;
+      if (ssh_ddr > 0.0) {
+        ssh_ddr = ssh_ddr * ssh_khi;
+      } else {
+        ssh_ddr = ssh_ddr * ssh_ksh;
+      }
+      let ssh_ddg = ssh_amt * (ssh_cg - ssh_avgg) * ssh_gain;
+      if (ssh_ddg > 0.0) {
+        ssh_ddg = ssh_ddg * ssh_khi;
+      } else {
+        ssh_ddg = ssh_ddg * ssh_ksh;
+      }
+      let ssh_ddb = ssh_amt * (ssh_cb - ssh_avgb) * ssh_gain;
+      if (ssh_ddb > 0.0) {
+        ssh_ddb = ssh_ddb * ssh_khi;
+      } else {
+        ssh_ddb = ssh_ddb * ssh_ksh;
+      }
+      ssh_or = clamp(ssh_cr + ssh_ddr, 0.0, 1.0) * ssh_sa;
+      ssh_og = clamp(ssh_cg + ssh_ddg, 0.0, 1.0) * ssh_sa;
+      ssh_ob = clamp(ssh_cb + ssh_ddb, 0.0, 1.0) * ssh_sa;
+      ssh_oa = ssh_sa;
+    }
+  }
+
+  r = ssh_or;
+  g = ssh_og;
+  b = ssh_ob;
+  a = ssh_oa;
+}

@@ -1,0 +1,144 @@
+// BCC+ Streaks - NinoCut MainFX (v3, clean-room)
+// Vendor reference: Boris FX Continuum 2027, BCC+ Streaks (BCC Lights).
+// Pass 1 extracts highlight light (straight RGB * highlight gate, gate in alpha).
+// Pass 2 optionally softens that matte with a 5-tap cross blur.
+// Final shader averages 5-tap Gaussian profiles along X (Horizontal Streaks) and
+// Y (Vertical Streaks), tints by Color, scales by Brightness and blends Add/Screen.
+output rgba8;
+
+// Normalized 5-tap Gaussian weights (exp(-0.5*(2t)^2), t in {-1,-0.5,0,0.5,1}).
+fn sk_gw(k) = (abs(k) < 0.5) ? 0.4026 : ((abs(k) < 1.5) ? 0.2442 : 0.0545);
+
+pass streak_matte : rgba32f {
+  let sm_sa = clamp(a, 0.0, 1.0);
+  let sm_inv = (sm_sa > 0.00001) ? 1.0 / sm_sa : 0.0;
+  let sm_sr = clamp(r * sm_inv, 0.0, 1.0);
+  let sm_sg = clamp(g * sm_inv, 0.0, 1.0);
+  let sm_sb = clamp(b * sm_inv, 0.0, 1.0);
+  let sm_l = 0.2126 * sm_sr + 0.7152 * sm_sg + 0.0722 * sm_sb;
+  let sm_p = clamp(param("matte_position"), 0.0, 100.0) / 100.0;
+  let sm_h = clamp(param("matte_range"), 0.0, 100.0) / 200.0;
+  let sm_lo = max(sm_p - sm_h, 0.0);
+  let sm_hi = min(sm_p + sm_h, 1.0);
+  let sm_gate = 0.0;
+  if (sm_hi - sm_lo > 0.00001) {
+    sm_gate = smoothstep(sm_lo, sm_hi, sm_l);
+  } else {
+    sm_gate = (sm_l >= sm_lo) ? 1.0 : 0.0;
+  }
+  if (input_available("matte")) {
+    let sm_mx = (x + 0.5) * (input_width("matte") / max(width, 1.0)) - 0.5;
+    let sm_my = (y + 0.5) * (input_height("matte") / max(height, 1.0)) - 0.5;
+    sm_gate = sm_gate * clamp(input_a("matte", sm_mx, sm_my, 1.0, 0.0), 0.0, 1.0);
+  }
+  if (sm_sa <= 0.000001) {
+    sm_gate = 0.0;
+  }
+  r = sm_sr * sm_gate;
+  g = sm_sg * sm_gate;
+  b = sm_sb * sm_gate;
+  a = sm_gate;
+}
+
+pass streak_base : rgba32f {
+  let sb_rad = clamp(param("matte_blur"), 0.0, 100.0) * 0.5;
+  if (sb_rad <= 0.01) {
+    // Early-out: Matte Blur 0 copies the highlight matte with 0 extra taps.
+    r = pass_r("streak_matte", 0.0, 0.0, 0.0, 0.0);
+    g = pass_g("streak_matte", 0.0, 0.0, 0.0, 0.0);
+    b = pass_b("streak_matte", 0.0, 0.0, 0.0, 0.0);
+    a = pass_a("streak_matte", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    // 5-tap cross blur: center 0.36, four neighbours 0.16 at +/- radius.
+    let sb_ar = 0.36 * pass_r("streak_matte", 0.0, 0.0, 0.0, 0.0);
+    let sb_ag = 0.36 * pass_g("streak_matte", 0.0, 0.0, 0.0, 0.0);
+    let sb_ab = 0.36 * pass_b("streak_matte", 0.0, 0.0, 0.0, 0.0);
+    let sb_aa = 0.36 * pass_a("streak_matte", 0.0, 0.0, 0.0, 0.0);
+    sb_ar += 0.16 * (pass_r("streak_matte", sb_rad, 0.0, 1.0, 0.0) + pass_r("streak_matte", -sb_rad, 0.0, 1.0, 0.0) + pass_r("streak_matte", 0.0, sb_rad, 1.0, 0.0) + pass_r("streak_matte", 0.0, -sb_rad, 1.0, 0.0));
+    sb_ag += 0.16 * (pass_g("streak_matte", sb_rad, 0.0, 1.0, 0.0) + pass_g("streak_matte", -sb_rad, 0.0, 1.0, 0.0) + pass_g("streak_matte", 0.0, sb_rad, 1.0, 0.0) + pass_g("streak_matte", 0.0, -sb_rad, 1.0, 0.0));
+    sb_ab += 0.16 * (pass_b("streak_matte", sb_rad, 0.0, 1.0, 0.0) + pass_b("streak_matte", -sb_rad, 0.0, 1.0, 0.0) + pass_b("streak_matte", 0.0, sb_rad, 1.0, 0.0) + pass_b("streak_matte", 0.0, -sb_rad, 1.0, 0.0));
+    sb_aa += 0.16 * (pass_a("streak_matte", sb_rad, 0.0, 1.0, 0.0) + pass_a("streak_matte", -sb_rad, 0.0, 1.0, 0.0) + pass_a("streak_matte", 0.0, sb_rad, 1.0, 0.0) + pass_a("streak_matte", 0.0, -sb_rad, 1.0, 0.0));
+    r = sb_ar;
+    g = sb_ag;
+    b = sb_ab;
+    a = sb_aa;
+  }
+}
+
+shader {
+  let sk_sa = clamp(a, 0.0, 1.0);
+  let sk_view = param_enum("view");
+  if (sk_sa <= 0.000001) {
+    // Transparent pixel: neutral early-out.
+    r = clamp(r, 0.0, 1.0);
+    g = clamp(g, 0.0, 1.0);
+    b = clamp(b, 0.0, 1.0);
+    a = sk_sa;
+  } else if (sk_view > 0.5) {
+    // Diagnostic matte: the highlight gate used to generate the streaks.
+    let sk_m = clamp(pass_a("streak_base", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    r = sk_m * sk_sa;
+    g = sk_m * sk_sa;
+    b = sk_m * sk_sa;
+    a = sk_sa;
+  } else {
+    let sk_bri = clamp(param("brightness"), 0.0, 4.0);
+    let sk_hs = clamp(param("horizontal_streaks"), 0.0, 400.0);
+    let sk_vs = clamp(param("vertical_streaks"), 0.0, 400.0);
+    let sk_h_on = sk_hs >= 0.5;
+    let sk_v_on = sk_vs >= 0.5;
+    if (sk_bri <= 0.000001 || (!sk_h_on && !sk_v_on)) {
+      // Neutral early-out: no streak light requested.
+      r = clamp(r, 0.0, 1.0);
+      g = clamp(g, 0.0, 1.0);
+      b = clamp(b, 0.0, 1.0);
+      a = sk_sa;
+    } else {
+      let sk_ar = 0.0;
+      let sk_ag = 0.0;
+      let sk_ab = 0.0;
+      let sk_ws = 0.0;
+      for (let sk_i = -2.0; sk_i <= 2.0; sk_i += 1.0) {
+        let sk_w = sk_gw(sk_i);
+        if (sk_h_on) {
+          let sk_ox = sk_i * sk_hs * 0.5;
+          sk_ar += sk_w * pass_r("streak_base", sk_ox, 0.0, 1.0, 0.0);
+          sk_ag += sk_w * pass_g("streak_base", sk_ox, 0.0, 1.0, 0.0);
+          sk_ab += sk_w * pass_b("streak_base", sk_ox, 0.0, 1.0, 0.0);
+          sk_ws += sk_w;
+        }
+        if (sk_v_on) {
+          let sk_oy = sk_i * sk_vs * 0.5;
+          sk_ar += sk_w * pass_r("streak_base", 0.0, sk_oy, 1.0, 0.0);
+          sk_ag += sk_w * pass_g("streak_base", 0.0, sk_oy, 1.0, 0.0);
+          sk_ab += sk_w * pass_b("streak_base", 0.0, sk_oy, 1.0, 0.0);
+          sk_ws += sk_w;
+        }
+      }
+      let sk_inv = 1.0 / max(sk_ws, 0.0001);
+      let sk_cr = clamp(param_r("color"), 0.0, 1.0);
+      let sk_cg = clamp(param_g("color"), 0.0, 1.0);
+      let sk_cb = clamp(param_b("color"), 0.0, 1.0);
+      let sk_lr = max(sk_ar * sk_inv, 0.0) * sk_bri * sk_cr;
+      let sk_lg = max(sk_ag * sk_inv, 0.0) * sk_bri * sk_cg;
+      let sk_lb = max(sk_ab * sk_inv, 0.0) * sk_bri * sk_cb;
+
+      let sk_sinv = 1.0 / sk_sa;
+      let sk_sr = clamp(r * sk_sinv, 0.0, 1.0);
+      let sk_sg = clamp(g * sk_sinv, 0.0, 1.0);
+      let sk_sb = clamp(b * sk_sinv, 0.0, 1.0);
+      let sk_or = sk_sr + sk_lr;
+      let sk_og = sk_sg + sk_lg;
+      let sk_ob = sk_sb + sk_lb;
+      if (param_enum_is("blend", "Screen")) {
+        sk_or = sk_sr + sk_lr - sk_sr * sk_lr;
+        sk_og = sk_sg + sk_lg - sk_sg * sk_lg;
+        sk_ob = sk_sb + sk_lb - sk_sb * sk_lb;
+      }
+      r = clamp(sk_or, 0.0, 1.0) * sk_sa;
+      g = clamp(sk_og, 0.0, 1.0) * sk_sa;
+      b = clamp(sk_ob, 0.0, 1.0) * sk_sa;
+      a = sk_sa;
+    }
+  }
+}

@@ -1,0 +1,167 @@
+// BCC+ Swish Prism - NinoCut MainFX (v3, clean-room)
+// Single shader: eased horizontal swish pan + radial 3-channel prism dispersion/fringe.
+// 5-tap binomial pan blur per clip, channel-specific prism taps, bounded 40 nearest reads/pixel.
+// Exact 0/1 completion early-outs; all sampling nearest (filter 0).
+output rgba8;
+
+fn spr_in(px, py) = (px >= -0.5) && (px < width - 0.5) && (py >= -0.5) && (py < height - 0.5);
+// Edge mode enum: 0 Transparent, 1 Repeat (clamp), 2 Reflect (mirror).
+fn spr_wrap(m) = (m < 1.5) ? 0.0 : ((m < 2.5) ? 2.0 : 0.0);
+// Fixed 5-tap binomial tap weights.
+fn spr_tw(k) = (k < 0.5) ? 0.0625 : ((k < 1.5) ? 0.25 : ((k < 2.5) ? 0.375 : ((k < 3.5) ? 0.25 : 0.0625)));
+// Fixed 5-tap offsets in sigma units.
+fn spr_to(k) = (k < 0.5) ? -2.0 : ((k < 1.5) ? -1.0 : ((k < 2.5) ? 0.0 : ((k < 3.5) ? 1.0 : 2.0)));
+
+shader {
+  let spr_t = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  if (spr_t <= 0.000001) {
+    r = r; g = g; b = b; a = a;
+  } else if (spr_t >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    // Animation Tuning: quadratic ease-in / ease-out blends.
+    let spr_ei = clamp(param("ease_in"), 0.0, 100.0) / 100.0;
+    let spr_eo = clamp(param("ease_out"), 0.0, 100.0) / 100.0;
+    let spr_u = mix(spr_t, spr_t * spr_t, spr_ei);
+    spr_u = mix(spr_u, 1.0 - (1.0 - spr_u) * (1.0 - spr_u), spr_eo);
+    let spr_env = max(sin(3.14159265358979 * spr_u), 0.0);
+
+    // Prism Group: depth, centre shift, smooth mode, smoothness and weight.
+    let spr_depth = clamp(param("depth_delta"), -100.0, 100.0) / 100.0;
+    let spr_wt = clamp(param("weight"), 0.0, 100.0) / 100.0;
+    let spr_fall = clamp(param("falloff"), 0.0, 100.0) / 100.0;
+    let spr_soft = clamp(param("smoothness"), 0.0, 100.0) / 100.0;
+    let spr_manual = param_enum("smooth_mode") > 0.5;
+    let spr_sx = clamp(param_x("prism_shift"), -1.0, 1.0);
+    let spr_sy = clamp(param_y("prism_shift"), -1.0, 1.0);
+    let spr_cx = (0.5 + 0.5 * spr_sx) * width;
+    let spr_cy = (0.5 + 0.5 * spr_sy) * height;
+    let spr_side = max(min(width, height), 1.0);
+    let spr_vx = (x - spr_cx) / spr_side;
+    let spr_vy = (y - spr_cy) / spr_side;
+    let spr_rr = hypot(spr_vx, spr_vy);
+    let spr_ang = atan2(spr_vy, spr_vx);
+
+    // Radial falloff and angle shear biased by Falloff.
+    let spr_rad = pow(clamp(spr_rr / 0.85, 0.0, 1.0), 1.0 + 1.5 * spr_fall);
+    let spr_swirl = spr_ang + (0.35 + 1.3 * spr_fall) * 2.0 * (spr_u - 0.5) * spr_env * clamp(spr_rr, 0.0, 1.5);
+    if (spr_manual) {
+      let spr_steps = mix(3.0, 24.0, spr_soft);
+      let spr_rq = floor(spr_rad * spr_steps + 0.5) / spr_steps;
+      spr_rad = mix(spr_rad, spr_rq, 0.8);
+      let spr_aq = floor(spr_swirl / (6.283185307179586 / spr_steps) + 0.5) * (6.283185307179586 / spr_steps);
+      spr_swirl = mix(spr_swirl, spr_aq, 0.55);
+    }
+    let spr_disp = spr_depth * 0.26 * spr_env * spr_wt * spr_rad * spr_side;
+    let spr_ox = cos(spr_swirl) * spr_disp;
+    let spr_oy = sin(spr_swirl) * spr_disp;
+
+    // Prism Colors Group: Short -> Mid -> Long fringe gradient by radial phase.
+    let spr_fp = clamp(spr_rr * (0.9 + 0.6 * spr_env) / 0.85 + abs(spr_depth) * 0.15 * spr_env, 0.0, 1.0);
+    let spr_fr = (spr_fp < 0.5) ? mix(param_r("short_color"), param_r("mid_color"), spr_fp * 2.0) : mix(param_r("mid_color"), param_r("long_color"), (spr_fp - 0.5) * 2.0);
+    let spr_fg = (spr_fp < 0.5) ? mix(param_g("short_color"), param_g("mid_color"), spr_fp * 2.0) : mix(param_g("mid_color"), param_g("long_color"), (spr_fp - 0.5) * 2.0);
+    let spr_fb = (spr_fp < 0.5) ? mix(param_b("short_color"), param_b("mid_color"), spr_fp * 2.0) : mix(param_b("mid_color"), param_b("long_color"), (spr_fp - 0.5) * 2.0);
+    let spr_tint = clamp(abs(spr_depth) * 2.0 * spr_env * spr_wt * (0.25 + 0.75 * spr_rad), 0.0, 1.0);
+    let spr_gr = 1.0 + spr_tint * (spr_fr * 1.7 - 0.45);
+    let spr_gg = 1.0 + spr_tint * (spr_fg * 1.7 - 0.45);
+    let spr_gb = 1.0 + spr_tint * (spr_fb * 1.7 - 0.45);
+
+    // Pan geometry + fixed 5-tap binomial swish blur envelope.
+    let spr_ab = x + spr_u * width;
+    let spr_bb = x - (1.0 - spr_u) * width;
+    let spr_sig = min(0.022 * spr_env * width, 0.06 * width);
+    let spr_mode = param_enum("edge_mode");
+    let spr_trans = spr_mode < 0.5;
+    let spr_wrap = spr_wrap(spr_mode);
+
+    let spr_ar = 0.0; let spr_ag = 0.0; let spr_abv = 0.0; let spr_aa = 0.0;
+    let spr_br = 0.0; let spr_bg = 0.0; let spr_bbv = 0.0; let spr_ba = 0.0;
+    for (let spr_k = 0.0; spr_k < 5.0; spr_k += 1.0) {
+      let spr_w = spr_tw(spr_k);
+      let spr_off = spr_to(spr_k) * spr_sig;
+      // Outgoing source taps.
+      let spr_ax = spr_ab + spr_off;
+      let spr_arx = spr_ax + spr_ox;
+      let spr_ary = y + spr_oy;
+      let spr_abx = spr_ax - spr_ox;
+      let spr_aby = y - spr_oy;
+      if (!spr_trans || spr_in(spr_arx, spr_ary)) { spr_ar += spr_w * input_r("source", spr_arx, spr_ary, 0.0, spr_wrap); }
+      if (!spr_trans || spr_in(spr_ax, y)) {
+        spr_ag += spr_w * input_g("source", spr_ax, y, 0.0, spr_wrap);
+        spr_aa += spr_w * input_a("source", spr_ax, y, 0.0, spr_wrap);
+      }
+      if (!spr_trans || spr_in(spr_abx, spr_aby)) { spr_abv += spr_w * input_b("source", spr_abx, spr_aby, 0.0, spr_wrap); }
+      // Incoming to taps.
+      let spr_bx = spr_bb + spr_off;
+      let spr_brx = spr_bx + spr_ox;
+      let spr_bry = y + spr_oy;
+      let spr_bbx = spr_bx - spr_ox;
+      let spr_bby = y - spr_oy;
+      if (!spr_trans || spr_in(spr_brx, spr_bry)) { spr_br += spr_w * input_r("to", spr_brx, spr_bry, 0.0, spr_wrap); }
+      if (!spr_trans || spr_in(spr_bx, y)) {
+        spr_bg += spr_w * input_g("to", spr_bx, y, 0.0, spr_wrap);
+        spr_ba += spr_w * input_a("to", spr_bx, y, 0.0, spr_wrap);
+      }
+      if (!spr_trans || spr_in(spr_bbx, spr_bby)) { spr_bbv += spr_w * input_b("to", spr_bbx, spr_bby, 0.0, spr_wrap); }
+    }
+
+    // Geometric pan ownership across the moving seam (1 px anti-aliased handoff).
+    let spr_seam = (1.0 - spr_u) * width;
+    let spr_wb = smoothstep(spr_seam - 0.5, spr_seam + 0.5, x);
+    let spr_oa = clamp(mix(spr_aa, spr_ba, spr_wb), 0.0, 1.0);
+    let spr_or = clamp(mix(spr_ar, spr_br, spr_wb) * spr_gr, 0.0, spr_oa);
+    let spr_og = clamp(mix(spr_ag, spr_bg, spr_wb) * spr_gg, 0.0, spr_oa);
+    let spr_ob = clamp(mix(spr_abv, spr_bbv, spr_wb) * spr_gb, 0.0, spr_oa);
+
+    // Color Correct Group on the active transition.
+    let spr_hue = clamp(param("hue"), -180.0, 180.0);
+    let spr_sat = clamp(param("saturation"), 0.0, 400.0) / 100.0;
+    let spr_bri = clamp(param("brightness"), -100.0, 100.0) / 100.0;
+    let spr_con = clamp(param("contrast"), 0.0, 400.0) / 100.0;
+    let spr_gam = max(clamp(param("gamma"), 0.1, 4.0), 0.1);
+    let spr_tmp = clamp(param("temperature"), -100.0, 100.0) / 100.0;
+    let spr_cm = clamp(param("cyan_magenta"), -100.0, 100.0) / 100.0;
+    let spr_cgr = clamp(param("red"), 0.0, 400.0) / 100.0;
+    let spr_cgg = clamp(param("green"), 0.0, 400.0) / 100.0;
+    let spr_cgb = clamp(param("blue"), 0.0, 400.0) / 100.0;
+    let spr_grade = (abs(spr_hue) > 0.0001) || (abs(spr_sat - 1.0) > 0.0001) || (abs(spr_bri) > 0.0001) || (abs(spr_con - 1.0) > 0.0001) || (abs(spr_gam - 1.0) > 0.0001) || (abs(spr_tmp) > 0.0001) || (abs(spr_cm) > 0.0001) || (abs(spr_cgr - 1.0) > 0.0001) || (abs(spr_cgg - 1.0) > 0.0001) || (abs(spr_cgb - 1.0) > 0.0001);
+    if (spr_grade && (spr_oa > 0.000001)) {
+      let spr_ia = 1.0 / spr_oa;
+      let spr_cr = clamp(spr_or * spr_ia, 0.0, 1.0);
+      let spr_cg = clamp(spr_og * spr_ia, 0.0, 1.0);
+      let spr_cb = clamp(spr_ob * spr_ia, 0.0, 1.0);
+      let spr_xr = spr_cr * spr_cgr * (1.0 + 0.20 * spr_tmp) + 0.10 * spr_cm;
+      let spr_xg = spr_cg * spr_cgg - 0.10 * spr_cm;
+      let spr_xb = spr_cb * spr_cgb * (1.0 - 0.20 * spr_tmp) + 0.10 * spr_cm;
+      let spr_ly = 0.2126 * spr_xr + 0.7152 * spr_xg + 0.0722 * spr_xb;
+      spr_xr = mix(spr_ly, spr_xr, spr_sat);
+      spr_xg = mix(spr_ly, spr_xg, spr_sat);
+      spr_xb = mix(spr_ly, spr_xb, spr_sat);
+      if (abs(spr_hue) > 0.0001) {
+        let spr_ha = radians(spr_hue);
+        let spr_hc = cos(spr_ha);
+        let spr_hs = sin(spr_ha);
+        let spr_hr = (0.213 + spr_hc * 0.787 - spr_hs * 0.213) * spr_xr + (0.715 - spr_hc * 0.715 - spr_hs * 0.715) * spr_xg + (0.072 - spr_hc * 0.072 + spr_hs * 0.928) * spr_xb;
+        let spr_hg = (0.213 - spr_hc * 0.213 + spr_hs * 0.143) * spr_xr + (0.715 + spr_hc * 0.285 + spr_hs * 0.140) * spr_xg + (0.072 - spr_hc * 0.072 - spr_hs * 0.283) * spr_xb;
+        let spr_hb = (0.213 - spr_hc * 0.213 - spr_hs * 0.787) * spr_xr + (0.715 - spr_hc * 0.715 + spr_hs * 0.715) * spr_xg + (0.072 + spr_hc * 0.928 + spr_hs * 0.072) * spr_xb;
+        spr_xr = spr_hr; spr_xg = spr_hg; spr_xb = spr_hb;
+      }
+      spr_xr = (spr_xr + spr_bri - 0.5) * spr_con + 0.5;
+      spr_xg = (spr_xg + spr_bri - 0.5) * spr_con + 0.5;
+      spr_xb = (spr_xb + spr_bri - 0.5) * spr_con + 0.5;
+      spr_xr = pow(max(spr_xr, 0.0), 1.0 / spr_gam);
+      spr_xg = pow(max(spr_xg, 0.0), 1.0 / spr_gam);
+      spr_xb = pow(max(spr_xb, 0.0), 1.0 / spr_gam);
+      spr_or = clamp(spr_xr, 0.0, 1.0) * spr_oa;
+      spr_og = clamp(spr_xg, 0.0, 1.0) * spr_oa;
+      spr_ob = clamp(spr_xb, 0.0, 1.0) * spr_oa;
+    }
+    a = spr_oa;
+    r = clamp(spr_or, 0.0, a);
+    g = clamp(spr_og, 0.0, a);
+    b = clamp(spr_ob, 0.0, a);
+  }
+}

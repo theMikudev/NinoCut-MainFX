@@ -1,0 +1,162 @@
+// BCC Crash Zoom Dissolve - NinoCut MainFX (v3, clean-room)
+// Animated crash-zoom + spin envelope with radial motion blur and a 3-layer prism, over a cross-dissolve.
+// Single pass, nearest sampling only (1 or 5 zoom taps + 3 prism taps per input).
+output rgba8;
+
+shader {
+  let crz_t = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  if (crz_t <= 0.000001) {
+    r = r; g = g; b = b; a = a;
+  } else if (crz_t >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    // Eased progress drives the zoom envelope; raw progress drives the underlying dissolve.
+    let crz_ei = clamp(param("ease_in"), 0.0, 100.0) / 100.0;
+    let crz_em = clamp(param("ease_mid"), 0.0, 100.0) / 100.0;
+    let crz_eo = clamp(param("ease_out"), 0.0, 100.0) / 100.0;
+    let crz_u = mix(crz_t, crz_t * crz_t, crz_ei);
+    crz_u = mix(crz_u, 1.0 - (1.0 - crz_u) * (1.0 - crz_u), crz_eo);
+    let crz_env = pow(max(4.0 * crz_u * (1.0 - crz_u), 0.0), 1.0 + crz_em);
+    let crz_dd = max(clamp(param("dissolve_duration"), 0.0, 100.0) / 100.0, 0.0001);
+    let crz_d = clamp(0.5 + (crz_t - 0.5) / crz_dd, 0.0, 1.0);
+
+    // Zoom center in pixels: static Center when locked, otherwise Center Start -> Center End.
+    let crz_cnx = mix(clamp(param_x("center_start"), 0.0, 1.0), clamp(param_x("center_end"), 0.0, 1.0), crz_u);
+    let crz_cny = mix(clamp(param_y("center_start"), 0.0, 1.0), clamp(param_y("center_end"), 0.0, 1.0), crz_u);
+    if (param_bool("lock_center_start_end")) {
+      crz_cnx = clamp(param_x("center"), 0.0, 1.0);
+      crz_cny = clamp(param_y("center"), 0.0, 1.0);
+    }
+    let crz_cx = crz_cnx * (width - 1.0);
+    let crz_cy = crz_cny * (height - 1.0);
+
+    // Scale and spin: reverse swaps zoom-in for zoom-out and clockwise for counterclockwise.
+    let crz_dz = clamp(param("zoom_delta"), 0.0, 10.0);
+    let crz_zf = 1.0 + crz_dz * crz_env;
+    let crz_scale = param_bool("reverse_zoom_direction") ? 1.0 / max(crz_zf, 0.0001) : crz_zf;
+    let crz_sgn = param_bool("reverse_zoom_direction") ? -1.0 : 1.0;
+    let crz_th = radians(clamp(param("angle_delta"), -360.0, 360.0)) * crz_sgn * crz_env;
+    let crz_ct = cos(crz_th);
+    let crz_st = sin(crz_th);
+    let crz_px = x - crz_cx;
+    let crz_py = y - crz_cy;
+    let crz_qx = crz_cx + (crz_px * crz_ct + crz_py * crz_st) / max(crz_scale, 0.0001);
+    let crz_qy = crz_cy + (-crz_px * crz_st + crz_py * crz_ct) / max(crz_scale, 0.0001);
+
+    // Radial motion blur: 5 nearest taps along the zoom vector, or one tap when off.
+    let crz_mb = clamp(param("motion_blur_amount"), 0.0, 100.0) / 100.0 * crz_env;
+    if (param_bool("boost_motion_blur")) { crz_mb = crz_mb * 1.8; }
+    let crz_ar = 0.0;
+    let crz_ag = 0.0;
+    let crz_ab = 0.0;
+    let crz_aa = 0.0;
+    if (crz_mb > 0.0001) {
+      for (let crz_k = 0.0; crz_k < 5.0; crz_k += 1.0) {
+        let crz_tk = (crz_k + 0.5) / 5.0 - 0.5;
+        let crz_at = abs(crz_tk);
+        let crz_wk = (crz_at < 0.15) ? 0.4 : ((crz_at < 0.35) ? 0.2 : 0.1);
+        let crz_sk = 1.0 + crz_tk * crz_mb * 0.16;
+        let crz_mx = crz_cx + (crz_qx - crz_cx) * crz_sk;
+        let crz_my = crz_cy + (crz_qy - crz_cy) * crz_sk;
+        crz_ar += crz_wk * mix(input_r("source", crz_mx, crz_my, 0.0, 0.0), input_r("to", crz_mx, crz_my, 0.0, 0.0), crz_d);
+        crz_ag += crz_wk * mix(input_g("source", crz_mx, crz_my, 0.0, 0.0), input_g("to", crz_mx, crz_my, 0.0, 0.0), crz_d);
+        crz_ab += crz_wk * mix(input_b("source", crz_mx, crz_my, 0.0, 0.0), input_b("to", crz_mx, crz_my, 0.0, 0.0), crz_d);
+        crz_aa += crz_wk * mix(input_a("source", crz_mx, crz_my, 0.0, 0.0), input_a("to", crz_mx, crz_my, 0.0, 0.0), crz_d);
+      }
+    } else {
+      crz_ar = mix(input_r("source", crz_qx, crz_qy, 0.0, 0.0), input_r("to", crz_qx, crz_qy, 0.0, 0.0), crz_d);
+      crz_ag = mix(input_g("source", crz_qx, crz_qy, 0.0, 0.0), input_g("to", crz_qx, crz_qy, 0.0, 0.0), crz_d);
+      crz_ab = mix(input_b("source", crz_qx, crz_qy, 0.0, 0.0), input_b("to", crz_qx, crz_qy, 0.0, 0.0), crz_d);
+      crz_aa = mix(input_a("source", crz_qx, crz_qy, 0.0, 0.0), input_a("to", crz_qx, crz_qy, 0.0, 0.0), crz_d);
+    }
+
+    // Prism waves: 3 radial taps (long 1.0x, mid 0.6x, short 0.3x) weighted by color chips.
+    let crz_pw = clamp(param("prism_weight"), 0.0, 100.0) / 100.0 * crz_env;
+    let crz_outr = crz_ar;
+    let crz_outg = crz_ag;
+    let crz_outb = crz_ab;
+    if (crz_pw > 0.0001) {
+      let crz_vx = x - crz_cx;
+      let crz_vy = y - crz_cy;
+      let crz_vl = max(sqrt(crz_vx * crz_vx + crz_vy * crz_vy), 0.0001);
+      let crz_ux = crz_vx / crz_vl;
+      let crz_uy = crz_vy / crz_vl;
+      let crz_dr = crz_pw * 0.06 * min(width, height);
+      let crz_lx = crz_qx + crz_ux * crz_dr;
+      let crz_ly = crz_qy + crz_uy * crz_dr;
+      let crz_mx2 = crz_qx + crz_ux * crz_dr * 0.6;
+      let crz_my2 = crz_qy + crz_uy * crz_dr * 0.6;
+      let crz_sx2 = crz_qx + crz_ux * crz_dr * 0.3;
+      let crz_sy2 = crz_qy + crz_uy * crz_dr * 0.3;
+      let crz_wlr = mix(input_r("source", crz_lx, crz_ly, 0.0, 0.0), input_r("to", crz_lx, crz_ly, 0.0, 0.0), crz_d);
+      let crz_wlg = mix(input_g("source", crz_lx, crz_ly, 0.0, 0.0), input_g("to", crz_lx, crz_ly, 0.0, 0.0), crz_d);
+      let crz_wlb = mix(input_b("source", crz_lx, crz_ly, 0.0, 0.0), input_b("to", crz_lx, crz_ly, 0.0, 0.0), crz_d);
+      let crz_wmr = mix(input_r("source", crz_mx2, crz_my2, 0.0, 0.0), input_r("to", crz_mx2, crz_my2, 0.0, 0.0), crz_d);
+      let crz_wmg = mix(input_g("source", crz_mx2, crz_my2, 0.0, 0.0), input_g("to", crz_mx2, crz_my2, 0.0, 0.0), crz_d);
+      let crz_wmb = mix(input_b("source", crz_mx2, crz_my2, 0.0, 0.0), input_b("to", crz_mx2, crz_my2, 0.0, 0.0), crz_d);
+      let crz_wsr = mix(input_r("source", crz_sx2, crz_sy2, 0.0, 0.0), input_r("to", crz_sx2, crz_sy2, 0.0, 0.0), crz_d);
+      let crz_wsg = mix(input_g("source", crz_sx2, crz_sy2, 0.0, 0.0), input_g("to", crz_sx2, crz_sy2, 0.0, 0.0), crz_d);
+      let crz_wsb = mix(input_b("source", crz_sx2, crz_sy2, 0.0, 0.0), input_b("to", crz_sx2, crz_sy2, 0.0, 0.0), crz_d);
+      let crz_pr = param_r("long_color") * crz_wlr + param_r("mid_color") * crz_wmr + param_r("short_color") * crz_wsr;
+      let crz_pg = param_g("long_color") * crz_wlg + param_g("mid_color") * crz_wmg + param_g("short_color") * crz_wsg;
+      let crz_pb = param_b("long_color") * crz_wlb + param_b("mid_color") * crz_wmb + param_b("short_color") * crz_wsb;
+      crz_outr = mix(crz_ar, crz_pr, crz_pw);
+      crz_outg = mix(crz_ag, crz_pg, crz_pw);
+      crz_outb = mix(crz_ab, crz_pb, crz_pw);
+    }
+    let crz_outa = clamp(crz_aa, 0.0, 1.0);
+
+    let crz_hue = clamp(param("hue"), -180.0, 180.0);
+    let crz_sat = clamp(param("saturation"), 0.0, 400.0) / 100.0;
+    let crz_bri = clamp(param("brightness"), -100.0, 100.0) / 100.0;
+    let crz_con = clamp(param("contrast"), 0.0, 400.0) / 100.0;
+    let crz_gam = clamp(param("gamma"), 0.1, 4.0);
+    let crz_tmp = clamp(param("temperature"), -100.0, 100.0) / 100.0;
+    let crz_cm = clamp(param("cyan_magenta"), -100.0, 100.0) / 100.0;
+    let crz_gr = clamp(param("red"), 0.0, 400.0) / 100.0;
+    let crz_gg = clamp(param("green"), 0.0, 400.0) / 100.0;
+    let crz_gb = clamp(param("blue"), 0.0, 400.0) / 100.0;
+    let crz_grade = (abs(crz_hue) > 0.0001) || (abs(crz_sat - 1.0) > 0.0001) || (abs(crz_bri) > 0.0001) || (abs(crz_con - 1.0) > 0.0001) || (abs(crz_gam - 1.0) > 0.0001) || (abs(crz_tmp) > 0.0001) || (abs(crz_cm) > 0.0001) || (abs(crz_gr - 1.0) > 0.0001) || (abs(crz_gg - 1.0) > 0.0001) || (abs(crz_gb - 1.0) > 0.0001);
+    if (crz_grade && crz_outa > 0.000001) {
+      let crz_inva = 1.0 / crz_outa;
+      let crz_cr = clamp(crz_outr * crz_inva, 0.0, 1.0);
+      let crz_cg = clamp(crz_outg * crz_inva, 0.0, 1.0);
+      let crz_cb = clamp(crz_outb * crz_inva, 0.0, 1.0);
+      let crz_xr = crz_cr * crz_gr * (1.0 + 0.20 * crz_tmp) + 0.10 * crz_cm;
+      let crz_xg = crz_cg * crz_gg - 0.10 * crz_cm;
+      let crz_xb = crz_cb * crz_gb * (1.0 - 0.20 * crz_tmp) + 0.10 * crz_cm;
+      let crz_luma = 0.213 * crz_xr + 0.715 * crz_xg + 0.072 * crz_xb;
+      crz_xr = mix(crz_luma, crz_xr, crz_sat);
+      crz_xg = mix(crz_luma, crz_xg, crz_sat);
+      crz_xb = mix(crz_luma, crz_xb, crz_sat);
+      if (abs(crz_hue) > 0.0001) {
+        let crz_ha = radians(crz_hue);
+        let crz_hc = cos(crz_ha);
+        let crz_hs = sin(crz_ha);
+        let crz_hr = (0.213 + crz_hc * 0.787 - crz_hs * 0.213) * crz_xr + (0.715 - crz_hc * 0.715 - crz_hs * 0.715) * crz_xg + (0.072 - crz_hc * 0.072 + crz_hs * 0.928) * crz_xb;
+        let crz_hg = (0.213 - crz_hc * 0.213 + crz_hs * 0.143) * crz_xr + (0.715 + crz_hc * 0.285 + crz_hs * 0.140) * crz_xg + (0.072 - crz_hc * 0.072 - crz_hs * 0.283) * crz_xb;
+        let crz_hb = (0.213 - crz_hc * 0.213 - crz_hs * 0.787) * crz_xr + (0.715 - crz_hc * 0.715 + crz_hs * 0.715) * crz_xg + (0.072 + crz_hc * 0.928 + crz_hs * 0.072) * crz_xb;
+        crz_xr = crz_hr;
+        crz_xg = crz_hg;
+        crz_xb = crz_hb;
+      }
+      crz_xr = (crz_xr + crz_bri - 0.5) * crz_con + 0.5;
+      crz_xg = (crz_xg + crz_bri - 0.5) * crz_con + 0.5;
+      crz_xb = (crz_xb + crz_bri - 0.5) * crz_con + 0.5;
+      crz_xr = pow(max(crz_xr, 0.0), 1.0 / crz_gam);
+      crz_xg = pow(max(crz_xg, 0.0), 1.0 / crz_gam);
+      crz_xb = pow(max(crz_xb, 0.0), 1.0 / crz_gam);
+      crz_outr = clamp(crz_xr, 0.0, 1.0) * crz_outa;
+      crz_outg = clamp(crz_xg, 0.0, 1.0) * crz_outa;
+      crz_outb = clamp(crz_xb, 0.0, 1.0) * crz_outa;
+    }
+
+    a = crz_outa;
+    r = clamp(crz_outr, 0.0, crz_outa);
+    g = clamp(crz_outg, 0.0, crz_outa);
+    b = clamp(crz_outb, 0.0, crz_outa);
+  }
+}

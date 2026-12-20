@@ -1,0 +1,180 @@
+// Halation - NinoCut MainFX (v3)
+// Clean-room remake of Boris FX Sapphire 2027 Halation (S_Halation) from public documentation.
+// Linear-light sRGB decode -> luminance threshold -> 5-tap separable Gaussian bleed -> hue-spread halo tint
+// -> Screen/Add/Halation Only combine -> sRGB encode. Show can output Result, Threshold or Edges.
+output rgba8;
+
+fn ha_dec(v) = (v <= 0.04045) ? (v / 12.92) : pow((v + 0.055) / 1.055, 2.4);
+fn ha_enc(v) = (v <= 0.0031308) ? (v * 12.92) : (1.055 * pow(max(v, 0.0), 1.0 / 2.4) - 0.055);
+fn ha_gw(k) =
+  (k == 0.0) ? 1.0 :
+  ((k == 1.0) || (k == -1.0)) ? 0.60653066 : 0.13533528;
+
+// Pass 1: decode straight sRGB source to linear light and build the thresholded highlight energy (RGB).
+pass ha_prep : rgba32f {
+  let ain = clamp(a, 0.0, 1.0);
+  let ainv = (ain > 0.00001) ? (1.0 / ain) : 0.0;
+  let lr = clamp(ha_dec(clamp(r * ainv, 0.0, 1.0)), 0.0, 1.0);
+  let lg = clamp(ha_dec(clamp(g * ainv, 0.0, 1.0)), 0.0, 1.0);
+  let lb = clamp(ha_dec(clamp(b * ainv, 0.0, 1.0)), 0.0, 1.0);
+  let lum = 0.2126 * lr + 0.7152 * lg + 0.0722 * lb;
+  let thr = clamp(param("threshold"), 0.0, 8.0);
+  let ex = max(lum - thr, 0.0);
+  let isof = clamp(param("inside_softness"), 0.0, 4.0);
+  let gate = (isof <= 0.0001) ? step(thr, lum) : smoothstep(thr, thr + isof, lum);
+  let frac = (lum > 0.00001) ? (ex / lum) : 0.0;
+  let k = gate * frac;
+  r = lr * k;
+  g = lg * k;
+  b = lb * k;
+  a = 0.0;
+}
+
+// Pass 2: horizontal 5-tap separable Gaussian bleed of the thresholded highlight energy.
+pass ha_h : rgba32f {
+  let mdim = max(min(width, height), 1.0);
+  let hw = clamp(param("halo_width"), 0.0, 2.0);
+  let sig = hw * mdim * 0.22;
+  let ar = 0.0;
+  let ag = 0.0;
+  let ab = 0.0;
+  if (sig < 0.05) {
+    ar = pass_r("ha_prep", 0.0, 0.0, 0.0, 0.0);
+    ag = pass_g("ha_prep", 0.0, 0.0, 0.0, 0.0);
+    ab = pass_b("ha_prep", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    let ws = 0.0;
+    for (let k = -2.0; k <= 2.0; k = k + 1.0) {
+      let wt = ha_gw(k);
+      ws = ws + wt;
+      ar = ar + wt * pass_r("ha_prep", k * sig, 0.0, 1.0, 0.0);
+      ag = ag + wt * pass_g("ha_prep", k * sig, 0.0, 1.0, 0.0);
+      ab = ab + wt * pass_b("ha_prep", k * sig, 0.0, 1.0, 0.0);
+    }
+    ar = ar / max(ws, 0.000001);
+    ag = ag / max(ws, 0.000001);
+    ab = ab / max(ws, 0.000001);
+  }
+  r = max(ar, 0.0);
+  g = max(ag, 0.0);
+  b = max(ab, 0.0);
+  a = 0.0;
+}
+
+// Pass 3: vertical 5-tap separable Gaussian bleed.
+pass ha_v : rgba32f {
+  let mdim = max(min(width, height), 1.0);
+  let hw = clamp(param("halo_width"), 0.0, 2.0);
+  let sig = hw * mdim * 0.22;
+  let ar = 0.0;
+  let ag = 0.0;
+  let ab = 0.0;
+  if (sig < 0.05) {
+    ar = pass_r("ha_h", 0.0, 0.0, 0.0, 0.0);
+    ag = pass_g("ha_h", 0.0, 0.0, 0.0, 0.0);
+    ab = pass_b("ha_h", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    let ws = 0.0;
+    for (let k = -2.0; k <= 2.0; k = k + 1.0) {
+      let wt = ha_gw(k);
+      ws = ws + wt;
+      ar = ar + wt * pass_r("ha_h", 0.0, k * sig, 1.0, 0.0);
+      ag = ag + wt * pass_g("ha_h", 0.0, k * sig, 1.0, 0.0);
+      ab = ab + wt * pass_b("ha_h", 0.0, k * sig, 1.0, 0.0);
+    }
+    ar = ar / max(ws, 0.000001);
+    ag = ag / max(ws, 0.000001);
+    ab = ab / max(ws, 0.000001);
+  }
+  r = max(ar, 0.0);
+  g = max(ag, 0.0);
+  b = max(ab, 0.0);
+  a = 0.0;
+}
+
+shader {
+  let sa = clamp(a, 0.0, 1.0);
+  let ainv = (sa > 0.00001) ? (1.0 / sa) : 0.0;
+  let sr = clamp(r * ainv, 0.0, 1.0);
+  let sg = clamp(g * ainv, 0.0, 1.0);
+  let sb = clamp(b * ainv, 0.0, 1.0);
+  let lr = clamp(ha_dec(sr), 0.0, 1.0);
+  let lg = clamp(ha_dec(sg), 0.0, 1.0);
+  let lb = clamp(ha_dec(sb), 0.0, 1.0);
+  let lum = 0.2126 * lr + 0.7152 * lg + 0.0722 * lb;
+  let thr = clamp(param("threshold"), 0.0, 8.0);
+  let ex = max(lum - thr, 0.0);
+  let isof = clamp(param("inside_softness"), 0.0, 4.0);
+  let gate = (isof <= 0.0001) ? step(thr, lum) : smoothstep(thr, thr + isof, lum);
+  let frac = (lum > 0.00001) ? (ex / lum) : 0.0;
+  let kk = gate * frac;
+  let tr = lr * kk;
+  let tg = lg * kk;
+  let tb = lb * kk;
+
+  // Halo tint: low spread = red, medium = orange, high = yellow (clean-room mapping).
+  let spread = clamp(param("halo_color_spread"), 0.0, 8.0);
+  let hc_r = 1.0;
+  let hc_g = clamp(0.08 + 0.20 * spread, 0.0, 1.0);
+  let hc_b = clamp(0.22 - 0.04 * spread, 0.0, 0.22);
+
+  let strength = clamp(param("halo_strength"), 0.0, 8.0);
+  let br = max(pass_r("ha_v", 0.0, 0.0, 0.0, 0.0), 0.0) * 0.75 * strength;
+  let bg_ = max(pass_g("ha_v", 0.0, 0.0, 0.0, 0.0), 0.0) * 0.75 * strength;
+  let bb_ = max(pass_b("ha_v", 0.0, 0.0, 0.0, 0.0), 0.0) * 0.75 * strength;
+  let hr = br * hc_r;
+  let hg = bg_ * hc_g;
+  let hb = bb_ * hc_b;
+
+  let show = param_enum("show");
+  let cmode = param_enum("combine");
+  let or_ = lr;
+  let og_ = lg;
+  let ob_ = lb;
+  if (show < 0.5) {
+    if (cmode == 0.0) {
+      or_ = lr + hr - lr * hr;
+      og_ = lg + hg - lg * hg;
+      ob_ = lb + hb - lb * hb;
+    } else if (cmode == 1.0) {
+      or_ = lr + hr;
+      og_ = lg + hg;
+      ob_ = lb + hb;
+    } else {
+      or_ = hr;
+      og_ = hg;
+      ob_ = hb;
+    }
+  } else if (show < 1.5) {
+    or_ = tr;
+    og_ = tg;
+    ob_ = tb;
+  } else {
+    // Edge band around the threshold contour: band gaussian * local luminance gradient.
+    let ebw = max(clamp(param("edge_band_width"), 0.0001, 0.5), 0.0001);
+    let efal = clamp(param("edge_band_falloff"), 0.0, 4.0);
+    let lx1 = 0.2126 * ha_dec(clamp(input_r("source", x + 1.0, y, 0.0, 0.0), 0.0, 1.0)) + 0.7152 * ha_dec(clamp(input_g("source", x + 1.0, y, 0.0, 0.0), 0.0, 1.0)) + 0.0722 * ha_dec(clamp(input_b("source", x + 1.0, y, 0.0, 0.0), 0.0, 1.0));
+    let lx0 = 0.2126 * ha_dec(clamp(input_r("source", x - 1.0, y, 0.0, 0.0), 0.0, 1.0)) + 0.7152 * ha_dec(clamp(input_g("source", x - 1.0, y, 0.0, 0.0), 0.0, 1.0)) + 0.0722 * ha_dec(clamp(input_b("source", x - 1.0, y, 0.0, 0.0), 0.0, 1.0));
+    let ly1 = 0.2126 * ha_dec(clamp(input_r("source", x, y + 1.0, 0.0, 0.0), 0.0, 1.0)) + 0.7152 * ha_dec(clamp(input_g("source", x, y + 1.0, 0.0, 0.0), 0.0, 1.0)) + 0.0722 * ha_dec(clamp(input_b("source", x, y + 1.0, 0.0, 0.0), 0.0, 1.0));
+    let ly0 = 0.2126 * ha_dec(clamp(input_r("source", x, y - 1.0, 0.0, 0.0), 0.0, 1.0)) + 0.7152 * ha_dec(clamp(input_g("source", x, y - 1.0, 0.0, 0.0), 0.0, 1.0)) + 0.0722 * ha_dec(clamp(input_b("source", x, y - 1.0, 0.0, 0.0), 0.0, 1.0));
+    let grad = clamp(hypot(lx1 - lx0, ly1 - ly0) * 4.0, 0.0, 1.0);
+    let bq = (lum - thr) / ebw;
+    let band = exp(-0.5 * bq * bq);
+    let edge = clamp(band * (0.25 + 0.75 * grad) / (1.0 + efal * 12.0), 0.0, 1.0);
+    or_ = edge * hc_r;
+    og_ = edge * hc_g;
+    ob_ = edge * hc_b;
+    // Bright edges follow gate so pixels far below threshold stay dark.
+    or_ = or_ * step(thr - 3.0 * ebw, lum);
+    og_ = og_ * step(thr - 3.0 * ebw, lum);
+    ob_ = ob_ * step(thr - 3.0 * ebw, lum);
+  }
+
+  let er = clamp(ha_enc(clamp(or_, 0.0, 1.0)), 0.0, 1.0);
+  let eg = clamp(ha_enc(clamp(og_, 0.0, 1.0)), 0.0, 1.0);
+  let eb = clamp(ha_enc(clamp(ob_, 0.0, 1.0)), 0.0, 1.0);
+  r = clamp(er * sa, 0.0, sa);
+  g = clamp(eg * sa, 0.0, sa);
+  b = clamp(eb * sa, 0.0, sa);
+  a = sa;
+}

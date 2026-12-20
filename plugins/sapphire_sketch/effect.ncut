@@ -1,0 +1,224 @@
+// Sketch - NinoCut MainFX (v3)
+// Clean-room remake of Boris FX Sapphire 2027 Sketch (S_Sketch) from public documentation.
+// Pass 1 optional mask matte (5-point cross Gaussian at Blur Mask), Pass 2 prepared straight
+// source (optional Smooth Colors 5-point cross Gaussian). Final shader: brush-cell spacing from
+// Frequency, two forward prepared-luminance taps -> edge direction, hashed cell direction mixed
+// by Stroke Align, one prepared stroke sample per cell, and a cell-clipped tapered pen line
+// composited over Background Color using Line Thickness and Line Strength.
+output rgba8;
+
+fn sk_luma(cr, cg, cb) = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
+
+// Pass 1: optional mask input -> monochrome matte (0..1). use_mask off or missing mask -> 1.
+pass sk_mask : rgba32f {
+  let skm_m = 1.0;
+  if (param_bool("use_mask")) {
+    if (input_available("mask")) {
+      let skm_sig = clamp(param("blur_mask"), 0.0, 100.0);
+      let skm_off = (skm_sig >= 0.0001) ? skm_sig : 0.0;
+      let skm_am = param_enum_is("mask_use", "Alpha") ? 1.0 : 0.0;
+      let skm_acc = 0.0;
+      // 5-point cross Gaussian: centre weight 0.4, four neighbours (offset = sigma) weight 0.15.
+      for (let skm_k = 0.0; skm_k < 5.0; skm_k += 1.0) {
+        let skm_ox = 0.0;
+        let skm_oy = 0.0;
+        let skm_w = 0.4;
+        if (skm_k == 1.0) { skm_ox = skm_off; skm_w = 0.15; }
+        if (skm_k == 2.0) { skm_ox = -skm_off; skm_w = 0.15; }
+        if (skm_k == 3.0) { skm_oy = skm_off; skm_w = 0.15; }
+        if (skm_k == 4.0) { skm_oy = -skm_off; skm_w = 0.15; }
+        let skm_v = 0.0;
+        if (skm_am > 0.5) {
+          skm_v = clamp(input_a("mask", x + skm_ox, y + skm_oy, 1.0, 0.0), 0.0, 1.0);
+        } else {
+          let skm_a = clamp(input_a("mask", x + skm_ox, y + skm_oy, 1.0, 0.0), 0.0, 1.0);
+          let skm_i = (skm_a > 0.00001) ? (1.0 / skm_a) : 0.0;
+          skm_v = sk_luma(clamp(input_r("mask", x + skm_ox, y + skm_oy, 1.0, 0.0) * skm_i, 0.0, 1.0), clamp(input_g("mask", x + skm_ox, y + skm_oy, 1.0, 0.0) * skm_i, 0.0, 1.0), clamp(input_b("mask", x + skm_ox, y + skm_oy, 1.0, 0.0) * skm_i, 0.0, 1.0));
+        }
+        skm_acc += skm_w * skm_v;
+      }
+      skm_m = clamp(skm_acc, 0.0, 1.0);
+      if (param_bool("invert_mask")) { skm_m = 1.0 - skm_m; }
+    }
+  }
+  let skm_o = clamp(skm_m, 0.0, 1.0);
+  r = skm_o;
+  g = skm_o;
+  b = skm_o;
+  a = 1.0;
+}
+
+// Pass 2: prepared straight source. Smooth Colors = 0 copies the straight centre pixel nearest;
+// positive values apply a 5-point cross Gaussian with sigma = Smooth Colors px (bilinear taps).
+pass sk_src : rgba32f {
+  let sks_sm = clamp(param("smooth_colors"), 0.0, 50.0);
+  let sks_pre = param_enum_is("opacity", "Normal") ? 0.0 : 1.0;
+  let sks_r = 0.0;
+  let sks_g = 0.0;
+  let sks_b = 0.0;
+  let sks_a = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+  if (sks_sm <= 0.0001) {
+    if (sks_pre > 0.5) {
+      sks_r = clamp(sample_r(0.0, 0.0), 0.0, 1.0);
+      sks_g = clamp(sample_g(0.0, 0.0), 0.0, 1.0);
+      sks_b = clamp(sample_b(0.0, 0.0), 0.0, 1.0);
+    } else {
+      let sks_i = (sks_a > 0.00001) ? (1.0 / sks_a) : 0.0;
+      sks_r = clamp(sample_r(0.0, 0.0) * sks_i, 0.0, 1.0);
+      sks_g = clamp(sample_g(0.0, 0.0) * sks_i, 0.0, 1.0);
+      sks_b = clamp(sample_b(0.0, 0.0) * sks_i, 0.0, 1.0);
+    }
+  } else {
+    let sks_w = exp(-0.5);
+    let sks_n = 1.0 + 4.0 * sks_w;
+    let sks_ar = 0.0;
+    let sks_ag = 0.0;
+    let sks_ab = 0.0;
+    for (let sks_k = 0.0; sks_k < 5.0; sks_k += 1.0) {
+      let sks_ox = 0.0;
+      let sks_oy = 0.0;
+      let sks_kw = 1.0;
+      if (sks_k == 1.0) { sks_ox = sks_sm; sks_kw = sks_w; }
+      if (sks_k == 2.0) { sks_ox = -sks_sm; sks_kw = sks_w; }
+      if (sks_k == 3.0) { sks_oy = sks_sm; sks_kw = sks_w; }
+      if (sks_k == 4.0) { sks_oy = -sks_sm; sks_kw = sks_w; }
+      let sks_tr = input_r("source", x + sks_ox, y + sks_oy, 1.0, 0.0);
+      let sks_tg = input_g("source", x + sks_ox, y + sks_oy, 1.0, 0.0);
+      let sks_tb = input_b("source", x + sks_ox, y + sks_oy, 1.0, 0.0);
+      let sks_ta = clamp(input_a("source", x + sks_ox, y + sks_oy, 1.0, 0.0), 0.0, 1.0);
+      let sks_ti = (sks_pre > 0.5) ? 1.0 : ((sks_ta > 0.00001) ? (1.0 / sks_ta) : 0.0);
+      sks_ar += clamp(sks_tr * sks_ti, 0.0, 1.0) * sks_kw;
+      sks_ag += clamp(sks_tg * sks_ti, 0.0, 1.0) * sks_kw;
+      sks_ab += clamp(sks_tb * sks_ti, 0.0, 1.0) * sks_kw;
+    }
+    sks_r = clamp(sks_ar / sks_n, 0.0, 1.0);
+    sks_g = clamp(sks_ag / sks_n, 0.0, 1.0);
+    sks_b = clamp(sks_ab / sks_n, 0.0, 1.0);
+  }
+  r = sks_r;
+  g = sks_g;
+  b = sks_b;
+  a = sks_a;
+}
+
+shader {
+  // Premultiplied centre source pixel (kept for the matte blend) and straight centre colour.
+  let sk_pr = clamp(r, 0.0, 1.0);
+  let sk_pg = clamp(g, 0.0, 1.0);
+  let sk_pb = clamp(b, 0.0, 1.0);
+  let sk_pa = clamp(a, 0.0, 1.0);
+  let sk_all = param_enum_is("opacity", "All Opaque");
+  let sk_as = param_enum_is("opacity", "As Premult");
+  let sk_cr = sk_pr;
+  let sk_cg = sk_pg;
+  let sk_cb = sk_pb;
+  if (!sk_all && !sk_as) {
+    let sk_ci = (sk_pa > 0.00001) ? (1.0 / sk_pa) : 0.0;
+    sk_cr = clamp(sk_pr * sk_ci, 0.0, 1.0);
+    sk_cg = clamp(sk_pg * sk_ci, 0.0, 1.0);
+    sk_cb = clamp(sk_pb * sk_ci, 0.0, 1.0);
+  }
+  let sk_outa = sk_all ? 1.0 : sk_pa;
+  let sk_m = clamp(pass_r("sk_mask", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+
+  if (sk_m < 0.00001) {
+    // Masked-out early-out: untouched source.
+    r = sk_pr;
+    g = sk_pg;
+    b = sk_pb;
+    a = sk_pa;
+  } else {
+    let sk_freq = clamp(param("frequency"), 1.0, 200.0);
+    let sk_sl = clamp(param("stroke_length"), -4.0, 4.0);
+    let sk_align = clamp(param("stroke_align"), 0.0, 1.0) * 0.9;
+    let sk_jf = max(param("jitter_frames"), 0.0);
+    let sk_jit = (sk_jf >= 1.0) ? floor(frame / sk_jf) : 0.0;
+    let sk_seed = clamp(param("seed"), 0.0, 9999.0) + sk_jit * 0.731;
+    // Brush-cell spacing in pixels: smaller at higher Frequency.
+    let sk_sp = clamp(min(width, height) * 0.9 / (sk_freq + 8.0), 1.0, 96.0);
+    let sk_cx = floor(x / sk_sp);
+    let sk_cy = floor(y / sk_sp);
+    let sk_r1 = hash3(sk_cx + 1.3, sk_cy + 4.7, sk_seed + 0.37);
+    let sk_r2 = hash3(sk_cx + 7.9, sk_cy + 2.1, sk_seed + 3.91);
+    let sk_r3 = hash3(sk_cx + 3.3, sk_cy + 8.4, sk_seed + 7.13);
+
+    // Edge gradient from two forward prepared-luminance taps + centre (3 prepared taps, nearest).
+    let sk_l0 = sk_luma(clamp(pass_r("sk_src", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0), clamp(pass_g("sk_src", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0), clamp(pass_b("sk_src", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0));
+    let sk_lxa = sk_luma(clamp(pass_r("sk_src", 1.0, 0.0, 0.0, 0.0), 0.0, 1.0), clamp(pass_g("sk_src", 1.0, 0.0, 0.0, 0.0), 0.0, 1.0), clamp(pass_b("sk_src", 1.0, 0.0, 0.0, 0.0), 0.0, 1.0));
+    let sk_lya = sk_luma(clamp(pass_r("sk_src", 0.0, 1.0, 0.0, 0.0), 0.0, 1.0), clamp(pass_g("sk_src", 0.0, 1.0, 0.0, 0.0), 0.0, 1.0), clamp(pass_b("sk_src", 0.0, 1.0, 0.0, 0.0), 0.0, 1.0));
+    let sk_gx = sk_lxa - sk_l0;
+    let sk_gy = sk_lya - sk_l0;
+    let sk_gl = hypot(sk_gx, sk_gy);
+
+    // Stroke direction: hashed random cell angle mixed toward the edge direction by Stroke Align.
+    // Style Sketch aligns with the contour tangent; Bumpy Sketch is perpendicular (gradient).
+    // A negative Stroke Length swaps the two styles and reverses the stroke anchor sign.
+    let sk_ra = sk_r2 * 6.283185307179586;
+    let sk_rcx = cos(sk_ra);
+    let sk_rcy = sin(sk_ra);
+    let sk_dx = sk_rcx;
+    let sk_dy = sk_rcy;
+    if (sk_gl > 0.00001) {
+      let sk_ux = sk_gx / sk_gl;
+      let sk_uy = sk_gy / sk_gl;
+      let sk_bumpy = param_enum_is("style", "Bumpy Sketch") ? 1.0 : 0.0;
+      let sk_neg = (sk_sl < 0.0) ? 1.0 : 0.0;
+      let sk_tang = (abs(sk_bumpy - sk_neg) < 0.5) ? 1.0 : 0.0;
+      let sk_ex = (sk_tang > 0.5) ? (-sk_uy) : sk_ux;
+      let sk_ey = (sk_tang > 0.5) ? sk_ux : sk_uy;
+      let sk_mx = mix(sk_rcx, sk_ex, sk_align);
+      let sk_my = mix(sk_rcy, sk_ey, sk_align);
+      let sk_ml = max(hypot(sk_mx, sk_my), 0.0001);
+      sk_dx = sk_mx / sk_ml;
+      sk_dy = sk_my / sk_ml;
+    }
+
+    // Cell-clipped tapered pen stroke in cell-local pixel coordinates.
+    let sk_ccx = (sk_cx + 0.5) * sk_sp;
+    let sk_ccy = (sk_cy + 0.5) * sk_sp;
+    let sk_lx = x - sk_ccx;
+    let sk_ly = y - sk_ccy;
+    let sk_ac = sk_lx * sk_dx + sk_ly * sk_dy;
+    let sk_qc = -sk_lx * sk_dy + sk_ly * sk_dx;
+    let sk_sgn = (sk_sl < 0.0) ? -1.0 : 1.0;
+    let sk_hlen = clamp(abs(sk_sl) * 0.25, 0.05, 1.0) * sk_sp * 0.5;
+    let sk_hwid = max(clamp(param("line_thickness"), 0.0, 1.0), 0.001) * sk_sp * 0.5;
+    let sk_a0 = sk_sgn * (sk_r1 * 2.0 - 1.0) * max(sk_sp * 0.5 - sk_hlen, 0.0);
+    let sk_q0 = sk_sgn * (sk_r3 * 2.0 - 1.0) * max(sk_sp * 0.5 - sk_hwid, 0.0);
+    let sk_da = abs(sk_ac - sk_a0);
+    let sk_dq = abs(sk_qc - sk_q0);
+    let sk_aa = 0.6;
+    let sk_band = clamp(1.0 - smoothstep(sk_hwid - sk_aa, sk_hwid + sk_aa, sk_dq), 0.0, 1.0);
+    let sk_taper = clamp(1.0 - smoothstep(sk_hlen * 0.65, sk_hlen + sk_aa, sk_da), 0.0, 1.0);
+    let sk_cov = sk_band * sk_taper;
+
+    // One prepared stroke-colour tap at the stroke anchor (bilinear).
+    let sk_ox = sk_dx * sk_a0 - sk_dy * sk_q0;
+    let sk_oy = sk_dy * sk_a0 + sk_dx * sk_q0;
+    let sk_sr = clamp(pass_r("sk_src", sk_ox, sk_oy, 1.0, 0.0), 0.0, 1.0);
+    let sk_sg = clamp(pass_g("sk_src", sk_ox, sk_oy, 1.0, 0.0), 0.0, 1.0);
+    let sk_sb = clamp(pass_b("sk_src", sk_ox, sk_oy, 1.0, 0.0), 0.0, 1.0);
+
+    // Line Strength: brighter lines and stronger ink as it increases; 0 leaves flat background.
+    let sk_str = clamp(param("line_strength"), 0.0, 4.0);
+    let sk_gain = clamp(sk_str * 2.0, 0.0, 1.0);
+    let sk_detail = 0.4 + 0.6 * clamp(sk_gl * 4.0, 0.0, 1.0);
+    let sk_ink = clamp(sk_cov * sk_gain * sk_detail, 0.0, 1.0);
+    let sk_lg = 0.5 + 0.5 * sk_str;
+    let sk_lr = clamp(sk_sr * sk_lg, 0.0, 1.0);
+    let sk_lgn = clamp(sk_sg * sk_lg, 0.0, 1.0);
+    let sk_lb = clamp(sk_sb * sk_lg, 0.0, 1.0);
+
+    // Composite the stroke over Background Color, premultiply by output alpha, then matte blend.
+    let sk_bgr = clamp(param_r("background_color"), 0.0, 1.0);
+    let sk_bgg = clamp(param_g("background_color"), 0.0, 1.0);
+    let sk_bgb = clamp(param_b("background_color"), 0.0, 1.0);
+    let sk_fr = clamp(mix(sk_bgr, sk_lr, sk_ink), 0.0, 1.0) * sk_outa;
+    let sk_fg = clamp(mix(sk_bgg, sk_lgn, sk_ink), 0.0, 1.0) * sk_outa;
+    let sk_fb = clamp(mix(sk_bgb, sk_lb, sk_ink), 0.0, 1.0) * sk_outa;
+    r = clamp(mix(sk_pr, sk_fr, sk_m), 0.0, 1.0);
+    g = clamp(mix(sk_pg, sk_fg, sk_m), 0.0, 1.0);
+    b = clamp(mix(sk_pb, sk_fb, sk_m), 0.0, 1.0);
+    a = clamp(mix(sk_pa, sk_outa, sk_m), 0.0, 1.0);
+  }
+}

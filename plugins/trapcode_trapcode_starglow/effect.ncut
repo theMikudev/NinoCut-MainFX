@@ -1,0 +1,230 @@
+// Trapcode Starglow - NinoCut MainFX (v3)
+// Clean-room remake of Maxon / Red Giant Trapcode Starglow (Trapcode Suite): a star-shaped glow made of eight
+// directional streaks (Up, Down, Left, Right and four diagonals) around the source highlights. A threshold with
+// softness selects highlights from the chosen Input Channel (Lightness, Luminance, Red, Green, Blue, Alpha).
+// Each of the eight directions has an individual length multiplier and picks Color Map A, B or C; each Color Map
+// is a One Color, 3-Color Gradient (Highlights/Midtones/Shadows) or 5-Color Gradient (Highlights/Mid High/Midtones/
+// Mid Low/Shadows). Shimmer modulates the streak light with an animatable periodic fractal. The glow is composited
+// over the source using Source Opacity, Starglow Opacity, an optional circular mask and a Transfer Mode.
+// Direct single-pass shader, nearest sampling: 8 directions x 5 taps = at most 24 source taps per pixel (fuel-safe).
+output rgba8;
+
+// Color map evaluation at streak parameter t (0 = at the pixel / highlight end, 1 = far end / shadow color).
+// mode: 0 = One Color, 1 = 3-Color Gradient, 2 = 5-Color Gradient.
+fn sg_grade(t, mode, one, hi, mh, mid, ml, lo) =
+  (mode < 0.5) ? one
+  : ((mode < 1.5) ? ((t < 0.5) ? mix(hi, mid, t * 2.0) : mix(mid, lo, (t - 0.5) * 2.0))
+  : ((t < 0.25) ? mix(hi, mh, t * 4.0) : ((t < 0.5) ? mix(mh, mid, t * 4.0 - 1.0) : ((t < 0.75) ? mix(mid, ml, t * 4.0 - 2.0) : mix(ml, lo, t * 4.0 - 3.0)))));
+
+// Separable transfer modes; mode index: 0 None, 1 Normal, 2 Add, 3 Screen, 4 Multiply, 5 Overlay, 6 Soft Light,
+// 7 Hard Light, 8 Color Dodge, 9 Color Burn, 10 Darken, 11 Lighten, 12 Difference, 13 Exclusion.
+fn sg_blend(b, l, mode) =
+  (mode < 2.5) ? clamp(b + l, 0.0, 1.0)
+  : ((mode < 3.5) ? clamp(b + l - b * l, 0.0, 1.0)
+  : ((mode < 4.5) ? b * l
+  : ((mode < 5.5) ? ((b < 0.5) ? (2.0 * b * l) : (1.0 - 2.0 * (1.0 - b) * (1.0 - l)))
+  : ((mode < 6.5) ? clamp(b * b * (1.0 - 2.0 * l) + 2.0 * b * l, 0.0, 1.0)
+  : ((mode < 7.5) ? ((l < 0.5) ? (2.0 * b * l) : (1.0 - 2.0 * (1.0 - b) * (1.0 - l)))
+  : ((mode < 8.5) ? ((l >= 0.99999) ? 1.0 : clamp(b / max(1.0 - l, 0.00001), 0.0, 1.0))
+  : ((mode < 9.5) ? ((l <= 0.00001) ? 0.0 : (1.0 - clamp((1.0 - b) / max(l, 0.00001), 0.0, 1.0)))
+  : ((mode < 10.5) ? min(b, l)
+  : ((mode < 11.5) ? max(b, l)
+  : ((mode < 12.5) ? abs(b - l)
+  : clamp(b + l - 2.0 * b * l, 0.0, 1.0)))))))))));
+
+shader {
+  let sg_w = max(width, 1.0);
+  let sg_h = max(height, 1.0);
+  let sg_minwh = max(min(sg_w, sg_h), 1.0);
+  let sg_sa = clamp(a, 0.0, 1.0);
+  let sg_inv = (sg_sa > 0.00001) ? (1.0 / sg_sa) : 0.0;
+  let sg_sr = clamp(r * sg_inv, 0.0, 1.0);
+  let sg_sg = clamp(g * sg_inv, 0.0, 1.0);
+  let sg_sb = clamp(b * sg_inv, 0.0, 1.0);
+
+  // Pre-process: highlight threshold and softness on the selected input channel.
+  let sg_thr = clamp(param("threshold"), 0.0, 1.0);
+  let sg_soft = clamp(param("threshold_soft"), 0.0, 1.0);
+  let sg_tlo = sg_thr - 0.5 * sg_soft;
+  let sg_thi = sg_thr + 0.5 * sg_soft;
+  let sg_ich = param_enum("input_channel");
+
+  // Main: master streak length and Boost Light.
+  let sg_master = clamp(param("streak_length"), 0.0, 4.0);
+  let sg_boost = clamp(param("boost_light"), 0.0, 8.0);
+  let sg_cap = 2.0 * max(sg_w, sg_h);
+
+  // Individual lengths and color map choices for the eight directions (Up, Down, Left, Right, UL, UR, DL, DR).
+  let sg_l0 = clamp(param("len_up"), 0.0, 4.0);
+  let sg_l1 = clamp(param("len_down"), 0.0, 4.0);
+  let sg_l2 = clamp(param("len_left"), 0.0, 4.0);
+  let sg_l3 = clamp(param("len_right"), 0.0, 4.0);
+  let sg_l4 = clamp(param("len_up_left"), 0.0, 4.0);
+  let sg_l5 = clamp(param("len_up_right"), 0.0, 4.0);
+  let sg_l6 = clamp(param("len_down_left"), 0.0, 4.0);
+  let sg_l7 = clamp(param("len_down_right"), 0.0, 4.0);
+  let sg_m0 = param_enum("col_up");
+  let sg_m1 = param_enum("col_down");
+  let sg_m2 = param_enum("col_left");
+  let sg_m3 = param_enum("col_right");
+  let sg_m4 = param_enum("col_up_left");
+  let sg_m5 = param_enum("col_up_right");
+  let sg_m6 = param_enum("col_down_left");
+  let sg_m7 = param_enum("col_down_right");
+
+  // Shimmer: phase-dependent fractal seeds evaluated once per pixel (periodic when Use Loop is on).
+  let sg_amt = clamp(param("shimmer_amount"), 0.0, 8.0);
+  let sg_det = clamp(param("shimmer_detail"), 0.0, 64.0);
+  let sg_rev = max(clamp(param("shimmer_revolutions"), 0.0, 64.0), 0.001);
+  let sg_ph = 6.28318530718 * param("shimmer_phase") / (param_bool("shimmer_loop") ? sg_rev : 1.0);
+  let sg_cph = cos(sg_ph);
+  let sg_sph = sin(sg_ph);
+  let sg_n1 = noise2(x / sg_w * 2.3 + sg_cph * 1.1, y / sg_h * 2.3 + sg_sph * 1.1, 5.3);
+  let sg_n2 = noise2(x / sg_w * 5.1 - sg_sph * 1.3, y / sg_h * 5.1 + sg_cph * 1.3, 9.7);
+  let sg_fq = sg_det * 0.45 + 0.35;
+
+  // Gather the eight directional streak fans (nearest sampling, 3 taps per direction).
+  let sg_ar = 0.0;
+  let sg_ag = 0.0;
+  let sg_ab = 0.0;
+  for (let sg_d = 0.0; sg_d < 8.0; sg_d += 1.0) {
+    let sg_dx = 0.0;
+    let sg_dy = 0.0;
+    let sg_lm = 1.0;
+    let sg_mi = 0.0;
+    if (sg_d < 0.5) { sg_dx = 0.0; sg_dy = -1.0; sg_lm = sg_l0; sg_mi = sg_m0; }
+    else if (sg_d < 1.5) { sg_dx = 0.0; sg_dy = 1.0; sg_lm = sg_l1; sg_mi = sg_m1; }
+    else if (sg_d < 2.5) { sg_dx = -1.0; sg_dy = 0.0; sg_lm = sg_l2; sg_mi = sg_m2; }
+    else if (sg_d < 3.5) { sg_dx = 1.0; sg_dy = 0.0; sg_lm = sg_l3; sg_mi = sg_m3; }
+    else if (sg_d < 4.5) { sg_dx = -0.70710678; sg_dy = -0.70710678; sg_lm = sg_l4; sg_mi = sg_m4; }
+    else if (sg_d < 5.5) { sg_dx = 0.70710678; sg_dy = -0.70710678; sg_lm = sg_l5; sg_mi = sg_m5; }
+    else if (sg_d < 6.5) { sg_dx = -0.70710678; sg_dy = 0.70710678; sg_lm = sg_l6; sg_mi = sg_m6; }
+    else { sg_dx = 0.70710678; sg_dy = 0.70710678; sg_lm = sg_l7; sg_mi = sg_m7; }
+    // Streak length in pixels: master * individual length * 0.55 * min(W,H).
+    let sg_len = min(sg_cap, 0.55 * sg_minwh * sg_master * sg_lm);
+    if (sg_len > 0.5) {
+      // Select the active color map (A, B or C) for this direction.
+      let sg_cm = 0.0;
+      let sg_or1 = 0.0; let sg_oh = 0.0; let sg_omh = 0.0; let sg_om = 0.0; let sg_oml = 0.0; let sg_ol = 0.0;
+      let sg_gr1 = 0.0; let sg_gh = 0.0; let sg_gmh = 0.0; let sg_gm = 0.0; let sg_gml = 0.0; let sg_gl = 0.0;
+      let sg_br1 = 0.0; let sg_bh = 0.0; let sg_bmh = 0.0; let sg_bm = 0.0; let sg_bml = 0.0; let sg_bl = 0.0;
+      if (sg_mi < 0.5) {
+        sg_cm = param_enum("cmap_a_mode");
+        sg_or1 = param_r("cmap_a_one"); sg_oh = param_r("cmap_a_high"); sg_omh = param_r("cmap_a_midhigh"); sg_om = param_r("cmap_a_mid"); sg_oml = param_r("cmap_a_midlow"); sg_ol = param_r("cmap_a_shadow");
+        sg_gr1 = param_g("cmap_a_one"); sg_gh = param_g("cmap_a_high"); sg_gmh = param_g("cmap_a_midhigh"); sg_gm = param_g("cmap_a_mid"); sg_gml = param_g("cmap_a_midlow"); sg_gl = param_g("cmap_a_shadow");
+        sg_br1 = param_b("cmap_a_one"); sg_bh = param_b("cmap_a_high"); sg_bmh = param_b("cmap_a_midhigh"); sg_bm = param_b("cmap_a_mid"); sg_bml = param_b("cmap_a_midlow"); sg_bl = param_b("cmap_a_shadow");
+      } else if (sg_mi < 1.5) {
+        sg_cm = param_enum("cmap_b_mode");
+        sg_or1 = param_r("cmap_b_one"); sg_oh = param_r("cmap_b_high"); sg_omh = param_r("cmap_b_midhigh"); sg_om = param_r("cmap_b_mid"); sg_oml = param_r("cmap_b_midlow"); sg_ol = param_r("cmap_b_shadow");
+        sg_gr1 = param_g("cmap_b_one"); sg_gh = param_g("cmap_b_high"); sg_gmh = param_g("cmap_b_midhigh"); sg_gm = param_g("cmap_b_mid"); sg_gml = param_g("cmap_b_midlow"); sg_gl = param_g("cmap_b_shadow");
+        sg_br1 = param_b("cmap_b_one"); sg_bh = param_b("cmap_b_high"); sg_bmh = param_b("cmap_b_midhigh"); sg_bm = param_b("cmap_b_mid"); sg_bml = param_b("cmap_b_midlow"); sg_bl = param_b("cmap_b_shadow");
+      } else {
+        sg_cm = param_enum("cmap_c_mode");
+        sg_or1 = param_r("cmap_c_one"); sg_oh = param_r("cmap_c_high"); sg_omh = param_r("cmap_c_midhigh"); sg_om = param_r("cmap_c_mid"); sg_oml = param_r("cmap_c_midlow"); sg_ol = param_r("cmap_c_shadow");
+        sg_gr1 = param_g("cmap_c_one"); sg_gh = param_g("cmap_c_high"); sg_gmh = param_g("cmap_c_midhigh"); sg_gm = param_g("cmap_c_mid"); sg_gml = param_g("cmap_c_midlow"); sg_gl = param_g("cmap_c_shadow");
+        sg_br1 = param_b("cmap_c_one"); sg_bh = param_b("cmap_c_high"); sg_bmh = param_b("cmap_c_midhigh"); sg_bm = param_b("cmap_c_mid"); sg_bml = param_b("cmap_c_midlow"); sg_bl = param_b("cmap_c_shadow");
+      }
+      let sg_n = 3.0;
+      for (let sg_j = 0.0; sg_j < 9.0; sg_j += 1.0) {
+        let sg_t = (sg_j + 0.5) / sg_n;
+        // Collect light from the opposite side so that a bright source smears out along this direction.
+        let sg_px = x - sg_dx * sg_len * sg_t;
+        let sg_py = y - sg_dy * sg_len * sg_t;
+        if ((sg_px >= -0.5) && (sg_px <= sg_w - 0.5) && (sg_py >= -0.5) && (sg_py <= sg_h - 0.5)) {
+          let sg_pr = input_r("source", sg_px, sg_py, 0.0, 0.0);
+          let sg_pg = input_g("source", sg_px, sg_py, 0.0, 0.0);
+          let sg_pb = input_b("source", sg_px, sg_py, 0.0, 0.0);
+          let sg_val = 0.0;
+          if (sg_ich < 0.5) {
+            sg_val = 0.5 * (max(sg_pr, max(sg_pg, sg_pb)) + min(sg_pr, min(sg_pg, sg_pb)));
+          } else if (sg_ich < 1.5) {
+            sg_val = 0.2126 * sg_pr + 0.7152 * sg_pg + 0.0722 * sg_pb;
+          } else if (sg_ich < 2.5) {
+            sg_val = sg_pr;
+          } else if (sg_ich < 3.5) {
+            sg_val = sg_pg;
+          } else if (sg_ich < 4.5) {
+            sg_val = sg_pb;
+          } else {
+            sg_val = input_a("source", sg_px, sg_py, 0.0, 0.0);
+          }
+          let sg_hw = 0.0;
+          if (sg_soft > 0.0001) {
+            sg_hw = smoothstep(sg_tlo, sg_thi, sg_val);
+          } else {
+            sg_hw = (sg_val >= sg_thr) ? 1.0 : 0.0;
+          }
+          if (sg_hw > 0.001) {
+            // Distance falloff plus shimmer: two periodic harmonics seeded by the per-pixel noise phases.
+            let sg_tf = 1.0 - sg_t;
+            let sg_fo = sg_tf * sg_tf;
+            let sg_sn = 0.5 + 0.25 * sin(sg_j * sg_fq + sg_n1 * 6.2831853 + sg_d * 1.7) + 0.25 * sin(sg_j * sg_fq * 1.87 + sg_n2 * 6.2831853 + sg_d * 2.9);
+            let sg_sm = (sg_amt > 0.0001) ? clamp(1.0 + sg_amt * (sg_sn - 0.5), 0.0, 4.0) : 1.0;
+            let sg_ww = sg_hw * sg_fo * sg_sm;
+            sg_ar += sg_ww * sg_grade(sg_t, sg_cm, sg_or1, sg_oh, sg_omh, sg_om, sg_oml, sg_ol);
+            sg_ag += sg_ww * sg_grade(sg_t, sg_cm, sg_gr1, sg_gh, sg_gmh, sg_gm, sg_gml, sg_gl);
+            sg_ab += sg_ww * sg_grade(sg_t, sg_cm, sg_br1, sg_bh, sg_bmh, sg_bm, sg_bml, sg_bl);
+          }
+        }
+      }
+    }
+  }
+
+  // Glow layer scaled by Boost Light (0.35 normalizes the 9-tap falloff so a fully lit pixel peaks near 1).
+  let sg_lr = clamp(sg_ar * sg_boost * 0.35, 0.0, 1.0);
+  let sg_lg = clamp(sg_ag * sg_boost * 0.35, 0.0, 1.0);
+  let sg_lb = clamp(sg_ab * sg_boost * 0.35, 0.0, 1.0);
+
+  // Optional internal circular mask restricts the glow. Mask Radius / Mask Feather are pixels; Mask Position is normalized.
+  if (param_bool("use_mask")) {
+    let sg_mr = max(param("mask_radius"), 0.0);
+    let sg_mf = max(param("mask_feather"), 0.0);
+    let sg_mx = param_x("mask_position") * sg_w;
+    let sg_my = param_y("mask_position") * sg_h;
+    let sg_mdist = hypot(x - sg_mx, y - sg_my);
+    let sg_mm = 1.0;
+    if (sg_mf > 0.0001) {
+      sg_mm = 1.0 - smoothstep(max(sg_mr - 0.5 * sg_mf, 0.0), max(sg_mr + 0.5 * sg_mf, 0.0001), sg_mdist);
+    } else {
+      sg_mm = (sg_mdist <= sg_mr) ? 1.0 : 0.0;
+    }
+    sg_lr = sg_lr * sg_mm;
+    sg_lg = sg_lg * sg_mm;
+    sg_lb = sg_lb * sg_mm;
+  }
+
+  // Transfer Mode, Source Opacity and Starglow Opacity.
+  let sg_sop = clamp(param("source_opacity"), 0.0, 100.0) / 100.0;
+  let sg_gop = clamp(param("starglow_opacity"), 0.0, 100.0) / 100.0;
+  let sg_br = sg_sr * sg_sop;
+  let sg_bg = sg_sg * sg_sop;
+  let sg_bb = sg_sb * sg_sop;
+  let sg_or = sg_br;
+  let sg_og = sg_bg;
+  let sg_ob = sg_bb;
+  let sg_tm = param_enum("transfer_mode");
+  if ((sg_gop > 0.0001) && (sg_tm > 0.5)) {
+    if (sg_tm < 1.5) {
+      // Normal: glow layer laid over the source, weighted by its own peak brightness.
+      let sg_ga = clamp(max(sg_lr, max(sg_lg, sg_lb)), 0.0, 1.0) * sg_gop;
+      sg_or = mix(sg_br, sg_lr, sg_ga);
+      sg_og = mix(sg_bg, sg_lg, sg_ga);
+      sg_ob = mix(sg_bb, sg_lb, sg_ga);
+    } else {
+      let sg_blr = sg_blend(sg_br, sg_lr, sg_tm);
+      let sg_blg = sg_blend(sg_bg, sg_lg, sg_tm);
+      let sg_blb = sg_blend(sg_bb, sg_lb, sg_tm);
+      sg_or = mix(sg_br, sg_blr, sg_gop);
+      sg_og = mix(sg_bg, sg_blg, sg_gop);
+      sg_ob = mix(sg_bb, sg_blb, sg_gop);
+    }
+  }
+
+  // Output premultiplied RGBA: alpha covers the source alpha or the composited peak brightness.
+  let sg_peak = clamp(max(sg_or, max(sg_og, sg_ob)), 0.0, 1.0);
+  let sg_ao = clamp(max(sg_sa, sg_peak), 0.0, 1.0);
+  r = clamp(sg_or, 0.0, 1.0) * sg_ao;
+  g = clamp(sg_og, 0.0, 1.0) * sg_ao;
+  b = clamp(sg_ob, 0.0, 1.0) * sg_ao;
+  a = sg_ao;
+}

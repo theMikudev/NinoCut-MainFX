@@ -1,0 +1,146 @@
+// BCC+ Lens Flare Dissolve - NinoCut MainFX (v3, clean-room)
+// Analytic lens flare (core/halo, streak, 6 rays, 5 axis ghosts, edge flare), direct fBm texture, sampled occlusion.
+// Single pass, nearest input sampling, exact 0/1 completion early-outs.
+output rgba8;
+
+fn lfd_luma(rr, gg, bb) = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
+
+shader {
+  let lfd_raw = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  if (lfd_raw <= 0.000001) {
+    r = r; g = g; b = b; a = a;
+  } else if (lfd_raw >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    // Timing: raw progress drives the dissolve, eased progress drives the flare envelope.
+    let lfd_ei = clamp(param("ease_in"), 0.0, 100.0) / 100.0;
+    let lfd_em = clamp(param("ease_mid"), 0.0, 100.0) / 100.0;
+    let lfd_eo = clamp(param("ease_out"), 0.0, 100.0) / 100.0;
+    let lfd_u = mix(lfd_raw, lfd_raw * lfd_raw, lfd_ei);
+    lfd_u = mix(lfd_u, 1.0 - (1.0 - lfd_u) * (1.0 - lfd_u), lfd_eo);
+    let lfd_env = pow(max(4.0 * lfd_u * (1.0 - lfd_u), 0.0), 1.0 + lfd_em);
+    let lfd_dd = max(clamp(param("dissolve_duration"), 0.0, 100.0) / 100.0, 0.0001);
+    let lfd_d = clamp(0.5 + (lfd_raw - 0.5) / lfd_dd, 0.0, 1.0);
+
+    // Underlying premultiplied dissolve.
+    let lfd_br = mix(sample_r(0.0, 0.0), input_r("to", x, y, 0.0, 0.0), lfd_d);
+    let lfd_bg = mix(sample_g(0.0, 0.0), input_g("to", x, y, 0.0, 0.0), lfd_d);
+    let lfd_bb = mix(sample_b(0.0, 0.0), input_b("to", x, y, 0.0, 0.0), lfd_d);
+    let lfd_ba = clamp(mix(sample_a(0.0, 0.0), input_a("to", x, y, 0.0, 0.0), lfd_d), 0.0, 1.0);
+
+    let lfd_sc = max(min(width, height), 1.0);
+    let lfd_fx = param_x("flare_pos") * (width - 1.0);
+    let lfd_fy = param_y("flare_pos") * (height - 1.0);
+    let lfd_px = param_x("flare_pivot") * (width - 1.0);
+    let lfd_py = param_y("flare_pivot") * (height - 1.0);
+    let lfd_fscale = clamp(param("flare_scale"), 0.1, 4.0);
+    let lfd_aspect = max(clamp(param("flare_aspect"), 0.25, 4.0), 0.05);
+    let lfd_ang = radians(clamp(param("flare_angle"), -180.0, 180.0));
+    let lfd_ca = cos(lfd_ang);
+    let lfd_sa = sin(lfd_ang);
+    let lfd_soft = clamp(param("flare_softness"), 0.0, 100.0) / 100.0;
+    let lfd_spread = mix(0.55, 1.9, lfd_soft);
+    let lfd_sp2 = lfd_spread * lfd_spread;
+
+    // Occlusion: sample the chosen channel of the dissolving image at the flare origin.
+    let lfd_oc = mix(sample_r(0.0, 0.0), input_r("to", lfd_fx, lfd_fy, 0.0, 0.0), lfd_d);
+    let lfd_og = mix(sample_g(0.0, 0.0), input_g("to", lfd_fx, lfd_fy, 0.0, 0.0), lfd_d);
+    let lfd_ob = mix(sample_b(0.0, 0.0), input_b("to", lfd_fx, lfd_fy, 0.0, 0.0), lfd_d);
+    let lfd_ov = lfd_luma(lfd_oc, lfd_og, lfd_ob);
+    if (param_enum_is("occlusion_channel", "Red")) { lfd_ov = lfd_oc; }
+    if (param_enum_is("occlusion_channel", "Green")) { lfd_ov = lfd_og; }
+    if (param_enum_is("occlusion_channel", "Blue")) { lfd_ov = lfd_ob; }
+    if (param_bool("occlusion_invert")) { lfd_ov = 1.0 - lfd_ov; }
+    let lfd_oth = clamp(param("occlusion_threshold"), 0.0, 100.0) / 100.0;
+    let lfd_oh = 0.04 + 0.46 * (clamp(param("occlusion_softness"), 0.0, 100.0) / 100.0);
+    let lfd_occ = 1.0 - smoothstep(lfd_oth - lfd_oh, lfd_oth + lfd_oh, lfd_ov);
+
+    // Local rotated/scaled flare coordinates.
+    let lfd_dx = x - lfd_fx;
+    let lfd_dy = y - lfd_fy;
+    let lfd_rx = (lfd_dx * lfd_ca + lfd_dy * lfd_sa) / (lfd_sc * lfd_fscale);
+    let lfd_ry = (-lfd_dx * lfd_sa + lfd_dy * lfd_ca) / (lfd_sc * lfd_fscale);
+    let lfd_ux = lfd_rx / lfd_aspect;
+    let lfd_uy = lfd_ry;
+    let lfd_r2 = lfd_ux * lfd_ux + lfd_uy * lfd_uy;
+    let lfd_rad = sqrt(lfd_r2);
+
+    // Core + halo + anamorphic streak + six angular rays.
+    let lfd_core = exp(-lfd_r2 * 5.0 / lfd_sp2) + 1.5 * exp(-lfd_r2 * 30.0 / (lfd_sp2 * lfd_sp2));
+    let lfd_ring = exp(-pow((lfd_rad - 0.62) / (0.085 * lfd_spread), 2.0)) * 0.55;
+    let lfd_streak = exp(-abs(lfd_uy) * 34.0 * lfd_spread) * exp(-abs(lfd_ux) * 1.25) * (0.7 + 0.3 * lfd_aspect);
+    let lfd_av = atan2(lfd_uy, lfd_ux);
+    let lfd_rays = pow(abs(cos(lfd_av * 3.0 + lfd_ang * 0.5 + lfd_raw * 1.4)), 16.0) * exp(-lfd_rad * 4.2 / lfd_spread);
+    lfd_rays *= 0.8 + 0.2 * sin(time * 1.7 + lfd_raw * 9.0);
+    let lfd_light = lfd_core * 0.9 + lfd_ring + lfd_streak * 0.85 + lfd_rays * 1.25;
+
+    // Five bounded ghosts along the Position -> Pivot axis, cycling prismatic tints.
+    let lfd_ax = lfd_px - lfd_fx;
+    let lfd_ay = lfd_py - lfd_fy;
+    let lfd_fcr = param_r("flare_color");
+    let lfd_fcg = param_g("flare_color");
+    let lfd_fcb = param_b("flare_color");
+    let lfd_gr = 0.0;
+    let lfd_gg = 0.0;
+    let lfd_gb = 0.0;
+    for (let lfd_gi = 0.0; lfd_gi < 5.0; lfd_gi += 1.0) {
+      let lfd_gpos = -0.35 + lfd_gi * 0.5;
+      let lfd_gx = lfd_fx + lfd_ax * lfd_gpos;
+      let lfd_gy = lfd_fy + lfd_ay * lfd_gpos;
+      let lfd_grx = (x - lfd_gx) / (lfd_sc * lfd_fscale);
+      let lfd_gry = (y - lfd_gy) / (lfd_sc * lfd_fscale);
+      let lfd_grr = sqrt(lfd_grx * lfd_grx + lfd_gry * lfd_gry);
+      let lfd_grad = (0.075 + 0.03 * lfd_gi) * lfd_spread;
+      let lfd_gd = lfd_grr / max(lfd_grad, 0.001);
+      let lfd_ge = exp(-lfd_gd * lfd_gd * 2.2) * (0.20 + 0.10 * sin(lfd_gi * 1.4 + 0.6));
+      let lfd_gph = lfd_gi * 1.7 + lfd_raw * 4.0;
+      lfd_gr += lfd_fcr * lfd_ge * (0.62 + 0.38 * cos(lfd_gph));
+      lfd_gg += lfd_fcg * lfd_ge * (0.62 + 0.38 * cos(lfd_gph + 2.0944));
+      lfd_gb += lfd_fcb * lfd_ge * (0.62 + 0.38 * cos(lfd_gph + 4.1888));
+    }
+
+    // Edge flare: soft band hugging the picture border.
+    let lfd_ed = min(min(x, width - 1.0 - x), min(y, height - 1.0 - y));
+    let lfd_esz = max(lfd_sc * (0.035 + 0.004 * clamp(param("edge_flare_size"), 0.0, 100.0)) * (0.6 + 0.4 * lfd_fscale), 1.0);
+    let lfd_edge = exp(-(lfd_ed * lfd_ed) / (lfd_esz * lfd_esz)) * (clamp(param("edge_flare_amount"), 0.0, 100.0) / 100.0) * 0.75;
+
+    // Direct-noise texture applied to all flare elements.
+    let lfd_namt = clamp(param("noise_amount"), 0.0, 100.0) / 100.0;
+    let lfd_nscl = clamp(param("noise_scale"), 1.0, 100.0) * 0.055;
+    let lfd_nx = lfd_ux * lfd_nscl + clamp(param("noise_x_offset"), -100.0, 100.0) * 0.04 + lfd_raw * 0.8 + 11.3;
+    let lfd_ny = lfd_uy * lfd_nscl + clamp(param("noise_y_offset"), -100.0, 100.0) * 0.04 - lfd_raw * 0.55 + 4.7;
+    let lfd_ntex = clamp(param("noise_texture"), 0.0, 100.0) / 100.0;
+    let lfd_ndet = clamp(round(param("noise_detail")), 1.0, 8.0);
+    let lfd_nsoft = clamp(param("noise_softness"), 0.0, 100.0) / 100.0;
+    let lfd_nlow = fbm2(lfd_nx, lfd_ny, 37.0, 1.0);
+    let lfd_nfull = fbm2(lfd_nx + (lfd_nlow - 0.5) * lfd_ntex * 1.8, lfd_ny + (lfd_nlow - 0.5) * lfd_ntex * 1.2, 53.0, lfd_ndet);
+    let lfd_nmod = clamp(1.0 + lfd_namt * (mix(lfd_nfull, lfd_nlow, lfd_nsoft) - 0.5) * 1.9, 0.05, 2.5);
+
+    // Smooth automatic flicker.
+    let lfd_famt = clamp(param("flicker_amount"), 0.0, 100.0) / 100.0;
+    let lfd_fspd = clamp(param("flicker_speed"), 0.0, 20.0);
+    let lfd_fw = 0.65 * sin(time * lfd_fspd * 3.4 + lfd_raw * 6.2831853) + 0.35 * sin(time * lfd_fspd * 5.9 + lfd_raw * 2.7 + 1.7);
+    let lfd_flick = clamp(1.0 + lfd_famt * 0.6 * lfd_fw, 0.0, 2.5);
+
+    let lfd_gain = lfd_env * lfd_flick * lfd_occ * lfd_nmod * (clamp(param("flare_brightness"), 0.0, 400.0) / 100.0);
+    let lfd_sum = lfd_light + lfd_edge;
+    let lfd_lr = (lfd_fcr * lfd_sum * lfd_gain + lfd_gr * lfd_gain) * 0.78;
+    let lfd_lg = (lfd_fcg * lfd_sum * lfd_gain + lfd_gg * lfd_gain) * 0.78;
+    let lfd_lb = (lfd_fcb * lfd_sum * lfd_gain + lfd_gb * lfd_gain) * 0.78;
+    let lfd_ll = lfd_luma(lfd_lr, lfd_lg, lfd_lb);
+
+    // Blend: enum index 0 = Add, 1 = Screen.
+    let lfd_mode = param_enum("blend");
+    let lfd_or = (lfd_mode < 0.5) ? (lfd_br + lfd_lr) : (lfd_br + lfd_lr * (1.0 - lfd_br));
+    let lfd_og2 = (lfd_mode < 0.5) ? (lfd_bg + lfd_lg) : (lfd_bg + lfd_lg * (1.0 - lfd_bg));
+    let lfd_ob2 = (lfd_mode < 0.5) ? (lfd_bb + lfd_lb) : (lfd_bb + lfd_lb * (1.0 - lfd_bb));
+    let lfd_oa = clamp(lfd_ba + ((lfd_mode < 0.5) ? lfd_ll : lfd_ll * (1.0 - lfd_ba)), 0.0, 1.0);
+    r = clamp(lfd_or, 0.0, lfd_oa);
+    g = clamp(lfd_og2, 0.0, lfd_oa);
+    b = clamp(lfd_ob2, 0.0, lfd_oa);
+    a = lfd_oa;
+  }
+}

@@ -1,0 +1,494 @@
+{
+  "schema": "ninocut.plugin/v3",
+  "id": "com.themikudev.mainfx.bcc_correct_selected_color",
+  "name": "BCC Correct Selected Color",
+  "type": "effect",
+  "description": "Clean-room remake of BCC Correct Selected Color (Boris FX Continuum 2027, BCC Color and Tone): color-range selection in RGB, HSL, Chroma or Hue space with Color Range, Blend, matte blur/choke/reverse, selected-region Brightness/Contrast/Hue/Hue Fine/Saturation/Output Black/White, low-tap pre/post blur, diagnostic views and Mix with Original.",
+  "author": "theMikudev",
+  "license": "MIT",
+  "skills": [
+    "SKILL.md"
+  ],
+  "effect": {
+    "name": "BCC Correct Selected Color",
+    "description": "Selects a range of colors around Selected Color using RGB, HSL, Chroma (hue+saturation) or Hue-only matching, shapes the selection with Color Range, Blend, Blur Matte, Choke and Reverse Color Range, then applies Brightness, Contrast, Hue+Hue Fine Control, Saturation, Output Black and Output White only inside that matte. Optional low-tap Blur Amount can be applied before (Post Correct) or after (Pre Correct) color correction. Alpha is preserved.",
+    "params": [
+      {
+        "name": "view",
+        "type": "enum",
+        "default": "Output",
+        "options": [
+          "Output",
+          "Matte",
+          "Source"
+        ],
+        "label": "View",
+        "group": "Effect Controls",
+        "animatable": false,
+        "description": "Output renders the corrected image. Matte shows the final matte after Color Range/Blend/Reverse, Blur Matte and Choke as greyscale. Source shows the unfiltered source clip."
+      },
+      {
+        "name": "color_matching",
+        "type": "enum",
+        "default": "Chroma",
+        "options": [
+          "RGB",
+          "HSL",
+          "Chroma",
+          "Hue"
+        ],
+        "label": "Color Matching",
+        "group": "Color Selection",
+        "animatable": false,
+        "description": "How pixels are compared with Selected Color: RGB = normalized Euclidean RGB distance; HSL = hue/saturation/lightness distance with hue weighted by min saturation; Chroma = hue and saturation only; Hue = circular hue distance only."
+      },
+      {
+        "name": "selected_color",
+        "type": "color",
+        "default": "#3a7bd5",
+        "label": "Color",
+        "group": "Color Selection",
+        "description": "Target color whose range is selected for correction (eyedropper color). Default sky blue #3a7bd5."
+      },
+      {
+        "name": "color_range",
+        "type": "float",
+        "default": 25,
+        "min": 0,
+        "max": 100,
+        "label": "Color Range",
+        "group": "Color Selection",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Radius of the selected color range in normalized 0..1 distance (color_range/100). 0 applies corrections only to pixels exactly matching Selected Color; larger values include a wider range of colors."
+      },
+      {
+        "name": "blend",
+        "type": "float",
+        "default": 25,
+        "min": 0,
+        "max": 100,
+        "label": "Blend",
+        "group": "Color Selection",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Softness/feather between selected and unselected colors. Feather width = blend/100 around the Color Range threshold (half inside, half outside); 0 produces a hard matte edge. Ignored when Color Range is 0."
+      },
+      {
+        "name": "blur_matte",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 100,
+        "label": "Blur Matte",
+        "group": "Color Selection",
+        "unit": "pixels",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Softens the selection matte with a normalized low-tap 5-point cross kernel at offsets of round(blur_matte) pixels (centre 0.4, four neighbours 0.15 each). 0 = no matte blur."
+      },
+      {
+        "name": "choke",
+        "type": "float",
+        "default": 0,
+        "min": -100,
+        "max": 100,
+        "label": "Choke",
+        "group": "Color Selection",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Analytic matte choke. Positive values tighten the matte (threshold transfer with offset 0.5*choke/100); negative values expand non-zero matte regions (gain 1 + 0.75*(-choke/100)). 0 = unchanged."
+      },
+      {
+        "name": "reverse_color_range",
+        "type": "bool",
+        "default": false,
+        "label": "Reverse Color Range",
+        "group": "Color Selection",
+        "animatable": false,
+        "description": "Invert the matte so pixels outside the selected color range are corrected and matching colors are protected."
+      },
+      {
+        "name": "brightness",
+        "type": "float",
+        "default": 8,
+        "min": -100,
+        "max": 100,
+        "label": "Brightness",
+        "group": "Color Correction",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Additive brightness applied inside the matte: adds brightness/100 * 0.5 to RGB. Positive brightens, negative darkens; default +8."
+      },
+      {
+        "name": "contrast",
+        "type": "float",
+        "default": 0,
+        "min": -100,
+        "max": 100,
+        "label": "Contrast",
+        "group": "Color Correction",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Contrast gain around mid-grey 0.5 inside the matte: gain = 1 + contrast/100 (0 at -100, 2 at +100)."
+      },
+      {
+        "name": "hue",
+        "type": "float",
+        "default": 0,
+        "min": -180,
+        "max": 180,
+        "label": "Hue",
+        "group": "Color Correction",
+        "unit": "degrees",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Cycles colors inside the matte around the color wheel in degrees using a closed-form hue-rotation matrix."
+      },
+      {
+        "name": "hue_fine",
+        "type": "int",
+        "default": 0,
+        "min": -180,
+        "max": 180,
+        "label": "Hue Fine Control",
+        "group": "Color Correction",
+        "unit": "degrees",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Integer-degree fine trim added to Hue (total hue shift = hue + hue_fine)."
+      },
+      {
+        "name": "saturation",
+        "type": "float",
+        "default": 25,
+        "min": -100,
+        "max": 100,
+        "label": "Saturation",
+        "group": "Color Correction",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Scales chroma around Rec.709 luminance inside the matte by 1 + saturation/100. Positive saturates, negative desaturates (-100 = grey); default +25."
+      },
+      {
+        "name": "output_black",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 100,
+        "label": "Output Black",
+        "group": "Color Correction",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Output level mapped from input black 0 (output_black/100). Default 0 leaves blacks unchanged; raising lifts the black point inside the matte."
+      },
+      {
+        "name": "output_white",
+        "type": "float",
+        "default": 100,
+        "min": 0,
+        "max": 100,
+        "label": "Output White",
+        "group": "Color Correction",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Output level mapped from input white 1 (output_white/100). Default 100 leaves whites unchanged; lowering compresses whites inside the matte."
+      },
+      {
+        "name": "blur_amount",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 100,
+        "label": "Blur Amount",
+        "group": "Blur",
+        "unit": "pixels",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Amount of low-tap blur applied to the selected region. Uses a normalized 5-point cross kernel with offsets of max(1, round(blur_amount)) pixels. Active only when Blur is Post Correct or Pre Correct; 0 = off."
+      },
+      {
+        "name": "blur",
+        "type": "enum",
+        "default": "Off",
+        "options": [
+          "Post Correct",
+          "Pre Correct",
+          "Off"
+        ],
+        "label": "Blur",
+        "group": "Blur",
+        "animatable": false,
+        "description": "When to apply Blur Amount. Post Correct blurs the selected source color before color correction is applied. Pre Correct applies color correction first, then blurs the corrected selected color. Off disables image blur."
+      },
+      {
+        "name": "blur_quality",
+        "type": "enum",
+        "default": "Medium",
+        "options": [
+          "Box",
+          "Low",
+          "Medium",
+          "High",
+          "Highest"
+        ],
+        "label": "Blur Quality",
+        "group": "Blur",
+        "animatable": false,
+        "description": "Documented blur quality menu kept for control parity. NinoCut uses the same deterministic low-tap 5-point cross kernel for every option, so quality does not change output."
+      },
+      {
+        "name": "mix_with_original",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 100,
+        "label": "Mix with Original",
+        "group": "Effect Controls",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Blends the filtered Output back toward the original source. 0 = fully filtered, 100 = original source. Does not affect diagnostic views."
+      }
+    ],
+    "output": {
+      "formats": [
+        "rgba8"
+      ],
+      "dimensions": "same"
+    },
+    "presets": [
+      {
+        "name": "blue_sky_boost",
+        "description": "Default-style deep blue sky enhancement: Chroma match on #3a7bd5, Range 28, Blend 25, brightness +8, contrast +4, saturation +35.",
+        "params": {
+          "view": "Output",
+          "color_matching": "Chroma",
+          "selected_color": "#3a7bd5",
+          "color_range": 28,
+          "blend": 25,
+          "blur_matte": 0,
+          "choke": 0,
+          "reverse_color_range": false,
+          "brightness": 8,
+          "contrast": 4,
+          "hue": 0,
+          "hue_fine": 0,
+          "saturation": 35,
+          "output_black": 0,
+          "output_white": 100,
+          "blur_amount": 0,
+          "blur": "Off",
+          "blur_quality": "Medium",
+          "mix_with_original": 0
+        }
+      },
+      {
+        "name": "skin_tone_warm",
+        "description": "Warm and gently lift skin tones selected by HSL around #d99a7c with +3 degree hue turn and +8% saturation.",
+        "params": {
+          "color_matching": "HSL",
+          "selected_color": "#d99a7c",
+          "color_range": 18,
+          "blend": 35,
+          "blur_matte": 0,
+          "choke": 0,
+          "reverse_color_range": false,
+          "brightness": 6,
+          "contrast": 0,
+          "hue": 3,
+          "hue_fine": 0,
+          "saturation": 8,
+          "output_black": 0,
+          "output_white": 100,
+          "blur_amount": 0,
+          "blur": "Off",
+          "mix_with_original": 0
+        }
+      },
+      {
+        "name": "lush_foliage",
+        "description": "Select greens by Hue around #5a9a4a, then enrich them with -5 degree hue, +30% saturation and +8% contrast.",
+        "params": {
+          "color_matching": "Hue",
+          "selected_color": "#5a9a4a",
+          "color_range": 22,
+          "blend": 30,
+          "brightness": 2,
+          "contrast": 8,
+          "hue": -5,
+          "hue_fine": 0,
+          "saturation": 30,
+          "output_black": 0,
+          "output_white": 100,
+          "reverse_color_range": false,
+          "blur_amount": 0,
+          "blur": "Off",
+          "mix_with_original": 0
+        }
+      },
+      {
+        "name": "red_rescue",
+        "description": "RGB-range selection around #d93a3a with +22% saturation, +6% brightness and +6% contrast.",
+        "params": {
+          "color_matching": "RGB",
+          "selected_color": "#d93a3a",
+          "color_range": 28,
+          "blend": 30,
+          "brightness": 6,
+          "contrast": 6,
+          "hue": 0,
+          "hue_fine": 0,
+          "saturation": 22,
+          "output_black": 0,
+          "output_white": 100,
+          "reverse_color_range": false,
+          "blur_amount": 0,
+          "blur": "Off",
+          "mix_with_original": 0
+        }
+      },
+      {
+        "name": "teal_uniform",
+        "description": "HSL selection around teal #2aa6a6, shifted -12 degrees with +15% saturation and +5% contrast.",
+        "params": {
+          "color_matching": "HSL",
+          "selected_color": "#2aa6a6",
+          "color_range": 35,
+          "blend": 40,
+          "brightness": 0,
+          "contrast": 5,
+          "hue": -12,
+          "hue_fine": 0,
+          "saturation": 15,
+          "output_black": 0,
+          "output_white": 100,
+          "reverse_color_range": false,
+          "blur_amount": 0,
+          "blur": "Off",
+          "mix_with_original": 0
+        }
+      },
+      {
+        "name": "desaturate_yellows",
+        "description": "Hue-only selection around yellow #e7d34a, desaturated by -65% with Range 24.",
+        "params": {
+          "color_matching": "Hue",
+          "selected_color": "#e7d34a",
+          "color_range": 24,
+          "blend": 30,
+          "brightness": 0,
+          "contrast": 0,
+          "hue": 0,
+          "hue_fine": 0,
+          "saturation": -65,
+          "output_black": 0,
+          "output_white": 100,
+          "reverse_color_range": false,
+          "blur_amount": 0,
+          "blur": "Off",
+          "mix_with_original": 0
+        }
+      },
+      {
+        "name": "matte_preview",
+        "description": "Diagnostic Matte view of the blue Chroma selection with 2 px Blur Matte and +10% choke.",
+        "params": {
+          "view": "Matte",
+          "color_matching": "Chroma",
+          "selected_color": "#3a7bd5",
+          "color_range": 30,
+          "blend": 25,
+          "blur_matte": 2,
+          "choke": 10,
+          "reverse_color_range": false,
+          "brightness": 8,
+          "contrast": 0,
+          "hue": 0,
+          "hue_fine": 0,
+          "saturation": 25,
+          "output_black": 0,
+          "output_white": 100
+        }
+      },
+      {
+        "name": "reverse_protect_skin",
+        "description": "Reverse Color Range protects skin-like colors around #d99a7c (Chroma Range 20) and desaturates everything else by -45%.",
+        "params": {
+          "color_matching": "Chroma",
+          "selected_color": "#d99a7c",
+          "color_range": 20,
+          "blend": 30,
+          "blur_matte": 0,
+          "choke": 0,
+          "reverse_color_range": true,
+          "brightness": 0,
+          "contrast": 0,
+          "hue": 0,
+          "hue_fine": 0,
+          "saturation": -45,
+          "output_black": 0,
+          "output_white": 100,
+          "blur_amount": 0,
+          "blur": "Off",
+          "mix_with_original": 0
+        }
+      },
+      {
+        "name": "soft_blue_matte",
+        "description": "Softer blue selection with Range 32, Blend 35, 3 px matte blur, +25% choke, +5% brightness, +8% contrast and +28% saturation.",
+        "params": {
+          "color_matching": "Chroma",
+          "selected_color": "#4a8fd8",
+          "color_range": 32,
+          "blend": 35,
+          "blur_matte": 3,
+          "choke": 25,
+          "reverse_color_range": false,
+          "brightness": 5,
+          "contrast": 8,
+          "hue": 0,
+          "hue_fine": 0,
+          "saturation": 28,
+          "output_black": 0,
+          "output_white": 100,
+          "blur_amount": 0,
+          "blur": "Off",
+          "mix_with_original": 0
+        }
+      },
+      {
+        "name": "post_blur_selected",
+        "description": "Blurs the selected blue source region by 6 px before correction (Post Correct), then applies mild brightness, contrast and saturation.",
+        "params": {
+          "color_matching": "Chroma",
+          "selected_color": "#3a7bd5",
+          "color_range": 35,
+          "blend": 30,
+          "blur_matte": 0,
+          "choke": 0,
+          "reverse_color_range": false,
+          "brightness": 4,
+          "contrast": 5,
+          "hue": 0,
+          "hue_fine": 0,
+          "saturation": 15,
+          "output_black": 0,
+          "output_white": 100,
+          "blur_amount": 6,
+          "blur": "Post Correct",
+          "blur_quality": "High",
+          "mix_with_original": 0
+        }
+      }
+    ]
+  }
+}

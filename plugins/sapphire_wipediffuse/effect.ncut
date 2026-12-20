@@ -1,0 +1,94 @@
+// WipeDiffuse - NinoCut MainFX (v3)
+// Clean-room remake of the documented Boris FX Sapphire 2027 WipeDiffuse (S_WipeDiffuse) transition.
+// Direct single-pass shader: directional wipe along Angle. Blocks of pixels (cell size from Diffuse Amount and frame width)
+// are ordered by their linear front position plus a deterministic per-block jitter spread across Edge Width.
+// Blocks within half Edge Width of the wipe front form the transition area and are nearest-sampled as pixel-diffused
+// blocks (block center plus per-block jitter); outside it each pixel samples itself. Wrap X/Y and Crop Top/Bottom/Left/Right
+// remap samples outside the cropped region (No = transparent black, Tile = repeat, Reflect = mirror).
+output rgba8;
+
+fn wd_wrapc(u, lo, hi, mode) =
+  (mode < 0.5) ? clamp(u, lo, hi) :
+  ((mode < 1.5) ? clamp(lo + fract((u - lo) / (hi - lo + 1.0)) * (hi - lo + 1.0), lo, hi) :
+    clamp(lo + min(fract((u - lo) / (2.0 * max(hi - lo, 0.5))) * 2.0 * max(hi - lo, 0.5), 2.0 * max(hi - lo, 0.5) - fract((u - lo) / (2.0 * max(hi - lo, 0.5))) * 2.0 * max(hi - lo, 0.5)), lo, hi));
+
+shader {
+  let wd_prog = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let wd_tot = duration * fps;
+    wd_prog = (wd_tot > 1.000001) ? clamp(frame / (wd_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let wd_pe = wd_prog;
+  if (param_enum_is("transition_dir", "Wipe On from Bg")) {
+    wd_pe = 1.0 - wd_prog;
+  }
+
+  if (wd_pe <= 0.000001) {
+    r = r;
+    g = g;
+    b = b;
+    a = a;
+  } else if (wd_pe >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    let wd_w = max(width, 1.0);
+    let wd_h = max(height, 1.0);
+    let wd_xmax = wd_w - 1.0;
+    let wd_ymax = wd_h - 1.0;
+
+    // Wipe direction projection at the block center, normalized to the frame span along Angle.
+    let wd_ang = radians(clamp(param("angle"), -360.0, 360.0));
+    let wd_dx = cos(wd_ang);
+    let wd_dy = sin(wd_ang);
+    let wd_pmin = min(0.0, wd_xmax * wd_dx) + min(0.0, wd_ymax * wd_dy);
+    let wd_pmax = max(0.0, wd_xmax * wd_dx) + max(0.0, wd_ymax * wd_dy);
+    let wd_span = max(wd_pmax - wd_pmin, 0.0001);
+
+    // Diffusion block grid: square pixel cells whose size is proportional to frame width and Diffuse Amount.
+    let wd_amt = clamp(param("diffuse_amount"), 0.0, 4.0);
+    let wd_ew = clamp(param("edge_width"), 0.0138, 4.0);
+    let wd_cell = max(1.0, wd_amt * wd_w / 80.0);
+    let wd_col = floor(x / wd_cell);
+    let wd_row = floor(y / wd_cell);
+    let wd_bx = clamp((wd_col + 0.5) * wd_cell - 0.5, 0.0, wd_xmax);
+    let wd_by = clamp((wd_row + 0.5) * wd_cell - 0.5, 0.0, wd_ymax);
+
+    // Per-block switch order: linear front position + uniform jitter across Edge Width, clamped to 0..1.
+    let wd_tc = clamp((wd_bx * wd_dx + wd_by * wd_dy - wd_pmin) / wd_span, 0.0, 1.0);
+    let wd_hq = hash3(wd_col + 0.5, wd_row + 0.5, 13.7);
+    let wd_ord = clamp(wd_tc + (wd_hq - 0.5) * wd_ew, 0.0, 1.0);
+
+    // Transition area: blocks within half Edge Width of the wipe front are pixel-diffused.
+    let wd_inband = (abs(wd_ord - wd_pe) <= 0.5 * wd_ew);
+    let wd_jit = clamp(wd_amt, 0.0, 1.0) * max(wd_cell - 1.0, 0.0) * 0.75;
+    let wd_hjx = hash3(wd_col + 0.5, wd_row + 0.5, 71.3);
+    let wd_hjy = hash3(wd_col + 0.5, wd_row + 0.5, 129.1);
+    let wd_sx = wd_inband ? (wd_bx + (wd_hjx - 0.5) * wd_jit) : x;
+    let wd_sy = wd_inband ? (wd_by + (wd_hjy - 0.5) * wd_jit) : y;
+
+    // Crop rectangle (pixel bounds) and wrap mode per axis: 0 No, 1 Tile, 2 Reflect.
+    let wd_cl = floor(clamp(param("crop_left"), 0.0, 0.45) * wd_w + 0.5);
+    let wd_cr = max(wd_xmax - floor(clamp(param("crop_right"), 0.0, 0.45) * wd_w + 0.5), wd_cl);
+    let wd_ct = floor(clamp(param("crop_top"), 0.0, 0.45) * wd_h + 0.5);
+    let wd_cb = max(wd_ymax - floor(clamp(param("crop_bottom"), 0.0, 0.45) * wd_h + 0.5), wd_ct);
+    let wd_mxmode = floor(param_enum("wrap_x") + 0.5);
+    let wd_mymode = floor(param_enum("wrap_y") + 0.5);
+    let wd_mx = wd_wrapc(wd_sx, wd_cl, wd_cr, wd_mxmode);
+    let wd_my = wd_wrapc(wd_sy, wd_ct, wd_cb, wd_mymode);
+
+    // Wrap = No exposes transparent borders outside the cropped region; Tile and Reflect always fill them.
+    let wd_okx = (wd_mxmode > 0.5) || (wd_sx >= wd_cl - 0.5 && wd_sx <= wd_cr + 0.5);
+    let wd_oky = (wd_mymode > 0.5) || (wd_sy >= wd_ct - 0.5 && wd_sy <= wd_cb + 0.5);
+    let wd_ok = wd_okx && wd_oky;
+    let wd_ist = (wd_ord <= wd_pe);
+
+    // Pick the clip: `to` once the block order is reached, otherwise source; nearest samples only.
+    r = wd_ok ? (wd_ist ? input_r("to", wd_mx, wd_my, 0.0, 0.0) : input_r("source", wd_mx, wd_my, 0.0, 0.0)) : 0.0;
+    g = wd_ok ? (wd_ist ? input_g("to", wd_mx, wd_my, 0.0, 0.0) : input_g("source", wd_mx, wd_my, 0.0, 0.0)) : 0.0;
+    b = wd_ok ? (wd_ist ? input_b("to", wd_mx, wd_my, 0.0, 0.0) : input_b("source", wd_mx, wd_my, 0.0, 0.0)) : 0.0;
+    a = wd_ok ? (wd_ist ? input_a("to", wd_mx, wd_my, 0.0, 0.0) : input_a("source", wd_mx, wd_my, 0.0, 0.0)) : 0.0;
+  }
+}

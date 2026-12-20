@@ -1,0 +1,242 @@
+// TextureNoiseEmboss - NinoCut MainFX (v3)
+// Clean-room remake of Boris FX Sapphire 2027 TextureNoiseEmboss (S_TextureNoiseEmboss) from public documentation.
+// Bounded 1..10 octave fractal noise height field sampled at the pixel and two finite-difference neighbours,
+// thresholded/shaped into a bump map, lit with diffuse + Blinn-style specular shading, combined and masked.
+output rgba8;
+
+fn ne_ramp(a0, a1, a2, a3, a4, tt, f1, f2, f3) =
+  ((f1 < 0.5) && (f2 < 0.5) && (f3 < 0.5)) ? mix(a0, a4, tt) :
+  ((f1 > 0.5) && (f2 < 0.5) && (f3 < 0.5)) ? ((tt < 0.5) ? mix(a0, a1, tt * 2.0) : mix(a1, a4, (tt - 0.5) * 2.0)) :
+  ((f1 < 0.5) && (f2 > 0.5) && (f3 < 0.5)) ? ((tt < 0.5) ? mix(a0, a2, tt * 2.0) : mix(a2, a4, (tt - 0.5) * 2.0)) :
+  ((f1 < 0.5) && (f2 < 0.5) && (f3 > 0.5)) ? ((tt < 0.5) ? mix(a0, a3, tt * 2.0) : mix(a3, a4, (tt - 0.5) * 2.0)) :
+  (f3 < 0.5) ? ((tt < 0.33333334) ? mix(a0, a1, tt * 3.0) : ((tt < 0.6666667) ? mix(a1, a2, (tt - 0.33333334) * 3.0) : mix(a2, a4, (tt - 0.6666667) * 3.0))) :
+  (f2 < 0.5) ? ((tt < 0.33333334) ? mix(a0, a1, tt * 3.0) : ((tt < 0.6666667) ? mix(a1, a3, (tt - 0.33333334) * 3.0) : mix(a3, a4, (tt - 0.6666667) * 3.0))) :
+  (f1 < 0.5) ? ((tt < 0.33333334) ? mix(a0, a2, tt * 3.0) : ((tt < 0.6666667) ? mix(a2, a3, (tt - 0.33333334) * 3.0) : mix(a3, a4, (tt - 0.6666667) * 3.0))) :
+  ((tt < 0.25) ? mix(a0, a1, tt * 4.0) : ((tt < 0.5) ? mix(a1, a2, (tt - 0.25) * 4.0) : ((tt < 0.75) ? mix(a2, a3, (tt - 0.5) * 4.0) : mix(a3, a4, (tt - 0.75) * 4.0))));
+
+// Mask passes: optional Mask input -> monochrome matte (Luma of straight RGB, or Alpha), capped 5-tap separable blur.
+pass ne_mask_prep : rgba32f {
+  let ne_mp = 0.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    let ne_mpa = clamp(input_a("mask", x, y, 0.0, 0.0), 0.0, 1.0);
+    if (param_enum_is("mask_use", "Alpha")) {
+      ne_mp = ne_mpa;
+    } else {
+      let ne_minv = (ne_mpa > 0.00001) ? (1.0 / ne_mpa) : 0.0;
+      let ne_mr = clamp(input_r("mask", x, y, 0.0, 0.0) * ne_minv, 0.0, 1.0);
+      let ne_mg = clamp(input_g("mask", x, y, 0.0, 0.0) * ne_minv, 0.0, 1.0);
+      let ne_mb = clamp(input_b("mask", x, y, 0.0, 0.0) * ne_minv, 0.0, 1.0);
+      ne_mp = clamp(0.2126 * ne_mr + 0.7152 * ne_mg + 0.0722 * ne_mb, 0.0, 1.0);
+    }
+  }
+  r = ne_mp;
+  g = ne_mp;
+  b = ne_mp;
+  a = 1.0;
+}
+
+pass ne_mask_h : rgba32f {
+  let ne_mhs = clamp(param("blur_mask"), 0.0, 100.0);
+  let ne_mha = 0.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    if (ne_mhs < 0.0001) {
+      ne_mha = pass_r("ne_mask_prep", 0.0, 0.0, 1.0, 0.0);
+    } else {
+      let ne_mhw = 0.0;
+      for (let ne_mhi = -2.0; ne_mhi <= 2.0; ne_mhi = ne_mhi + 1.0) {
+        let ne_mhwt = exp(-0.5 * ne_mhi * ne_mhi);
+        ne_mhw = ne_mhw + ne_mhwt;
+        ne_mha = ne_mha + ne_mhwt * pass_r("ne_mask_prep", ne_mhi * ne_mhs, 0.0, 1.0, 0.0);
+      }
+      ne_mha = ne_mha / max(ne_mhw, 0.000001);
+    }
+  }
+  r = clamp(ne_mha, 0.0, 1.0);
+  g = clamp(ne_mha, 0.0, 1.0);
+  b = clamp(ne_mha, 0.0, 1.0);
+  a = 1.0;
+}
+
+pass ne_mask_v : rgba32f {
+  let ne_mvs = clamp(param("blur_mask"), 0.0, 100.0);
+  let ne_mva = 0.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    if (ne_mvs < 0.0001) {
+      ne_mva = pass_r("ne_mask_h", 0.0, 0.0, 1.0, 0.0);
+    } else {
+      let ne_mvw = 0.0;
+      for (let ne_mvi = -2.0; ne_mvi <= 2.0; ne_mvi = ne_mvi + 1.0) {
+        let ne_mvwt = exp(-0.5 * ne_mvi * ne_mvi);
+        ne_mvw = ne_mvw + ne_mvwt;
+        ne_mva = ne_mva + ne_mvwt * pass_r("ne_mask_h", 0.0, ne_mvi * ne_mvs, 1.0, 0.0);
+      }
+      ne_mva = ne_mva / max(ne_mvw, 0.000001);
+    }
+  }
+  r = clamp(ne_mva, 0.0, 1.0);
+  g = clamp(ne_mva, 0.0, 1.0);
+  b = clamp(ne_mva, 0.0, 1.0);
+  a = 1.0;
+}
+
+shader {
+  let ne_w = max(width, 1.0);
+  let ne_h = max(height, 1.0);
+  let ne_min = min(ne_w, ne_h);
+  let ne_freq = clamp(param("frequency"), 0.1, 100.0);
+  let ne_relx = clamp(param("frequency_rel_x"), 0.01, 100.0);
+  let ne_oct = clamp(floor(param("octaves") + 0.5), 1.0, 10.0);
+  let ne_sd = clamp(param("seed"), 0.0, 10000.0) * 53.0 + 3.0;
+  let ne_bscale = clamp(param("bumps_scale"), -8.0, 8.0);
+  let ne_bthr = clamp(param("bumps_threshold"), 0.0, 4.0);
+  let ne_bsmooth = clamp(param("bumps_smooth"), 0.0, 8.0);
+  let ne_shx = clamp(param_x("shift"), -100.0, 100.0);
+  let ne_shy = clamp(param_y("shift"), -100.0, 100.0);
+
+  // Noise-space coordinates (Frequency and Frequency Rel X) in frame units.
+  let ne_u = ((x - (ne_w - 1.0) * 0.5) / ne_min + ne_shx) * ne_freq * ne_relx;
+  let ne_v = ((y - (ne_h - 1.0) * 0.5) / ne_min + ne_shy) * ne_freq;
+  // Finite-difference step corresponding to 0.75 pixels in each noise axis (no sampling loops).
+  let ne_ex = 0.75 * ne_freq * ne_relx / ne_min;
+  let ne_ey = 0.75 * ne_freq / ne_min;
+
+  // Bounded 1..10 octave fractal height at pixel and two neighbouring points.
+  // Bumps Smooth analytically attenuates higher-octave amplitude (spectral low-pass, no blur taps).
+  let ne_h0 = 0.0;
+  let ne_hx = 0.0;
+  let ne_hy = 0.0;
+  let ne_ws = 0.0;
+  let ne_a = 1.0;
+  let ne_f = 1.0;
+  for (let ne_k = 0.0; ne_k < ne_oct; ne_k = ne_k + 1.0) {
+    let ne_att = ne_a / (1.0 + ne_bsmooth * 0.65 * ne_k * ne_k);
+    let ne_wx = ne_u * ne_f;
+    let ne_wy = ne_v * ne_f;
+    let ne_wz = ne_sd * 0.37 + ne_k * 3.71;
+    let ne_os = ne_sd + ne_k * 17.31;
+    ne_h0 = ne_h0 + ne_att * noise3(ne_wx, ne_wy, ne_wz, ne_os);
+    ne_hx = ne_hx + ne_att * noise3(ne_wx + ne_ex * ne_f, ne_wy, ne_wz, ne_os);
+    ne_hy = ne_hy + ne_att * noise3(ne_wx, ne_wy + ne_ey * ne_f, ne_wz, ne_os);
+    ne_ws = ne_ws + ne_att;
+    ne_a = ne_a * 0.5;
+    ne_f = ne_f * 2.0;
+  }
+  let ne_invws = 1.0 / max(ne_ws, 0.000001);
+  let ne_hn = ne_h0 * ne_invws;
+  // Bumps Threshold creates flat lake areas: heights below threshold are clamped flat before slope evaluation.
+  let ne_b0 = max(ne_hn - ne_bthr, 0.0);
+  let ne_bx = max(ne_hx * ne_invws - ne_bthr, 0.0);
+  let ne_by = max(ne_hy * ne_invws - ne_bthr, 0.0);
+  let ne_gnorm = 1.0 / (1.0 + 0.45 * (ne_oct - 1.0));
+  let ne_gain = ne_bscale * 0.55 * ne_gnorm;
+  let ne_tx = -((ne_bx - ne_b0) / max(ne_ex, 0.0000001)) * ne_gain;
+  let ne_ty = -((ne_by - ne_b0) / max(ne_ey, 0.0000001)) * ne_gain;
+  let ne_nl = sqrt(ne_tx * ne_tx + ne_ty * ne_ty + 1.0);
+  let ne_nx = ne_tx / ne_nl;
+  let ne_ny = ne_ty / ne_nl;
+  let ne_nz = 1.0 / ne_nl;
+
+  // Light Dir (X, Y); derive Z inside a unit sphere (clamped >= 0.05) and normalise.
+  let ne_ldx = clamp(param_x("light_dir"), -8.0, 8.0);
+  let ne_ldy = clamp(param_y("light_dir"), -8.0, 8.0);
+  let ne_ldz = sqrt(max(1.0 - ne_ldx * ne_ldx - ne_ldy * ne_ldy, 0.05));
+  let ne_li = 1.0 / sqrt(ne_ldx * ne_ldx + ne_ldy * ne_ldy + ne_ldz * ne_ldz);
+  let ne_lx = ne_ldx * ne_li;
+  let ne_ly = ne_ldy * ne_li;
+  let ne_lz = ne_ldz * ne_li;
+  let ne_ndl = max(ne_nx * ne_lx + ne_ny * ne_ly + ne_nz * ne_lz, 0.0);
+  // Flat surface (N = +Z) gives diffuse = 1.0; slopes darken to shadow or lift into light.
+  let ne_diff = clamp(0.30 + 0.70 * (ne_ndl / max(ne_lz, 0.05)), 0.0, 2.2);
+
+  // Blinn-style specular highlight: Hilight Size controls exponent (larger = broader highlight).
+  let ne_hs = clamp(param("hilight_size"), 0.1, 8.0);
+  let ne_spow = clamp(4.0 / (ne_hs * ne_hs), 0.5, 256.0);
+  let ne_hvx = ne_lx;
+  let ne_hvy = ne_ly;
+  let ne_hvz = ne_lz + 1.0;
+  let ne_hi = 1.0 / sqrt(ne_hvx * ne_hvx + ne_hvy * ne_hvy + ne_hvz * ne_hvz);
+  let ne_ndh = max(ne_nx * ne_hvx * ne_hi + ne_ny * ne_hvy * ne_hi + ne_nz * ne_hvz * ne_hi, 0.0);
+  let ne_spec = pow(ne_ndh, ne_spow) * clamp(param("hilight_brightness"), 0.0, 1.0);
+
+  let ne_sr = clamp(param_r("surface_color"), 0.0, 8.0);
+  let ne_sg = clamp(param_g("surface_color"), 0.0, 8.0);
+  let ne_sb = clamp(param_b("surface_color"), 0.0, 8.0);
+  let ne_lr = clamp(param_r("light_color"), 0.0, 8.0);
+  let ne_lg = clamp(param_g("light_color"), 0.0, 8.0);
+  let ne_lb = clamp(param_b("light_color"), 0.0, 8.0);
+  let ne_bri = clamp(param("brightness"), 0.0, 8.0);
+  let ne_tr = clamp((ne_sr * ne_lr * ne_diff + ne_lr * ne_spec * 0.85) * ne_bri, 0.0, 1.0);
+  let ne_tg = clamp((ne_sg * ne_lg * ne_diff + ne_lg * ne_spec * 0.85) * ne_bri, 0.0, 1.0);
+  let ne_tb = clamp((ne_sb * ne_lb * ne_diff + ne_lb * ne_spec * 0.85) * ne_bri, 0.0, 1.0);
+
+  // Background layer: optional background input, else the implicit source.
+  let ne_bgon = input_available("background");
+  let ne_br0 = ne_bgon ? input_r("background", x, y, 0.0, 0.0) : r;
+  let ne_bg0 = ne_bgon ? input_g("background", x, y, 0.0, 0.0) : g;
+  let ne_bb0 = ne_bgon ? input_b("background", x, y, 0.0, 0.0) : b;
+  let ne_ba0 = ne_bgon ? clamp(input_a("background", x, y, 0.0, 0.0), 0.0, 1.0) : clamp(a, 0.0, 1.0);
+  let ne_sa = clamp(a, 0.0, 1.0);
+  let ne_in_all = param_enum_is("input_opacity", "All Opaque");
+  let ne_in_pre = param_enum_is("input_opacity", "As Premult");
+  let ne_bi = (ne_ba0 > 0.00001) ? (1.0 / ne_ba0) : 0.0;
+  let ne_bgr0 = (ne_in_all || ne_in_pre) ? clamp(ne_br0, 0.0, 1.0) : clamp(ne_br0 * ne_bi, 0.0, 1.0);
+  let ne_bgg0 = (ne_in_all || ne_in_pre) ? clamp(ne_bg0, 0.0, 1.0) : clamp(ne_bg0 * ne_bi, 0.0, 1.0);
+  let ne_bgb0 = (ne_in_all || ne_in_pre) ? clamp(ne_bb0, 0.0, 1.0) : clamp(ne_bb0 * ne_bi, 0.0, 1.0);
+  let ne_bgb = clamp(param("bg_brightness"), 0.0, 8.0);
+  let ne_bkr = clamp(ne_bgr0 * ne_bgb, 0.0, 1.0);
+  let ne_bkg = clamp(ne_bgg0 * ne_bgb, 0.0, 1.0);
+  let ne_bkb = clamp(ne_bgb0 * ne_bgb, 0.0, 1.0);
+
+  // Combine texture with Background (straight channels).
+  let ne_cmode = param_enum("combine");
+  let ne_or = ne_tr;
+  let ne_og = ne_tg;
+  let ne_ob = ne_tb;
+  if (ne_cmode == 1.0) {
+    ne_or = ne_tr * ne_bkr;
+    ne_og = ne_tg * ne_bkg;
+    ne_ob = ne_tb * ne_bkb;
+  } else if (ne_cmode == 2.0) {
+    ne_or = ne_tr + ne_bkr;
+    ne_og = ne_tg + ne_bkg;
+    ne_ob = ne_tb + ne_bkb;
+  } else if (ne_cmode == 3.0) {
+    ne_or = ne_tr + ne_bkr - ne_tr * ne_bkr;
+    ne_og = ne_tg + ne_bkg - ne_tg * ne_bkg;
+    ne_ob = ne_tb + ne_bkb - ne_tb * ne_bkb;
+  } else if (ne_cmode == 4.0) {
+    ne_or = abs(ne_tr - ne_bkr);
+    ne_og = abs(ne_tg - ne_bkg);
+    ne_ob = abs(ne_tb - ne_bkb);
+  } else if (ne_cmode == 5.0) {
+    ne_or = (ne_bkr < 0.5) ? (2.0 * ne_bkr * ne_tr) : (1.0 - 2.0 * (1.0 - ne_bkr) * (1.0 - ne_tr));
+    ne_og = (ne_bkg < 0.5) ? (2.0 * ne_bkg * ne_tg) : (1.0 - 2.0 * (1.0 - ne_bkg) * (1.0 - ne_tg));
+    ne_ob = (ne_bkb < 0.5) ? (2.0 * ne_bkb * ne_tb) : (1.0 - 2.0 * (1.0 - ne_bkb) * (1.0 - ne_tb));
+  }
+  ne_or = clamp(ne_or, 0.0, 1.0);
+  ne_og = clamp(ne_og, 0.0, 1.0);
+  ne_ob = clamp(ne_ob, 0.0, 1.0);
+
+  // Output opacity: All Opaque forces alpha 1; Copy From Input copies source alpha.
+  let ne_oa = (param_enum_is("output_opacity", "All Opaque") || ne_in_all) ? 1.0 : ne_sa;
+
+  // Mask blend: white uses the embossed result, black keeps the Source clip.
+  let ne_use = param_bool("use_mask") && input_available("mask");
+  if (ne_use) {
+    let ne_sinv = (ne_sa > 0.00001) ? (1.0 / ne_sa) : 0.0;
+    let ne_ssr = (ne_in_all || ne_in_pre) ? clamp(r, 0.0, 1.0) : clamp(r * ne_sinv, 0.0, 1.0);
+    let ne_ssg = (ne_in_all || ne_in_pre) ? clamp(g, 0.0, 1.0) : clamp(g * ne_sinv, 0.0, 1.0);
+    let ne_ssb = (ne_in_all || ne_in_pre) ? clamp(b, 0.0, 1.0) : clamp(b * ne_sinv, 0.0, 1.0);
+    let ne_mv = clamp(pass_r("ne_mask_v", 0.0, 0.0, 1.0, 0.0), 0.0, 1.0);
+    let ne_mf = param_bool("invert_mask") ? (1.0 - ne_mv) : ne_mv;
+    ne_or = mix(ne_ssr, ne_or, ne_mf);
+    ne_og = mix(ne_ssg, ne_og, ne_mf);
+    ne_ob = mix(ne_ssb, ne_ob, ne_mf);
+  }
+
+  // Premultiplied RGBA8 output.
+  r = clamp(ne_or * ne_oa, 0.0, 1.0);
+  g = clamp(ne_og * ne_oa, 0.0, 1.0);
+  b = clamp(ne_ob * ne_oa, 0.0, 1.0);
+  a = clamp(ne_oa, 0.0, 1.0);
+}

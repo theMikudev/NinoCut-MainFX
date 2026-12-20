@@ -1,0 +1,234 @@
+// Magic Bullet Film - NinoCut MainFX clean-room remake (v3)
+// Clean-room photochemical film emulation: "My Footage Is" input curves -> temperature/tint/exposure
+// -> 22 clean-room negative-stock profiles (8 B&W-capable) -> 4 print-stock profiles
+// -> contrast/saturation/skin tone/vintage-modern grading -> procedural grain -> vignette -> strength.
+output rgba8;
+
+fn mf_luma(rr, gg, bb) = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
+fn mf_sc(vv, kk) = mix(clamp(vv, 0.0, 1.0), clamp(vv, 0.0, 1.0) * clamp(vv, 0.0, 1.0) * (3.0 - 2.0 * clamp(vv, 0.0, 1.0)), kk);
+fn mf_toe(vv, tt) = (vv < tt) ? (tt * pow(max(vv / max(tt, 0.001), 0.0), 1.0 + 2.0 * tt)) : vv;
+fn mf_shoulder(vv, kk) = (vv <= kk) ? vv : (kk + (1.0 - kk) * (1.0 - exp(-(vv - kk) / max(1.0 - kk, 0.01))));
+fn mf_max(rr, gg, bb) = max(max(rr, gg), bb);
+fn mf_min(rr, gg, bb) = min(min(rr, gg), bb);
+fn mf_hue(rr, gg, bb) =
+  (mf_max(rr, gg, bb) - mf_min(rr, gg, bb) < 0.00001) ? 0.0 :
+  ((mf_max(rr, gg, bb) == rr)
+    ? mod((gg - bb) / (mf_max(rr, gg, bb) - mf_min(rr, gg, bb)), 6.0) / 6.0
+    : ((mf_max(rr, gg, bb) == gg)
+      ? ((bb - rr) / (mf_max(rr, gg, bb) - mf_min(rr, gg, bb)) + 2.0) / 6.0
+      : ((rr - gg) / (mf_max(rr, gg, bb) - mf_min(rr, gg, bb)) + 4.0) / 6.0));
+fn mf_skin(rr, gg, bb) =
+  smoothstep(0.015, 0.04, mf_hue(rr, gg, bb)) * (1.0 - smoothstep(0.115, 0.15, mf_hue(rr, gg, bb)))
+  * smoothstep(0.04, 0.12, mf_max(rr, gg, bb) - mf_min(rr, gg, bb))
+  * smoothstep(0.08, 0.22, mf_luma(rr, gg, bb)) * (1.0 - smoothstep(0.88, 1.0, mf_luma(rr, gg, bb)));
+fn mf_dec(vv, pf) =
+  (pf == 1.0) ? mf_sc(vv, 0.38)
+  : (pf == 2.0) ? mf_sc(pow(clamp((vv - 0.05) / 0.90, 0.0, 1.0), 1.20), 0.62)
+  : vv;
+fn mf_has_bw(ss) = (ss == 6.0 || ss == 7.0) ? 1.0 : 0.0;
+
+// Clean-room negative-stock profiles (index 0..21 in manifest option order).
+fn mf_neg_sat(ss) = (ss == 0.0) ? 1.08 : (ss == 1.0) ? 1.04 : (ss == 2.0) ? 1.06 : (ss == 3.0) ? 1.02 : (ss == 4.0) ? 1.05 : (ss == 5.0) ? 1.00 : (ss == 8.0) ? 1.18 : (ss == 9.0) ? 1.20 : (ss == 10.0) ? 1.02 : (ss == 11.0) ? 1.00 : (ss == 12.0) ? 1.08 : (ss == 13.0) ? 1.14 : (ss == 14.0) ? 1.10 : (ss == 15.0) ? 1.10 : (ss == 16.0) ? 1.08 : (ss == 17.0) ? 1.05 : (ss == 18.0) ? 1.03 : (ss == 19.0) ? 1.00 : (ss == 20.0) ? 1.04 : (ss == 21.0) ? 1.06 : 1.00;
+fn mf_neg_con(ss) = (ss == 0.0) ? 1.06 : (ss == 1.0) ? 1.04 : (ss == 2.0) ? 1.05 : (ss == 3.0) ? 1.08 : (ss == 4.0) ? 1.07 : (ss == 5.0) ? 1.10 : (ss == 6.0) ? 1.32 : (ss == 7.0) ? 1.22 : (ss == 8.0) ? 1.12 : (ss == 9.0) ? 1.10 : (ss == 10.0) ? 1.04 : (ss == 11.0) ? 1.06 : (ss == 12.0) ? 1.05 : (ss == 13.0) ? 1.10 : (ss == 14.0) ? 1.06 : (ss == 15.0) ? 1.06 : (ss == 16.0) ? 1.08 : (ss == 17.0) ? 1.05 : (ss == 18.0) ? 1.07 : (ss == 19.0) ? 1.10 : (ss == 20.0) ? 1.08 : (ss == 21.0) ? 1.06 : 1.00;
+fn mf_neg_gam(ss) = (ss == 0.0) ? 0.98 : (ss == 1.0) ? 1.00 : (ss == 2.0) ? 0.99 : (ss == 3.0) ? 1.03 : (ss == 4.0) ? 1.02 : (ss == 5.0) ? 1.05 : (ss == 6.0) ? 0.95 : (ss == 7.0) ? 1.00 : (ss == 8.0) ? 0.97 : (ss == 9.0) ? 0.98 : (ss == 10.0) ? 1.00 : (ss == 11.0) ? 1.03 : (ss == 12.0) ? 0.99 : (ss == 13.0) ? 0.96 : (ss == 14.0) ? 0.99 : (ss == 15.0) ? 0.98 : (ss == 16.0) ? 1.00 : (ss == 17.0) ? 1.01 : (ss == 18.0) ? 1.02 : (ss == 19.0) ? 1.03 : (ss == 20.0) ? 1.01 : (ss == 21.0) ? 1.00 : 1.00;
+fn mf_neg_lift(ss) = (ss == 1.0) ? 0.004 : (ss == 2.0) ? 0.002 : (ss == 3.0) ? 0.010 : (ss == 4.0) ? 0.008 : (ss == 5.0) ? 0.012 : (ss == 6.0) ? 0.006 : (ss == 7.0) ? 0.004 : (ss == 8.0) ? 0.004 : (ss == 9.0) ? 0.003 : (ss == 10.0) ? 0.008 : (ss == 11.0) ? 0.010 : (ss == 12.0) ? 0.004 : (ss == 15.0) ? 0.005 : (ss == 16.0) ? 0.004 : (ss == 17.0) ? 0.006 : (ss == 18.0) ? 0.006 : (ss == 19.0) ? 0.008 : (ss == 20.0) ? 0.006 : (ss == 21.0) ? 0.004 : 0.0;
+fn mf_neg_cr(ss) = (ss == 0.0) ? 1.02 : (ss == 1.0) ? 1.02 : (ss == 2.0) ? 1.01 : (ss == 3.0) ? 0.94 : (ss == 4.0) ? 0.95 : (ss == 5.0) ? 0.92 : (ss == 8.0) ? 0.99 : (ss == 9.0) ? 1.00 : (ss == 10.0) ? 0.98 : (ss == 11.0) ? 0.93 : (ss == 12.0) ? 1.01 : (ss == 13.0) ? 0.99 : (ss == 14.0) ? 1.00 : (ss == 15.0) ? 1.03 : (ss == 16.0) ? 1.02 : (ss == 17.0) ? 1.03 : (ss == 18.0) ? 1.04 : (ss == 19.0) ? 1.04 : (ss == 20.0) ? 1.03 : (ss == 21.0) ? 1.04 : 1.00;
+fn mf_neg_cg(ss) = (ss == 8.0) ? 1.01 : (ss == 9.0) ? 1.01 : (ss == 10.0) ? 1.02 : (ss == 11.0) ? 1.00 : (ss == 12.0) ? 1.01 : (ss == 13.0) ? 1.01 : (ss == 14.0) ? 1.01 : 1.00;
+fn mf_neg_cb(ss) = (ss == 0.0) ? 0.98 : (ss == 1.0) ? 0.97 : (ss == 2.0) ? 0.98 : (ss == 3.0) ? 1.10 : (ss == 4.0) ? 1.09 : (ss == 5.0) ? 1.12 : (ss == 8.0) ? 0.99 : (ss == 9.0) ? 0.99 : (ss == 10.0) ? 1.00 : (ss == 11.0) ? 1.08 : (ss == 12.0) ? 0.97 : (ss == 13.0) ? 0.98 : (ss == 14.0) ? 0.98 : (ss == 15.0) ? 0.95 : (ss == 16.0) ? 0.96 : (ss == 17.0) ? 0.94 : (ss == 18.0) ? 0.92 : (ss == 19.0) ? 0.92 : (ss == 20.0) ? 0.93 : (ss == 21.0) ? 0.92 : 1.00;
+fn mf_neg_grain(ss) = (ss == 0.0) ? 0.80 : (ss == 1.0) ? 1.00 : (ss == 2.0) ? 0.90 : (ss == 3.0) ? 1.20 : (ss == 4.0) ? 1.10 : (ss == 5.0) ? 1.25 : (ss == 6.0) ? 1.60 : (ss == 7.0) ? 1.35 : (ss == 8.0) ? 0.90 : (ss == 9.0) ? 1.00 : (ss == 10.0) ? 1.00 : (ss == 11.0) ? 1.15 : (ss == 12.0) ? 1.05 : (ss == 13.0) ? 0.80 : (ss == 14.0) ? 0.85 : (ss == 15.0) ? 1.00 : (ss == 16.0) ? 1.05 : (ss == 17.0) ? 1.10 : (ss == 18.0) ? 1.15 : (ss == 19.0) ? 1.20 : (ss == 20.0) ? 1.10 : (ss == 21.0) ? 1.05 : 1.00;
+
+// Clean-room print-stock profiles (0 Kodak 2383, 1 Kodak 2395, 2 Fujifilm 3510, 3 Fujifilm 3521XD).
+fn mf_pr_gam(pp) = (pp == 0.0) ? 0.96 : (pp == 1.0) ? 1.00 : (pp == 2.0) ? 1.02 : 0.94;
+fn mf_pr_con(pp) = (pp == 0.0) ? 1.12 : (pp == 1.0) ? 1.06 : (pp == 2.0) ? 1.05 : 1.14;
+fn mf_pr_sat(pp) = (pp == 0.0) ? 1.04 : (pp == 1.0) ? 1.00 : (pp == 2.0) ? 0.98 : 1.08;
+fn mf_pr_toe(pp) = (pp == 0.0) ? 0.10 : (pp == 1.0) ? 0.06 : (pp == 2.0) ? 0.08 : 0.12;
+fn mf_pr_sh(pp) = (pp == 0.0) ? 0.85 : (pp == 1.0) ? 0.90 : (pp == 2.0) ? 0.88 : 0.80;
+fn mf_pr_cr(pp) = (pp == 0.0) ? 1.02 : (pp == 2.0) ? 0.98 : 1.00;
+fn mf_pr_cg(pp) = (pp == 2.0) ? 1.01 : 1.00;
+fn mf_pr_cb(pp) = (pp == 0.0) ? 0.96 : (pp == 2.0) ? 0.99 : 1.00;
+
+fn mf_vh(ix, iy, sl, sd, off) = hash3(ix * 0.731 + off + 1.37, iy * 0.911 + sd + off * 0.31, sl * 7.31 + sl * sd * 0.07 + off * 0.13) * 2.0 - 1.0;
+fn mf_vn(px, py, sz, sl, sd, off) =
+  mix(
+    mix(mf_vh(floor(px / sz), floor(py / sz), sl, sd, off), mf_vh(floor(px / sz) + 1.0, floor(py / sz), sl, sd, off), smoothstep(0.0, 1.0, fract(px / sz))),
+    mix(mf_vh(floor(px / sz), floor(py / sz) + 1.0, sl, sd, off), mf_vh(floor(px / sz) + 1.0, floor(py / sz) + 1.0, sl, sd, off), smoothstep(0.0, 1.0, fract(px / sz))),
+    smoothstep(0.0, 1.0, fract(py / sz)));
+
+shader {
+  let mf_sa = clamp(a, 0.0, 1.0);
+  let mf_inv = (mf_sa > 0.00001) ? 1.0 / mf_sa : 0.0;
+  let mf_sr = clamp(r * mf_inv, 0.0, 1.0);
+  let mf_sg = clamp(g * mf_inv, 0.0, 1.0);
+  let mf_sb = clamp(b * mf_inv, 0.0, 1.0);
+  let mf_st = clamp(param("strength"), 0.0, 100.0) / 100.0;
+
+  if ((mf_st <= 0.0001) || (mf_sa <= 0.00001)) {
+    // Neutral early-out: Strength 0 (or transparent pixel) returns the source unchanged.
+    r = clamp(sample_r(0.0, 0.0), 0.0, 1.0);
+    g = clamp(sample_g(0.0, 0.0), 0.0, 1.0);
+    b = clamp(sample_b(0.0, 0.0), 0.0, 1.0);
+    a = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+  } else {
+    // 1) My Footage Is input interpretation.
+    let mf_pf = param_enum("footage");
+    let mf_ir = mf_dec(mf_sr, mf_pf);
+    let mf_ig = mf_dec(mf_sg, mf_pf);
+    let mf_ib = mf_dec(mf_sb, mf_pf);
+    if (mf_pf > 0.5) {
+      let mf_dl = mf_luma(mf_ir, mf_ig, mf_ib);
+      let mf_fs = (mf_pf == 1.0) ? 1.05 : 1.13;
+      mf_ir = mix(mf_dl, mf_ir, mf_fs);
+      mf_ig = mix(mf_dl, mf_ig, mf_fs);
+      mf_ib = mix(mf_dl, mf_ib, mf_fs);
+    }
+
+    // 2) Exposure, color temperature (positive = warmer) and tint (positive = magenta).
+    let mf_eg = exp2(clamp(param("exposure"), -100.0, 100.0) / 50.0);
+    let mf_tp = clamp(param("color_temperature"), -100.0, 100.0) / 100.0;
+    let mf_tn = clamp(param("tint"), -100.0, 100.0) / 100.0;
+    let mf_r = clamp(mf_ir * mf_eg * (1.0 + 0.20 * mf_tp) * (1.0 + 0.05 * mf_tn), 0.0, 2.0);
+    let mf_g = clamp(mf_ig * mf_eg * (1.0 + 0.02 * mf_tp) * (1.0 - 0.16 * mf_tn), 0.0, 2.0);
+    let mf_b = clamp(mf_ib * mf_eg * (1.0 - 0.20 * mf_tp) * (1.0 + 0.05 * mf_tn), 0.0, 2.0);
+
+    // 3) Negative stock profile: B&W conversion or saturation, gamma, S-curve, lift, cast.
+    let mf_ns = clamp(param_enum("negative_stock"), 0.0, 21.0);
+    if (mf_has_bw(mf_ns) > 0.5) {
+      let mf_y = 0.36 * mf_r + 0.50 * mf_g + 0.14 * mf_b;
+      mf_r = mf_y;
+      mf_g = mf_y;
+      mf_b = mf_y;
+    } else {
+      let mf_nl = mf_luma(mf_r, mf_g, mf_b);
+      let mf_nsat = mf_neg_sat(mf_ns);
+      mf_r = mix(mf_nl, mf_r, mf_nsat);
+      mf_g = mix(mf_nl, mf_g, mf_nsat);
+      mf_b = mix(mf_nl, mf_b, mf_nsat);
+    }
+    let mf_ng = mf_neg_gam(mf_ns);
+    mf_r = pow(max(mf_r, 0.0), mf_ng);
+    mf_g = pow(max(mf_g, 0.0), mf_ng);
+    mf_b = pow(max(mf_b, 0.0), mf_ng);
+    let mf_nk = clamp((mf_neg_con(mf_ns) - 1.0) * 2.2, 0.0, 0.85);
+    mf_r = mf_sc(mf_r, mf_nk);
+    mf_g = mf_sc(mf_g, mf_nk);
+    mf_b = mf_sc(mf_b, mf_nk);
+    let mf_nlift = mf_neg_lift(mf_ns);
+    mf_r = (mf_nlift + (1.0 - mf_nlift) * mf_r) * mf_neg_cr(mf_ns);
+    mf_g = (mf_nlift + (1.0 - mf_nlift) * mf_g) * mf_neg_cg(mf_ns);
+    mf_b = (mf_nlift + (1.0 - mf_nlift) * mf_b) * mf_neg_cb(mf_ns);
+
+    // 4) Print stock profile: gamma, S-curve, toe, shoulder, saturation, cast.
+    let mf_ps = clamp(param_enum("print_stock"), 0.0, 3.0);
+    let mf_pg = mf_pr_gam(mf_ps);
+    mf_r = pow(max(mf_r, 0.0), mf_pg);
+    mf_g = pow(max(mf_g, 0.0), mf_pg);
+    mf_b = pow(max(mf_b, 0.0), mf_pg);
+    let mf_pk = clamp((mf_pr_con(mf_ps) - 1.0) * 2.4, 0.0, 0.85);
+    mf_r = mf_sc(mf_r, mf_pk);
+    mf_g = mf_sc(mf_g, mf_pk);
+    mf_b = mf_sc(mf_b, mf_pk);
+    let mf_to = mf_pr_toe(mf_ps);
+    let mf_shk = mf_pr_sh(mf_ps);
+    mf_r = mf_shoulder(mf_toe(mf_r, mf_to), mf_shk);
+    mf_g = mf_shoulder(mf_toe(mf_g, mf_to), mf_shk);
+    mf_b = mf_shoulder(mf_toe(mf_b, mf_to), mf_shk);
+    let mf_pl = mf_luma(mf_r, mf_g, mf_b);
+    let mf_psat = mf_pr_sat(mf_ps);
+    mf_r = mix(mf_pl, mf_r, mf_psat) * mf_pr_cr(mf_ps);
+    mf_g = mix(mf_pl, mf_g, mf_psat) * mf_pr_cg(mf_ps);
+    mf_b = mix(mf_pl, mf_b, mf_psat) * mf_pr_cb(mf_ps);
+    mf_r = clamp(mf_r, 0.0, 1.0);
+    mf_g = clamp(mf_g, 0.0, 1.0);
+    mf_b = clamp(mf_b, 0.0, 1.0);
+
+    // 5) User contrast and saturation.
+    let mf_uc = clamp(param("contrast"), -100.0, 100.0) / 100.0;
+    if (mf_uc > 0.0001) {
+      let mf_uk = 0.62 * mf_uc;
+      mf_r = mf_sc(mf_r, mf_uk);
+      mf_g = mf_sc(mf_g, mf_uk);
+      mf_b = mf_sc(mf_b, mf_uk);
+    } else if (mf_uc < -0.0001) {
+      let mf_uf = 1.0 + 0.72 * mf_uc;
+      mf_r = 0.5 + (mf_r - 0.5) * mf_uf;
+      mf_g = 0.5 + (mf_g - 0.5) * mf_uf;
+      mf_b = 0.5 + (mf_b - 0.5) * mf_uf;
+    }
+    let mf_us = clamp(param("saturation"), 50.0, 150.0) / 100.0;
+    if (abs(mf_us - 1.0) > 0.0001) {
+      let mf_ul = mf_luma(clamp(mf_r, 0.0, 1.0), clamp(mf_g, 0.0, 1.0), clamp(mf_b, 0.0, 1.0));
+      mf_r = mix(mf_ul, mf_r, mf_us);
+      mf_g = mix(mf_ul, mf_g, mf_us);
+      mf_b = mix(mf_ul, mf_b, mf_us);
+    }
+
+    // 6) Skin tone (positive magenta, negative green) and Vintage/Modern.
+    let mf_cr = clamp(mf_r, 0.0, 1.0);
+    let mf_cg = clamp(mf_g, 0.0, 1.0);
+    let mf_cb = clamp(mf_b, 0.0, 1.0);
+    let mf_sk = mf_skin(mf_cr, mf_cg, mf_cb);
+    let mf_skv = clamp(param("skin_tone"), -100.0, 100.0) / 100.0;
+    if ((abs(mf_skv) > 0.0001) && (mf_sk > 0.001)) {
+      let mf_skw = mf_skv * mf_sk;
+      mf_r = mf_r * (1.0 + 0.035 * mf_skw);
+      mf_g = mf_g * (1.0 - 0.115 * mf_skw);
+      mf_b = mf_b * (1.0 + 0.060 * mf_skw);
+    }
+    let mf_vm = clamp(param("vintage_modern"), -100.0, 100.0) / 100.0;
+    if (mf_vm > 0.0001) {
+      let mf_ml = clamp(mf_luma(mf_r, mf_g, mf_b), 0.0, 1.0);
+      let mf_skm = mf_skin(clamp(mf_r, 0.0, 1.0), clamp(mf_g, 0.0, 1.0), clamp(mf_b, 0.0, 1.0));
+      let mf_mw = mf_vm * 0.75;
+      mf_r = mf_r + mf_mw * (0.070 * mf_skm - 0.020 * (1.0 - mf_skm) - 0.025 * (1.0 - smoothstep(0.0, 0.5, mf_ml)));
+      mf_g = mf_g + mf_mw * (0.010 * mf_skm - 0.010 * (1.0 - mf_skm));
+      mf_b = mf_b + mf_mw * (-0.060 * mf_skm + 0.075 * (1.0 - mf_skm) + 0.055 * (1.0 - smoothstep(0.0, 0.6, mf_ml)));
+    } else if (mf_vm < -0.0001) {
+      let mf_va = -mf_vm;
+      mf_r = mf_r * (1.0 - 0.12 * mf_va) + 0.070 * mf_va;
+      mf_g = mf_g * (1.0 - 0.12 * mf_va) + 0.058 * mf_va;
+      mf_b = mf_b * (1.0 - 0.14 * mf_va) + 0.042 * mf_va;
+      let mf_vl = clamp(mf_luma(mf_r, mf_g, mf_b), 0.0, 1.0);
+      let mf_vf = 1.0 - 0.12 * mf_va;
+      mf_r = mix(mf_r, mf_vl + (mf_r - mf_vl) * mf_vf, 0.75);
+      mf_g = mix(mf_g, mf_vl + (mf_g - mf_vl) * mf_vf, 0.75);
+      mf_b = mix(mf_b, mf_vl + (mf_b - mf_vl) * mf_vf, 0.75);
+    }
+
+    // 7) Procedural frame-animated film grain (4-tap value noise, 1.6 px cells).
+    let mf_gr = clamp(param("grain"), 0.0, 100.0) / 100.0;
+    if (mf_gr > 0.0001) {
+      let mf_amp = 0.13 * mf_gr * mf_neg_grain(mf_ns);
+      let mf_sl = frame;
+      let mf_sd = 4.37;
+      let mf_nr = mf_vn(x + 0.5 + 11.0, y + 0.5 + 5.0, 1.6, mf_sl, mf_sd, 1.0);
+      let mf_ngn = mf_vn(x + 0.5 + 23.0, y + 0.5 + 17.0, 1.6, mf_sl, mf_sd, 2.0);
+      let mf_nb = mf_vn(x + 0.5 + 37.0, y + 0.5 + 29.0, 1.6, mf_sl, mf_sd, 3.0);
+      let mf_nm = 0.5 * (mf_nr + mf_ngn + mf_nb) / 3.0 + (mf_nr * 0.5 + mf_ngn * 0.3 + mf_nb * 0.2) * 0.5;
+      let mf_ngr = 0.55 * mf_nm + 0.45 * mf_nr;
+      let mf_ngg = 0.55 * mf_nm + 0.45 * mf_ngn;
+      let mf_ngb = 0.55 * mf_nm + 0.45 * mf_nb;
+      mf_r = mf_r + mf_ngr * mf_amp;
+      mf_g = mf_g + mf_ngg * mf_amp;
+      mf_b = mf_b + mf_ngb * mf_amp;
+    }
+
+    // 8) Lens vignette.
+    let mf_vg = clamp(param("vignette"), 0.0, 100.0) / 100.0;
+    if (mf_vg > 0.0001) {
+      let mf_u = ((x + 0.5) / max(width, 1.0)) * 2.0 - 1.0;
+      let mf_v = ((y + 0.5) / max(height, 1.0)) * 2.0 - 1.0;
+      let mf_vd = sqrt(mf_u * mf_u + mf_v * mf_v);
+      let mf_vw = smoothstep(0.55, 1.30, mf_vd);
+      let mf_vk = 1.0 - 0.48 * mf_vg * mf_vw;
+      mf_r = mf_r * mf_vk;
+      mf_g = mf_g * mf_vk;
+      mf_b = mf_b * mf_vk;
+    }
+
+    // 9) Strength blend and premultiply.
+    r = clamp(mix(mf_sr, clamp(mf_r, 0.0, 1.0), mf_st) * mf_sa, 0.0, 1.0);
+    g = clamp(mix(mf_sg, clamp(mf_g, 0.0, 1.0), mf_st) * mf_sa, 0.0, 1.0);
+    b = clamp(mix(mf_sb, clamp(mf_b, 0.0, 1.0), mf_st) * mf_sa, 0.0, 1.0);
+    a = mf_sa;
+  }
+}

@@ -1,0 +1,153 @@
+// HalfTone - NinoCut MainFX (v3)
+// Clean-room remake of Boris FX Sapphire 2027 HalfTone (S_HalfTone) from public documentation.
+// 2 passes total: optional mask matte + final screen. One shader-local dot evaluation per pixel;
+// optional Smooth Source uses a bounded 5-tap cross Gaussian.
+output rgba8;
+
+fn ht_luma(cr, cg, cb) = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
+
+// Circular dot mask on a rotated cell. fu/fv are local cell offsets in [-0.5, 0.5];
+// normalised radius reaches 0.707 at cell-edge midpoints and 1 at corners, so the
+// radius sqrt(eff) makes dots touch at eff = 0.5 and fill the tile at eff = 1.
+fn ht_dot(fu, fv, eff, aa) =
+  (eff <= 0.0005) ? 0.0 :
+  ((eff >= 0.9995) ? 1.0 :
+    (1.0 - smoothstep(sqrt(eff) - aa, sqrt(eff) + aa, hypot(fu, fv) * 1.41421356)));
+
+// Optional mask input -> monochrome matte (1 when disabled or missing).
+pass ht_mask : rgba32f {
+  let htm_m = 1.0;
+  if (param_bool("use_mask")) {
+    if (input_available("mask")) {
+      let htm_sig = clamp(param("blur_mask"), 0.0, 100.0);
+      let htm_off = (htm_sig >= 0.0001) ? htm_sig : 0.0;
+      let htm_acc = 0.0;
+      for (let htm_k = 0.0; htm_k < 5.0; htm_k += 1.0) {
+        let htm_ox = 0.0;
+        let htm_oy = 0.0;
+        let htm_w = 0.4;
+        if (htm_k == 1.0) { htm_ox = htm_off; htm_w = 0.15; }
+        if (htm_k == 2.0) { htm_ox = -htm_off; htm_w = 0.15; }
+        if (htm_k == 3.0) { htm_oy = htm_off; htm_w = 0.15; }
+        if (htm_k == 4.0) { htm_oy = -htm_off; htm_w = 0.15; }
+        let htm_v = 0.0;
+        if (param_enum_is("mask_use", "Alpha")) {
+          htm_v = clamp(input_a("mask", x + htm_ox, y + htm_oy, 1.0, 0.0), 0.0, 1.0);
+        } else {
+          let htm_ma = clamp(input_a("mask", x + htm_ox, y + htm_oy, 1.0, 0.0), 0.0, 1.0);
+          let htm_mi = (htm_ma > 0.00001) ? (1.0 / htm_ma) : 0.0;
+          let htm_mr = clamp(input_r("mask", x + htm_ox, y + htm_oy, 1.0, 0.0) * htm_mi, 0.0, 1.0);
+          let htm_mg = clamp(input_g("mask", x + htm_ox, y + htm_oy, 1.0, 0.0) * htm_mi, 0.0, 1.0);
+          let htm_mb = clamp(input_b("mask", x + htm_ox, y + htm_oy, 1.0, 0.0) * htm_mi, 0.0, 1.0);
+          htm_v = ht_luma(htm_mr, htm_mg, htm_mb);
+        }
+        htm_acc += htm_w * htm_v;
+      }
+      htm_m = htm_acc;
+    }
+  }
+  if (param_bool("invert_mask")) { htm_m = 1.0 - htm_m; }
+  let htm_o = clamp(htm_m, 0.0, 1.0);
+  r = htm_o;
+  g = htm_o;
+  b = htm_o;
+  a = 1.0;
+}
+
+shader {
+  // Opacity modes: Normal unpremultiplies; All Opaque / As Premult treat RGB as straight (premult-encoded).
+  let ht_all = param_enum_is("opacity", "All Opaque");
+  let ht_pre = param_enum_is("opacity", "As Premult");
+  let ht_sa = clamp(a, 0.0, 1.0);
+  let ht_si = (ht_sa > 0.00001) ? (1.0 / ht_sa) : 0.0;
+  let ht_ir = clamp(r, 0.0, 1.0);
+  let ht_ig = clamp(g, 0.0, 1.0);
+  let ht_ib = clamp(b, 0.0, 1.0);
+  let ht_sr0 = (ht_all || ht_pre) ? ht_ir : clamp(r * ht_si, 0.0, 1.0);
+  let ht_sg0 = (ht_all || ht_pre) ? ht_ig : clamp(g * ht_si, 0.0, 1.0);
+  let ht_sb0 = (ht_all || ht_pre) ? ht_ib : clamp(b * ht_si, 0.0, 1.0);
+
+  // Smooth Source: bounded 5-tap cross Gaussian, sigma = value * 0.5 * min(w,h) px.
+  let ht_ssig = clamp(param("smooth_source"), 0.0, 100.0) * 0.5 * min(width, height);
+  let ht_smr = ht_sr0;
+  let ht_smg = ht_sg0;
+  let ht_smb = ht_sb0;
+  if (ht_ssig > 0.0005) {
+    let ht_off = ht_ssig;
+    let ht_ar = 0.0;
+    let ht_ag = 0.0;
+    let ht_ab = 0.0;
+    for (let ht_k = 0.0; ht_k < 5.0; ht_k += 1.0) {
+      let ht_ox = 0.0;
+      let ht_oy = 0.0;
+      let ht_w = 0.4;
+      if (ht_k == 1.0) { ht_ox = ht_off; ht_w = 0.15; }
+      if (ht_k == 2.0) { ht_ox = -ht_off; ht_w = 0.15; }
+      if (ht_k == 3.0) { ht_oy = ht_off; ht_w = 0.15; }
+      if (ht_k == 4.0) { ht_oy = -ht_off; ht_w = 0.15; }
+      let ht_tr = input_r("source", x + ht_ox, y + ht_oy, 1.0, 0.0);
+      let ht_tg = input_g("source", x + ht_ox, y + ht_oy, 1.0, 0.0);
+      let ht_tb = input_b("source", x + ht_ox, y + ht_oy, 1.0, 0.0);
+      let ht_ta = clamp(input_a("source", x + ht_ox, y + ht_oy, 1.0, 0.0), 0.0, 1.0);
+      let ht_ti = (ht_ta > 0.00001) ? (1.0 / ht_ta) : 0.0;
+      let ht_nr = (ht_all || ht_pre) ? clamp(ht_tr, 0.0, 1.0) : clamp(ht_tr * ht_ti, 0.0, 1.0);
+      let ht_ng = (ht_all || ht_pre) ? clamp(ht_tg, 0.0, 1.0) : clamp(ht_tg * ht_ti, 0.0, 1.0);
+      let ht_nb = (ht_all || ht_pre) ? clamp(ht_tb, 0.0, 1.0) : clamp(ht_tb * ht_ti, 0.0, 1.0);
+      ht_ar += ht_w * ht_nr;
+      ht_ag += ht_w * ht_ng;
+      ht_ab += ht_w * ht_nb;
+    }
+    ht_smr = clamp(ht_ar, 0.0, 1.0);
+    ht_smg = clamp(ht_ag, 0.0, 1.0);
+    ht_smb = clamp(ht_ab, 0.0, 1.0);
+  }
+
+  // Luminance -> dot coverage. Dots Lighten lightens the pattern in both polarities.
+  let ht_l = clamp(ht_luma(ht_smr, ht_smg, ht_smb), 0.0, 1.0);
+  let ht_black = param_enum_is("dots", "Black");
+  let ht_eff0 = ht_black ? (1.0 - ht_l) : ht_l;
+  let ht_lig = clamp(param("dots_lighten"), -2.0, 2.0);
+  let ht_eff = clamp(ht_eff0 + (ht_black ? -ht_lig : ht_lig), 0.0, 1.0);
+
+  // Rotated, aspect-scaled screen cell.
+  let ht_freq = max(param("dots_frequency"), 0.01);
+  let ht_ang = radians(param("dots_angle"));
+  let ht_rw = max(param("dots_rel_width"), 0.01);
+  let ht_sharp = max(param("dots_sharpness"), 0.0);
+  let ht_aa = 0.008 + 0.30 / (1.0 + 3.0 * ht_sharp);
+  let ht_pitch = max(min(width, height) / ht_freq, 1.0);
+  let ht_cw = ht_pitch * ht_rw;
+  let ht_ch = ht_pitch;
+  let ht_px = x + 0.5 - 0.5 * width + param_x("dots_shift") * width;
+  let ht_py = y + 0.5 - 0.5 * height + param_y("dots_shift") * height;
+  let ht_sin = sin(ht_ang);
+  let ht_cos = cos(ht_ang);
+  let ht_u = (ht_px * ht_cos + ht_py * ht_sin) / ht_cw;
+  let ht_v = (ht_py * ht_cos - ht_px * ht_sin) / ht_ch;
+  let ht_fu = fract(ht_u) - 0.5;
+  let ht_fv = fract(ht_v) - 0.5;
+  let ht_m = ht_dot(ht_fu, ht_fv, ht_eff, ht_aa);
+
+  // Two-colour mapping: black mode = Color0 dots on Color1 paper; white mode = Color1 dots on Color0.
+  let ht_c1r = clamp(param_r("color1"), 0.0, 1.0);
+  let ht_c1g = clamp(param_g("color1"), 0.0, 1.0);
+  let ht_c1b = clamp(param_b("color1"), 0.0, 1.0);
+  let ht_c0r = clamp(param_r("color0"), 0.0, 1.0);
+  let ht_c0g = clamp(param_g("color0"), 0.0, 1.0);
+  let ht_c0b = clamp(param_b("color0"), 0.0, 1.0);
+  let ht_rr = ht_black ? mix(ht_c1r, ht_c0r, ht_m) : mix(ht_c0r, ht_c1r, ht_m);
+  let ht_rg = ht_black ? mix(ht_c1g, ht_c0g, ht_m) : mix(ht_c0g, ht_c1g, ht_m);
+  let ht_rb = ht_black ? mix(ht_c1b, ht_c0b, ht_m) : mix(ht_c0b, ht_c1b, ht_m);
+
+  // Optional matte blend: white = halftone result, black = original source.
+  let ht_mv = clamp(pass_r("ht_mask", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+  let ht_fr = clamp(mix(ht_sr0, ht_rr, ht_mv), 0.0, 1.0);
+  let ht_fg = clamp(mix(ht_sg0, ht_rg, ht_mv), 0.0, 1.0);
+  let ht_fb = clamp(mix(ht_sb0, ht_rb, ht_mv), 0.0, 1.0);
+
+  let ht_outa = ht_all ? 1.0 : ht_sa;
+  r = clamp(ht_fr * ht_outa, 0.0, 1.0);
+  g = clamp(ht_fg * ht_outa, 0.0, 1.0);
+  b = clamp(ht_fb * ht_outa, 0.0, 1.0);
+  a = clamp(ht_outa, 0.0, 1.0);
+}

@@ -1,0 +1,117 @@
+// BCC Tritone Dissolve - NinoCut MainFX (v3, clean-room)
+// Auto-animated tritone tint + levels/gamma + Apply Mode blend over an underlying dissolve, with hump-peaked color shifts.
+output rgba8;
+
+fn tt_ei(t) = mix(t, t * t, clamp(param("ease_in"), 0.0, 100.0) / 100.0);
+fn tt_uo(t) = mix(tt_ei(t), 1.0 - (1.0 - tt_ei(t)) * (1.0 - tt_ei(t)), clamp(param("ease_out"), 0.0, 100.0) / 100.0);
+fn tt_ease(t) = mix(tt_uo(t), tt_uo(t) * tt_uo(t) * (3.0 - 2.0 * tt_uo(t)), clamp(param("ease_mid"), 0.0, 100.0) / 100.0);
+fn tt_env(t) = pow(max(4.0 * tt_ease(t) * (1.0 - tt_ease(t)), 0.0), 1.0 + clamp(param("ease_mid"), 0.0, 100.0) / 100.0);
+fn tt_diss(t) = clamp(0.5 + (t - 0.5) / max(clamp(param("dissolve_duration"), 0.0, 100.0) / 100.0, 0.0001), 0.0, 1.0);
+fn tt_val(pr, pg, pb, pa) =
+  (pa > 0.00001) ? (
+    (param_enum("input_channel") < 0.5) ? clamp(0.2126 * pr / pa + 0.7152 * pg / pa + 0.0722 * pb / pa, 0.0, 1.0) :
+    (param_enum("input_channel") < 1.5) ? clamp(pr / pa, 0.0, 1.0) :
+    (param_enum("input_channel") < 2.5) ? clamp(pg / pa, 0.0, 1.0) :
+    (param_enum("input_channel") < 3.5) ? clamp(pb / pa, 0.0, 1.0) :
+    (param_enum("input_channel") < 4.5) ? (1.0 - clamp(0.2126 * pr / pa + 0.7152 * pg / pa + 0.0722 * pb / pa, 0.0, 1.0)) :
+    (param_enum("input_channel") < 5.5) ? (1.0 - clamp(pr / pa, 0.0, 1.0)) :
+    (param_enum("input_channel") < 6.5) ? (1.0 - clamp(pg / pa, 0.0, 1.0)) : (1.0 - clamp(pb / pa, 0.0, 1.0))
+  ) : ((param_enum("input_channel") > 3.5) ? 1.0 : 0.0);
+fn tt_blk() = clamp(param("input_black"), 0.0, 100.0) / 100.0;
+fn tt_wht() = max(clamp(param("input_white"), 0.0, 100.0) / 100.0, tt_blk() + 0.01);
+fn tt_levraw(v) = pow(clamp((v - tt_blk()) / (tt_wht() - tt_blk()), 0.0, 1.0), 1.0 / clamp(param("gamma"), 0.1, 4.0));
+fn tt_lv(v) = param_bool("reverse_colors") ? (1.0 - tt_levraw(v)) : tt_levraw(v);
+fn tt_mid() = clamp(param("midpoint"), 0.05, 0.95);
+fn tt_gr(v) = (v < tt_mid()) ? mix(param_r("shadow_color"), param_r("midpoint_color"), v / tt_mid()) : mix(param_r("midpoint_color"), param_r("highlight_color"), (v - tt_mid()) / (1.0 - tt_mid()));
+fn tt_gg(v) = (v < tt_mid()) ? mix(param_g("shadow_color"), param_g("midpoint_color"), v / tt_mid()) : mix(param_g("midpoint_color"), param_g("highlight_color"), (v - tt_mid()) / (1.0 - tt_mid()));
+fn tt_gb(v) = (v < tt_mid()) ? mix(param_b("shadow_color"), param_b("midpoint_color"), v / tt_mid()) : mix(param_b("midpoint_color"), param_b("highlight_color"), (v - tt_mid()) / (1.0 - tt_mid()));
+fn tt_blend(md, b, g) =
+  (md < 0.5) ? g :
+  (md < 1.5) ? b * g :
+  (md < 2.5) ? 1.0 - (1.0 - b) * (1.0 - g) :
+  (md < 3.5) ? ((b < 0.5) ? (2.0 * b * g) : (1.0 - 2.0 * (1.0 - b) * (1.0 - g))) :
+  (md < 4.5) ? ((1.0 - 2.0 * g) * b * b + 2.0 * g * b) :
+  (md < 5.5) ? ((g < 0.5) ? (2.0 * b * g) : (1.0 - 2.0 * (1.0 - b) * (1.0 - g))) :
+  (md < 6.5) ? min(b, g) : max(b, g);
+fn tt_wfac() = clamp(param("filter_apply_mix"), 0.0, 100.0) / 100.0 * tt_env(clamp(param("completion"), 0.0, 100.0) / 100.0);
+fn tt_mixc(base, graded) = mix(clamp(base, 0.0, 1.0), tt_blend(param_enum("apply_mode"), clamp(base, 0.0, 1.0), clamp(graded, 0.0, 1.0)), tt_wfac());
+fn tt_tr(pr, pg, pb, pa) = tt_mixc(pr, tt_gr(tt_lv(tt_val(pr, pg, pb, pa))));
+fn tt_tg(pr, pg, pb, pa) = tt_mixc(pg, tt_gg(tt_lv(tt_val(pr, pg, pb, pa))));
+fn tt_tb(pr, pg, pb, pa) = tt_mixc(pb, tt_gb(tt_lv(tt_val(pr, pg, pb, pa))));
+
+shader {
+  let td_t = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  if (td_t <= 0.000001) {
+    r = r; g = g; b = b; a = a;
+  } else if (td_t >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    let td_hump = tt_env(td_t);
+    let td_d = tt_diss(td_t);
+
+    // Straight outgoing source colors.
+    let td_sa = clamp(a, 0.0, 1.0);
+    let td_sr = (td_sa > 0.00001) ? clamp(r / td_sa, 0.0, 1.0) : 0.0;
+    let td_sg = (td_sa > 0.00001) ? clamp(g / td_sa, 0.0, 1.0) : 0.0;
+    let td_sb = (td_sa > 0.00001) ? clamp(b / td_sa, 0.0, 1.0) : 0.0;
+
+    // Straight incoming to colors.
+    let td_oa = clamp(input_a("to", x, y, 0.0, 0.0), 0.0, 1.0);
+    let td_orr = input_r("to", x, y, 0.0, 0.0);
+    let td_og = input_g("to", x, y, 0.0, 0.0);
+    let td_ob = input_b("to", x, y, 0.0, 0.0);
+    let td_or = (td_oa > 0.00001) ? clamp(td_orr / td_oa, 0.0, 1.0) : 0.0;
+    let td_ogr = (td_oa > 0.00001) ? clamp(td_og / td_oa, 0.0, 1.0) : 0.0;
+    let td_obr = (td_oa > 0.00001) ? clamp(td_ob / td_oa, 0.0, 1.0) : 0.0;
+
+    // Apply Tint To selects which clip passes through tritone/levels/apply mode.
+    let td_fr = td_sr;
+    let td_fg = td_sg;
+    let td_fb = td_sb;
+    if (!param_enum_is("apply_tint_to", "Reveal")) {
+      td_fr = tt_tr(td_sr, td_sg, td_sb, td_sa);
+      td_fg = tt_tg(td_sr, td_sg, td_sb, td_sa);
+      td_fb = tt_tb(td_sr, td_sg, td_sb, td_sa);
+    }
+    let td_gr = td_or;
+    let td_gg = td_ogr;
+    let td_gb = td_obr;
+    if (!param_enum_is("apply_tint_to", "Source")) {
+      td_gr = tt_tr(td_or, td_ogr, td_obr, td_oa);
+      td_gg = tt_tg(td_or, td_ogr, td_obr, td_oa);
+      td_gb = tt_tb(td_or, td_ogr, td_obr, td_oa);
+    }
+
+    // Duration-timed underlying dissolve on premultiplied tinted clips.
+    let td_mr = mix(td_fr * td_sa, td_gr * td_oa, td_d);
+    let td_mg = mix(td_fg * td_sa, td_gg * td_oa, td_d);
+    let td_mb = mix(td_fb * td_sa, td_gb * td_oa, td_d);
+    let td_ma = clamp(mix(td_sa, td_oa, td_d), 0.0, 1.0);
+
+    // Color Group peak shifts: hump-automated Brightness, Contrast and Saturation.
+    if (td_ma > 0.00001) {
+      let td_cr = td_mr / td_ma;
+      let td_cg = td_mg / td_ma;
+      let td_cb = td_mb / td_ma;
+      let td_bp = clamp(param("brightness_peak"), -100.0, 100.0) / 100.0 * td_hump;
+      let td_cp = clamp(param("contrast_peak"), -100.0, 100.0) / 100.0 * td_hump;
+      let td_sp = max(1.0 + clamp(param("saturation_peak"), -100.0, 100.0) / 100.0 * td_hump, 0.0);
+      td_cr = (td_cr + td_bp - 0.5) * (1.0 + td_cp) + 0.5;
+      td_cg = (td_cg + td_bp - 0.5) * (1.0 + td_cp) + 0.5;
+      td_cb = (td_cb + td_bp - 0.5) * (1.0 + td_cp) + 0.5;
+      let td_lum = 0.2126 * td_cr + 0.7152 * td_cg + 0.0722 * td_cb;
+      td_cr = mix(td_lum, td_cr, td_sp);
+      td_cg = mix(td_lum, td_cg, td_sp);
+      td_cb = mix(td_lum, td_cb, td_sp);
+      r = clamp(td_cr, 0.0, 1.0) * td_ma;
+      g = clamp(td_cg, 0.0, 1.0) * td_ma;
+      b = clamp(td_cb, 0.0, 1.0) * td_ma;
+      a = td_ma;
+    } else {
+      r = 0.0; g = 0.0; b = 0.0; a = 0.0;
+    }
+  }
+}

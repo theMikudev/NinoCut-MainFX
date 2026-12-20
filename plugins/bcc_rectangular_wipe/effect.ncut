@@ -1,0 +1,245 @@
+// BCC+ Rectangular Wipe - NinoCut MainFX (v3, clean-room)
+// Two-input auto-animated rectangular wipe: centre, rotation, aspect, square-vs-image
+// aspect scaling, roundness, scale override, invert, feathered edge, three independently
+// enabled borders with Miter/Bevel/Round joins and clip-edge placement, Color Correct.
+// Single pass, direct rounded-box SDF masks, nearest sampling, exact 0/1 early-outs.
+output rgba8;
+
+shader {
+  let rq_raw = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  if (param_enum_is("animation", "Auto")) {
+    let rq_tot = duration * fps;
+    rq_raw = (rq_tot > 1.000001) ? clamp(frame / (rq_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  if (rq_raw <= 0.000001) {
+    r = r; g = g; b = b; a = a;
+  } else if (rq_raw >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    // Eased progress.
+    let rq_ei = clamp(param("ease_in"), 0.0, 100.0) / 100.0;
+    let rq_em = clamp(param("ease_mid"), 0.0, 100.0) / 100.0;
+    let rq_eo = clamp(param("ease_out"), 0.0, 100.0) / 100.0;
+    let rq_u1 = mix(rq_raw, rq_raw * rq_raw, rq_ei);
+    let rq_u2 = mix(rq_u1, 1.0 - (1.0 - rq_u1) * (1.0 - rq_u1), rq_eo);
+    let rq_t = pow(clamp(rq_u2, 0.0, 1.0), mix(1.0 + 0.85 * rq_em, 1.0 - 0.45 * rq_em, rq_u2));
+
+    // Local rotated coordinates around Center.
+    let rq_cx = clamp(param_x("center"), 0.0, 1.0) * (width - 1.0);
+    let rq_cy = clamp(param_y("center"), 0.0, 1.0) * (height - 1.0);
+    let rq_rot = radians(clamp(param("rotation"), -180.0, 180.0));
+    let rq_cos = cos(rq_rot);
+    let rq_sin = sin(rq_rot);
+    let rq_dx = x - rq_cx;
+    let rq_dy = y - rq_cy;
+    let rq_u = rq_dx * rq_cos + rq_dy * rq_sin;
+    let rq_v = -rq_dx * rq_sin + rq_dy * rq_cos;
+    let rq_au = abs(rq_u);
+    let rq_av = abs(rq_v);
+
+    // Farthest corner projections of the frame in rotated space.
+    let rq_a0x = 0.0 - rq_cx;
+    let rq_a0y = 0.0 - rq_cy;
+    let rq_a1x = (width - 1.0) - rq_cx;
+    let rq_a1y = 0.0 - rq_cy;
+    let rq_a2x = 0.0 - rq_cx;
+    let rq_a2y = (height - 1.0) - rq_cy;
+    let rq_a3x = (width - 1.0) - rq_cx;
+    let rq_a3y = (height - 1.0) - rq_cy;
+    let rq_c0u = abs(rq_a0x * rq_cos + rq_a0y * rq_sin);
+    let rq_c1u = abs(rq_a1x * rq_cos + rq_a1y * rq_sin);
+    let rq_c2u = abs(rq_a2x * rq_cos + rq_a2y * rq_sin);
+    let rq_c3u = abs(rq_a3x * rq_cos + rq_a3y * rq_sin);
+    let rq_c0v = abs(-rq_a0x * rq_sin + rq_a0y * rq_cos);
+    let rq_c1v = abs(-rq_a1x * rq_sin + rq_a1y * rq_cos);
+    let rq_c2v = abs(-rq_a2x * rq_sin + rq_a2y * rq_cos);
+    let rq_c3v = abs(-rq_a3x * rq_sin + rq_a3y * rq_cos);
+    let rq_uxm = max(max(rq_c0u, rq_c1u), max(rq_c2u, rq_c3u));
+    let rq_vym = max(max(rq_c0v, rq_c1v), max(rq_c2v, rq_c3v));
+
+    // Base full-open half extents from Aspect and Scale Aspect to Image (else square pixels).
+    let rq_asp = clamp(param("aspect"), 25.0, 400.0) / 100.0;
+    let rq_short = max(min(width, height), 1.0);
+    let rq_imgasp = param_bool("scale_aspect_to_image");
+    let rq_bx = (rq_imgasp ? 0.5 * width : 0.5 * rq_short) * rq_asp;
+    let rq_by = (rq_imgasp ? 0.5 * height : 0.5 * rq_short) / rq_asp;
+    let rq_cover = max(1.0, max(rq_uxm / max(rq_bx, 0.0001), rq_vym / max(rq_by, 0.0001)));
+    let rq_inv = param_bool("invert_wipe");
+    let rq_open = rq_inv ? (1.0 - rq_t) : rq_t;
+    let rq_scl = clamp(param("scale_override"), 10.0, 300.0) / 100.0;
+    let rq_hx = max(rq_bx * rq_cover * rq_open * rq_scl, 0.0001);
+    let rq_hy = max(rq_by * rq_cover * rq_open * rq_scl, 0.0001);
+    let rq_minh = min(rq_hx, rq_hy);
+    let rq_dir = rq_inv ? -1.0 : 1.0;
+
+    // Rounded-box SDF for the wipe shape (sd < 0 inside the rectangle).
+    let rq_rnd = clamp(param("roundness"), 0.0, 100.0) / 100.0;
+    let rq_rad = min(rq_minh * 0.999, rq_rnd * rq_minh);
+    let rq_qx = rq_au - rq_hx + rq_rad;
+    let rq_qy = rq_av - rq_hy + rq_rad;
+    let rq_sd = hypot(max(rq_qx, 0.0), max(rq_qy, 0.0)) + min(max(rq_qx, rq_qy), 0.0) - rq_rad;
+    let rq_soft = clamp(param("softness"), 0.0, 100.0);
+    let rq_hw = 0.5 * rq_soft;
+    let rq_m = 0.0;
+    if (rq_inv) {
+      if (rq_soft <= 0.001) {
+        rq_m = (rq_sd >= 0.0) ? 1.0 : 0.0;
+      } else {
+        rq_m = smoothstep(-rq_hw, rq_hw, rq_sd);
+      }
+    } else {
+      if (rq_soft <= 0.001) {
+        rq_m = (rq_sd <= 0.0) ? 1.0 : 0.0;
+      } else {
+        rq_m = 1.0 - smoothstep(-rq_hw, rq_hw, rq_sd);
+      }
+    }
+
+    // Mix premultiplied clips (source is current pixel; nearest "to" sample).
+    let rq_sa = clamp(a, 0.0, 1.0);
+    let rq_tar = input_r("to", x, y, 0.0, 0.0);
+    let rq_tag = input_g("to", x, y, 0.0, 0.0);
+    let rq_tab = input_b("to", x, y, 0.0, 0.0);
+    let rq_taa = clamp(input_a("to", x, y, 0.0, 0.0), 0.0, 1.0);
+    let rq_oa = clamp(mix(rq_sa, rq_taa, rq_m), 0.0, 1.0);
+    let rq_mr = mix(r, rq_tar, rq_m);
+    let rq_mg = mix(g, rq_tag, rq_m);
+    let rq_mb = mix(b, rq_tab, rq_m);
+
+    // Color Correct group on straight transition colour (borders stay ungraded).
+    let rq_inva = (rq_oa > 0.00001) ? (1.0 / rq_oa) : 0.0;
+    let rq_gr = clamp(rq_mr * rq_inva, 0.0, 1.0);
+    let rq_gg = clamp(rq_mg * rq_inva, 0.0, 1.0);
+    let rq_gb = clamp(rq_mb * rq_inva, 0.0, 1.0);
+    let rq_hue = clamp(param("hue"), -180.0, 180.0);
+    let rq_sat = clamp(param("saturation"), 0.0, 400.0) / 100.0;
+    let rq_bri = clamp(param("brightness"), -100.0, 100.0) / 100.0;
+    let rq_con = clamp(param("contrast"), 0.0, 400.0) / 100.0;
+    let rq_gam = clamp(param("gamma"), 0.1, 4.0);
+    let rq_tmp = clamp(param("temperature"), -100.0, 100.0) / 100.0;
+    let rq_cm = clamp(param("cyan_magenta"), -100.0, 100.0) / 100.0;
+    let rq_grg = clamp(param("red"), 0.0, 400.0) / 100.0;
+    let rq_ggg = clamp(param("green"), 0.0, 400.0) / 100.0;
+    let rq_gbg = clamp(param("blue"), 0.0, 400.0) / 100.0;
+    let rq_xr = rq_gr * rq_grg * (1.0 + 0.20 * rq_tmp) + 0.10 * rq_cm;
+    let rq_xg = rq_gg * rq_ggg - 0.10 * rq_cm;
+    let rq_xb = rq_gb * rq_gbg * (1.0 - 0.20 * rq_tmp) + 0.10 * rq_cm;
+    let rq_lum = 0.213 * rq_xr + 0.715 * rq_xg + 0.072 * rq_xb;
+    rq_xr = mix(rq_lum, rq_xr, rq_sat);
+    rq_xg = mix(rq_lum, rq_xg, rq_sat);
+    rq_xb = mix(rq_lum, rq_xb, rq_sat);
+    if (abs(rq_hue) > 0.0001) {
+      let rq_ha = radians(rq_hue);
+      let rq_hc = cos(rq_ha);
+      let rq_hs = sin(rq_ha);
+      let rq_hr = (0.213 + rq_hc * 0.787 - rq_hs * 0.213) * rq_xr + (0.715 - rq_hc * 0.715 - rq_hs * 0.715) * rq_xg + (0.072 - rq_hc * 0.072 + rq_hs * 0.928) * rq_xb;
+      let rq_hg = (0.213 - rq_hc * 0.213 + rq_hs * 0.143) * rq_xr + (0.715 + rq_hc * 0.285 + rq_hs * 0.140) * rq_xg + (0.072 - rq_hc * 0.072 - rq_hs * 0.283) * rq_xb;
+      let rq_hb = (0.213 - rq_hc * 0.213 - rq_hs * 0.787) * rq_xr + (0.715 - rq_hc * 0.715 + rq_hs * 0.715) * rq_xg + (0.072 + rq_hc * 0.928 + rq_hs * 0.072) * rq_xb;
+      rq_xr = rq_hr;
+      rq_xg = rq_hg;
+      rq_xb = rq_hb;
+    }
+    rq_xr = (rq_xr + rq_bri - 0.5) * rq_con + 0.5;
+    rq_xg = (rq_xg + rq_bri - 0.5) * rq_con + 0.5;
+    rq_xb = (rq_xb + rq_bri - 0.5) * rq_con + 0.5;
+    rq_xr = pow(max(rq_xr, 0.0), 1.0 / rq_gam);
+    rq_xg = pow(max(rq_xg, 0.0), 1.0 / rq_gam);
+    rq_xb = pow(max(rq_xb, 0.0), 1.0 / rq_gam);
+    let rq_or = clamp(rq_xr, 0.0, 1.0) * rq_oa;
+    let rq_og = clamp(rq_xg, 0.0, 1.0) * rq_oa;
+    let rq_ob = clamp(rq_xb, 0.0, 1.0) * rq_oa;
+    let rq_oa2 = rq_oa;
+
+    let rq_all = param_bool("enable_all");
+    let rq_animth = param_bool("animate_thickness");
+    let rq_tf = rq_animth ? (0.25 + 0.75 * rq_t) : 1.0;
+    let rq_join = param_enum("join");
+    let rq_sdsharp = max(rq_au - rq_hx, rq_av - rq_hy);
+
+    // Border 1
+    let rq_b1on = rq_all && param_bool("b1_enabled");
+    let rq_b1th = clamp(param("b1_thickness"), 0.0, 200.0) * rq_tf;
+    let rq_b1op = clamp(param("b1_opacity"), 0.0, 100.0) / 100.0;
+    if (rq_b1on && rq_b1th > 0.001 && rq_b1op > 0.0001) {
+      let rq_b1sd = rq_sdsharp;
+      if (rq_join > 0.5 && rq_join < 1.5) {
+        let rq_b1c = min(rq_minh * 0.5, max(0.5 * rq_b1th, 0.15 * rq_minh));
+        rq_b1sd = max(rq_sdsharp, (rq_au + rq_av - (rq_hx + rq_hy - rq_b1c)) * 0.70710678);
+      } else if (rq_join > 1.5) {
+        let rq_b1r = min(rq_minh, 0.25 * rq_b1th + 0.15 * rq_minh);
+        let rq_b1qx = rq_au - rq_hx + rq_b1r;
+        let rq_b1qy = rq_av - rq_hy + rq_b1r;
+        rq_b1sd = hypot(max(rq_b1qx, 0.0), max(rq_b1qy, 0.0)) + min(max(rq_b1qx, rq_b1qy), 0.0) - rq_b1r;
+      }
+      let rq_b1ce = param_enum("b1_clip_edge");
+      let rq_b1sh = clamp(param("b1_offset"), -200.0, 200.0) + rq_dir * ((rq_b1ce > 0.5 && rq_b1ce < 1.5) ? (0.5 * rq_b1th) : ((rq_b1ce > 1.5) ? (-0.5 * rq_b1th) : 0.0));
+      let rq_b1sf = max(clamp(param("b1_softness"), 0.0, 100.0), 0.5);
+      let rq_b1hh = 0.5 * rq_b1th;
+      let rq_b1m = (1.0 - smoothstep(max(rq_b1hh - 0.5 * rq_b1sf, 0.0), rq_b1hh + 0.5 * rq_b1sf, abs(rq_b1sd - rq_b1sh))) * rq_b1op;
+      rq_or = rq_or * (1.0 - rq_b1m) + param_r("b1_color") * rq_b1m;
+      rq_og = rq_og * (1.0 - rq_b1m) + param_g("b1_color") * rq_b1m;
+      rq_ob = rq_ob * (1.0 - rq_b1m) + param_b("b1_color") * rq_b1m;
+      rq_oa2 = rq_oa2 * (1.0 - rq_b1m) + rq_b1m;
+    }
+
+    // Border 2
+    let rq_b2on = rq_all && param_bool("b2_enabled");
+    let rq_b2th = clamp(param("b2_thickness"), 0.0, 200.0) * rq_tf;
+    let rq_b2op = clamp(param("b2_opacity"), 0.0, 100.0) / 100.0;
+    if (rq_b2on && rq_b2th > 0.001 && rq_b2op > 0.0001) {
+      let rq_b2sd = rq_sdsharp;
+      if (rq_join > 0.5 && rq_join < 1.5) {
+        let rq_b2c = min(rq_minh * 0.5, max(0.5 * rq_b2th, 0.15 * rq_minh));
+        rq_b2sd = max(rq_sdsharp, (rq_au + rq_av - (rq_hx + rq_hy - rq_b2c)) * 0.70710678);
+      } else if (rq_join > 1.5) {
+        let rq_b2r = min(rq_minh, 0.25 * rq_b2th + 0.15 * rq_minh);
+        let rq_b2qx = rq_au - rq_hx + rq_b2r;
+        let rq_b2qy = rq_av - rq_hy + rq_b2r;
+        rq_b2sd = hypot(max(rq_b2qx, 0.0), max(rq_b2qy, 0.0)) + min(max(rq_b2qx, rq_b2qy), 0.0) - rq_b2r;
+      }
+      let rq_b2ce = param_enum("b2_clip_edge");
+      let rq_b2sh = clamp(param("b2_offset"), -200.0, 200.0) + rq_dir * ((rq_b2ce > 0.5 && rq_b2ce < 1.5) ? (0.5 * rq_b2th) : ((rq_b2ce > 1.5) ? (-0.5 * rq_b2th) : 0.0));
+      let rq_b2sf = max(clamp(param("b2_softness"), 0.0, 100.0), 0.5);
+      let rq_b2hh = 0.5 * rq_b2th;
+      let rq_b2m = (1.0 - smoothstep(max(rq_b2hh - 0.5 * rq_b2sf, 0.0), rq_b2hh + 0.5 * rq_b2sf, abs(rq_b2sd - rq_b2sh))) * rq_b2op;
+      rq_or = rq_or * (1.0 - rq_b2m) + param_r("b2_color") * rq_b2m;
+      rq_og = rq_og * (1.0 - rq_b2m) + param_g("b2_color") * rq_b2m;
+      rq_ob = rq_ob * (1.0 - rq_b2m) + param_b("b2_color") * rq_b2m;
+      rq_oa2 = rq_oa2 * (1.0 - rq_b2m) + rq_b2m;
+    }
+
+    // Border 3
+    let rq_b3on = rq_all && param_bool("b3_enabled");
+    let rq_b3th = clamp(param("b3_thickness"), 0.0, 200.0) * rq_tf;
+    let rq_b3op = clamp(param("b3_opacity"), 0.0, 100.0) / 100.0;
+    if (rq_b3on && rq_b3th > 0.001 && rq_b3op > 0.0001) {
+      let rq_b3sd = rq_sdsharp;
+      if (rq_join > 0.5 && rq_join < 1.5) {
+        let rq_b3c = min(rq_minh * 0.5, max(0.5 * rq_b3th, 0.15 * rq_minh));
+        rq_b3sd = max(rq_sdsharp, (rq_au + rq_av - (rq_hx + rq_hy - rq_b3c)) * 0.70710678);
+      } else if (rq_join > 1.5) {
+        let rq_b3r = min(rq_minh, 0.25 * rq_b3th + 0.15 * rq_minh);
+        let rq_b3qx = rq_au - rq_hx + rq_b3r;
+        let rq_b3qy = rq_av - rq_hy + rq_b3r;
+        rq_b3sd = hypot(max(rq_b3qx, 0.0), max(rq_b3qy, 0.0)) + min(max(rq_b3qx, rq_b3qy), 0.0) - rq_b3r;
+      }
+      let rq_b3ce = param_enum("b3_clip_edge");
+      let rq_b3sh = clamp(param("b3_offset"), -200.0, 200.0) + rq_dir * ((rq_b3ce > 0.5 && rq_b3ce < 1.5) ? (0.5 * rq_b3th) : ((rq_b3ce > 1.5) ? (-0.5 * rq_b3th) : 0.0));
+      let rq_b3sf = max(clamp(param("b3_softness"), 0.0, 100.0), 0.5);
+      let rq_b3hh = 0.5 * rq_b3th;
+      let rq_b3m = (1.0 - smoothstep(max(rq_b3hh - 0.5 * rq_b3sf, 0.0), rq_b3hh + 0.5 * rq_b3sf, abs(rq_b3sd - rq_b3sh))) * rq_b3op;
+      rq_or = rq_or * (1.0 - rq_b3m) + param_r("b3_color") * rq_b3m;
+      rq_og = rq_og * (1.0 - rq_b3m) + param_g("b3_color") * rq_b3m;
+      rq_ob = rq_ob * (1.0 - rq_b3m) + param_b("b3_color") * rq_b3m;
+      rq_oa2 = rq_oa2 * (1.0 - rq_b3m) + rq_b3m;
+    }
+
+    r = clamp(rq_or, 0.0, min(1.0, rq_oa2));
+    g = clamp(rq_og, 0.0, min(1.0, rq_oa2));
+    b = clamp(rq_ob, 0.0, min(1.0, rq_oa2));
+    a = clamp(rq_oa2, 0.0, 1.0);
+  }
+}

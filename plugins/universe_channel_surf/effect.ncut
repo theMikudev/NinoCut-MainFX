@@ -1,0 +1,213 @@
+// Channel Surf - NinoCut MainFX (v3)
+// Clean-room remake of Universe | Transitions | Channel Surf.
+// Two-phase analog-TV channel change: selected Source, then Cut/Dissolve/Slide to 'to' with artifacts.
+output rgba8;
+
+fn ucs_bar_r(bi) = (bi < 1.5) ? 1.0 : ((bi < 3.5) ? 0.0 : ((bi < 5.5) ? 1.0 : 0.0));
+fn ucs_bar_g(bi) = (bi < 3.5) ? 1.0 : 0.0;
+fn ucs_bar_b(bi) = (mod(bi, 2.0) < 0.5) ? 1.0 : 0.0;
+
+shader {
+  let ucs_c = clamp(param("mix"), 0.0, 100.0) / 100.0;
+  if (ucs_c <= 0.0) {
+    r = sample_r(0.0, 0.0);
+    g = sample_g(0.0, 0.0);
+    b = sample_b(0.0, 0.0);
+    a = sample_a(0.0, 0.0);
+  } else if (ucs_c >= 1.0) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else if (param_bool("hold_ab_frames") && ucs_c <= 0.06) {
+    r = sample_r(0.0, 0.0);
+    g = sample_g(0.0, 0.0);
+    b = sample_b(0.0, 0.0);
+    a = sample_a(0.0, 0.0);
+  } else if (param_bool("hold_ab_frames") && ucs_c >= 0.94) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    // Analog artifact envelope.
+    let ucs_env = sin(3.141592653589793 * ucs_c);
+    if (param_bool("ease_in_distortion")) {
+      ucs_env *= smoothstep(0.0, 0.45, ucs_c);
+    }
+    let ucs_spd = clamp(param("turbulence_speed"), 0.0, 300.0);
+    let ucs_tph = time * (ucs_spd * 0.02 + 0.001);
+    let ucs_amp = clamp(param("turbulence_displacement"), 0.0, 500.0) * 0.1 * ucs_env;
+    let ucs_skew = clamp(param("skew"), -1.0, 1.0) * 0.35 * ucs_env;
+    let ucs_n1 = noise2(x * 0.012 + 7.3, y * 0.012 + ucs_tph, 11.0) - 0.5;
+    let ucs_n2 = noise2(x * 0.012 - 3.7, y * 0.012 - ucs_tph * 1.3, 29.0) - 0.5;
+    let ucs_tx = x + ucs_skew * (y - 0.5 * height) + ucs_amp * ucs_n1 * 2.0;
+    let ucs_ty = y + ucs_amp * ucs_n2 * 2.0;
+
+    // Phase 2: selected video transition over 0.45..1.00 of Mix.
+    let ucs_post = clamp((ucs_c - 0.45) / 0.55, 0.0, 1.0);
+    let ucs_ax = ucs_tx;
+    let ucs_ay = ucs_ty;
+    let ucs_bx = ucs_tx;
+    let ucs_by = ucs_ty;
+    if (param_enum_is("video_transition", "Slide Down")) {
+      ucs_ay = ucs_ty - height * ucs_post;
+      ucs_by = ucs_ty + height * (1.0 - ucs_post);
+    } else if (param_enum_is("video_transition", "Slide Up")) {
+      ucs_ay = ucs_ty + height * ucs_post;
+      ucs_by = ucs_ty - height * (1.0 - ucs_post);
+    }
+    let ucs_ain = (ucs_ax >= -0.5 && ucs_ax <= width - 0.5 && ucs_ay >= -0.5 && ucs_ay <= height - 0.5) ? 1.0 : 0.0;
+    let ucs_bin = (ucs_bx >= -0.5 && ucs_bx <= width - 0.5 && ucs_by >= -0.5 && ucs_by <= height - 0.5) ? 1.0 : 0.0;
+
+    // Procedural colour bars (7 bars, reversed mid band, dark pluge strip).
+    let ucs_clx = clamp(ucs_bx, 0.0, max(width - 1.0, 0.0));
+    let ucs_cly = clamp(ucs_by, 0.0, max(height - 1.0, 0.0));
+    let ucs_bidx = clamp(floor(ucs_clx / max(width, 1.0) * 7.0), 0.0, 6.0);
+    let ucs_col_r = ucs_bar_r(ucs_bidx);
+    let ucs_col_g = ucs_bar_g(ucs_bidx);
+    let ucs_col_b = ucs_bar_b(ucs_bidx);
+    let ucs_vv = ucs_cly / max(height, 1.0);
+    if (ucs_vv > 0.72) {
+      if (ucs_vv < 0.86) {
+        let ucs_bidx2 = clamp(6.0 - ucs_bidx, 0.0, 6.0);
+        ucs_col_r = ucs_bar_r(ucs_bidx2) * 0.72;
+        ucs_col_g = ucs_bar_g(ucs_bidx2) * 0.72;
+        ucs_col_b = ucs_bar_b(ucs_bidx2) * 0.72;
+      } else {
+        ucs_col_r = 0.05;
+        ucs_col_g = 0.05;
+        ucs_col_b = 0.07;
+        let ucs_pp = ucs_clx / max(width, 1.0);
+        if (ucs_pp < 0.12) {
+          ucs_col_r = 0.78;
+          ucs_col_g = 0.78;
+          ucs_col_b = 0.78;
+        } else if (ucs_pp > 0.34 && ucs_pp < 0.42) {
+          ucs_col_r = 0.02;
+          ucs_col_g = 0.02;
+          ucs_col_b = 0.02;
+        }
+      }
+    }
+
+    // Clip A side: selected Source (Video = outgoing source, Color Bars, Black).
+    let ucs_ar = 0.0;
+    let ucs_ag = 0.0;
+    let ucs_ab = 0.0;
+    let ucs_aa = 0.0;
+    if (ucs_ain > 0.5) {
+      if (param_enum_is("source", "Color Bars")) {
+        ucs_ar = ucs_col_r;
+        ucs_ag = ucs_col_g;
+        ucs_ab = ucs_col_b;
+        ucs_aa = 1.0;
+      } else if (param_enum_is("source", "Black")) {
+        ucs_aa = 1.0;
+      } else {
+        ucs_ar = input_r("source", ucs_ax, ucs_ay, 0.0, 0.0);
+        ucs_ag = input_g("source", ucs_ax, ucs_ay, 0.0, 0.0);
+        ucs_ab = input_b("source", ucs_ax, ucs_ay, 0.0, 0.0);
+        ucs_aa = input_a("source", ucs_ax, ucs_ay, 0.0, 0.0);
+      }
+    }
+
+    // Clip B side: incoming 'to' after the phase-2 switch.
+    let ucs_tr = 0.0;
+    let ucs_tg = 0.0;
+    let ucs_tb = 0.0;
+    let ucs_ta = 0.0;
+    if (ucs_bin > 0.5 && ucs_post > 0.0) {
+      ucs_tr = input_r("to", ucs_bx, ucs_by, 0.0, 0.0);
+      ucs_tg = input_g("to", ucs_bx, ucs_by, 0.0, 0.0);
+      ucs_tb = input_b("to", ucs_bx, ucs_by, 0.0, 0.0);
+      ucs_ta = input_a("to", ucs_bx, ucs_by, 0.0, 0.0);
+    }
+    let ucs_bw = ucs_post;
+    if (param_enum_is("video_transition", "Cut")) {
+      ucs_bw = (ucs_post > 0.0) ? 1.0 : 0.0;
+    } else if (param_enum_is("video_transition", "Slide Down") || param_enum_is("video_transition", "Slide Up")) {
+      ucs_bw = ucs_bin;
+    }
+    let ucs_or = mix(ucs_ar, ucs_tr, ucs_bw);
+    let ucs_og = mix(ucs_ag, ucs_tg, ucs_bw);
+    let ucs_ob = mix(ucs_ab, ucs_tb, ucs_bw);
+    let ucs_oa = mix(ucs_aa, ucs_ta, ucs_bw);
+
+    // Optional magnified, distorted secondary copy of the source image.
+    if (param_bool("secondary_overlay")) {
+      let ucs_osc = max(clamp(param("overlay_scale"), 0.25, 5.0), 0.01);
+      let ucs_ocx = 0.5 * width;
+      let ucs_ocy = 0.5 * height;
+      let ucs_ox = ucs_ocx + (x - ucs_ocx) / ucs_osc + ucs_amp * ucs_n1 * 3.0;
+      let ucs_oy = ucs_ocy + (y - ucs_ocy) / ucs_osc + ucs_amp * ucs_n2 * 3.0;
+      if (ucs_ox >= -0.5 && ucs_ox <= width - 0.5 && ucs_oy >= -0.5 && ucs_oy <= height - 0.5) {
+        let ucs_om = clamp(param("overlay_mix"), 0.0, 100.0) / 100.0 * clamp(ucs_env * 1.5, 0.0, 1.0);
+        let ucs_ovr = input_r("source", ucs_ox, ucs_oy, 0.0, 0.0);
+        let ucs_ovg = input_g("source", ucs_ox, ucs_oy, 0.0, 0.0);
+        let ucs_ovb = input_b("source", ucs_ox, ucs_oy, 0.0, 0.0);
+        let ucs_ova = input_a("source", ucs_ox, ucs_oy, 0.0, 0.0);
+        ucs_or = mix(ucs_or, ucs_ovr, ucs_om);
+        ucs_og = mix(ucs_og, ucs_ovg, ucs_om);
+        ucs_ob = mix(ucs_ob, ucs_ovb, ucs_om);
+        ucs_oa = mix(ucs_oa, ucs_ova, ucs_om);
+      }
+    }
+
+    // Tint.
+    let ucs_tenv = clamp(ucs_env * 1.5, 0.0, 1.0);
+    let ucs_tamt = clamp(param("tint_amount"), 0.0, 100.0) / 100.0 * ucs_tenv;
+    let ucs_tcr = clamp(param_r("tint"), 0.0, 1.0);
+    let ucs_tcg = clamp(param_g("tint"), 0.0, 1.0);
+    let ucs_tcb = clamp(param_b("tint"), 0.0, 1.0);
+    ucs_or = mix(ucs_or, ucs_tcr * ucs_oa, ucs_tamt);
+    ucs_og = mix(ucs_og, ucs_tcg * ucs_oa, ucs_tamt);
+    ucs_ob = mix(ucs_ob, ucs_tcb * ucs_oa, ucs_tamt);
+
+    // Brightness flicker (deterministic per 1/24 s step).
+    let ucs_famt = clamp(param("brightness_flicker"), 0.0, 100.0) / 100.0 * ucs_env;
+    let ucs_fstep = floor(time * 24.0);
+    let ucs_fh = hash2(ucs_fstep + 3.1, 17.7);
+    let ucs_fgain = 1.0 + ucs_famt * (0.35 + 0.95 * ucs_fh);
+    ucs_or *= ucs_fgain;
+    ucs_og *= ucs_fgain;
+    ucs_ob *= ucs_fgain;
+
+    // Tonal glow from bright parts.
+    let ucs_lum = clamp(0.2126 * ucs_or + 0.7152 * ucs_og + 0.0722 * ucs_ob, 0.0, 1.0);
+    let ucs_gamt = clamp(param("glow"), 0.0, 100.0) / 100.0 * ucs_env;
+    let ucs_gh = smoothstep(0.35, 0.95, ucs_lum) * ucs_gamt;
+    ucs_or += ucs_gh * (0.35 + 0.4 * ucs_tcr);
+    ucs_og += ucs_gh * (0.35 + 0.4 * ucs_tcg);
+    ucs_ob += ucs_gh * (0.35 + 0.4 * ucs_tcb);
+
+    // Fractal noise + chroma fuzz.
+    let ucs_namt = clamp(param("noise"), 0.0, 100.0) / 100.0 * ucs_env;
+    let ucs_ns = 0.35 + ucs_spd * 0.01;
+    let ucs_nv = (fbm2(x * 0.035 + 5.1, y * 0.035 + time * ucs_ns, 41.0, 2) - 0.5) * 1.4;
+    let ucs_cv = (noise2(x * 0.07 + 9.2, y * 0.07 - time * (0.5 + ucs_ns), 67.0) - 0.5) * 1.2;
+    ucs_or += ucs_nv * ucs_namt * 0.8 + ucs_cv * ucs_namt * 0.25;
+    ucs_og += ucs_nv * ucs_namt * 0.8;
+    ucs_ob += ucs_nv * ucs_namt * 0.8 - ucs_cv * ucs_namt * 0.25;
+
+    // Scrolling horizontal scanlines.
+    let ucs_sop = clamp(param("scanline_opacity"), 0.0, 100.0) / 100.0 * ucs_tenv;
+    let ucs_cnt = max(1.0, floor(param("scanline_count") + 0.5));
+    let ucs_per = max(height / ucs_cnt, 1.0);
+    let ucs_thk = clamp(param("scanline_thickness"), 1.0, 16.0);
+    let ucs_ph = mod(y + time * ucs_per * 2.0, ucs_per);
+    let ucs_cov = clamp((ucs_thk - ucs_ph) + 0.5, 0.0, 1.0);
+    let ucs_sc = ucs_cov * ucs_sop;
+    let ucs_scr = clamp(param_r("scanline_color"), 0.0, 1.0);
+    let ucs_scg = clamp(param_g("scanline_color"), 0.0, 1.0);
+    let ucs_scb = clamp(param_b("scanline_color"), 0.0, 1.0);
+    ucs_or = mix(ucs_or, ucs_scr * ucs_oa, ucs_sc);
+    ucs_og = mix(ucs_og, ucs_scg * ucs_oa, ucs_sc);
+    ucs_ob = mix(ucs_ob, ucs_scb * ucs_oa, ucs_sc);
+
+    r = clamp(ucs_or, 0.0, 1.0);
+    g = clamp(ucs_og, 0.0, 1.0);
+    b = clamp(ucs_ob, 0.0, 1.0);
+    a = clamp(ucs_oa, 0.0, 1.0);
+  }
+}

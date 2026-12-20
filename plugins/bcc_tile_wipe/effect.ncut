@@ -1,0 +1,139 @@
+// BCC Tile Wipe - NinoCut MainFX (v3, clean-room)
+// Staggered tile grid: each tile rotates and shrinks out to reveal the incoming clip, then the incoming tile spins back in; optional drop shadow.
+output rgba8;
+
+fn tp_ease(t, ei, eo) =
+  mix(mix(t, t * t, ei), 1.0 - (1.0 - mix(t, t * t, ei)) * (1.0 - mix(t, t * t, ei)), eo);
+
+shader {
+  let tw_t = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  if (tw_t <= 0.000001) {
+    r = r; g = g; b = b; a = a;
+  } else if (tw_t >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    let tw_ei = clamp(param("ease_in"), 0.0, 100.0) / 100.0;
+    let tw_eo = clamp(param("ease_out"), 0.0, 100.0) / 100.0;
+    let tw_u = tp_ease(tw_t, tw_ei, tw_eo);
+
+    // Tile grid and cell-local coordinates.
+    let tw_cols = clamp(round(param("tile_columns")), 1.0, 24.0);
+    let tw_rows = clamp(round(param("tile_rows")), 1.0, 24.0);
+    let tw_cw = width / tw_cols;
+    let tw_ch = height / tw_rows;
+    let tw_ci = clamp(floor(x / max(tw_cw, 0.0001)), 0.0, tw_cols - 1.0);
+    let tw_cj = clamp(floor(y / max(tw_ch, 0.0001)), 0.0, tw_rows - 1.0);
+    let tw_cx = (tw_ci + 0.5) * tw_cw;
+    let tw_cy = (tw_cj + 0.5) * tw_ch;
+    let tw_hw = max(0.5 * tw_cw, 0.5);
+    let tw_hh = max(0.5 * tw_ch, 0.5);
+    let tw_lx = (x - tw_cx) / tw_hw;
+    let tw_ly = (y - tw_cy) / tw_hh;
+    let tw_seed = clamp(param("random_seed"), 0.0, 9999.0);
+
+    // Tile order value 0..1.
+    let tw_ord = 0.0;
+    let tw_mode = param_enum("tile_order");
+    if (tw_mode < 0.5) {
+      tw_ord = hash2(tw_ci * 1.37 + tw_seed * 0.173 + 3.1, tw_cj * 1.73 + tw_seed * 0.291 + 7.7);
+    } else if (tw_mode < 1.5) {
+      tw_ord = (tw_cols > 1.5) ? (tw_ci / (tw_cols - 1.0)) : 0.0;
+    } else if (tw_mode < 2.5) {
+      tw_ord = (tw_rows > 1.5) ? (tw_cj / (tw_rows - 1.0)) : 0.0;
+    } else if (tw_mode < 3.5) {
+      tw_ord = 0.5 * (((tw_cols > 1.5) ? (tw_ci / (tw_cols - 1.0)) : 0.0) + ((tw_rows > 1.5) ? (tw_cj / (tw_rows - 1.0)) : 0.0));
+    } else {
+      tw_ord = clamp(hypot(tw_cx - 0.5 * (width - 1.0), tw_cy - 0.5 * (height - 1.0)) / max(hypot(0.5 * (width - 1.0), 0.5 * (height - 1.0)), 0.0001), 0.0, 1.0);
+    }
+
+    // Per-tile staggered local progress and two-phase rotation/scale.
+    let tw_st = clamp(param("stagger"), 0.0, 100.0) / 100.0 * 0.85;
+    let tw_ln = 1.0 - tw_st;
+    let tw_pi = clamp((tw_u - tw_ord * tw_st) / max(tw_ln, 0.0001), 0.0, 1.0);
+    let tw_sc = clamp(param("scale"), 0.0, 100.0) / 100.0;
+    let tw_rot = radians(clamp(param("rotation"), 0.0, 360.0));
+    let tw_in = (tw_pi >= 0.5) ? 1.0 : 0.0;
+    let tw_a = (tw_in > 0.5) ? ((tw_pi - 0.5) * 2.0) : (tw_pi * 2.0);
+    let tw_scl = (tw_in > 0.5) ? mix(1.0 - tw_sc, 1.0, tw_a) : mix(1.0, 1.0 - tw_sc, tw_a);
+    let tw_sign = (hash2(tw_ci * 2.71 + tw_seed * 0.313 + 1.9, tw_cj * 1.93 + tw_seed * 0.127 + 5.3) < 0.5) ? -1.0 : 1.0;
+    let tw_phi = (tw_in > 0.5) ? (-tw_rot * (1.0 - tw_a) * tw_sign) : (tw_rot * tw_a * tw_sign);
+    let tw_cp = cos(tw_phi);
+    let tw_sp = sin(tw_phi);
+    let tw_is = 1.0 / max(tw_scl, 0.0001);
+
+    // Inverse transform from output cell-local coords to tile-local card coords.
+    let tw_px = (tw_lx * tw_cp + tw_ly * tw_sp) * tw_is;
+    let tw_py = (-tw_lx * tw_sp + tw_ly * tw_cp) * tw_is;
+    let tw_aa = 1.5 / max(min(tw_hw, tw_hh), 0.5);
+    let tw_cm = 1.0 - smoothstep(1.0 - tw_aa, 1.0 + tw_aa, max(abs(tw_px), abs(tw_py)));
+
+    // Backdrop is the incoming to image at the pixel position.
+    let tw_br = input_r("to", x, y, 0.0, 0.0);
+    let tw_bg = input_g("to", x, y, 0.0, 0.0);
+    let tw_bb = input_b("to", x, y, 0.0, 0.0);
+    let tw_ba = input_a("to", x, y, 0.0, 0.0);
+
+    // Bounded 5-tap soft drop-shadow mask of the rotated/scaled tile card on the backdrop.
+    let tw_shm = 0.0;
+    if (param_bool("drop_shadow_on") && (tw_cm < 0.999)) {
+      let tw_sstr = clamp(param("shadow_strength"), 0.0, 100.0) / 100.0;
+      if (tw_sstr > 0.0001) {
+        let tw_da = radians(clamp(param("shadow_direction"), -180.0, 180.0));
+        let tw_dist = clamp(param("shadow_distance"), 0.0, 100.0);
+        let tw_sdx = cos(tw_da) * tw_dist;
+        let tw_sdy = sin(tw_da) * tw_dist;
+        let tw_sft = clamp(param("shadow_softness"), 0.0, 100.0);
+        let tw_cov = 0.0;
+        for (let tw_k = 0.0; tw_k < 5.0; tw_k += 1.0) {
+          let tw_qx = x - tw_sdx;
+          let tw_qy = y - tw_sdy;
+          if (tw_k > 0.5 && tw_k < 1.5) { tw_qx += tw_sft; }
+          else if (tw_k > 1.5 && tw_k < 2.5) { tw_qx -= tw_sft; }
+          else if (tw_k > 2.5 && tw_k < 3.5) { tw_qy += tw_sft; }
+          else if (tw_k > 3.5) { tw_qy -= tw_sft; }
+          let tw_qlx = (tw_qx - tw_cx) / tw_hw;
+          let tw_qly = (tw_qy - tw_cy) / tw_hh;
+          let tw_qpx = (tw_qlx * tw_cp + tw_qly * tw_sp) * tw_is;
+          let tw_qpy = (-tw_qlx * tw_sp + tw_qly * tw_cp) * tw_is;
+          tw_cov += 1.0 - smoothstep(1.0 - tw_aa, 1.0 + tw_aa, max(abs(tw_qpx), abs(tw_qpy)));
+        }
+        tw_shm = clamp((tw_cov / 5.0) * tw_sstr, 0.0, 1.0);
+      }
+    }
+    if (tw_shm > 0.000001) {
+      let tw_scr = param_r("shadow_color");
+      let tw_scg = param_g("shadow_color");
+      let tw_scb = param_b("shadow_color");
+      tw_br = tw_br * (1.0 - tw_shm) + tw_scr * tw_shm;
+      tw_bg = tw_bg * (1.0 - tw_shm) + tw_scg * tw_shm;
+      tw_bb = tw_bb * (1.0 - tw_shm) + tw_scb * tw_shm;
+      tw_ba = tw_ba * (1.0 - tw_shm) + tw_shm;
+    }
+
+    if (tw_cm <= 0.0001) {
+      r = tw_br; g = tw_bg; b = tw_bb; a = tw_ba;
+    } else {
+      let tw_sx = tw_cx + tw_px * tw_hw;
+      let tw_sy = tw_cy + tw_py * tw_hh;
+      let tw_cr = 0.0; let tw_cg = 0.0; let tw_cb = 0.0; let tw_ca = 0.0;
+      if (tw_in < 0.5) {
+        tw_cr = clamp(input_r("source", tw_sx, tw_sy, 0.0, 0.0), 0.0, 1.0);
+        tw_cg = clamp(input_g("source", tw_sx, tw_sy, 0.0, 0.0), 0.0, 1.0);
+        tw_cb = clamp(input_b("source", tw_sx, tw_sy, 0.0, 0.0), 0.0, 1.0);
+        tw_ca = clamp(input_a("source", tw_sx, tw_sy, 0.0, 0.0), 0.0, 1.0);
+      } else {
+        tw_cr = clamp(input_r("to", tw_sx, tw_sy, 0.0, 0.0), 0.0, 1.0);
+        tw_cg = clamp(input_g("to", tw_sx, tw_sy, 0.0, 0.0), 0.0, 1.0);
+        tw_cb = clamp(input_b("to", tw_sx, tw_sy, 0.0, 0.0), 0.0, 1.0);
+        tw_ca = clamp(input_a("to", tw_sx, tw_sy, 0.0, 0.0), 0.0, 1.0);
+      }
+      r = tw_br * (1.0 - tw_cm) + clamp(tw_cr, 0.0, 1.0) * tw_cm;
+      g = tw_bg * (1.0 - tw_cm) + clamp(tw_cg, 0.0, 1.0) * tw_cm;
+      b = tw_bb * (1.0 - tw_cm) + clamp(tw_cb, 0.0, 1.0) * tw_cm;
+      a = clamp(tw_ba * (1.0 - tw_cm) + tw_ca * tw_cm, 0.0, 1.0);
+    }
+  }
+}

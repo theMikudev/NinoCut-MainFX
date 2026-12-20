@@ -1,0 +1,167 @@
+// BCC+ Dual Gradient - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 documentation
+// (category: BCC Grads and Tints). Applies two photographic colour filters
+// and blends them with a gradient. Numeric defaults, ranges, preset colours
+// and formulas are clean-room choices because the public control table marks
+// them as not documented.
+output rgba8;
+
+shader {
+  let dg_sa = clamp(a, 0.0, 1.0);
+  let dg_sr = 0.0;
+  let dg_sg = 0.0;
+  let dg_sb = 0.0;
+  if (dg_sa > 0.000001) {
+    let dg_inva = 1.0 / dg_sa;
+    dg_sr = clamp(r * dg_inva, 0.0, 1.0);
+    dg_sg = clamp(g * dg_inva, 0.0, 1.0);
+    dg_sb = clamp(b * dg_inva, 0.0, 1.0);
+  }
+
+  // Resolve Color 1 and Color 2 transmission colours (picker or built-in photographic preset).
+  let dg_c1r = clamp(param_r("color_1"), 0.0, 1.0);
+  let dg_c1g = clamp(param_g("color_1"), 0.0, 1.0);
+  let dg_c1b = clamp(param_b("color_1"), 0.0, 1.0);
+  if (param_enum_is("color_1_preset", "Warming")) { dg_c1r = 1.0; dg_c1g = 0.62; dg_c1b = 0.33; }
+  if (param_enum_is("color_1_preset", "Cooling")) { dg_c1r = 0.36; dg_c1g = 0.58; dg_c1b = 1.0; }
+  if (param_enum_is("color_1_preset", "Tobacco")) { dg_c1r = 0.72; dg_c1g = 0.48; dg_c1b = 0.26; }
+  if (param_enum_is("color_1_preset", "Sky")) { dg_c1r = 0.30; dg_c1g = 0.68; dg_c1b = 0.98; }
+  if (param_enum_is("color_1_preset", "Sepia")) { dg_c1r = 0.64; dg_c1g = 0.48; dg_c1b = 0.30; }
+  let dg_c2r = clamp(param_r("color_2"), 0.0, 1.0);
+  let dg_c2g = clamp(param_g("color_2"), 0.0, 1.0);
+  let dg_c2b = clamp(param_b("color_2"), 0.0, 1.0);
+  if (param_enum_is("color_2_preset", "Warming")) { dg_c2r = 1.0; dg_c2g = 0.62; dg_c2b = 0.33; }
+  if (param_enum_is("color_2_preset", "Cooling")) { dg_c2r = 0.36; dg_c2g = 0.58; dg_c2b = 1.0; }
+  if (param_enum_is("color_2_preset", "Tobacco")) { dg_c2r = 0.72; dg_c2g = 0.48; dg_c2b = 0.26; }
+  if (param_enum_is("color_2_preset", "Sky")) { dg_c2r = 0.30; dg_c2g = 0.68; dg_c2b = 0.98; }
+  if (param_enum_is("color_2_preset", "Sepia")) { dg_c2r = 0.64; dg_c2g = 0.48; dg_c2b = 0.30; }
+
+  let dg_gradview = param_enum_is("view", "Grad");
+  let dg_mix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  let dg_op1 = clamp(param("color_1_opacity"), 0.0, 100.0) / 100.0;
+  let dg_op2 = clamp(param("color_2_opacity"), 0.0, 100.0) / 100.0;
+
+  // Early-out for Output view: full mix or both filter opacities at zero leaves the source untouched.
+  if (!dg_gradview && (dg_mix >= 0.999999 || (dg_op1 <= 0.000001 && dg_op2 <= 0.000001))) {
+    r = clamp(r, 0.0, 1.0);
+    g = clamp(g, 0.0, 1.0);
+    b = clamp(b, 0.0, 1.0);
+    a = dg_sa;
+  } else {
+    // Normalised pixel centre in layer coordinates (0..1, y down).
+    let dg_pu = (x + 0.5) / max(width, 1.0);
+    let dg_pv = (y + 0.5) / max(height, 1.0);
+
+    // Corner pin: inverse bilinear map layer -> gradient quad space; identity skips the solve.
+    let dg_ulu = param_x("upper_left");
+    let dg_ulv = param_y("upper_left");
+    let dg_uru = param_x("upper_right");
+    let dg_urv = param_y("upper_right");
+    let dg_lru = param_x("lower_right");
+    let dg_lrv = param_y("lower_right");
+    let dg_llu = param_x("lower_left");
+    let dg_llv = param_y("lower_left");
+    let dg_pind = abs(dg_ulu) + abs(dg_ulv) + abs(dg_uru - 1.0) + abs(dg_urv) + abs(dg_lru - 1.0) + abs(dg_lrv - 1.0) + abs(dg_llu) + abs(dg_llv - 1.0);
+    let dg_lu = dg_pu;
+    let dg_lv = dg_pv;
+    if (dg_pind > 0.00001) {
+      let dg_ax = dg_uru - dg_ulu;
+      let dg_ay = dg_urv - dg_ulv;
+      let dg_bx = dg_llu - dg_ulu;
+      let dg_by = dg_llv - dg_ulv;
+      let dg_cx = dg_lru - dg_uru - dg_llu + dg_ulu;
+      let dg_cy = dg_lrv - dg_urv - dg_llv + dg_ulv;
+      let dg_gs = dg_pu;
+      let dg_gt = dg_pv;
+      for (let dg_it = 0.0; dg_it < 3.0; dg_it += 1.0) {
+        let dg_fx = dg_ulu + dg_gs * dg_ax + dg_gt * dg_bx + dg_gs * dg_gt * dg_cx - dg_pu;
+        let dg_fy = dg_ulv + dg_gs * dg_ay + dg_gt * dg_by + dg_gs * dg_gt * dg_cy - dg_pv;
+        let dg_j00 = dg_ax + dg_gt * dg_cx;
+        let dg_j01 = dg_bx + dg_gs * dg_cx;
+        let dg_j10 = dg_ay + dg_gt * dg_cy;
+        let dg_j11 = dg_by + dg_gs * dg_cy;
+        let dg_det = dg_j00 * dg_j11 - dg_j01 * dg_j10;
+        if (abs(dg_det) > 0.000001) {
+          dg_gs -= (dg_fx * dg_j11 - dg_fy * dg_j01) / dg_det;
+          dg_gt -= (dg_fy * dg_j00 - dg_fx * dg_j10) / dg_det;
+        }
+      }
+      dg_lu = dg_gs;
+      dg_lv = dg_gt;
+    }
+
+    // Base direction vector and optional symmetric strip flag.
+    let dg_basex = 0.0;
+    let dg_basey = 1.0;
+    let dg_strip = 0.0;
+    if (param_enum_is("type", "Bottom-to-top")) { dg_basex = 0.0; dg_basey = -1.0; }
+    if (param_enum_is("type", "Left-to-right")) { dg_basex = 1.0; dg_basey = 0.0; }
+    if (param_enum_is("type", "Right-to-left")) { dg_basex = -1.0; dg_basey = 0.0; }
+    if (param_enum_is("type", "Horizontal Strip")) { dg_basex = 0.0; dg_basey = 1.0; dg_strip = 1.0; }
+    if (param_enum_is("type", "Vertical Strip")) { dg_basex = 1.0; dg_basey = 0.0; dg_strip = 1.0; }
+    let dg_ang = radians(clamp(param("angle"), -180.0, 180.0));
+    let dg_ca = cos(dg_ang);
+    let dg_sa2 = sin(dg_ang);
+    let dg_dirx = dg_basex * dg_ca - dg_basey * dg_sa2;
+    let dg_diry = dg_basex * dg_sa2 + dg_basey * dg_ca;
+    let dg_ext = 0.5 * (abs(dg_dirx) + abs(dg_diry));
+    let dg_proj = (dg_lu - 0.5) * dg_dirx + (dg_lv - 0.5) * dg_diry;
+    let dg_coord = clamp(0.5 + dg_proj / max(2.0 * dg_ext, 0.0001), 0.0, 1.0);
+    if (dg_strip > 0.5) {
+      dg_coord = clamp(abs(dg_proj) / max(dg_ext, 0.0001), 0.0, 1.0);
+    }
+
+    // Gradient mask: 1 = Color 1 at the edge/centre line, fading to 0 = Color 2 at Size.
+    let dg_s = clamp(param("size"), 0.0, 100.0) / 100.0;
+    let dg_gm = 0.0;
+    if (dg_s > 0.000001) {
+      dg_gm = 1.0 - smoothstep(0.0, dg_s, dg_coord);
+    }
+
+    if (dg_gradview) {
+      // Diagnostic dual-gradient layer: Color 1 fading into Color 2 through the mask.
+      let dg_lr = mix(dg_c2r, dg_c1r, dg_gm);
+      let dg_lg = mix(dg_c2g, dg_c1g, dg_gm);
+      let dg_lb = mix(dg_c2b, dg_c1b, dg_gm);
+      r = dg_lr * dg_sa;
+      g = dg_lg * dg_sa;
+      b = dg_lb * dg_sa;
+      a = dg_sa;
+    } else {
+      // Highlight preservation reduces both filter weights on bright straight-RGB pixels.
+      let dg_y0 = 0.2126 * dg_sr + 0.7152 * dg_sg + 0.0722 * dg_sb;
+      let dg_ph = clamp(param("preserve_highlights"), 0.0, 100.0) / 100.0;
+      let dg_hp = 1.0 - dg_ph * smoothstep(0.5, 1.0, dg_y0);
+      let dg_o1 = dg_op1 * dg_hp;
+      let dg_o2 = dg_op2 * dg_hp;
+
+      // Photographic filters: multiplicative transmission colour in straight RGB.
+      let dg_f1r = dg_sr * (1.0 - dg_o1 + dg_o1 * dg_c1r);
+      let dg_f1g = dg_sg * (1.0 - dg_o1 + dg_o1 * dg_c1g);
+      let dg_f1b = dg_sb * (1.0 - dg_o1 + dg_o1 * dg_c1b);
+      let dg_f2r = dg_sr * (1.0 - dg_o2 + dg_o2 * dg_c2r);
+      let dg_f2g = dg_sg * (1.0 - dg_o2 + dg_o2 * dg_c2g);
+      let dg_f2b = dg_sb * (1.0 - dg_o2 + dg_o2 * dg_c2b);
+
+      // Blend Color 1 and Color 2 through the gradient mask.
+      let dg_gr = mix(dg_f2r, dg_f1r, dg_gm);
+      let dg_gg = mix(dg_f2g, dg_f1g, dg_gm);
+      let dg_gb = mix(dg_f2b, dg_f1b, dg_gm);
+
+      // Exposure compensation: uniform gain restoring a fraction of the luma lost to the filters.
+      let dg_y1 = 0.2126 * dg_gr + 0.7152 * dg_gg + 0.0722 * dg_gb;
+      let dg_comp = clamp(param("exposure_compensation"), 0.0, 100.0) / 100.0;
+      let dg_loss = max(dg_y0 - dg_y1, 0.0);
+      let dg_gain = min(1.0 + dg_comp * dg_loss / max(dg_y1, 0.001), 4.0);
+      dg_gr = clamp(dg_gr * dg_gain, 0.0, 1.0);
+      dg_gg = clamp(dg_gg * dg_gain, 0.0, 1.0);
+      dg_gb = clamp(dg_gb * dg_gain, 0.0, 1.0);
+
+      // Mix with Original and premultiply by the unchanged source alpha.
+      r = mix(dg_gr, dg_sr, dg_mix) * dg_sa;
+      g = mix(dg_gg, dg_sg, dg_mix) * dg_sa;
+      b = mix(dg_gb, dg_sb, dg_mix) * dg_sa;
+      a = dg_sa;
+    }
+  }
+}

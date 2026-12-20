@@ -1,0 +1,71 @@
+// Flicker - NinoCut MainFX (v3)
+// Clean-room remake from public Boris FX Sapphire 2027 documentation (S_Flicker, Flicker Tools).
+// Single pass: per-frame random luma flicker (smooth value noise), independent random per-channel
+// color flicker and periodic per-channel sine waves, scaled by Amplitude and per-channel amps.
+output rgba8;
+
+shader {
+  let fk_sr = clamp(r, 0.0, 1.0);
+  let fk_sg = clamp(g, 0.0, 1.0);
+  let fk_sb = clamp(b, 0.0, 1.0);
+  let fk_sa = clamp(a, 0.0, 1.0);
+  let fk_amp = clamp(param("amplitude"), 0.0, 4.0);
+  let fk_bri = clamp(param("brightness"), 0.0, 10.0);
+
+  // Neutral early-out: zero amplitude passes the source through with Brightness only.
+  if (fk_amp <= 0.00001) {
+    r = clamp(fk_sr * fk_bri, 0.0, fk_sa);
+    g = clamp(fk_sg * fk_bri, 0.0, fk_sa);
+    b = clamp(fk_sb * fk_bri, 0.0, fk_sa);
+    a = fk_sa;
+  } else {
+    let fk_rl = clamp(param("rand_luma_amp"), 0.0, 8.0);
+    let fk_rc = clamp(param("rand_color_amp"), 0.0, 8.0);
+    let fk_rf = clamp(param("rand_freq"), 0.0, 120.0);
+    let fk_wa = clamp(param("wave_amp"), 0.0, 8.0);
+    let fk_wf = clamp(param("wave_freq"), 0.0, 120.0);
+    let fk_ra = clamp(param("red_amp"), 0.0, 8.0);
+    let fk_ga = clamp(param("green_amp"), 0.0, 8.0);
+    let fk_ba = clamp(param("blue_amp"), 0.0, 8.0);
+    let fk_seed = clamp(param("seed"), 0.0, 1000.0);
+    let fk_fps = max(fps, 1.0);
+
+    // Smooth random flicker: value noise advancing Rand Freq / (fps * 4) per frame
+    // (at Rand Freq = fps one noise cell spans four frames, giving smooth-but-random variation).
+    let fk_rx = frame * fk_rf / (fk_fps * 4.0) + fk_seed * 13.7;
+    let fk_nl = 0.0;
+    let fk_nr = 0.0;
+    let fk_ng = 0.0;
+    let fk_nb = 0.0;
+    if ((fk_rl > 0.0) || (fk_rc > 0.0)) {
+      if (fk_rl > 0.0) {
+        fk_nl = 2.0 * noise1(fk_rx, fk_seed + 1.0) - 1.0;
+      }
+      if (fk_rc > 0.0) {
+        fk_nr = 2.0 * noise1(fk_rx + 31.7, fk_seed + 2.0) - 1.0;
+        fk_ng = 2.0 * noise1(fk_rx + 57.3, fk_seed + 3.0) - 1.0;
+        fk_nb = 2.0 * noise1(fk_rx + 83.1, fk_seed + 4.0) - 1.0;
+      }
+    }
+
+    // Periodic wave flicker: one cycle when Wave Freq = fps; per-channel phase in revolutions.
+    let fk_wr = 0.0;
+    let fk_wg = 0.0;
+    let fk_wb = 0.0;
+    if (fk_wa > 0.0) {
+      let fk_wt = frame * fk_wf / fk_fps;
+      fk_wr = sin(6.2831853072 * (fk_wt + param("wave_r_phase")));
+      fk_wg = sin(6.2831853072 * (fk_wt + param("wave_g_phase")));
+      fk_wb = sin(6.2831853072 * (fk_wt + param("wave_b_phase")));
+    }
+
+    let fk_gr = 1.0 + fk_amp * fk_ra * (fk_rl * fk_nl + fk_rc * fk_nr + fk_wa * fk_wr);
+    let fk_gg = 1.0 + fk_amp * fk_ga * (fk_rl * fk_nl + fk_rc * fk_ng + fk_wa * fk_wg);
+    let fk_gb = 1.0 + fk_amp * fk_ba * (fk_rl * fk_nl + fk_rc * fk_nb + fk_wa * fk_wb);
+    // Clamp gains low so extreme settings cannot invert colors; premultiplied channels stay <= alpha.
+    r = clamp(fk_sr * max(fk_gr, 0.0) * fk_bri, 0.0, fk_sa);
+    g = clamp(fk_sg * max(fk_gg, 0.0) * fk_bri, 0.0, fk_sa);
+    b = clamp(fk_sb * max(fk_gb, 0.0) * fk_bri, 0.0, fk_sa);
+    a = fk_sa;
+  }
+}

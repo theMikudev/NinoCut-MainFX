@@ -1,0 +1,299 @@
+// BCC+ Polarizer - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 documentation.
+// Hue-selective sky matte + Sky color correction + warming filter + optional graduated ND.
+output rgba8;
+
+// Sky matte pre-pass: soft blue-hue selection weighted by HSL saturation. Stored as greyscale in RGB.
+pass sky_matte_prep : rgba32f {
+  let pm_sa = clamp(a, 0.0, 1.0);
+  let pm_inv = (pm_sa > 0.000001) ? 1.0 / pm_sa : 0.0;
+  let pm_sr = clamp(r * pm_inv, 0.0, 1.0);
+  let pm_sg = clamp(g * pm_inv, 0.0, 1.0);
+  let pm_sb = clamp(b * pm_inv, 0.0, 1.0);
+
+  // Source hue (0..1) and HSL saturation.
+  let pm_mx = max(pm_sr, max(pm_sg, pm_sb));
+  let pm_mn = min(pm_sr, min(pm_sg, pm_sb));
+  let pm_cd = pm_mx - pm_mn;
+  let pm_h = 0.0;
+  if (pm_cd > 0.00001) {
+    if (pm_mx == pm_sr) {
+      pm_h = mod((pm_sg - pm_sb) / pm_cd, 6.0) / 6.0;
+    } else if (pm_mx == pm_sg) {
+      pm_h = ((pm_sb - pm_sr) / pm_cd + 2.0) / 6.0;
+    } else {
+      pm_h = ((pm_sr - pm_sg) / pm_cd + 4.0) / 6.0;
+    }
+    pm_h = mod(pm_h, 1.0);
+  }
+  let pm_li = 0.5 * (pm_mx + pm_mn);
+  let pm_s = (pm_cd > 0.00001) ? clamp(pm_cd / max(1.0 - abs(2.0 * pm_li - 1.0), 0.00001), 0.0, 1.0) : 0.0;
+
+  // Target hue from the Matte Hue color.
+  let pm_tr = clamp(param_r("matte_hue"), 0.0, 1.0);
+  let pm_tg = clamp(param_g("matte_hue"), 0.0, 1.0);
+  let pm_tb = clamp(param_b("matte_hue"), 0.0, 1.0);
+  let pm_tmx = max(pm_tr, max(pm_tg, pm_tb));
+  let pm_tmn = min(pm_tr, min(pm_tg, pm_tb));
+  let pm_tcd = pm_tmx - pm_tmn;
+  let pm_th = 0.0;
+  if (pm_tcd > 0.00001) {
+    if (pm_tmx == pm_tr) {
+      pm_th = mod((pm_tg - pm_tb) / pm_tcd, 6.0) / 6.0;
+    } else if (pm_tmx == pm_tg) {
+      pm_th = ((pm_tb - pm_tr) / pm_tcd + 2.0) / 6.0;
+    } else {
+      pm_th = ((pm_tr - pm_tg) / pm_tcd + 4.0) / 6.0;
+    }
+    pm_th = mod(pm_th, 1.0);
+  }
+
+  // Circular hue distance (0..0.5). Range 0..100 maps to a half-width radius of 0..0.25 (0..90 degrees).
+  let pm_hd = min(abs(pm_h - pm_th), 1.0 - abs(pm_h - pm_th));
+  let pm_rad = max(clamp(param("matte_range"), 0.0, 100.0) / 100.0 * 0.25, 0.0001);
+  let pm_inner = pm_rad * 0.4;
+  let pm_hm = 1.0 - smoothstep(pm_inner, pm_rad, pm_hd);
+
+  // Saturation gate keeps greys/near-neutral highlights out of the sky matte.
+  let pm_sw = smoothstep(0.04, 0.30, pm_s);
+  let pm_m = clamp(pm_hm * pm_sw, 0.0, 1.0);
+  r = pm_m;
+  g = pm_m;
+  b = pm_m;
+  a = 1.0;
+}
+
+fn po_luma(ir, ig, ib) = 0.2126 * ir + 0.7152 * ig + 0.0722 * ib;
+
+shader {
+  let po_sa = clamp(a, 0.0, 1.0);
+  let po_inv = (po_sa > 0.000001) ? 1.0 / po_sa : 0.0;
+  let po_sr = clamp(r * po_inv, 0.0, 1.0);
+  let po_sg = clamp(g * po_inv, 0.0, 1.0);
+  let po_sb = clamp(b * po_inv, 0.0, 1.0);
+
+  // Sky matte from the pre-pass, with optional low-tap 5-point cross blur.
+  let po_m = clamp(pass_r("sky_matte_prep", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+  let po_mb = clamp(param("matte_blur"), 0.0, 100.0);
+  if (po_mb > 0.000001) {
+    let po_b0 = pass_r("sky_matte_prep", 0.0, 0.0, 0.0, 0.0);
+    let po_bx1 = pass_r("sky_matte_prep", po_mb, 0.0, 0.0, 0.0);
+    let po_bx2 = pass_r("sky_matte_prep", -po_mb, 0.0, 0.0, 0.0);
+    let po_by1 = pass_r("sky_matte_prep", 0.0, po_mb, 0.0, 0.0);
+    let po_by2 = pass_r("sky_matte_prep", 0.0, -po_mb, 0.0, 0.0);
+    po_m = clamp(0.4 * po_b0 + 0.15 * (po_bx1 + po_bx2 + po_by1 + po_by2), 0.0, 1.0);
+  }
+
+  // Grad Group: optional corner-pinned, rotated, sized gradient limiter (1 = colored portion).
+  let po_g = 1.0;
+  let po_grad_on = param_bool("grad_enable");
+  if (po_grad_on) {
+    let po_pu = clamp((x + 0.5) / max(width, 1.0), 0.0, 1.0);
+    let po_pv = clamp((y + 0.5) / max(height, 1.0), 0.0, 1.0);
+
+    let po_ulu = param_x("upper_left");
+    let po_ulv = param_y("upper_left");
+    let po_uru = param_x("upper_right");
+    let po_urv = param_y("upper_right");
+    let po_lru = param_x("lower_right");
+    let po_lrv = param_y("lower_right");
+    let po_llu = param_x("lower_left");
+    let po_llv = param_y("lower_left");
+    let po_pind = abs(po_ulu) + abs(po_ulv) + abs(po_uru - 1.0) + abs(po_urv) + abs(po_lru - 1.0) + abs(po_lrv - 1.0) + abs(po_llu) + abs(po_llv - 1.0);
+    let po_lu = po_pu;
+    let po_lv = po_pv;
+    if (po_pind > 0.00001) {
+      let po_ax = po_uru - po_ulu;
+      let po_ay = po_urv - po_ulv;
+      let po_bx = po_llu - po_ulu;
+      let po_by = po_llv - po_ulv;
+      let po_cx = po_lru - po_uru - po_llu + po_ulu;
+      let po_cy = po_lrv - po_urv - po_llv + po_ulv;
+      let po_gs = po_pu;
+      let po_gt = po_pv;
+      for (let po_it = 0.0; po_it < 3.0; po_it = po_it + 1.0) {
+        let po_fx = po_ulu + po_gs * po_ax + po_gt * po_bx + po_gs * po_gt * po_cx - po_pu;
+        let po_fy = po_ulv + po_gs * po_ay + po_gt * po_by + po_gs * po_gt * po_cy - po_pv;
+        let po_j00 = po_ax + po_gt * po_cx;
+        let po_j01 = po_bx + po_gs * po_cx;
+        let po_j10 = po_ay + po_gt * po_cy;
+        let po_j11 = po_by + po_gs * po_cy;
+        let po_det = po_j00 * po_j11 - po_j01 * po_j10;
+        if (abs(po_det) > 0.000001) {
+          po_gs -= (po_fx * po_j11 - po_fy * po_j01) / po_det;
+          po_gt -= (po_fy * po_j00 - po_fx * po_j10) / po_det;
+        }
+      }
+      po_lu = po_gs;
+      po_lv = po_gt;
+    }
+
+    // Base direction vector and optional symmetric strip flag.
+    let po_basex = 0.0;
+    let po_basey = 1.0;
+    let po_strip = 0.0;
+    if (param_enum_is("grad_type", "Bottom-to-top")) { po_basex = 0.0; po_basey = -1.0; }
+    if (param_enum_is("grad_type", "Left-to-right")) { po_basex = 1.0; po_basey = 0.0; }
+    if (param_enum_is("grad_type", "Right-to-left")) { po_basex = -1.0; po_basey = 0.0; }
+    if (param_enum_is("grad_type", "Horizontal Strip")) { po_basex = 0.0; po_basey = 1.0; po_strip = 1.0; }
+    if (param_enum_is("grad_type", "Vertical Strip")) { po_basex = 1.0; po_basey = 0.0; po_strip = 1.0; }
+    let po_ang = radians(clamp(param("grad_angle"), -180.0, 180.0));
+    let po_ca = cos(po_ang);
+    let po_sna = sin(po_ang);
+    let po_dirx = po_basex * po_ca - po_basey * po_sna;
+    let po_diry = po_basex * po_sna + po_basey * po_ca;
+    let po_ext = 0.5 * (abs(po_dirx) + abs(po_diry));
+    let po_proj = (po_lu - 0.5) * po_dirx + (po_lv - 0.5) * po_diry;
+    let po_coord = clamp(0.5 + po_proj / max(2.0 * po_ext, 0.0001), 0.0, 1.0);
+    if (po_strip > 0.5) {
+      po_coord = clamp(abs(po_proj) / max(po_ext, 0.0001), 0.0, 1.0);
+    }
+    let po_sz = clamp(param("grad_size"), 0.0, 100.0) / 100.0;
+    po_g = (po_sz > 0.000001) ? (1.0 - smoothstep(0.0, po_sz, po_coord)) : 0.0;
+    po_g = clamp(po_g, 0.0, 1.0);
+  }
+
+  let po_w = clamp(po_m * po_g, 0.0, 1.0);
+
+  let po_sky_hue = clamp(param("sky_hue"), -180.0, 180.0);
+  let po_sky_sat = clamp(param("sky_saturation"), -100.0, 100.0) / 100.0;
+  let po_sky_bri = clamp(param("sky_brightness"), -100.0, 100.0) / 100.0;
+  let po_sky_con = clamp(param("sky_contrast"), -100.0, 100.0) / 100.0;
+  let po_sky_gam = clamp(param("sky_gamma"), -100.0, 100.0) / 100.0;
+  let po_sky_tmp = clamp(param("sky_temperature"), -100.0, 100.0) / 100.0;
+  let po_sky_red = clamp(param("sky_red"), -100.0, 100.0) / 100.0;
+  let po_sky_grn = clamp(param("sky_green"), -100.0, 100.0) / 100.0;
+  let po_sky_blu = clamp(param("sky_blue"), -100.0, 100.0) / 100.0;
+  let po_sky_sum = abs(po_sky_hue) + abs(po_sky_sat) + abs(po_sky_bri) + abs(po_sky_con) + abs(po_sky_gam) + abs(po_sky_tmp) + abs(po_sky_red) + abs(po_sky_grn) + abs(po_sky_blu);
+
+  let po_warm_op = clamp(param("warm_opacity"), 0.0, 100.0) / 100.0;
+  let po_ev = exp2(clamp(param("exposure_compensation"), -4.0, 4.0));
+  let po_mix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  let po_nd = clamp(param("nd_brightness"), 0.0, 4.0);
+  let po_nd_active = po_grad_on && (po_nd > 0.000001);
+  let po_neutral = ((po_sky_sum <= 0.000001) || (po_w <= 0.000001)) && (po_warm_op <= 0.000001) && (!po_nd_active);
+
+  if (param_enum_is("view", "Matte")) {
+    r = po_m * po_sa;
+    g = po_m * po_sa;
+    b = po_m * po_sa;
+    a = po_sa;
+  } else if (param_enum_is("view", "Grad")) {
+    r = po_g * po_sa;
+    g = po_g * po_sa;
+    b = po_g * po_sa;
+    a = po_sa;
+  } else if (param_enum_is("view", "Sky")) {
+    r = po_w * po_sa;
+    g = po_w * po_sa;
+    b = po_w * po_sa;
+    a = po_sa;
+  } else if ((po_mix >= 0.999999) || po_neutral) {
+    // Early-out: Output view with no active sky/warm/ND adjustment or full Mix with Original.
+    r = clamp(r, 0.0, 1.0);
+    g = clamp(g, 0.0, 1.0);
+    b = clamp(b, 0.0, 1.0);
+    a = po_sa;
+  } else {
+    let po_fr = po_sr;
+    let po_fg = po_sg;
+    let po_fb = po_sb;
+
+    // Sky Group color correction, blended inside the effective sky matte * grad weight.
+    if ((po_sky_sum > 0.000001) && (po_w > 0.000001)) {
+      let po_cr = po_sr;
+      let po_cg = po_sg;
+      let po_cb = po_sb;
+
+      // Hue rotation around luma (closed-form matrix).
+      if (abs(po_sky_hue) > 0.000001) {
+        let po_ang2 = radians(po_sky_hue);
+        let po_hc = cos(po_ang2);
+        let po_hs = sin(po_ang2);
+        let po_hr = (0.213 + 0.787 * po_hc - 0.213 * po_hs) * po_cr + (0.715 - 0.715 * po_hc - 0.715 * po_hs) * po_cg + (0.072 - 0.072 * po_hc + 0.928 * po_hs) * po_cb;
+        let po_hg = (0.213 - 0.213 * po_hc + 0.143 * po_hs) * po_cr + (0.715 + 0.285 * po_hc + 0.140 * po_hs) * po_cg + (0.072 - 0.072 * po_hc - 0.283 * po_hs) * po_cb;
+        let po_hb = (0.213 - 0.213 * po_hc - 0.787 * po_hs) * po_cr + (0.715 - 0.715 * po_hc + 0.715 * po_hs) * po_cg + (0.072 + 0.928 * po_hc + 0.072 * po_hs) * po_cb;
+        po_cr = clamp(po_hr, 0.0, 4.0);
+        po_cg = clamp(po_hg, 0.0, 4.0);
+        po_cb = clamp(po_hb, 0.0, 4.0);
+      }
+
+      // Saturation around Rec.709 luma.
+      if (abs(po_sky_sat) > 0.000001) {
+        let po_sl = po_luma(po_cr, po_cg, po_cb);
+        let po_sf = 1.0 + po_sky_sat;
+        po_cr = po_sl + (po_cr - po_sl) * po_sf;
+        po_cg = po_sl + (po_cg - po_sl) * po_sf;
+        po_cb = po_sl + (po_cb - po_sl) * po_sf;
+      }
+
+      // Brightness additive, contrast gain around 0.5, gamma midtone exponent.
+      po_cr = po_cr + po_sky_bri;
+      po_cg = po_cg + po_sky_bri;
+      po_cb = po_cb + po_sky_bri;
+      let po_cgain = 1.0 + po_sky_con;
+      po_cr = 0.5 + (po_cr - 0.5) * po_cgain;
+      po_cg = 0.5 + (po_cg - 0.5) * po_cgain;
+      po_cb = 0.5 + (po_cb - 0.5) * po_cgain;
+      if (abs(po_sky_gam) > 0.000001) {
+        let po_gexp = exp2(-po_sky_gam);
+        po_cr = pow(clamp(po_cr, 0.0, 1.0), po_gexp);
+        po_cg = pow(clamp(po_cg, 0.0, 1.0), po_gexp);
+        po_cb = pow(clamp(po_cb, 0.0, 1.0), po_gexp);
+      }
+
+      // Temperature: positive cools (bluer), negative warms (redder).
+      po_cr = po_cr * (1.0 - 0.25 * po_sky_tmp);
+      po_cg = po_cg * (1.0 + 0.04 * po_sky_tmp);
+      po_cb = po_cb * (1.0 + 0.25 * po_sky_tmp);
+
+      // Per-channel RGB offsets.
+      po_cr = po_cr + 0.25 * po_sky_red;
+      po_cg = po_cg + 0.25 * po_sky_grn;
+      po_cb = po_cb + 0.25 * po_sky_blu;
+
+      po_fr = mix(po_fr, clamp(po_cr, 0.0, 1.0), po_w);
+      po_fg = mix(po_fg, clamp(po_cg, 0.0, 1.0), po_w);
+      po_fb = mix(po_fb, clamp(po_cb, 0.0, 1.0), po_w);
+    }
+
+    // Temperature Group: warming/cooling color filter applied to the whole image.
+    if (po_warm_op > 0.000001) {
+      let po_wr = clamp(param_r("warm_color"), 0.0, 1.0);
+      let po_wg = clamp(param_g("warm_color"), 0.0, 1.0);
+      let po_wb = clamp(param_b("warm_color"), 0.0, 1.0);
+      let po_wl = max(po_luma(po_wr, po_wg, po_wb), 0.05);
+      let po_tr = clamp(po_fr * (po_wr / po_wl) * po_ev, 0.0, 1.0);
+      let po_tg = clamp(po_fg * (po_wg / po_wl) * po_ev, 0.0, 1.0);
+      let po_tb = clamp(po_fb * (po_wb / po_wl) * po_ev, 0.0, 1.0);
+      let po_y2 = clamp(po_luma(po_fr, po_fg, po_fb), 0.0, 1.0);
+      let po_ph = 0.0;
+      if (param_bool("preserve_highlights")) {
+        po_ph = smoothstep(0.65, 1.0, po_y2);
+      }
+      po_tr = mix(po_tr, po_fr, po_ph);
+      po_tg = mix(po_tg, po_fg, po_ph);
+      po_tb = mix(po_tb, po_fb, po_ph);
+      po_fr = mix(po_fr, po_tr, po_warm_op);
+      po_fg = mix(po_fg, po_tg, po_warm_op);
+      po_fb = mix(po_fb, po_tb, po_warm_op);
+    }
+
+    // Grad Group ND Brightness: neutral-density darkening inside the gradient's colored portion.
+    if (po_nd_active) {
+      let po_ndmul = exp2(-po_nd * po_g);
+      po_fr = clamp(po_fr * po_ndmul, 0.0, 1.0);
+      po_fg = clamp(po_fg * po_ndmul, 0.0, 1.0);
+      po_fb = clamp(po_fb * po_ndmul, 0.0, 1.0);
+    }
+
+    // Mix with Original and re-premultiply by untouched alpha.
+    let po_or = clamp(mix(clamp(po_fr, 0.0, 1.0), po_sr, po_mix), 0.0, 1.0);
+    let po_og = clamp(mix(clamp(po_fg, 0.0, 1.0), po_sg, po_mix), 0.0, 1.0);
+    let po_ob = clamp(mix(clamp(po_fb, 0.0, 1.0), po_sb, po_mix), 0.0, 1.0);
+    r = po_or * po_sa;
+    g = po_og * po_sa;
+    b = po_ob * po_sa;
+    a = po_sa;
+  }
+}

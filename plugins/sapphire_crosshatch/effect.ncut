@@ -1,0 +1,334 @@
+// Crosshatch - NinoCut MainFX (v3)
+// Clean-room remake of Boris FX Sapphire 2027 Crosshatch (S_Crosshatch) from public docs.
+// 2 passes total: optional mask matte + final four-layer hatch shader. Four hashed stroke
+// layers (0, +60, -60, +90 degrees) are unioned with band-dependent weights over four luma bands.
+output rgba8;
+
+fn ch_luma(cr, cg, cb) = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
+
+// Soft posterisation step: sw = 0 gives a hard step, sw > 0 widens the transition.
+fn ch_qsoft(f, sw) = (sw < 0.0001) ? step(0.5, f) : smoothstep(0.5 - 0.5 * sw, 0.5 + 0.5 * sw, f);
+
+// Across-stroke line coverage in cell units: fb in [-0.5, 0.5], hw = half-width, aa = edge half-width.
+fn ch_line(fb, hw, aa) =
+  (hw <= 0.0005) ? 0.0 : (1.0 - smoothstep(max(hw - aa, 0.0), hw + aa, abs(fb)));
+
+// Optional mask input -> monochrome matte (1 when disabled or missing).
+pass ch_mask : rgba32f {
+  let chm_m = 1.0;
+  if (param_bool("use_mask")) {
+    if (input_available("mask")) {
+      let chm_sig = clamp(param("blur_mask"), 0.0, 100.0);
+      let chm_off = (chm_sig >= 0.0001) ? chm_sig : 0.0;
+      let chm_acc = 0.0;
+      for (let chm_k = 0.0; chm_k < 5.0; chm_k += 1.0) {
+        let chm_ox = 0.0;
+        let chm_oy = 0.0;
+        let chm_w = 0.4;
+        if (chm_k == 1.0) { chm_ox = chm_off; chm_w = 0.15; }
+        if (chm_k == 2.0) { chm_ox = -chm_off; chm_w = 0.15; }
+        if (chm_k == 3.0) { chm_oy = chm_off; chm_w = 0.15; }
+        if (chm_k == 4.0) { chm_oy = -chm_off; chm_w = 0.15; }
+        let chm_v = 0.0;
+        if (param_enum_is("mask_use", "Alpha")) {
+          chm_v = clamp(input_a("mask", x + chm_ox, y + chm_oy, 1.0, 0.0), 0.0, 1.0);
+        } else {
+          let chm_ma = clamp(input_a("mask", x + chm_ox, y + chm_oy, 1.0, 0.0), 0.0, 1.0);
+          let chm_mi = (chm_ma > 0.00001) ? (1.0 / chm_ma) : 0.0;
+          let chm_mr = clamp(input_r("mask", x + chm_ox, y + chm_oy, 1.0, 0.0) * chm_mi, 0.0, 1.0);
+          let chm_mg = clamp(input_g("mask", x + chm_ox, y + chm_oy, 1.0, 0.0) * chm_mi, 0.0, 1.0);
+          let chm_mb = clamp(input_b("mask", x + chm_ox, y + chm_oy, 1.0, 0.0) * chm_mi, 0.0, 1.0);
+          chm_v = ch_luma(chm_mr, chm_mg, chm_mb);
+        }
+        chm_acc += chm_w * chm_v;
+      }
+      chm_m = chm_acc;
+    }
+  }
+  if (param_bool("invert_mask")) { chm_m = 1.0 - chm_m; }
+  let chm_o = clamp(chm_m, 0.0, 1.0);
+  r = chm_o;
+  g = chm_o;
+  b = chm_o;
+  a = 1.0;
+}
+
+shader {
+  // Opacity modes and original straight source colour (for mix-with-source / mask fallback).
+  let ch_all = param_enum_is("opacity", "All Opaque");
+  let ch_pre = param_enum_is("opacity", "As Premult");
+  let ch_sa = clamp(a, 0.0, 1.0);
+  let ch_si = (ch_sa > 0.00001) ? (1.0 / ch_sa) : 0.0;
+  let ch_ir = clamp(r, 0.0, 1.0);
+  let ch_ig = clamp(g, 0.0, 1.0);
+  let ch_ib = clamp(b, 0.0, 1.0);
+  let ch_sr0 = (ch_all || ch_pre) ? ch_ir : clamp(r * ch_si, 0.0, 1.0);
+  let ch_sg0 = (ch_all || ch_pre) ? ch_ig : clamp(g * ch_si, 0.0, 1.0);
+  let ch_sb0 = (ch_all || ch_pre) ? ch_ib : clamp(b * ch_si, 0.0, 1.0);
+
+  // Pre Blur Bg: bounded 5-tap cross Gaussian, sigma = value * 0.5 * min(w,h) px.
+  let ch_bsig = clamp(param("pre_blur_bg"), 0.0, 100.0) * 0.5 * min(width, height);
+  let ch_smr = ch_sr0;
+  let ch_smg = ch_sg0;
+  let ch_smb = ch_sb0;
+  if (ch_bsig > 0.0005) {
+    let ch_boff = ch_bsig;
+    let ch_ar = 0.0;
+    let ch_ag = 0.0;
+    let ch_ab = 0.0;
+    for (let ch_k = 0.0; ch_k < 5.0; ch_k += 1.0) {
+      let ch_ox = 0.0;
+      let ch_oy = 0.0;
+      let ch_w = 0.4;
+      if (ch_k == 1.0) { ch_ox = ch_boff; ch_w = 0.15; }
+      if (ch_k == 2.0) { ch_ox = -ch_boff; ch_w = 0.15; }
+      if (ch_k == 3.0) { ch_oy = ch_boff; ch_w = 0.15; }
+      if (ch_k == 4.0) { ch_oy = -ch_boff; ch_w = 0.15; }
+      let ch_tr = input_r("source", x + ch_ox, y + ch_oy, 1.0, 0.0);
+      let ch_tg = input_g("source", x + ch_ox, y + ch_oy, 1.0, 0.0);
+      let ch_tb = input_b("source", x + ch_ox, y + ch_oy, 1.0, 0.0);
+      let ch_ta = clamp(input_a("source", x + ch_ox, y + ch_oy, 1.0, 0.0), 0.0, 1.0);
+      let ch_ti = (ch_ta > 0.00001) ? (1.0 / ch_ta) : 0.0;
+      let ch_nr = (ch_all || ch_pre) ? clamp(ch_tr, 0.0, 1.0) : clamp(ch_tr * ch_ti, 0.0, 1.0);
+      let ch_ng = (ch_all || ch_pre) ? clamp(ch_tg, 0.0, 1.0) : clamp(ch_tg * ch_ti, 0.0, 1.0);
+      let ch_nb = (ch_all || ch_pre) ? clamp(ch_tb, 0.0, 1.0) : clamp(ch_tb * ch_ti, 0.0, 1.0);
+      ch_ar += ch_w * ch_nr;
+      ch_ag += ch_w * ch_ng;
+      ch_ab += ch_w * ch_nb;
+    }
+    ch_smr = clamp(ch_ar, 0.0, 1.0);
+    ch_smg = clamp(ch_ag, 0.0, 1.0);
+    ch_smb = clamp(ch_ab, 0.0, 1.0);
+  }
+
+  // Posterized source colour (used only when strokes/background take source colour).
+  let ch_pamt = clamp(param("posterize_amount"), 0.0, 1.0);
+  let ch_psw = clamp(param("posterize_smooth"), 0.0, 1.0);
+  let ch_pph = clamp(param("posterize_phase"), -8.0, 8.0);
+  let ch_pr = ch_smr;
+  let ch_pg = ch_smg;
+  let ch_pb = ch_smb;
+  if (ch_pamt > 0.0005) {
+    let ch_pn = max(2.0, round(mix(24.0, 3.0, ch_pamt)));
+    let ch_pnm = ch_pn - 1.0;
+    let ch_xr = ch_smr * ch_pnm + ch_pph;
+    let ch_kr = floor(ch_xr);
+    let ch_fr = ch_xr - ch_kr;
+    let ch_qr = clamp((ch_kr + ch_qsoft(ch_fr, ch_psw)) / ch_pnm, 0.0, 1.0);
+    ch_pr = clamp(mix(ch_qr, ch_smr, ch_psw), 0.0, 1.0);
+    let ch_xg = ch_smg * ch_pnm + ch_pph;
+    let ch_kg = floor(ch_xg);
+    let ch_fg = ch_xg - ch_kg;
+    let ch_qg = clamp((ch_kg + ch_qsoft(ch_fg, ch_psw)) / ch_pnm, 0.0, 1.0);
+    ch_pg = clamp(mix(ch_qg, ch_smg, ch_psw), 0.0, 1.0);
+    let ch_xb = ch_smb * ch_pnm + ch_pph;
+    let ch_kb = floor(ch_xb);
+    let ch_fb = ch_xb - ch_kb;
+    let ch_qb = clamp((ch_kb + ch_qsoft(ch_fb, ch_psw)) / ch_pnm, 0.0, 1.0);
+    ch_pb = clamp(mix(ch_qb, ch_smb, ch_psw), 0.0, 1.0);
+  }
+
+  // Four luma bands separated by thresholds + add, with smoothstep borders of half-width Mix Threshold.
+  let ch_l = clamp(ch_luma(ch_smr, ch_smg, ch_smb), 0.0, 1.0);
+  let ch_tadd = clamp(param("thresholds_add"), -1.0, 1.0);
+  let ch_td = clamp(clamp(param("threshold_darks"), 0.0, 1.0) + ch_tadd, 0.0, 1.0);
+  let ch_tm = clamp(clamp(param("threshold_mids"), 0.0, 1.0) + ch_tadd, 0.0, 1.0);
+  let ch_tb = clamp(clamp(param("threshold_brights"), 0.0, 1.0) + ch_tadd, 0.0, 1.0);
+  let ch_mt = max(clamp(param("mix_threshold"), 0.0, 0.1), 0.0005);
+  let ch_s1 = smoothstep(ch_td - ch_mt, ch_td + ch_mt, ch_l);
+  let ch_s2 = smoothstep(ch_tm - ch_mt, ch_tm + ch_mt, ch_l);
+  let ch_s3 = smoothstep(ch_tb - ch_mt, ch_tb + ch_mt, ch_l);
+  let ch_b0 = 1.0 - ch_s1;
+  let ch_b1 = ch_s1 * (1.0 - ch_s2);
+  let ch_b2 = ch_s2 * (1.0 - ch_s3);
+  let ch_b3 = ch_s3;
+
+  // Hatch lattice in rotated cell coordinates.
+  let ch_chalk = param_enum_is("mode", "CrosshatchChalk");
+  let ch_freq = clamp(param("stroke_frequency"), 1.0, 500.0);
+  let ch_len = clamp(param("stroke_length"), 0.1, 100.0);
+  let ch_str = clamp(param("stroke_strength"), 0.0, 1.0);
+  let ch_soft = clamp(param("stroke_softness"), 0.001, 1.0);
+  let ch_ang = radians(clamp(param("stroke_angle"), -360.0, 360.0));
+  let ch_t = time * clamp(param("animate_speed"), 0.0, 5.0);
+  let ch_drift = ch_t * 0.07;
+  let ch_rowdrift = ch_t * 0.025;
+  let ch_seed = clamp(param("seed"), 0.0, 9999.0);
+  let ch_cell = clamp(min(width, height) * 0.9 / (ch_freq + 8.0), 1.0, 96.0);
+  let ch_px = x + 0.5 - 0.5 * width + clamp(param_x("stroke_shift"), -8.0, 8.0) * width;
+  let ch_py = y + 0.5 - 0.5 * height + clamp(param_y("stroke_shift"), -8.0, 8.0) * height;
+  let ch_sin = sin(ch_ang);
+  let ch_cos = cos(ch_ang);
+  let ch_u = (ch_px * ch_cos + ch_py * ch_sin) / ch_cell;
+  let ch_v = (ch_py * ch_cos - ch_px * ch_sin) / ch_cell;
+  // Rotated copies of the lattice: +60, -60 and +90 degrees.
+  let ch_u1 = ch_u * 0.5 - ch_v * 0.8660254;
+  let ch_v1 = ch_u * 0.8660254 + ch_v * 0.5;
+  let ch_u2 = ch_u * 0.5 + ch_v * 0.8660254;
+  let ch_v2 = -ch_u * 0.8660254 + ch_v * 0.5;
+  let ch_u3 = -ch_v;
+  let ch_v3 = ch_u;
+  let ch_seg = max(ch_len, 0.1) * 1.25;
+  let ch_lineaa = 0.006 + ch_soft * 0.35;
+  let ch_endaa = 0.01 + ch_soft * 0.22;
+  let ch_cut = 0.42 * ch_seg;
+  let ch_halfbase = ch_cut * (0.35 + 0.65 * ch_str);
+  let ch_fill = ch_str * ch_str * 0.18 * ch_seg;
+
+  // Layer 0: primary direction.
+  let ch_rv0 = ch_v + ch_rowdrift;
+  let ch_row0 = floor(ch_rv0);
+  let ch_fv0 = fract(ch_rv0) - 0.5;
+  let ch_ph0 = hash2(ch_row0 + 3.7, ch_seed + 11.3);
+  let ch_al0 = ch_u + ch_ph0 * 5.0 + ch_drift * 0.9;
+  let ch_su0 = ch_al0 / ch_seg;
+  let ch_si0 = floor(ch_su0 + 0.5);
+  let ch_du0 = abs(fract(ch_su0 + 0.5) - 0.5) * ch_seg;
+  let ch_hs0 = hash3(ch_si0 + 2.1, ch_row0 + 5.3, ch_seed + 31.9);
+  let ch_half0 = ch_halfbase * (0.8 + 0.2 * ch_hs0) + ch_fill;
+  let ch_end0 = 1.0 - smoothstep(ch_half0 - ch_endaa, ch_half0 + ch_endaa, ch_du0);
+  let ch_hw0 = 0.5 * clamp(ch_str * 1.06, 0.0, 1.0);
+  let ch_c0 = ch_line(ch_fv0, ch_hw0, ch_lineaa) * ch_end0;
+
+  // Layer 1: +60 degrees.
+  let ch_rv1 = ch_v1 + ch_rowdrift * 1.13;
+  let ch_row1 = floor(ch_rv1);
+  let ch_fv1 = fract(ch_rv1) - 0.5;
+  let ch_ph1 = hash2(ch_row1 + 9.1, ch_seed + 43.7);
+  let ch_al1 = ch_u1 + ch_ph1 * 5.0 + ch_drift * 1.25;
+  let ch_su1 = ch_al1 / ch_seg;
+  let ch_si1 = floor(ch_su1 + 0.5);
+  let ch_du1 = abs(fract(ch_su1 + 0.5) - 0.5) * ch_seg;
+  let ch_hs1 = hash3(ch_si1 + 4.7, ch_row1 + 6.9, ch_seed + 67.3);
+  let ch_half1 = ch_halfbase * (0.8 + 0.2 * ch_hs1) + ch_fill;
+  let ch_end1 = 1.0 - smoothstep(ch_half1 - ch_endaa, ch_half1 + ch_endaa, ch_du1);
+  let ch_hw1 = 0.5 * clamp(ch_str * 1.00, 0.0, 1.0);
+  let ch_c1 = ch_line(ch_fv1, ch_hw1, ch_lineaa) * ch_end1;
+
+  // Layer 2: -60 degrees.
+  let ch_rv2 = ch_v2 + ch_rowdrift * 0.91;
+  let ch_row2 = floor(ch_rv2);
+  let ch_fv2 = fract(ch_rv2) - 0.5;
+  let ch_ph2 = hash2(ch_row2 + 13.3, ch_seed + 79.1);
+  let ch_al2 = ch_u2 + ch_ph2 * 5.0 + ch_drift * 1.1;
+  let ch_su2 = ch_al2 / ch_seg;
+  let ch_si2 = floor(ch_su2 + 0.5);
+  let ch_du2 = abs(fract(ch_su2 + 0.5) - 0.5) * ch_seg;
+  let ch_hs2 = hash3(ch_si2 + 7.9, ch_row2 + 2.3, ch_seed + 97.7);
+  let ch_half2 = ch_halfbase * (0.8 + 0.2 * ch_hs2) + ch_fill;
+  let ch_end2 = 1.0 - smoothstep(ch_half2 - ch_endaa, ch_half2 + ch_endaa, ch_du2);
+  let ch_hw2 = 0.5 * clamp(ch_str * 0.92, 0.0, 1.0);
+  let ch_c2 = ch_line(ch_fv2, ch_hw2, ch_lineaa) * ch_end2;
+
+  // Layer 3: +90 degrees (double-overlap stroke in the darkest band / dense chalk in brightest).
+  let ch_rv3 = ch_v3 + ch_rowdrift * 1.27;
+  let ch_row3 = floor(ch_rv3);
+  let ch_fv3 = fract(ch_rv3) - 0.5;
+  let ch_ph3 = hash2(ch_row3 + 17.7, ch_seed + 109.3);
+  let ch_al3 = ch_u3 + ch_ph3 * 5.0 + ch_drift * 0.8;
+  let ch_su3 = ch_al3 / ch_seg;
+  let ch_si3 = floor(ch_su3 + 0.5);
+  let ch_du3 = abs(fract(ch_su3 + 0.5) - 0.5) * ch_seg;
+  let ch_hs3 = hash3(ch_si3 + 11.3, ch_row3 + 8.1, ch_seed + 131.9);
+  let ch_half3 = ch_halfbase * (0.8 + 0.2 * ch_hs3) + ch_fill;
+  let ch_end3 = 1.0 - smoothstep(ch_half3 - ch_endaa, ch_half3 + ch_endaa, ch_du3);
+  let ch_hw3 = 0.5 * clamp(ch_str * 0.86, 0.0, 1.0);
+  let ch_c3 = ch_line(ch_fv3, ch_hw3, ch_lineaa) * ch_end3;
+
+  // Band-dependent layer weights. Pencil: dark -> light loses layers (brights = no strokes).
+  // Chalk: darkest stays empty paper; layers grow toward solid chalk in the brightest band.
+  // ch_boost brings strokes into the normally empty band near Strength 1 so strokes fill everywhere.
+  let ch_boost = smoothstep(0.78, 1.0, ch_str) * ch_str;
+  let ch_w0 = clamp((ch_chalk ? (ch_b1 * 0.85 + ch_b2 * 0.95 + ch_b3) : (ch_b0 + ch_b1 + ch_b2 * 0.95)) + ch_boost, 0.0, 1.0);
+  let ch_w1 = clamp((ch_chalk ? (ch_b1 * 0.70 + ch_b2 * 0.88 + ch_b3) : (ch_b0 + ch_b1 * 0.90)) + ch_boost, 0.0, 1.0);
+  let ch_w2 = clamp((ch_chalk ? (ch_b2 * 0.78 + ch_b3) : (ch_b0 + ch_b1 * 0.80)) + ch_boost, 0.0, 1.0);
+  let ch_w3 = clamp((ch_chalk ? (ch_b2 * 0.55 + ch_b3) : (ch_b0 * 0.90)) + ch_boost, 0.0, 1.0);
+  let ch_ink = clamp(1.0 - (1.0 - ch_w0 * ch_c0) * (1.0 - ch_w1 * ch_c1) * (1.0 - ch_w2 * ch_c2) * (1.0 - ch_w3 * ch_c3), 0.0, 1.0);
+
+  // Background and stroke colours (source-coloured only when requested).
+  let ch_backsrc = param_enum_is("back_style", "Source");
+  let ch_bgr = ch_backsrc ? ch_pr : clamp(param_r("solid_color"), 0.0, 1.0);
+  let ch_bgg = ch_backsrc ? ch_pg : clamp(param_g("solid_color"), 0.0, 1.0);
+  let ch_bgb = ch_backsrc ? ch_pb : clamp(param_b("solid_color"), 0.0, 1.0);
+  let ch_usesrc = clamp(param("strokes_use_source"), 0.0, 1.0);
+  let ch_sc_r = mix(clamp(param_r("stroke_color"), 0.0, 1.0), ch_pr, ch_usesrc);
+  let ch_sc_g = mix(clamp(param_g("stroke_color"), 0.0, 1.0), ch_pg, ch_usesrc);
+  let ch_sc_b = mix(clamp(param_b("stroke_color"), 0.0, 1.0), ch_pb, ch_usesrc);
+  let ch_resr = mix(ch_bgr, ch_sc_r, ch_ink);
+  let ch_resg = mix(ch_bgg, ch_sc_g, ch_ink);
+  let ch_resb = mix(ch_bgb, ch_sc_b, ch_ink);
+
+  // Edge overlay: 2 forward luminance taps (right, down) only when Edge Strength > 0.
+  let ch_es = clamp(param("edge_strength"), 0.0, 8.0);
+  if (ch_es > 0.0005) {
+    let ch_exa = clamp(input_a("source", x + 1.0, y, 0.0, 0.0), 0.0, 1.0);
+    let ch_exi = (ch_exa > 0.00001) ? (1.0 / ch_exa) : 0.0;
+    let ch_exr = input_r("source", x + 1.0, y, 0.0, 0.0);
+    let ch_exg = input_g("source", x + 1.0, y, 0.0, 0.0);
+    let ch_exb = input_b("source", x + 1.0, y, 0.0, 0.0);
+    let ch_nxr = (ch_all || ch_pre) ? clamp(ch_exr, 0.0, 1.0) : clamp(ch_exr * ch_exi, 0.0, 1.0);
+    let ch_nxg = (ch_all || ch_pre) ? clamp(ch_exg, 0.0, 1.0) : clamp(ch_exg * ch_exi, 0.0, 1.0);
+    let ch_nxb = (ch_all || ch_pre) ? clamp(ch_exb, 0.0, 1.0) : clamp(ch_exb * ch_exi, 0.0, 1.0);
+    let ch_eya = clamp(input_a("source", x, y + 1.0, 0.0, 0.0), 0.0, 1.0);
+    let ch_eyi = (ch_eya > 0.00001) ? (1.0 / ch_eya) : 0.0;
+    let ch_eyr = input_r("source", x, y + 1.0, 0.0, 0.0);
+    let ch_eyg = input_g("source", x, y + 1.0, 0.0, 0.0);
+    let ch_eyb = input_b("source", x, y + 1.0, 0.0, 0.0);
+    let ch_nyr = (ch_all || ch_pre) ? clamp(ch_eyr, 0.0, 1.0) : clamp(ch_eyr * ch_eyi, 0.0, 1.0);
+    let ch_nyg = (ch_all || ch_pre) ? clamp(ch_eyg, 0.0, 1.0) : clamp(ch_eyg * ch_eyi, 0.0, 1.0);
+    let ch_nyb = (ch_all || ch_pre) ? clamp(ch_eyb, 0.0, 1.0) : clamp(ch_eyb * ch_eyi, 0.0, 1.0);
+    let ch_lrx = ch_luma(ch_nxr, ch_nxg, ch_nxb);
+    let ch_lry = ch_luma(ch_nyr, ch_nyg, ch_nyb);
+    let ch_eg = hypot(ch_lrx - ch_l, ch_lry - ch_l);
+    let ch_ew = 0.02 + clamp(param("edge_width"), 0.0, 2.0) * min(width, height) * 0.5;
+    let ch_ecut = 0.015 + 0.12 * clamp(param("edge_threshold"), 0.0, 8.0) + 0.06 * clamp(param("suppress_small_edges"), 0.0, 8.0);
+    let ch_em0 = smoothstep(ch_ecut, ch_ecut + ch_ew, ch_eg);
+    let ch_esh = clamp(param("edge_sharpen"), 0.0, 8.0);
+    let ch_em = (ch_esh > 0.0005) ? clamp((ch_em0 - 0.5) * (1.0 + ch_esh * 0.8) + 0.5, 0.0, 1.0) : ch_em0;
+    let ch_ea = clamp(ch_em * ch_es, 0.0, 1.0);
+    ch_resr = mix(ch_resr, clamp(param_r("edge_color"), 0.0, 1.0), ch_ea);
+    ch_resg = mix(ch_resg, clamp(param_g("edge_color"), 0.0, 1.0), ch_ea);
+    ch_resb = mix(ch_resb, clamp(param_b("edge_color"), 0.0, 1.0), ch_ea);
+  }
+
+  // Grade: scale lights, saturation, offset darks, tint lights, tint darks (luma weights from pre-grade result).
+  let ch_yg = clamp(ch_luma(ch_resr, ch_resg, ch_resb), 0.0, 1.0);
+  let ch_sc = clamp(param("scale_lights"), 0.0, 8.0);
+  ch_resr = ch_resr * ch_sc;
+  ch_resg = ch_resg * ch_sc;
+  ch_resb = ch_resb * ch_sc;
+  let ch_sat = clamp(param("saturation"), 0.0, 4.0);
+  let ch_ygs = ch_yg * ch_sc;
+  ch_resr = ch_ygs + (ch_resr - ch_ygs) * ch_sat;
+  ch_resg = ch_ygs + (ch_resg - ch_ygs) * ch_sat;
+  ch_resb = ch_ygs + (ch_resb - ch_ygs) * ch_sat;
+  let ch_dkw = 1.0 - ch_yg;
+  let ch_od = clamp(param("offset_darks"), -2.0, 2.0) * ch_dkw;
+  ch_resr = ch_resr + ch_od;
+  ch_resg = ch_resg + ch_od;
+  ch_resb = ch_resb + ch_od;
+  ch_resr = ch_resr * mix(1.0, clamp(param_r("tint_lights"), 0.0, 1.0), ch_yg) + clamp(param_r("tint_darks"), 0.0, 1.0) * ch_dkw;
+  ch_resg = ch_resg * mix(1.0, clamp(param_g("tint_lights"), 0.0, 1.0), ch_yg) + clamp(param_g("tint_darks"), 0.0, 1.0) * ch_dkw;
+  ch_resb = ch_resb * mix(1.0, clamp(param_b("tint_lights"), 0.0, 1.0), ch_yg) + clamp(param_b("tint_darks"), 0.0, 1.0) * ch_dkw;
+  ch_resr = clamp(ch_resr, 0.0, 1.0);
+  ch_resg = clamp(ch_resg, 0.0, 1.0);
+  ch_resb = clamp(ch_resb, 0.0, 1.0);
+
+  // Matte blend (white = result, black = source), then Mix With Source.
+  let ch_mv = clamp(pass_r("ch_mask", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+  let ch_mr = mix(ch_sr0, ch_resr, ch_mv);
+  let ch_mg = mix(ch_sg0, ch_resg, ch_mv);
+  let ch_mb = mix(ch_sb0, ch_resb, ch_mv);
+  let ch_mixs = clamp(param("mix_with_source"), 0.0, 1.0);
+  let ch_fr = clamp(mix(ch_mr, ch_sr0, ch_mixs), 0.0, 1.0);
+  let ch_fg = clamp(mix(ch_mg, ch_sg0, ch_mixs), 0.0, 1.0);
+  let ch_fb = clamp(mix(ch_mb, ch_sb0, ch_mixs), 0.0, 1.0);
+
+  // Output alpha: All Opaque = 1; Normal = mix(1, source alpha, Use Source Alpha); As Premult = source alpha.
+  let ch_usa = clamp(param("use_source_alpha"), 0.0, 1.0);
+  let ch_outa = ch_all ? 1.0 : (ch_pre ? ch_sa : mix(1.0, ch_sa, ch_usa));
+  r = clamp(ch_fr * ch_outa, 0.0, 1.0);
+  g = clamp(ch_fg * ch_outa, 0.0, 1.0);
+  b = clamp(ch_fb * ch_outa, 0.0, 1.0);
+  a = clamp(ch_outa, 0.0, 1.0);
+}

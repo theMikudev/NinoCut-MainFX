@@ -1,0 +1,206 @@
+// Glitch Transition - NinoCut MainFX (v3)
+// Clean-room remake of Universe | Transitions | Glitch Transition.
+// Hash-chunk A/B flip with deterministic glitch displacement, RGB split, compression and colour blocks.
+output rgba8;
+
+fn ugt_bl(cb, cs, md) =
+  (md < 0.5) ? cs :
+  ((md < 1.5) ? (cb + cs - cb * cs) :
+  ((md < 2.5) ? min(1.0, cb + cs) :
+  ((md < 3.5) ? abs(cb - cs) :
+  ((md < 4.5) ? (cb + cs - 2.0 * cb * cs) :
+  ((md < 5.5) ? (cb * cs) :
+  ((md < 6.5) ? ((cb < 0.5) ? (2.0 * cb * cs) : (1.0 - 2.0 * (1.0 - cb) * (1.0 - cs))) :
+  ((cs < 0.5) ? (2.0 * cb * cs) : (1.0 - 2.0 * (1.0 - cb) * (1.0 - cs)))))))));
+
+fn ugt_post(v, lv) = floor(clamp(v, 0.0, 1.0) * (lv - 1.0) + 0.5) / (lv - 1.0);
+
+shader {
+  let ugt_c = clamp(param("mix"), 0.0, 100.0) / 100.0;
+  if (ugt_c <= 0.0) {
+    r = sample_r(0.0, 0.0);
+    g = sample_g(0.0, 0.0);
+    b = sample_b(0.0, 0.0);
+    a = sample_a(0.0, 0.0);
+  } else if (ugt_c >= 1.0) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    // 14 Transition Styles: reference chunk height (px) and block width (0 = full-width rows).
+    let ugt_sid = param_enum("transition_style");
+    let ugt_baseh = 22.0;
+    let ugt_basew = 0.0;
+    if (ugt_sid < 0.5) {
+      // Small & Medium
+      ugt_baseh = 22.0; ugt_basew = 0.0;
+    } else if (ugt_sid < 1.5) {
+      // Super Slim
+      ugt_baseh = 6.0; ugt_basew = 0.0;
+    } else if (ugt_sid < 2.5) {
+      // Big Chunks
+      ugt_baseh = 90.0; ugt_basew = 140.0;
+    } else if (ugt_sid < 3.5) {
+      // Large & Wide
+      ugt_baseh = 150.0; ugt_basew = 0.0;
+    } else if (ugt_sid < 4.5) {
+      // Tiny Blocks
+      ugt_baseh = 12.0; ugt_basew = 18.0;
+    } else if (ugt_sid < 5.5) {
+      // Medium Blocks
+      ugt_baseh = 36.0; ugt_basew = 64.0;
+    } else if (ugt_sid < 6.5) {
+      // Tall Columns
+      ugt_baseh = 160.0; ugt_basew = 24.0;
+    } else if (ugt_sid < 7.5) {
+      // Wide Bands
+      ugt_baseh = 64.0; ugt_basew = 0.0;
+    } else if (ugt_sid < 8.5) {
+      // Fine Slices
+      ugt_baseh = 3.0; ugt_basew = 0.0;
+    } else if (ugt_sid < 9.5) {
+      // Half Frames
+      ugt_baseh = 120.0; ugt_basew = 260.0;
+    } else if (ugt_sid < 10.5) {
+      // Vertical Strips
+      ugt_baseh = 220.0; ugt_basew = 14.0;
+    } else if (ugt_sid < 11.5) {
+      // Checker Blocks
+      ugt_baseh = 40.0; ugt_basew = 40.0;
+    } else if (ugt_sid < 12.5) {
+      // Mixed Chunks
+      ugt_baseh = 30.0; ugt_basew = 80.0;
+    } else {
+      // Mega Chunks
+      ugt_baseh = 220.0; ugt_basew = 220.0;
+    }
+    let ugt_szf = 0.2 + clamp(param("size"), 1.0, 100.0) / 62.5;
+    let ugt_hpx = max(2.0, ugt_baseh * ugt_szf);
+    let ugt_wpx = (ugt_basew > 0.5) ? max(2.0, ugt_basew * ugt_szf) : max(width, 1.0);
+    let ugt_whpx = max(6.0, ugt_hpx * 1.5 + 18.0 * ugt_szf);
+    let ugt_ix = floor(x / ugt_wpx);
+    let ugt_iy = floor(y / ugt_hpx);
+    let ugt_wy = floor(y / ugt_whpx);
+
+    let ugt_seed = param("random_seed");
+    let ugt_tick = floor(time * 12.0 + 1.0);
+    let ugt_tickf = ugt_tick + ugt_seed * 0.37;
+    let ugt_env = sin(3.141592653589793 * ugt_c);
+
+    // Chunk A/B reveal threshold (static order + per-tick jitter).
+    let ugt_th0 = hash2(ugt_ix * 1.37 + 3.1, ugt_iy * 2.11 + 7.7 + ugt_seed * 0.297);
+    let ugt_th1 = hash2(ugt_ix * 1.37 + ugt_tickf * 0.731 + ugt_seed * 0.713, ugt_iy * 2.11 + ugt_tickf * 0.193 + 19.3);
+    let ugt_th = 0.5 * ugt_th0 + 0.5 * ugt_th1;
+    let ugt_pick = (ugt_th < ugt_c) ? 1.0 : 0.0;
+
+    // Small and wide glitch activity probabilities.
+    let ugt_sm_p = clamp(param("small_glitches_max"), 0.0, 100.0) / 100.0 * ugt_env * 0.8;
+    let ugt_sm_h = hash2(ugt_ix * 2.71 + ugt_tickf * 0.617 + 11.3, ugt_iy * 1.49 + ugt_seed * 0.53 + 17.1);
+    let ugt_sm_on = (ugt_sm_p > 0.00001 && ugt_sm_h < ugt_sm_p) ? 1.0 : 0.0;
+    let ugt_wd_p = clamp(param("wide_glitches_max"), 0.0, 100.0) / 100.0 * ugt_env * 0.9;
+    let ugt_wd_h = hash2(ugt_wy * 1.91 + ugt_tickf * 0.531 + 3.7, ugt_seed * 0.83 + 29.9);
+    let ugt_wd_on = (ugt_wd_p > 0.00001 && ugt_wd_h < ugt_wd_p) ? 1.0 : 0.0;
+
+    // Displacement of pixels below active glitches.
+    let ugt_disp = clamp(param("displacement"), 0.0, 100.0) * 0.5 * (0.35 + 0.65 * ugt_env);
+    let ugt_sdx = (ugt_sm_on > 0.5) ? (hash2(ugt_ix * 0.73 + ugt_tickf * 0.91 + 5.3, ugt_iy * 1.17 + ugt_seed * 0.31) - 0.5) * 2.0 * ugt_disp : 0.0;
+    let ugt_sdy = (ugt_sm_on > 0.5) ? (hash2(ugt_ix * 1.93 + 9.1, ugt_iy * 0.67 + ugt_tickf * 0.83 + ugt_seed * 0.47) - 0.5) * 1.2 * ugt_disp : 0.0;
+    let ugt_wdx = (ugt_wd_on > 0.5) ? (hash2(ugt_wy * 2.31 + ugt_tickf * 0.331 + 23.1, ugt_seed * 0.59 + 4.7) - 0.5) * 3.2 * ugt_disp : 0.0;
+    let ugt_wdy = (ugt_wd_on > 0.5) ? (hash2(ugt_wy * 0.77 + 13.3, ugt_tickf * 0.413 + 31.7) - 0.5) * 1.6 * ugt_disp : 0.0;
+    let ugt_offx = ugt_sdx + ugt_wdx;
+    let ugt_offy = ugt_sdy + ugt_wdy;
+
+    // Signed RGB separation in pixels (R sampled left, B sampled right).
+    let ugt_split = clamp(param("rgb_split_max"), -100.0, 100.0) * 0.25 * ugt_env;
+
+    // Compression parameters and pre-glitch block sampling grid.
+    let ugt_comp = clamp(param("compression_max"), 0.0, 100.0) / 100.0;
+    let ugt_clast = param_bool("compression_last");
+    let ugt_cblock = floor(2.0 + ugt_comp * 22.0 + 0.5);
+    let ugt_qx = x;
+    let ugt_qy = y;
+    if (ugt_comp > 0.001 && !ugt_clast) {
+      ugt_qx = floor(x / ugt_cblock) * ugt_cblock;
+      ugt_qy = floor(y / ugt_cblock) * ugt_cblock;
+    }
+    let ugt_gx = ugt_qx + ugt_offx;
+    let ugt_gy = ugt_qy + ugt_offy;
+    let ugt_rx = ugt_gx - ugt_split;
+    let ugt_bx = ugt_gx + ugt_split;
+
+    // Nearest samples of the chosen clip only.
+    let ugt_rr = 0.0;
+    let ugt_rg = 0.0;
+    let ugt_rb = 0.0;
+    let ugt_ra = 0.0;
+    if (ugt_pick > 0.5) {
+      ugt_rr = input_r("to", ugt_rx, ugt_gy, 0.0, 0.0);
+      ugt_rg = input_g("to", ugt_gx, ugt_gy, 0.0, 0.0);
+      ugt_rb = input_b("to", ugt_bx, ugt_gy, 0.0, 0.0);
+      ugt_ra = input_a("to", ugt_gx, ugt_gy, 0.0, 0.0);
+    } else {
+      ugt_rr = input_r("source", ugt_rx, ugt_gy, 0.0, 0.0);
+      ugt_rg = input_g("source", ugt_gx, ugt_gy, 0.0, 0.0);
+      ugt_rb = input_b("source", ugt_bx, ugt_gy, 0.0, 0.0);
+      ugt_ra = input_a("source", ugt_gx, ugt_gy, 0.0, 0.0);
+    }
+    let ugt_lv = 2.0 + (1.0 - ugt_comp) * 10.0;
+    let ugt_ck = 1.0 - ugt_comp * 0.75;
+    if (ugt_comp > 0.001 && !ugt_clast) {
+      let ugt_lum0 = 0.2126 * clamp(ugt_rr, 0.0, 1.0) + 0.7152 * clamp(ugt_rg, 0.0, 1.0) + 0.0722 * clamp(ugt_rb, 0.0, 1.0);
+      ugt_rr = ugt_post(mix(ugt_lum0, clamp(ugt_rr, 0.0, 1.0), ugt_ck), ugt_lv);
+      ugt_rg = ugt_post(mix(ugt_lum0, clamp(ugt_rg, 0.0, 1.0), ugt_ck), ugt_lv);
+      ugt_rb = ugt_post(mix(ugt_lum0, clamp(ugt_rb, 0.0, 1.0), ugt_ck), ugt_lv);
+    }
+    let ugt_oa = clamp(ugt_ra, 0.0, 1.0);
+
+    // Coloured glitch block layer blended over the footage with Color Mode.
+    if (ugt_sm_on > 0.5 || ugt_wd_on > 0.5) {
+      let ugt_use_w = (ugt_wd_on > 0.5) ? 1.0 : 0.0;
+      let ugt_cx = (ugt_use_w > 0.5) ? 0.0 : ugt_ix;
+      let ugt_cy = (ugt_use_w > 0.5) ? ugt_wy : ugt_iy;
+      let ugt_rawr = hash2(ugt_cx * 3.13 + ugt_cy * 1.71 + ugt_tickf * 1.37 + 3.3, ugt_seed * 0.41 + 5.3);
+      let ugt_rawg = hash2(ugt_cx * 1.71 + ugt_cy * 2.37 + ugt_tickf * 0.91 + 17.7, ugt_seed * 0.67 + 19.1);
+      let ugt_rawb = hash2(ugt_cx * 2.29 + ugt_cy * 0.93 + ugt_tickf * 1.71 + 29.1, ugt_seed * 0.23 + 43.7);
+      let ugt_rlum = 0.2126 * ugt_rawr + 0.7152 * ugt_rawg + 0.0722 * ugt_rawb;
+      let ugt_sat = clamp(clamp(param("color_saturation"), 0.0, 30.0) / 5.0, 0.0, 3.0);
+      let ugt_cg = 0.65 + 0.55 * hash2(ugt_cx * 0.71 + 7.1, ugt_cy * 1.33 + ugt_tickf * 0.61 + 2.9);
+      let ugt_gr = clamp((ugt_rlum + (ugt_rawr - ugt_rlum) * ugt_sat) * ugt_cg, 0.0, 1.0);
+      let ugt_gg = clamp((ugt_rlum + (ugt_rawg - ugt_rlum) * ugt_sat) * ugt_cg, 0.0, 1.0);
+      let ugt_gb = clamp((ugt_rlum + (ugt_rawb - ugt_rlum) * ugt_sat) * ugt_cg, 0.0, 1.0);
+      let ugt_gw = 0.0;
+      if (ugt_use_w > 0.5) {
+        ugt_gw = 0.72 + 0.25 * hash2(ugt_wy * 1.13 + 41.3, ugt_tickf * 0.21 + 3.1);
+      } else {
+        ugt_gw = 0.5 + 0.4 * hash2(ugt_ix * 1.41 + 11.9, ugt_iy * 0.77 + ugt_tickf * 0.39);
+      }
+      let ugt_md = param_enum("color_mode");
+      let ugt_cbr = clamp(ugt_rr, 0.0, 1.0);
+      let ugt_cbg = clamp(ugt_rg, 0.0, 1.0);
+      let ugt_cbb = clamp(ugt_rb, 0.0, 1.0);
+      ugt_rr = mix(ugt_cbr, ugt_bl(ugt_cbr, ugt_gr, ugt_md), ugt_gw);
+      ugt_rg = mix(ugt_cbg, ugt_bl(ugt_cbg, ugt_gg, ugt_md), ugt_gw);
+      ugt_rb = mix(ugt_cbb, ugt_bl(ugt_cbb, ugt_gb, ugt_md), ugt_gw);
+    }
+
+    // Compression Last: colour-level compression runs after glitch compositing.
+    if (ugt_comp > 0.001 && ugt_clast) {
+      let ugt_lum1 = 0.2126 * clamp(ugt_rr, 0.0, 1.0) + 0.7152 * clamp(ugt_rg, 0.0, 1.0) + 0.0722 * clamp(ugt_rb, 0.0, 1.0);
+      ugt_rr = ugt_post(mix(ugt_lum1, clamp(ugt_rr, 0.0, 1.0), ugt_ck), ugt_lv);
+      ugt_rg = ugt_post(mix(ugt_lum1, clamp(ugt_rg, 0.0, 1.0), ugt_ck), ugt_lv);
+      ugt_rb = ugt_post(mix(ugt_lum1, clamp(ugt_rb, 0.0, 1.0), ugt_ck), ugt_lv);
+    }
+
+    // Unmult: use peak RGB as a matte scale so black becomes transparent.
+    if (param_bool("unmult")) {
+      let ugt_umx = clamp(max(ugt_rr, max(ugt_rg, ugt_rb)), 0.0, 1.0);
+      ugt_oa = clamp(ugt_oa * ugt_umx, 0.0, 1.0);
+    }
+    let ugt_ofa = clamp(ugt_oa, 0.0, 1.0);
+    r = clamp(ugt_rr, 0.0, ugt_ofa);
+    g = clamp(ugt_rg, 0.0, ugt_ofa);
+    b = clamp(ugt_rb, 0.0, ugt_ofa);
+    a = ugt_ofa;
+  }
+}

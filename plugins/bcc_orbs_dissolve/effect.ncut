@@ -1,0 +1,280 @@
+// BCC+ Orbs Dissolve - NinoCut MainFX (v3, clean-room)
+// Pass od_light accumulates a bounded orb light field (1..24 orbs, procedural glows, illumination mask, flicker).
+// Final shader mixes source/to, optionally applies a radial chromatic prism to base and orb light, composites
+// with Add/Screen, and runs the Color Correct group. Exact 0/1 completion early-outs; nearest sampling only.
+output rgba8;
+
+pass od_light : rgba32f {
+  let odl_t = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  if ((odl_t <= 0.000001) || (odl_t >= 0.999999)) {
+    r = 0.0; g = 0.0; b = 0.0; a = 0.0;
+  } else {
+    let odl_ei = clamp(param("ease_in"), 0.0, 100.0) / 100.0;
+    let odl_em = clamp(param("ease_mid"), 0.0, 100.0) / 100.0;
+    let odl_eo = clamp(param("ease_out"), 0.0, 100.0) / 100.0;
+    let odl_u = mix(odl_t, odl_t * odl_t, odl_ei);
+    odl_u = mix(odl_u, 1.0 - (1.0 - odl_u) * (1.0 - odl_u), odl_eo);
+    odl_u = mix(odl_u, odl_u * odl_u * (3.0 - 2.0 * odl_u), odl_em);
+    let odl_env = pow(max(4.0 * odl_u * (1.0 - odl_u), 0.0), 1.0 + odl_em);
+
+    let odl_cnt = clamp(floor(param("count") + 0.5), 1.0, 24.0);
+    let odl_short = max(min(width, height), 1.0);
+    let odl_seed = clamp(param("random_seed"), 0.0, 9999.0);
+    let odl_speed = clamp(param("speed"), 0.0, 20.0);
+    let odl_coh = clamp(param("coherence"), 0.0, 100.0) / 100.0;
+    let odl_cx = 0.5 * width;
+    let odl_cy = 0.5 * height;
+    if (param_enum_is("source_animation", "Start -> End")) {
+      let odl_se = clamp(param("source_ease"), 0.0, 100.0) / 100.0;
+      let odl_sm = mix(odl_u, odl_u * odl_u * (3.0 - 2.0 * odl_u), odl_se);
+      odl_cx = mix(param_x("source_start"), param_x("source_end"), odl_sm) * width;
+      odl_cy = mix(param_y("source_start"), param_y("source_end"), odl_sm) * height;
+    }
+    let odl_ir = clamp(param("illumination_radius"), 0.0, 200.0) / 100.0;
+    let odl_fall = clamp(param("falloff"), 0.0, 100.0) / 100.0;
+    let odl_dblur = clamp(param("depth_blur"), 0.0, 100.0) / 100.0;
+    let odl_dbrnd = clamp(param("depth_blur_randomness"), 0.0, 100.0) / 100.0;
+    let odl_int = clamp(param("intensity"), 0.0, 200.0) / 100.0;
+    let odl_irnd = clamp(param("intensity_randomness"), 0.0, 100.0) / 100.0;
+    let odl_scl = clamp(param("scale"), 0.0, 100.0) / 100.0;
+    let odl_srnd = clamp(param("scale_randomness"), 0.0, 100.0) / 100.0;
+    let odl_crnd = clamp(param("color_randomness"), 0.0, 100.0) / 100.0;
+    let odl_famt = clamp(param("flicker_amount"), 0.0, 100.0) / 100.0;
+    let odl_fspd = clamp(param("flicker_speed"), 0.0, 20.0);
+    let odl_frnd = clamp(param("flicker_randomness"), 0.0, 100.0) / 100.0;
+    let odl_fsmo = clamp(param("flicker_smoothness"), 0.0, 100.0) / 100.0;
+    let odl_colr = param_r("color");
+    let odl_colg = param_g("color");
+    let odl_colb = param_b("color");
+    let odl_tp = time * odl_speed + odl_t * 4.0;
+
+    let odl_ar = 0.0;
+    let odl_ag = 0.0;
+    let odl_ab = 0.0;
+    if (odl_int > 0.0001) {
+      for (let odl_i = 0.0; odl_i < odl_cnt; odl_i += 1.0) {
+        let odl_h1 = hash1(odl_i * 3.17 + odl_seed * 0.131 + 1.7);
+        let odl_h2 = hash1(odl_i * 5.71 + odl_seed * 0.217 + 4.3);
+        let odl_h3 = hash1(odl_i * 7.37 + odl_seed * 0.073 + 8.1);
+        let odl_h4 = hash1(odl_i * 2.93 + odl_seed * 0.311 + 2.9);
+        let odl_h5 = hash1(odl_i * 9.13 + odl_seed * 0.191 + 6.7);
+        // Orb position: coherent orbit around flow center blended with independent drifting by Coherence.
+        let odl_ang = odl_h1 * 6.283185307179586 + odl_tp * (0.25 + 0.35 * odl_h2) * odl_coh + (1.0 - odl_coh) * sin(odl_tp * (0.6 + 1.2 * odl_h3) + odl_i * 1.9) * 2.2;
+        let odl_orbit = (0.10 + 0.38 * odl_h3) * (0.6 + 0.4 * sin(odl_tp * (0.31 + 0.52 * odl_h2) + odl_i * 2.3));
+        let odl_fx = odl_cx + cos(odl_ang) * odl_orbit * odl_short;
+        let odl_fy = odl_cy + sin(odl_ang) * odl_orbit * odl_short * 0.82;
+        let odl_dx = x - odl_fx;
+        let odl_dy = y - odl_fy;
+        let odl_dist = hypot(odl_dx, odl_dy);
+        let odl_rad = max(1.0, odl_scl * 0.11 * odl_short * mix(1.0, 0.35 + 1.3 * odl_h4, odl_srnd));
+        let odl_soft = clamp(odl_dblur * mix(1.0, 0.3 + 1.4 * odl_h5, odl_dbrnd) * (0.5 + 0.5 * odl_env), 0.0, 1.0);
+        let odl_q = odl_dist / max(odl_rad * (1.0 + 1.6 * odl_soft), 0.5);
+        let odl_core = exp(-odl_q * odl_q * mix(4.5, 1.15, odl_soft));
+        let odl_rim = exp(-(odl_q - 0.95) * (odl_q - 0.95) * mix(18.0, 3.0, odl_soft)) * 0.35 * odl_soft;
+        let odl_g = odl_core + odl_rim;
+        // Flicker: smoothness blends held hash values with a continuous wave; randomness blends toward hash flicker.
+        let odl_fph = time * odl_fspd * (1.2 + 1.3 * odl_h2) + odl_i * 2.7 + odl_t * 3.0;
+        let odl_fwave = sin(odl_fph);
+        let odl_fslot = floor(odl_fph * 1.5 * (0.35 + 0.65 * odl_fsmo)) + odl_i * 13.0;
+        let odl_frand = hash1(odl_fslot + odl_seed * 0.23) * 2.0 - 1.0;
+        let odl_fsm = mix(odl_frand, odl_fwave, odl_fsmo);
+        let odl_fv = mix(odl_fsm, odl_frand, odl_frnd);
+        let odl_flick = 1.0 + odl_famt * 0.6 * odl_fv;
+        let odl_amp = odl_int * mix(1.0, 0.35 + 1.3 * odl_h4, odl_irnd) * max(odl_flick, 0.0);
+        // Color randomness mixes the base tint toward a channel-rotated variant per orb.
+        let odl_k = (odl_h5 - 0.5) * 1.6 * odl_crnd;
+        let odl_tr = clamp(odl_colr + (odl_colb - odl_colr) * odl_k, 0.0, 1.0);
+        let odl_tg = clamp(odl_colg + (odl_colr - odl_colg) * odl_k, 0.0, 1.0);
+        let odl_tb = clamp(odl_colb + (odl_colg - odl_colb) * odl_k, 0.0, 1.0);
+        odl_ar += odl_tr * odl_g * odl_amp;
+        odl_ag += odl_tg * odl_g * odl_amp;
+        odl_ab += odl_tb * odl_g * odl_amp;
+      }
+    }
+    // Illumination mask around the flow center, optional inversion.
+    let odl_mr = max(odl_ir * 0.55 * odl_short, 1.0);
+    let odl_md = hypot(x - odl_cx, y - odl_cy) / odl_mr;
+    let odl_edge0 = max(1.0 - odl_fall, 0.0);
+    let odl_mask = 1.0 - smoothstep(odl_edge0, 1.0, odl_md);
+    if (param_bool("invert_illumination")) {
+      odl_mask = 1.0 - odl_mask;
+    }
+    r = clamp(odl_ar * odl_mask, 0.0, 4.0);
+    g = clamp(odl_ag * odl_mask, 0.0, 4.0);
+    b = clamp(odl_ab * odl_mask, 0.0, 4.0);
+    a = clamp(max(r, max(g, b)), 0.0, 4.0);
+  }
+}
+
+shader {
+  let odf_t = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  if (odf_t <= 0.000001) {
+    r = r; g = g; b = b; a = a;
+  } else if (odf_t >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    let odf_ei = clamp(param("ease_in"), 0.0, 100.0) / 100.0;
+    let odf_em = clamp(param("ease_mid"), 0.0, 100.0) / 100.0;
+    let odf_eo = clamp(param("ease_out"), 0.0, 100.0) / 100.0;
+    let odf_u = mix(odf_t, odf_t * odf_t, odf_ei);
+    odf_u = mix(odf_u, 1.0 - (1.0 - odf_u) * (1.0 - odf_u), odf_eo);
+    odf_u = mix(odf_u, odf_u * odf_u * (3.0 - 2.0 * odf_u), odf_em);
+    let odf_env = pow(max(4.0 * odf_u * (1.0 - odf_u), 0.0), 1.0 + odf_em);
+    let odf_dd = max(clamp(param("dissolve_duration"), 0.0, 100.0) / 100.0, 0.0001);
+    let odf_d = clamp(0.5 + (odf_t - 0.5) / odf_dd, 0.0, 1.0);
+
+    // Underlying dissolve (premultiplied, nearest).
+    let odf_br = mix(sample_r(0.0, 0.0), input_r("to", x, y, 0.0, 0.0), odf_d);
+    let odf_bg = mix(sample_g(0.0, 0.0), input_g("to", x, y, 0.0, 0.0), odf_d);
+    let odf_bb = mix(sample_b(0.0, 0.0), input_b("to", x, y, 0.0, 0.0), odf_d);
+    let odf_ba = clamp(mix(sample_a(0.0, 0.0), input_a("to", x, y, 0.0, 0.0), odf_d), 0.0, 1.0);
+
+    // Orb light field from pass od_light (nearest pass taps).
+    let odf_lr = clamp(pass_r("od_light", 0.0, 0.0, 0.0, 0.0), 0.0, 4.0);
+    let odf_lg = clamp(pass_g("od_light", 0.0, 0.0, 0.0, 0.0), 0.0, 4.0);
+    let odf_lb = clamp(pass_b("od_light", 0.0, 0.0, 0.0, 0.0), 0.0, 4.0);
+
+    // Optional prism chromatic displacement on base and orb light, animated by the transition envelope.
+    let odf_pam = clamp(param("prism_amount"), 0.0, 100.0) / 100.0;
+    if (param_bool("prism_enable") && (odf_pam > 0.0001) && (odf_env > 0.0001)) {
+      let odf_pw = clamp(param("prism_weight"), 0.0, 100.0) / 100.0;
+      let odf_short = max(min(width, height), 1.0);
+      let odf_vx = x - 0.5 * width;
+      let odf_vy = y - 0.5 * height;
+      let odf_rr = hypot(odf_vx, odf_vy) / odf_short;
+      let odf_ux = odf_vx / max(hypot(odf_vx, odf_vy), 0.0001);
+      let odf_uy = odf_vy / max(hypot(odf_vx, odf_vy), 0.0001);
+      let odf_w = pow(clamp(odf_rr / 0.75, 0.0, 1.0), 1.2);
+      let odf_k = clamp(odf_pam * 3.0 * odf_env, 0.0, 1.0);
+      let odf_disp = odf_pam * 0.12 * odf_env * odf_w * odf_pw * odf_short;
+      let odf_dx = odf_ux * odf_disp;
+      let odf_dy = odf_uy * odf_disp;
+      // Base: red displaced outward, green center, blue inward (clamped nearest inputs).
+      let odf_pr = mix(input_r("source", x + odf_dx, y + odf_dy, 0.0, 0.0), input_r("to", x + odf_dx, y + odf_dy, 0.0, 0.0), odf_d);
+      let odf_pb = mix(input_b("source", x - odf_dx, y - odf_dy, 0.0, 0.0), input_b("to", x - odf_dx, y - odf_dy, 0.0, 0.0), odf_d);
+      // Orb light: red/blue displaced pass taps, green center.
+      let odf_prl = clamp(pass_r("od_light", odf_dx, odf_dy, 0.0, 0.0), 0.0, 4.0);
+      let odf_pbl = clamp(pass_b("od_light", -odf_dx, -odf_dy, 0.0, 0.0), 0.0, 4.0);
+      // Prism fringe gradient short -> mid -> long along radial phase.
+      let odf_pc = clamp(odf_rr * (0.8 + 1.2 * odf_env) / max(0.75, 0.1), 0.0, 1.0);
+      let odf_pcr = (odf_pc < 0.5) ? mix(param_r("prism_short_color"), param_r("prism_mid_color"), odf_pc * 2.0) : mix(param_r("prism_mid_color"), param_r("prism_long_color"), (odf_pc - 0.5) * 2.0);
+      let odf_pcg = (odf_pc < 0.5) ? mix(param_g("prism_short_color"), param_g("prism_mid_color"), odf_pc * 2.0) : mix(param_g("prism_mid_color"), param_g("prism_long_color"), (odf_pc - 0.5) * 2.0);
+      let odf_pcb = (odf_pc < 0.5) ? mix(param_b("prism_short_color"), param_b("prism_mid_color"), odf_pc * 2.0) : mix(param_b("prism_mid_color"), param_b("prism_long_color"), (odf_pc - 0.5) * 2.0);
+      let odf_tint = clamp(odf_pam * 2.4 * odf_env, 0.0, 1.0);
+      let odf_bpr = odf_pr * (1.0 + odf_tint * (odf_pcr * 1.8 - 0.5));
+      let odf_bpg = odf_bg * (1.0 + odf_tint * (odf_pcg * 1.8 - 0.5));
+      let odf_bpb = odf_pb * (1.0 + odf_tint * (odf_pcb * 1.8 - 0.5));
+      odf_br = clamp(mix(odf_br, odf_bpr, odf_k), 0.0, 4.0);
+      odf_bg = clamp(mix(odf_bg, odf_bpg, odf_k), 0.0, 4.0);
+      odf_bb = clamp(mix(odf_bb, odf_bpb, odf_k), 0.0, 4.0);
+      let odf_lpr = odf_prl * (1.0 + odf_tint * (odf_pcr * 1.8 - 0.5));
+      let odf_lpg = odf_lg * (1.0 + odf_tint * (odf_pcg * 1.8 - 0.5));
+      let odf_lpb = odf_pbl * (1.0 + odf_tint * (odf_pcb * 1.8 - 0.5));
+      odf_lr = clamp(mix(odf_lr, odf_lpr, odf_k), 0.0, 4.0);
+      odf_lg = clamp(mix(odf_lg, odf_lpg, odf_k), 0.0, 4.0);
+      odf_lb = clamp(mix(odf_lb, odf_lpb, odf_k), 0.0, 4.0);
+    }
+
+    // Orb light layer (premultiplied) scaled by the automatic transition envelope; clamp peak brightness to alpha.
+    let odf_pk = clamp(max(odf_lr, max(odf_lg, odf_lb)) * odf_env, 0.0, 1.0);
+    let odf_le = max(odf_env, 0.0);
+    let odf_sr0 = odf_lr * odf_le;
+    let odf_sg0 = odf_lg * odf_le;
+    let odf_sb0 = odf_lb * odf_le;
+    let odf_la = clamp(max(odf_sr0, max(odf_sg0, odf_sb0)), 0.0, 1.0);
+    let odf_li = (odf_la > 0.00001) ? (1.0 / odf_la) : 0.0;
+    let odf_lsr = clamp(odf_sr0 * odf_li, 0.0, 1.0);
+    let odf_lsg = clamp(odf_sg0 * odf_li, 0.0, 1.0);
+    let odf_lsb = clamp(odf_sb0 * odf_li, 0.0, 1.0);
+    let odf_bia = 1.0 / max(odf_ba, 0.00001);
+    let odf_bcr = clamp(odf_br * odf_bia, 0.0, 1.0);
+    let odf_bcg = clamp(odf_bg * odf_bia, 0.0, 1.0);
+    let odf_bcb = clamp(odf_bb * odf_bia, 0.0, 1.0);
+    let odf_brr = 0.0;
+    let odf_brg = 0.0;
+    let odf_brb = 0.0;
+    if (param_enum_is("blend_mode", "Add")) {
+      odf_brr = min(1.0, odf_bcr + odf_lsr);
+      odf_brg = min(1.0, odf_bcg + odf_lsg);
+      odf_brb = min(1.0, odf_bcb + odf_lsb);
+    } else {
+      odf_brr = odf_bcr + odf_lsr - odf_bcr * odf_lsr;
+      odf_brg = odf_bcg + odf_lsg - odf_bcg * odf_lsg;
+      odf_brb = odf_bcb + odf_lsb - odf_bcb * odf_lsb;
+    }
+    let odf_oa = clamp(odf_la + odf_ba * (1.0 - odf_la), 0.0, 1.0);
+    let odf_or = clamp(mix(odf_bcr, odf_brr, odf_la) * odf_oa, 0.0, 1.0);
+    let odf_og = clamp(mix(odf_bcg, odf_brg, odf_la) * odf_oa, 0.0, 1.0);
+    let odf_ob = clamp(mix(odf_bcb, odf_brb, odf_la) * odf_oa, 0.0, 1.0);
+    // ---- Color Correct Group + Mix with Original (premultiplied composite) ----
+    let odc_hue = clamp(param("hue"), -180.0, 180.0);
+    let odc_sat = clamp(param("saturation"), 0.0, 400.0) / 100.0;
+    let odc_bri = clamp(param("brightness"), -100.0, 100.0) / 100.0;
+    let odc_con = clamp(param("contrast"), 0.0, 400.0) / 100.0;
+    let odc_gam = max(clamp(param("gamma"), 0.1, 4.0), 0.1);
+    let odc_tmp = clamp(param("temperature"), -100.0, 100.0) / 100.0;
+    let odc_cm = clamp(param("cyan_magenta"), -100.0, 100.0) / 100.0;
+    let odc_gr = clamp(param("red"), 0.0, 400.0) / 100.0;
+    let odc_gg = clamp(param("green"), 0.0, 400.0) / 100.0;
+    let odc_gb = clamp(param("blue"), 0.0, 400.0) / 100.0;
+    let odc_grade = (abs(odc_hue) > 0.0001) || (abs(odc_sat - 1.0) > 0.0001) || (abs(odc_bri) > 0.0001) || (abs(odc_con - 1.0) > 0.0001) || (abs(odc_gam - 1.0) > 0.0001) || (abs(odc_tmp) > 0.0001) || (abs(odc_cm) > 0.0001) || (abs(odc_gr - 1.0) > 0.0001) || (abs(odc_gg - 1.0) > 0.0001) || (abs(odc_gb - 1.0) > 0.0001);
+    let odc_mixorig = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+    let odc_fr = odf_br;
+    let odc_fg = odf_bg;
+    let odc_fb = odf_bb;
+    let odc_fa = odf_ba;
+    if (odc_mixorig < 0.9999) {
+      let odc_oi = 1.0 / max(odf_oa, 0.00001);
+      let odc_cr = (odf_oa > 0.00001) ? clamp(odf_or * odc_oi, 0.0, 1.0) : 0.0;
+      let odc_cg = (odf_oa > 0.00001) ? clamp(odf_og * odc_oi, 0.0, 1.0) : 0.0;
+      let odc_cb = (odf_oa > 0.00001) ? clamp(odf_ob * odc_oi, 0.0, 1.0) : 0.0;
+      let odc_pr = odf_or;
+      let odc_pg = odf_og;
+      let odc_pb = odf_ob;
+      let odc_pa = odf_oa;
+      if (odc_grade && (odf_oa > 0.000001)) {
+        let odc_xr = odc_cr * odc_gr * (1.0 + 0.20 * odc_tmp) + 0.10 * odc_cm;
+        let odc_xg = odc_cg * odc_gg - 0.10 * odc_cm;
+        let odc_xb = odc_cb * odc_gb * (1.0 - 0.20 * odc_tmp) + 0.10 * odc_cm;
+        let odc_ly = 0.2126 * odc_xr + 0.7152 * odc_xg + 0.0722 * odc_xb;
+        odc_xr = mix(odc_ly, odc_xr, odc_sat);
+        odc_xg = mix(odc_ly, odc_xg, odc_sat);
+        odc_xb = mix(odc_ly, odc_xb, odc_sat);
+        if (abs(odc_hue) > 0.0001) {
+          let odc_ha = radians(odc_hue);
+          let odc_hc = cos(odc_ha);
+          let odc_hs = sin(odc_ha);
+          let odc_hr = (0.213 + odc_hc * 0.787 - odc_hs * 0.213) * odc_xr + (0.715 - odc_hc * 0.715 - odc_hs * 0.715) * odc_xg + (0.072 - odc_hc * 0.072 + odc_hs * 0.928) * odc_xb;
+          let odc_hg = (0.213 - odc_hc * 0.213 + odc_hs * 0.143) * odc_xr + (0.715 + odc_hc * 0.285 + odc_hs * 0.140) * odc_xg + (0.072 - odc_hc * 0.072 - odc_hs * 0.283) * odc_xb;
+          let odc_hb = (0.213 - odc_hc * 0.213 - odc_hs * 0.787) * odc_xr + (0.715 - odc_hc * 0.715 + odc_hs * 0.715) * odc_xg + (0.072 + odc_hc * 0.928 + odc_hs * 0.072) * odc_xb;
+          odc_xr = odc_hr; odc_xg = odc_hg; odc_xb = odc_hb;
+        }
+        odc_xr = (odc_xr + odc_bri - 0.5) * odc_con + 0.5;
+        odc_xg = (odc_xg + odc_bri - 0.5) * odc_con + 0.5;
+        odc_xb = (odc_xb + odc_bri - 0.5) * odc_con + 0.5;
+        odc_xr = pow(max(odc_xr, 0.0), 1.0 / odc_gam);
+        odc_xg = pow(max(odc_xg, 0.0), 1.0 / odc_gam);
+        odc_xb = pow(max(odc_xb, 0.0), 1.0 / odc_gam);
+        odc_pr = clamp(odc_xr, 0.0, 1.0) * odf_oa;
+        odc_pg = clamp(odc_xg, 0.0, 1.0) * odf_oa;
+        odc_pb = clamp(odc_xb, 0.0, 1.0) * odf_oa;
+      }
+      odc_fr = mix(odc_pr, odf_br, odc_mixorig);
+      odc_fg = mix(odc_pg, odf_bg, odc_mixorig);
+      odc_fb = mix(odc_pb, odf_bb, odc_mixorig);
+      odc_fa = mix(odc_pa, odf_ba, odc_mixorig);
+    }
+    odf_or = clamp(odc_fr, 0.0, 1.0);
+    odf_og = clamp(odc_fg, 0.0, 1.0);
+    odf_ob = clamp(odc_fb, 0.0, 1.0);
+    odf_oa = clamp(odc_fa, 0.0, 1.0);
+
+    a = clamp(odf_oa, 0.0, 1.0);
+    r = clamp(odf_or, 0.0, a);
+    g = clamp(odf_og, 0.0, a);
+    b = clamp(odf_ob, 0.0, a);
+  }
+}

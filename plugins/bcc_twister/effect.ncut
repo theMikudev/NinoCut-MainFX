@@ -1,0 +1,134 @@
+// BCC Twister - NinoCut MainFX (v3, clean-room)
+// Tight twisting corkscrew around a selectable axis: front faces show source, back faces and gaps reveal the incoming clip; optional spiral shear, shading and drop shadow.
+output rgba8;
+
+fn twb_ei(t) = mix(t, t * t, clamp(param("ease_in"), 0.0, 100.0) / 100.0);
+fn twb_uo(t) = mix(twb_ei(t), 1.0 - (1.0 - twb_ei(t)) * (1.0 - twb_ei(t)), clamp(param("ease_out"), 0.0, 100.0) / 100.0);
+
+shader {
+  let tw_t = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  if (tw_t <= 0.000001) {
+    r = r; g = g; b = b; a = a;
+  } else if (tw_t >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    let tw_u = twb_uo(tw_t);
+    let tw_env = max(4.0 * tw_u * (1.0 - tw_u), 0.0);
+    let tw_vert = param_enum_is("axis", "Vertical");
+    let tw_cx = clamp(param_x("center"), -1.0, 2.0) * (width - 1.0);
+    let tw_cy = clamp(param_y("center"), -1.0, 2.0) * (height - 1.0);
+    let tw_hw = max(0.5 * width, 1.0);
+    let tw_hh = max(0.5 * height, 1.0);
+    let tw_half_across = tw_vert ? tw_hw : tw_hh;
+    let tw_half_along = tw_vert ? tw_hh : tw_hw;
+    let tw_dx = x - tw_cx;
+    let tw_dy = y - tw_cy;
+    let tw_uraw = tw_vert ? (tw_dy / tw_hh) : (tw_dx / tw_hw);
+    let tw_vout = tw_vert ? (tw_dx / tw_hw) : (tw_dy / tw_hh);
+    let tw_twist = radians(clamp(param("twist"), -720.0, 720.0));
+    let tw_ang = 3.141592653589793 * tw_u + tw_twist * tw_uraw * tw_env;
+    let tw_ca = cos(tw_ang);
+    let tw_sa = sin(tw_ang);
+
+    // Anti-aliased projected card coverage (1 px edge) and edge-on cutoff.
+    let tw_inside = ((abs(tw_ca) >= 0.02) ? 1.0 : 0.0);
+    let tw_card_a = clamp((abs(tw_ca) - abs(tw_vout)) * tw_half_across + 0.5, 0.0, 1.0) * tw_inside;
+
+    // Backdrop: incoming to at the pixel.
+    let tw_br = input_r("to", x, y, 0.0, 0.0);
+    let tw_bg = input_g("to", x, y, 0.0, 0.0);
+    let tw_bb = input_b("to", x, y, 0.0, 0.0);
+    let tw_ba = input_a("to", x, y, 0.0, 0.0);
+
+    // Drop shadow of the front sheet onto the backdrop: bounded 5-tap coverage average.
+    let tw_sh = 0.0;
+    if (param_bool("drop_shadow_on") && (tw_card_a < 0.999)) {
+      let tw_sstr = clamp(param("shadow_strength"), 0.0, 100.0) / 100.0;
+      if (tw_sstr > 0.0001) {
+        let tw_da = radians(clamp(param("shadow_direction"), -180.0, 180.0));
+        let tw_dist = clamp(param("shadow_distance"), 0.0, 100.0);
+        let tw_sdx = cos(tw_da) * tw_dist;
+        let tw_sdy = sin(tw_da) * tw_dist;
+        let tw_sft = clamp(param("shadow_softness"), 0.0, 100.0);
+        let tw_cov = 0.0;
+        for (let tw_k = 0.0; tw_k < 5.0; tw_k += 1.0) {
+          let tw_qx = x - tw_sdx;
+          let tw_qy = y - tw_sdy;
+          if (tw_k > 0.5 && tw_k < 1.5) { tw_qx += tw_sft; }
+          else if (tw_k > 1.5 && tw_k < 2.5) { tw_qx -= tw_sft; }
+          else if (tw_k > 2.5 && tw_k < 3.5) { tw_qy += tw_sft; }
+          else if (tw_k > 3.5) { tw_qy -= tw_sft; }
+          let tw_qdx = tw_qx - tw_cx;
+          let tw_qdy = tw_qy - tw_cy;
+          let tw_qu = tw_vert ? (tw_qdy / tw_hh) : (tw_qdx / tw_hw);
+          let tw_qv = tw_vert ? (tw_qdx / tw_hw) : (tw_qdy / tw_hh);
+          let tw_qa = cos(3.141592653589793 * tw_u + tw_twist * tw_qu * tw_env);
+          if (tw_qa > 0.05) {
+            let tw_qvi = tw_qv / tw_qa;
+            if (abs(tw_qvi) < 1.0) {
+              tw_cov += clamp((tw_qa - abs(tw_qv)) * tw_half_across + 0.5, 0.0, 1.0);
+            }
+          }
+        }
+        tw_sh = clamp((tw_cov / 5.0) * tw_sstr, 0.0, 1.0);
+      }
+    }
+    if (tw_sh > 0.000001) {
+      let tw_scr = param_r("shadow_color");
+      let tw_scg = param_g("shadow_color");
+      let tw_scb = param_b("shadow_color");
+      tw_br = tw_br * (1.0 - tw_sh) + tw_scr * tw_sh;
+      tw_bg = tw_bg * (1.0 - tw_sh) + tw_scg * tw_sh;
+      tw_bb = tw_bb * (1.0 - tw_sh) + tw_scb * tw_sh;
+      tw_ba = tw_ba * (1.0 - tw_sh) + tw_sh;
+    }
+
+    if (tw_card_a <= 0.0001) {
+      r = tw_br; g = tw_bg; b = tw_bb; a = tw_ba;
+    } else {
+      // Front faces sample source; back faces sample to pre-mirrored so it lands unmirrored at pi.
+      let tw_front = tw_ca > 0.0;
+      let tw_vi = (tw_front ? 1.0 : -1.0) * tw_vout / max(abs(tw_ca), 0.0001);
+      let tw_ac = tw_vi * tw_half_across;
+      let tw_al = tw_uraw * tw_half_along;
+      let tw_px0 = tw_cx + (tw_vert ? tw_ac : tw_al);
+      let tw_py0 = tw_cy + (tw_vert ? tw_al : tw_ac);
+      // In-plane spiral shear around Center scaled by axis position and midpoint envelope.
+      let tw_psi = radians(clamp(param("in_plane_twist"), -360.0, 360.0)) * tw_uraw * tw_env;
+      let tw_cps = cos(tw_psi);
+      let tw_sps = sin(tw_psi);
+      let tw_ox = tw_px0 - tw_cx;
+      let tw_oy = tw_py0 - tw_cy;
+      let tw_px = tw_cx + tw_ox * tw_cps - tw_oy * tw_sps;
+      let tw_py = tw_cy + tw_ox * tw_sps + tw_oy * tw_cps;
+      let tw_cr = 0.0; let tw_cg = 0.0; let tw_cb = 0.0; let tw_calpha = 0.0;
+      if (tw_front) {
+        tw_cr = clamp(input_r("source", tw_px, tw_py, 0.0, 0.0), 0.0, 1.0);
+        tw_cg = clamp(input_g("source", tw_px, tw_py, 0.0, 0.0), 0.0, 1.0);
+        tw_cb = clamp(input_b("source", tw_px, tw_py, 0.0, 0.0), 0.0, 1.0);
+        tw_calpha = clamp(input_a("source", tw_px, tw_py, 0.0, 0.0), 0.0, 1.0);
+      } else {
+        tw_cr = clamp(input_r("to", tw_px, tw_py, 0.0, 0.0), 0.0, 1.0);
+        tw_cg = clamp(input_g("to", tw_px, tw_py, 0.0, 0.0), 0.0, 1.0);
+        tw_cb = clamp(input_b("to", tw_px, tw_py, 0.0, 0.0), 0.0, 1.0);
+        tw_calpha = clamp(input_a("to", tw_px, tw_py, 0.0, 0.0), 0.0, 1.0);
+      }
+      // Edge-on darkening (lambert-like) and grazing sheen.
+      let tw_shd = clamp(param("shading"), 0.0, 100.0) / 100.0;
+      if (tw_shd > 0.0001) {
+        let tw_lam = mix(1.0, 0.45 + 0.55 * abs(tw_ca), tw_shd);
+        let tw_spec = pow(abs(tw_sa), 6.0) * 0.30 * tw_shd * tw_calpha;
+        tw_cr = clamp(tw_cr * tw_lam + tw_spec, 0.0, tw_calpha);
+        tw_cg = clamp(tw_cg * tw_lam + tw_spec, 0.0, tw_calpha);
+        tw_cb = clamp(tw_cb * tw_lam + tw_spec, 0.0, tw_calpha);
+      }
+      r = clamp(tw_br * (1.0 - tw_card_a) + tw_cr * tw_card_a, 0.0, 1.0);
+      g = clamp(tw_bg * (1.0 - tw_card_a) + tw_cg * tw_card_a, 0.0, 1.0);
+      b = clamp(tw_bb * (1.0 - tw_card_a) + tw_cb * tw_card_a, 0.0, 1.0);
+      a = clamp(tw_ba * (1.0 - tw_card_a) + tw_calpha * tw_card_a, 0.0, 1.0);
+    }
+  }
+}

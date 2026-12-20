@@ -1,0 +1,199 @@
+// BCC+ Two Way Key - NinoCut MainFX (v3, clean-room)
+// Three-stage matte pipeline:
+//   pass tk_base : two-way key matte (Key Color removes, Keep Color restores) * source alpha
+//   pass tk_blur : optional Gaussian-weighted 3x3 Post Blur of the matte (sigma 0.15..1.75 px)
+//   shader       : Gamma -> Alpha Offset -> 4-neighbour Choke, Region of Interest, View / Output render.
+output rgba8;
+
+fn tk_luma(rr, gg, bb) = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
+
+// Chroma-weighted distance in YCbCr-like space (chroma differences plus 0.25 weighted luma difference).
+fn tk_dist(rr, gg, bb, kr, kg, kb) =
+  sqrt(
+    pow((bb - tk_luma(rr, gg, bb)) - (kb - tk_luma(kr, kg, kb)), 2.0) +
+    pow((rr - tk_luma(rr, gg, bb)) - (kr - tk_luma(kr, kg, kb)), 2.0) +
+    0.25 * pow(tk_luma(rr, gg, bb) - tk_luma(kr, kg, kb), 2.0));
+
+pass tk_base : rgba8 {
+  let tb_sa = clamp(a, 0.0, 1.0);
+  let tb_inv = (tb_sa > 0.000001) ? (1.0 / tb_sa) : 0.0;
+  let tb_r = clamp(r * tb_inv, 0.0, 1.0);
+  let tb_g = clamp(g * tb_inv, 0.0, 1.0);
+  let tb_b = clamp(b * tb_inv, 0.0, 1.0);
+
+  // Key Color test: inside Similarity the pixel is keyed out (0); Softness widens the transition.
+  let tb_kr = clamp(param_r("key_color"), 0.0, 1.0);
+  let tb_kg = clamp(param_g("key_color"), 0.0, 1.0);
+  let tb_kb = clamp(param_b("key_color"), 0.0, 1.0);
+  let tb_kd = tk_dist(tb_r, tb_g, tb_b, tb_kr, tb_kg, tb_kb);
+  let tb_sim = clamp(param("similarity"), 0.0, 100.0) / 100.0 * 0.9;
+  let tb_soft = clamp(param("softness"), 0.0, 100.0) / 100.0 * 0.6;
+  let tb_km = smoothstep(tb_sim, tb_sim + tb_soft + 0.0001, tb_kd);
+
+  // Keep Color test: restores opacity to colors within Keep Similarity (fade width 0.15).
+  let tb_ur = clamp(param_r("keep_color"), 0.0, 1.0);
+  let tb_ug = clamp(param_g("keep_color"), 0.0, 1.0);
+  let tb_ub = clamp(param_b("keep_color"), 0.0, 1.0);
+  let tb_ud = tk_dist(tb_r, tb_g, tb_b, tb_ur, tb_ug, tb_ub);
+  let tb_kr2 = clamp(param("keep_similarity"), 0.0, 100.0) / 100.0 * 0.9;
+  let tb_keep = 1.0 - smoothstep(tb_kr2, tb_kr2 + 0.15, tb_ud);
+
+  let tb_m = clamp(max(tb_km, tb_keep), 0.0, 1.0) * tb_sa;
+  r = tb_m;
+  g = tb_m;
+  b = tb_m;
+  a = 1.0;
+}
+
+pass tk_blur : rgba8 {
+  let tl_pb = clamp(param("post_blur"), 0.0, 100.0) / 100.0;
+  let tl_m = 0.0;
+  if (tl_pb <= 0.000001) {
+    // No Post Blur: pass the matte through untouched.
+    tl_m = pass_r("tk_base", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    // 3x3 Gaussian-weighted average; sigma grows from 0.15 px (identity) to 1.75 px (broad softness).
+    let tl_sig = 0.15 + 1.6 * tl_pb;
+    let tl_inv2 = 1.0 / (2.0 * tl_sig * tl_sig);
+    let tl_sum = 0.0;
+    let tl_wsum = 0.0;
+    for (let tl_j = -1.0; tl_j <= 1.0; tl_j += 1.0) {
+      for (let tl_i = -1.0; tl_i <= 1.0; tl_i += 1.0) {
+        let tl_w = exp(-(tl_i * tl_i + tl_j * tl_j) * tl_inv2);
+        tl_sum += tl_w * pass_r("tk_base", tl_i, tl_j, 0.0, 0.0);
+        tl_wsum += tl_w;
+      }
+    }
+    tl_m = tl_sum / tl_wsum;
+  }
+  tl_m = clamp(tl_m, 0.0, 1.0);
+  r = tl_m;
+  g = tl_m;
+  b = tl_m;
+  a = 1.0;
+}
+
+shader {
+  let tk_pr = clamp(sample_r(0.0, 0.0), 0.0, 1.0);
+  let tk_pg = clamp(sample_g(0.0, 0.0), 0.0, 1.0);
+  let tk_pb = clamp(sample_b(0.0, 0.0), 0.0, 1.0);
+  let tk_sa = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+  let tk_inv = (tk_sa > 0.000001) ? (1.0 / tk_sa) : 0.0;
+  let tk_sr = clamp(tk_pr * tk_inv, 0.0, 1.0);
+  let tk_sg = clamp(tk_pg * tk_inv, 0.0, 1.0);
+  let tk_sb = clamp(tk_pb * tk_inv, 0.0, 1.0);
+
+  // Gamma: matte^(1 / gamma).
+  let tk_gam = clamp(param("gamma"), 0.1, 4.0);
+  let tk_invg = 1.0 / tk_gam;
+  let tk_off = clamp(param("alpha_offset"), -1.0, 1.0);
+
+  // Centre matte after Post Blur + Gamma + Alpha Offset.
+  let tk_m = clamp(pow(clamp(pass_r("tk_blur", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0), tk_invg) + tk_off, 0.0, 1.0);
+
+  // Choke: positive shrinks (erode to 4-neighbour min), negative expands (dilate to max).
+  let tk_choke = clamp(param("choke"), -100.0, 100.0) / 100.0;
+  if (tk_choke > 0.0001) {
+    let tk_e1 = clamp(pow(clamp(pass_r("tk_blur", 1.0, 0.0, 0.0, 0.0), 0.0, 1.0), tk_invg) + tk_off, 0.0, 1.0);
+    let tk_e2 = clamp(pow(clamp(pass_r("tk_blur", -1.0, 0.0, 0.0, 0.0), 0.0, 1.0), tk_invg) + tk_off, 0.0, 1.0);
+    let tk_e3 = clamp(pow(clamp(pass_r("tk_blur", 0.0, 1.0, 0.0, 0.0), 0.0, 1.0), tk_invg) + tk_off, 0.0, 1.0);
+    let tk_e4 = clamp(pow(clamp(pass_r("tk_blur", 0.0, -1.0, 0.0, 0.0), 0.0, 1.0), tk_invg) + tk_off, 0.0, 1.0);
+    let tk_emin = min(tk_m, min(min(tk_e1, tk_e2), min(tk_e3, tk_e4)));
+    tk_m = mix(tk_m, tk_emin, tk_choke);
+  } else if (tk_choke < -0.0001) {
+    let tk_d1 = clamp(pow(clamp(pass_r("tk_blur", 1.0, 0.0, 0.0, 0.0), 0.0, 1.0), tk_invg) + tk_off, 0.0, 1.0);
+    let tk_d2 = clamp(pow(clamp(pass_r("tk_blur", -1.0, 0.0, 0.0, 0.0), 0.0, 1.0), tk_invg) + tk_off, 0.0, 1.0);
+    let tk_d3 = clamp(pow(clamp(pass_r("tk_blur", 0.0, 1.0, 0.0, 0.0), 0.0, 1.0), tk_invg) + tk_off, 0.0, 1.0);
+    let tk_d4 = clamp(pow(clamp(pass_r("tk_blur", 0.0, -1.0, 0.0, 0.0), 0.0, 1.0), tk_invg) + tk_off, 0.0, 1.0);
+    let tk_dmax = max(tk_m, max(max(tk_d1, tk_d2), max(tk_d3, tk_d4)));
+    tk_m = mix(tk_m, tk_dmax, -tk_choke);
+  }
+
+  // Region of Interest: 0 All, 1 Inside Rectangle, 2 Outside Rectangle, 3 Inside Oval, 4 Outside Oval.
+  let tk_roi = param_enum("region_of_interest");
+  let tk_tlx = clamp(param_x("top_left"), 0.0, 1.0);
+  let tk_tly = clamp(param_y("top_left"), 0.0, 1.0);
+  let tk_brx = clamp(param_x("bot_right"), 0.0, 1.0);
+  let tk_bry = clamp(param_y("bot_right"), 0.0, 1.0);
+  let tk_x0 = min(tk_tlx, tk_brx);
+  let tk_x1 = max(tk_tlx, tk_brx);
+  let tk_y0 = min(tk_tly, tk_bry);
+  let tk_y1 = max(tk_tly, tk_bry);
+  let tk_px = (x + 0.5) / max(width, 1.0);
+  let tk_py = (y + 0.5) / max(height, 1.0);
+  let tk_inrect = (tk_px >= tk_x0) && (tk_px <= tk_x1) && (tk_py >= tk_y0) && (tk_py <= tk_y1);
+  let tk_cx = 0.5 * (tk_x0 + tk_x1);
+  let tk_cy = 0.5 * (tk_y0 + tk_y1);
+  let tk_hx = max(0.5 * (tk_x1 - tk_x0), 0.000001);
+  let tk_hy = max(0.5 * (tk_y1 - tk_y0), 0.000001);
+  let tk_ox = (tk_px - tk_cx) / tk_hx;
+  let tk_oy = (tk_py - tk_cy) / tk_hy;
+  let tk_inoval = (tk_ox * tk_ox + tk_oy * tk_oy) <= 1.0;
+  let tk_inreg = (tk_roi < 0.5) ? (0.0 < 1.0) : ((tk_roi < 1.5) ? tk_inrect : ((tk_roi < 2.5) ? (!tk_inrect) : ((tk_roi < 3.5) ? tk_inoval : (!tk_inoval))));
+
+  let tk_gelr = clamp(param_r("gel_color"), 0.0, 1.0);
+  let tk_gelg = clamp(param_g("gel_color"), 0.0, 1.0);
+  let tk_gelb = clamp(param_b("gel_color"), 0.0, 1.0);
+
+  if ((!tk_inreg) && param_enum_is("outside_region", "Use Existing Alpha")) {
+    // Outside the ROI the original source, including its existing alpha, passes through untouched.
+    r = tk_pr;
+    g = tk_pg;
+    b = tk_pb;
+    a = tk_sa;
+  } else {
+    // Outside the ROI with Crop: pre-existing alpha is cropped, i.e. the generated matte is 0.
+    let tk_mf = tk_inreg ? tk_m : 0.0;
+    let tk_mi = 1.0 - tk_mf;
+    if (param_enum_is("view", "Matte")) {
+      r = tk_mf;
+      g = tk_mf;
+      b = tk_mf;
+      a = 1.0;
+    } else if (param_enum_is("view", "Matte Invert")) {
+      r = tk_mi;
+      g = tk_mi;
+      b = tk_mi;
+      a = 1.0;
+    } else if (param_enum_is("view", "Mask Transparent Pixels")) {
+      // Opaque preview: transparent (matte 0) pixels are covered with the gel color.
+      r = clamp(mix(tk_gelr, tk_sr, tk_mf), 0.0, 1.0);
+      g = clamp(mix(tk_gelg, tk_sg, tk_mf), 0.0, 1.0);
+      b = clamp(mix(tk_gelb, tk_sb, tk_mf), 0.0, 1.0);
+      a = 1.0;
+    } else if (param_enum_is("output", "Key Invert")) {
+      // Keyed image with the inverted matte as alpha.
+      r = clamp(tk_sr * tk_mi, 0.0, 1.0);
+      g = clamp(tk_sg * tk_mi, 0.0, 1.0);
+      b = clamp(tk_sb * tk_mi, 0.0, 1.0);
+      a = tk_mi;
+    } else if (param_enum_is("output", "Matte")) {
+      r = tk_mf;
+      g = tk_mf;
+      b = tk_mf;
+      a = 1.0;
+    } else if (param_enum_is("output", "Matte Invert")) {
+      r = tk_mi;
+      g = tk_mi;
+      b = tk_mi;
+      a = 1.0;
+    } else if (param_enum_is("output", "Gel")) {
+      // Colored gel shaped by the matte (premultiplied RGBA).
+      r = tk_gelr * tk_mf;
+      g = tk_gelg * tk_mf;
+      b = tk_gelb * tk_mf;
+      a = tk_mf;
+    } else if (param_enum_is("output", "Gel Invert")) {
+      r = tk_gelr * tk_mi;
+      g = tk_gelg * tk_mi;
+      b = tk_gelb * tk_mi;
+      a = tk_mi;
+    } else {
+      // Key (default): straight source RGB with the generated matte as alpha, re-premultiplied.
+      r = clamp(tk_sr * tk_mf, 0.0, 1.0);
+      g = clamp(tk_sg * tk_mf, 0.0, 1.0);
+      b = clamp(tk_sb * tk_mf, 0.0, 1.0);
+      a = tk_mf;
+    }
+  }
+}

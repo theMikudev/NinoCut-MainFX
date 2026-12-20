@@ -1,0 +1,97 @@
+// BCC+ Holdout Composite - NinoCut MainFX (v3, clean-room)
+// Luminance matte from foreground -> matte clips -> holdout color over optional background
+// -> foreground clip/level -> Add/Screen/Lighten over held-out background -> mix with original.
+output rgba8;
+
+shader {
+  // Source foreground (premultiplied RGBA) and optional background.
+  let hc_fr = clamp(r, 0.0, 1.0);
+  let hc_fg = clamp(g, 0.0, 1.0);
+  let hc_fb = clamp(b, 0.0, 1.0);
+  let hc_fa = clamp(a, 0.0, 1.0);
+  let hc_hasbg = input_available("background");
+  let hc_bgr = hc_hasbg ? clamp(input_r("background", x, y, 0.0, 0.0), 0.0, 1.0) : 0.0;
+  let hc_bgg = hc_hasbg ? clamp(input_g("background", x, y, 0.0, 0.0), 0.0, 1.0) : 0.0;
+  let hc_bgb = hc_hasbg ? clamp(input_b("background", x, y, 0.0, 0.0), 0.0, 1.0) : 0.0;
+  let hc_bga = hc_hasbg ? clamp(input_a("background", x, y, 0.0, 0.0), 0.0, 1.0) : 0.0;
+
+  // Luminance matte from the foreground (premultiplied luma = straight luma * alpha), then matte clips.
+  let hc_lum = 0.2126 * hc_fr + 0.7152 * hc_fg + 0.0722 * hc_fb;
+  let hc_bl = clamp(param("black_clip"), 0.0, 100.0) / 100.0;
+  let hc_wh = clamp(param("white_clip"), 0.0, 100.0) / 100.0;
+  let hc_m = clamp((hc_lum - hc_bl) / max(0.0001, 1.0 - hc_bl - hc_wh), 0.0, 1.0);
+
+  if (param_enum_is("view", "Matte")) {
+    r = hc_m;
+    g = hc_m;
+    b = hc_m;
+    a = 1.0;
+  } else if (param_enum_is("view", "Foreground")) {
+    r = hc_fr;
+    g = hc_fg;
+    b = hc_fb;
+    a = hc_fa;
+  } else if (param_enum_is("view", "Background")) {
+    r = hc_bgr;
+    g = hc_bgg;
+    b = hc_bgb;
+    a = hc_bga;
+  } else {
+    // Holdout: apply matte as holdout color over the background.
+    let hc_ho = clamp(param("holdout_opacity"), 0.0, 100.0) / 100.0;
+    let hc_hm = clamp(hc_m * hc_ho, 0.0, 1.0);
+    let hc_hr = clamp(param_r("holdout_color"), 0.0, 1.0);
+    let hc_hg = clamp(param_g("holdout_color"), 0.0, 1.0);
+    let hc_hb = clamp(param_b("holdout_color"), 0.0, 1.0);
+    let hc_pr = clamp(hc_bgr * (1.0 - hc_hm) + hc_hr * hc_hm, 0.0, 1.0);
+    let hc_pg = clamp(hc_bgg * (1.0 - hc_hm) + hc_hg * hc_hm, 0.0, 1.0);
+    let hc_pb = clamp(hc_bgb * (1.0 - hc_hm) + hc_hb * hc_hm, 0.0, 1.0);
+    let hc_pa = clamp(hc_bga * (1.0 - hc_hm) + hc_hm, 0.0, 1.0);
+
+    if (param_enum_is("view", "Holdout")) {
+      r = hc_pr;
+      g = hc_pg;
+      b = hc_pb;
+      a = hc_pa;
+    } else {
+      // Foreground black clip and level.
+      let hc_fcl = clamp(param("foreground_black_clip"), 0.0, 100.0) / 100.0;
+      let hc_fl = 0.2126 * hc_fr + 0.7152 * hc_fg + 0.0722 * hc_fb;
+      let hc_ff = clamp((hc_fl - hc_fcl) / max(0.0001, 1.0 - hc_fcl), 0.0, 1.0);
+      let hc_lv = clamp(param("level"), 0.0, 200.0) / 100.0 * hc_ff;
+      let hc_xr = hc_fr * hc_lv;
+      let hc_xg = hc_fg * hc_lv;
+      let hc_xb = hc_fb * hc_lv;
+      let hc_xa = clamp(hc_fa * hc_lv, 0.0, 1.0);
+
+      // Blend mode on premultiplied channels and alpha.
+      let hc_or = 0.0;
+      let hc_og = 0.0;
+      let hc_ob = 0.0;
+      let hc_oa = 0.0;
+      if (param_enum_is("blend", "Add")) {
+        hc_or = clamp(hc_xr + hc_pr, 0.0, 1.0);
+        hc_og = clamp(hc_xg + hc_pg, 0.0, 1.0);
+        hc_ob = clamp(hc_xb + hc_pb, 0.0, 1.0);
+        hc_oa = clamp(hc_xa + hc_pa, 0.0, 1.0);
+      } else if (param_enum_is("blend", "Screen")) {
+        hc_or = clamp(1.0 - (1.0 - hc_xr) * (1.0 - hc_pr), 0.0, 1.0);
+        hc_og = clamp(1.0 - (1.0 - hc_xg) * (1.0 - hc_pg), 0.0, 1.0);
+        hc_ob = clamp(1.0 - (1.0 - hc_xb) * (1.0 - hc_pb), 0.0, 1.0);
+        hc_oa = clamp(1.0 - (1.0 - hc_xa) * (1.0 - hc_pa), 0.0, 1.0);
+      } else {
+        hc_or = max(hc_xr, hc_pr);
+        hc_og = max(hc_xg, hc_pg);
+        hc_ob = max(hc_xb, hc_pb);
+        hc_oa = max(hc_xa, hc_pa);
+      }
+
+      // Mix with Original: 0 = composite, 100 = untouched source.
+      let hc_mx = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+      r = clamp(mix(hc_or, hc_fr, hc_mx), 0.0, 1.0);
+      g = clamp(mix(hc_og, hc_fg, hc_mx), 0.0, 1.0);
+      b = clamp(mix(hc_ob, hc_fb, hc_mx), 0.0, 1.0);
+      a = clamp(mix(hc_oa, hc_fa, hc_mx), 0.0, 1.0);
+    }
+  }
+}

@@ -1,0 +1,259 @@
+// VHS Transition - NinoCut MainFX (v3) clean-room remake of Universe | Transitions | VHS Transition.
+// Two-input transition with Slide Down / Slide Up / Wipe / Cut geometry, banded tape distortion, wrinkle,
+// channel offsets/blur, colour controls, VHS noise types, jitter, skew, stroke and optional 4:3 framing.
+output rgba8;
+
+fn vt_ar(px, py, bl) = (bl > 0.25) ? (0.5 * input_r("source", px, py, 0.0, 0.0) + 0.25 * (input_r("source", px - bl, py, 0.0, 0.0) + input_r("source", px + bl, py, 0.0, 0.0))) : input_r("source", px, py, 0.0, 0.0);
+fn vt_ag(px, py, bl) = (bl > 0.25) ? (0.5 * input_g("source", px, py, 0.0, 0.0) + 0.25 * (input_g("source", px - bl, py, 0.0, 0.0) + input_g("source", px + bl, py, 0.0, 0.0))) : input_g("source", px, py, 0.0, 0.0);
+fn vt_ab(px, py, bl) = (bl > 0.25) ? (0.5 * input_b("source", px, py, 0.0, 0.0) + 0.25 * (input_b("source", px - bl, py, 0.0, 0.0) + input_b("source", px + bl, py, 0.0, 0.0))) : input_b("source", px, py, 0.0, 0.0);
+fn vt_br(px, py, bl) = (bl > 0.25) ? (0.5 * input_r("to", px, py, 0.0, 0.0) + 0.25 * (input_r("to", px - bl, py, 0.0, 0.0) + input_r("to", px + bl, py, 0.0, 0.0))) : input_r("to", px, py, 0.0, 0.0);
+fn vt_bg(px, py, bl) = (bl > 0.25) ? (0.5 * input_g("to", px, py, 0.0, 0.0) + 0.25 * (input_g("to", px - bl, py, 0.0, 0.0) + input_g("to", px + bl, py, 0.0, 0.0))) : input_g("to", px, py, 0.0, 0.0);
+fn vt_bb(px, py, bl) = (bl > 0.25) ? (0.5 * input_b("to", px, py, 0.0, 0.0) + 0.25 * (input_b("to", px - bl, py, 0.0, 0.0) + input_b("to", px + bl, py, 0.0, 0.0))) : input_b("to", px, py, 0.0, 0.0);
+
+shader {
+  let vt_m = clamp(param("mix"), 0.0, 100.0) / 100.0;
+  if (vt_m <= 0.0) {
+    r = sample_r(0.0, 0.0);
+    g = sample_g(0.0, 0.0);
+    b = sample_b(0.0, 0.0);
+    a = sample_a(0.0, 0.0);
+  } else if (vt_m >= 1.0) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    let vt_tick = floor(time * 15.0 + 1.0);
+    let vt_env = sin(3.141592653589793 * vt_m);
+    let vt_scale = max(height, 1.0) / 540.0;
+    let vt_ty = param_enum("transition_type");
+    let vt_nt = param_enum("tape_noise_type");
+    let vt_w = max(width, 1.0);
+    let vt_h = max(height, 1.0);
+
+    // ---- Transition geometry: choose one clip per pixel (single-clip sampling keeps taps bounded). ----
+    let vt_isb = (vt_m < 0.0);
+    let vt_cx = x;
+    let vt_cy = y;
+    let vt_yb = 0.0;
+    let vt_xb = vt_m * vt_w;
+    if (vt_ty < 0.5) {
+      // Slide Down: B enters from the top edge and slides down onto the screen.
+      vt_yb = (1.0 - vt_m) * vt_h;
+      vt_isb = (y >= vt_yb);
+      vt_cy = vt_isb ? (y - vt_yb) : y;
+    } else if (vt_ty < 1.5) {
+      // Slide Up: B enters from the bottom edge and slides up.
+      vt_yb = vt_m * vt_h;
+      vt_isb = (y < vt_yb);
+      vt_cy = vt_isb ? (y + (1.0 - vt_m) * vt_h) : y;
+    } else if (vt_ty < 2.5) {
+      // Wipe: left-to-right hard boundary at x = p * W.
+      vt_isb = (x >= vt_xb);
+    } else {
+      // Cut: hard switch at 50%.
+      vt_isb = (vt_m >= 0.5);
+    }
+
+    // ---- Wrinkle: a horizontal band sweeping top-to-bottom pinches Y and pushes X sideways. ----
+    let vt_wr_on = param_bool("wrinkle_distortion");
+    let vt_wr_px = clamp(param("wrinkle_size"), 0.0, 20.0) / 100.0 * vt_h;
+    let vt_wdy = 0.0;
+    let vt_wdx = 0.0;
+    let vt_wm = 0.0;
+    if (vt_wr_on && vt_wr_px > 0.5) {
+      let vt_wy = (vt_m * 1.4 - 0.2) * vt_h;
+      let vt_wk = (vt_cy - vt_wy) / max(vt_wr_px, 1.0);
+      if (abs(vt_wk) < 1.0) {
+        let vt_wc = cos(vt_wk * 1.5707963);
+        vt_wm = vt_wc;
+        vt_wdy = vt_wk * vt_wc * vt_wr_px * 0.35;
+        vt_wdx = vt_wc * vt_wr_px * 0.45 * vt_env;
+      }
+    }
+
+    // ---- Tape distortion: banded horizontal skew + traveling wave; skew slants the frame. ----
+    let vt_dist = clamp(param("tape_distortion"), -500.0, 500.0);
+    let vt_bandh = max(6.0, 26.0 * vt_scale);
+    let vt_band = floor(vt_cy / vt_bandh);
+    let vt_bsh = (hash2(vt_band * 3.71 + vt_tick * 0.173 + 1.3, 9.2) - 0.5) * 2.0;
+    let vt_wave = sin(vt_cy * 0.045 / vt_scale + time * 2.7 + vt_tick * 0.31);
+    let vt_shiftx = vt_dist * vt_scale * (0.05 * vt_bsh + 0.02 * vt_wave);
+    let vt_skewx = clamp(param("skew"), -100.0, 100.0) / 100.0 * 0.35 * (vt_cy - vt_h * 0.5);
+
+    // ---- Frame jitter (15 Hz hash). ----
+    let vt_jit = clamp(param("frame_jitter"), 0.0, 100.0) * vt_scale;
+    let vt_jx = (hash2(vt_tick * 1.37 + 2.1, 5.7) - 0.5) * 2.0 * vt_jit * 0.35 * vt_env;
+    let vt_jy = (hash2(vt_tick * 2.11 + 8.3, 1.9) - 0.5) * 2.0 * vt_jit * 0.22 * vt_env;
+
+    // ---- Tracking tears (Bad / Very Bad Tracking): per-band horizontal jumps. ----
+    let vt_tn = clamp(param("tape_noise"), 0.0, 200.0) / 200.0;
+    let vt_trk = 0.0;
+    if (vt_nt > 1.5 && vt_nt < 3.5) {
+      let vt_bands = (vt_nt < 2.5) ? 12.0 : 28.0;
+      let vt_bn = floor(vt_cy / max(4.0, vt_h / vt_bands));
+      let vt_bhsh = hash2(vt_bn * 2.33 + vt_tick * 0.37, 4.1 + vt_nt);
+      let vt_gate = (vt_nt < 2.5) ? 0.86 : 0.72;
+      if (vt_bhsh > vt_gate) {
+        let vt_ta = (vt_nt < 2.5) ? 38.0 : 95.0;
+        vt_trk = (hash2(vt_bn * 1.97 + vt_tick * 0.61, 8.3) - 0.5) * 2.0 * vt_ta * vt_tn * vt_scale * (0.3 + 0.7 * vt_env);
+      }
+    }
+
+    // ---- Sampling coordinates: geometry + wrinkle + banded shift + skew + jitter + chroma shift. ----
+    let vt_env2 = 0.35 + 0.65 * vt_env;
+    let vt_basex = vt_cx + vt_shiftx + vt_wdx + vt_skewx + vt_jx + vt_trk;
+    let vt_basey = vt_cy + vt_wdy + vt_jy;
+    let vt_oscl = vt_env2 * 0.25 * vt_scale;
+    let vt_chx = clamp(param("chroma_offset_x"), -100.0, 100.0) * 0.2 * vt_scale * vt_env2;
+    let vt_chy = clamp(param("chroma_offset_y"), -100.0, 100.0) * 0.2 * vt_scale * vt_env2;
+    let vt_rsx = vt_basex - clamp(param("red_offset"), -200.0, 200.0) * vt_oscl + vt_chx;
+    let vt_gsx = vt_basex - clamp(param("green_offset"), -200.0, 200.0) * vt_oscl;
+    let vt_bsx = vt_basex - clamp(param("blue_offset"), -200.0, 200.0) * vt_oscl - vt_chx;
+    let vt_rsy = vt_basey + vt_chy;
+    let vt_bsy = vt_basey - vt_chy;
+
+    // ---- Channel blur radii (channel blur + chroma blur + luminance blur approximation), scaled by envelope. ----
+    let vt_cbl = clamp(param("chroma_blur"), 0.0, 100.0) * 0.4 * vt_scale;
+    let vt_lbl = clamp(param("luminance_blur"), 0.0, 20.0) * 1.5 * vt_scale;
+    let vt_rb = (clamp(param("red_blur"), 0.0, 100.0) * 0.35 * vt_scale + vt_cbl + vt_lbl) * vt_env2;
+    let vt_gb = (clamp(param("green_blur"), 0.0, 100.0) * 0.35 * vt_scale + vt_cbl * 0.5 + vt_lbl * 0.7) * vt_env2;
+    let vt_bb = (clamp(param("blue_blur"), 0.0, 100.0) * 0.35 * vt_scale + vt_cbl + vt_lbl) * vt_env2;
+
+    // ---- Choose clip and sample: up to 3 taps per RGB channel (9 taps) + alpha. ----
+    let vt_rr = 0.0;
+    let vt_gg = 0.0;
+    let vt_bb2 = 0.0;
+    let vt_aa = 0.0;
+    if (vt_isb) {
+      vt_rr = vt_br(vt_rsx, vt_rsy, vt_rb);
+      vt_gg = vt_bg(vt_gsx, vt_basey, vt_gb);
+      vt_bb2 = vt_bb(vt_bsx, vt_bsy, vt_bb);
+      vt_aa = input_a("to", vt_gsx, vt_basey, 0.0, 0.0);
+    } else {
+      vt_rr = vt_ar(vt_rsx, vt_rsy, vt_rb);
+      vt_gg = vt_ag(vt_gsx, vt_basey, vt_gb);
+      vt_bb2 = vt_ab(vt_bsx, vt_bsy, vt_bb);
+      vt_aa = input_a("source", vt_gsx, vt_basey, 0.0, 0.0);
+    }
+
+    // ---- Color controls: black level, saturation/monochrome, wrinkle shading (in unpremultiplied colour). ----
+    let vt_inv = (vt_aa > 0.0001) ? 1.0 / vt_aa : 0.0;
+    let vt_cr = clamp(vt_rr * vt_inv, 0.0, 1.0);
+    let vt_cg = clamp(vt_gg * vt_inv, 0.0, 1.0);
+    let vt_cb = clamp(vt_bb2 * vt_inv, 0.0, 1.0);
+    let vt_blk = clamp(param("black_level"), -100.0, 100.0) / 100.0;
+    if (vt_blk >= 0.0) {
+      let vt_lift = vt_blk * 0.5;
+      vt_cr = vt_cr * (1.0 - vt_lift) + vt_lift;
+      vt_cg = vt_cg * (1.0 - vt_lift) + vt_lift;
+      vt_cb = vt_cb * (1.0 - vt_lift) + vt_lift;
+    } else {
+      vt_cr = vt_cr * (1.0 + vt_blk * 0.5);
+      vt_cg = vt_cg * (1.0 + vt_blk * 0.5);
+      vt_cb = vt_cb * (1.0 + vt_blk * 0.5);
+    }
+    let vt_lum = 0.2126 * vt_cr + 0.7152 * vt_cg + 0.0722 * vt_cb;
+    let vt_sf = param_bool("monochrome") ? 0.0 : 1.0 + clamp(param("saturation"), -200.0, 200.0) / 100.0;
+    vt_cr = clamp(vt_lum + (vt_cr - vt_lum) * vt_sf, 0.0, 1.0);
+    vt_cg = clamp(vt_lum + (vt_cg - vt_lum) * vt_sf, 0.0, 1.0);
+    vt_cb = clamp(vt_lum + (vt_cb - vt_lum) * vt_sf, 0.0, 1.0);
+    let vt_wshade = 1.0 + 0.22 * vt_wm * vt_env - 0.10 * vt_wm * vt_wm;
+    vt_cr = clamp(vt_cr * vt_wshade, 0.0, 1.0);
+    vt_cg = clamp(vt_cg * vt_wshade, 0.0, 1.0);
+    vt_cb = clamp(vt_cb * vt_wshade, 0.0, 1.0);
+    vt_rr = vt_cr * vt_aa;
+    vt_gg = vt_cg * vt_aa;
+    vt_bb2 = vt_cb * vt_aa;
+
+    // ---- Tape Noise types (envelope-weighted, premultiplied RGB). ----
+    if (vt_nt > 0.5 && vt_nt < 1.5) {
+      // Color Noise: independent RGB grain.
+      let vt_amp = vt_tn * 0.36 * vt_env;
+      let vt_n1 = hash2(x * 1.37 + vt_tick * 0.71, y * 0.93 + 1.7) - 0.5;
+      let vt_n2 = hash2(x * 0.57 + 9.1, y * 1.21 + vt_tick * 0.43) - 0.5;
+      let vt_n3 = hash2(x * 1.93 + 4.7, y * 0.67 + vt_tick * 0.29 + 7.3) - 0.5;
+      vt_rr = clamp(vt_rr + vt_n1 * 2.0 * vt_amp, 0.0, 1.0);
+      vt_gg = clamp(vt_gg + vt_n2 * 2.0 * vt_amp, 0.0, 1.0);
+      vt_bb2 = clamp(vt_bb2 + vt_n3 * 2.0 * vt_amp, 0.0, 1.0);
+    } else if (vt_nt > 1.5 && vt_nt < 3.5) {
+      // Bad / Very Bad Tracking: coarse row streaks plus speckle grain.
+      let vt_tamp = vt_tn * ((vt_nt < 2.5) ? 0.30 : 0.46) * vt_env;
+      let vt_rbn = floor(y / max(4.0, vt_h / 48.0));
+      let vt_row = hash2(vt_rbn * 1.13 + vt_tick * 0.53, x * 0.41 + 2.3) - 0.5;
+      let vt_spk = hash2(x * 0.83 + vt_tick * 0.17, y * 1.31 + 2.7) - 0.5;
+      let vt_nz = 0.6 * vt_row + 0.4 * vt_spk;
+      let vt_tb = (vt_trk / max(1.0, 38.0 * vt_scale));
+      vt_rr = clamp(vt_rr + (vt_nz + 0.35 * vt_tb) * 2.0 * vt_tamp, 0.0, 1.0);
+      vt_gg = clamp(vt_gg + (vt_nz - 0.15 * vt_tb) * 2.0 * vt_tamp, 0.0, 1.0);
+      vt_bb2 = clamp(vt_bb2 + (vt_nz + 0.25 * abs(vt_tb)) * 2.0 * vt_tamp, 0.0, 1.0);
+    } else if (vt_nt > 3.5) {
+      // Degauss: rainbow rings expanding from the center plus speckles.
+      let vt_ddx = (x - vt_w * 0.5) / vt_h;
+      let vt_ddy = (y - vt_h * 0.5) / vt_h;
+      let vt_dr = hypot(vt_ddx, vt_ddy);
+      let vt_damp = vt_tn * 0.42 * vt_env;
+      let vt_ph = vt_dr * 26.0 - vt_m * 18.0 + time * 0.5;
+      let vt_ring = 0.45 + 0.55 * (0.5 + 0.5 * sin(vt_dr * 14.0 - vt_m * 22.0));
+      let vt_dsp = 0.65 + 0.7 * hash2(x * 0.91 + vt_tick * 0.39, y * 1.07 + 4.9);
+      vt_rr = clamp(vt_rr + (0.5 + 0.5 * sin(vt_ph)) * vt_damp * vt_ring * vt_dsp, 0.0, 1.0);
+      vt_gg = clamp(vt_gg + (0.5 + 0.5 * sin(vt_ph + 2.0944)) * vt_damp * vt_ring * vt_dsp, 0.0, 1.0);
+      vt_bb2 = clamp(vt_bb2 + (0.5 + 0.5 * sin(vt_ph + 4.1888)) * vt_damp * vt_ring * vt_dsp, 0.0, 1.0);
+    }
+
+    // ---- Random Noise: flickers on/off over 15 Hz ticks. ----
+    let vt_rnd = clamp(param("random_noise"), 0.0, 100.0) / 100.0;
+    if (vt_rnd > 0.0001) {
+      let vt_rgate = hash2(vt_tick * 1.91 + 0.7, floor(time * 7.0) * 0.57 + 3.3);
+      if (vt_rgate < 0.6) {
+        let vt_ramp = vt_rnd * 0.42 * vt_env;
+        let vt_q1 = hash2(x * 0.913 + vt_tick * 0.71, y * 1.117 + 5.3) - 0.5;
+        let vt_q2 = hash2(x * 1.217 + 2.9, y * 0.773 + vt_tick * 0.47) - 0.5;
+        let vt_q3 = hash2(x * 0.617 + 7.1, y * 1.379 + vt_tick * 0.23 + 1.1) - 0.5;
+        vt_rr = clamp(vt_rr + vt_q1 * 2.0 * vt_ramp, 0.0, 1.0);
+        vt_gg = clamp(vt_gg + vt_q2 * 2.0 * vt_ramp, 0.0, 1.0);
+        vt_bb2 = clamp(vt_bb2 + vt_q3 * 2.0 * vt_ramp, 0.0, 1.0);
+      }
+    }
+
+    // ---- Stroke between the shots (Slide Down / Slide Up / Wipe). ----
+    let vt_alpha = clamp(vt_aa, 0.0, 1.0);
+    let vt_finr = vt_rr;
+    let vt_fing = vt_gg;
+    let vt_finb = vt_bb2;
+    if (param_bool("stroke_enable") && vt_ty < 2.5) {
+      let vt_sw = clamp(param("stroke_width"), 0.0, 100.0) * 0.5 * vt_scale;
+      let vt_sd = (vt_ty < 1.5) ? abs(y - vt_yb) : abs(x - vt_xb);
+      if (vt_sd <= vt_sw) {
+        let vt_sr = param_r("stroke_color");
+        let vt_sg = param_g("stroke_color");
+        let vt_sb = param_b("stroke_color");
+        // Scale stroke by tape shift/wrinkle so it slants with the frame.
+        let vt_sox = clamp(vt_skewx * ((vt_ty < 1.5) ? 0.25 : 1.0), -0.3 * vt_w, 0.3 * vt_w);
+        if ((vt_ty < 1.5 && abs((x - vt_sox) - x) < vt_sw * 4.0) || vt_ty >= 1.5) {
+          vt_finr = vt_sr;
+          vt_fing = vt_sg;
+          vt_finb = vt_sb;
+          vt_alpha = 1.0;
+        }
+      }
+    }
+
+    // ---- Frame Style 4:3: black side bars restricting the picture to a centered 4:3 area. ----
+    if (param_enum("frame_style") > 0.5 && vt_w > vt_h * 1.3333334) {
+      let vt_bar = (vt_w - vt_h * 1.3333334) * 0.5;
+      if (x < vt_bar || x >= vt_w - vt_bar) {
+        vt_finr = 0.0;
+        vt_fing = 0.0;
+        vt_finb = 0.0;
+        vt_alpha = 1.0;
+      }
+    }
+
+    // Premultiplied RGBA8 output: keep RGB <= alpha.
+    r = clamp(min(vt_finr, vt_alpha), 0.0, 1.0);
+    g = clamp(min(vt_fing, vt_alpha), 0.0, 1.0);
+    b = clamp(min(vt_finb, vt_alpha), 0.0, 1.0);
+    a = vt_alpha;
+  }
+}

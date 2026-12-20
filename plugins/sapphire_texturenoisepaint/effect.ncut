@@ -1,0 +1,263 @@
+// TextureNoisePaint - NinoCut MainFX (v3)
+// Clean-room remake of Boris FX Sapphire 2027 TextureNoisePaint (S_TextureNoisePaint) from public documentation.
+// Deterministic initial noise + oriented anisotropic stroke field. Direction follows source edges (fixed 4 taps,
+// no loops) blended with a smooth procedural direction field; analytic Sharpen via a half-frequency soft stroke
+// layer; Jitter Frames re-randomises every N frames; combine and mask. All noise loops are capped.
+output rgba8;
+
+fn np_luma(rr, gg, bb) = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
+
+// Mask passes: optional Mask input -> monochrome matte (Luma of straight RGB, or Alpha), capped 5-tap separable blur.
+pass np_mask_prep : rgba32f {
+  let np_mp = 0.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    let np_mpa = clamp(input_a("mask", x, y, 0.0, 0.0), 0.0, 1.0);
+    if (param_enum_is("mask_use", "Alpha")) {
+      np_mp = np_mpa;
+    } else {
+      let np_minv = (np_mpa > 0.00001) ? (1.0 / np_mpa) : 0.0;
+      let np_mr = clamp(input_r("mask", x, y, 0.0, 0.0) * np_minv, 0.0, 1.0);
+      let np_mg = clamp(input_g("mask", x, y, 0.0, 0.0) * np_minv, 0.0, 1.0);
+      let np_mb = clamp(input_b("mask", x, y, 0.0, 0.0) * np_minv, 0.0, 1.0);
+      np_mp = clamp(0.2126 * np_mr + 0.7152 * np_mg + 0.0722 * np_mb, 0.0, 1.0);
+    }
+  }
+  r = np_mp;
+  g = np_mp;
+  b = np_mp;
+  a = 1.0;
+}
+
+pass np_mask_h : rgba32f {
+  let np_mhs = clamp(param("blur_mask"), 0.0, 100.0);
+  let np_mha = 0.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    if (np_mhs < 0.0001) {
+      np_mha = pass_r("np_mask_prep", 0.0, 0.0, 1.0, 0.0);
+    } else {
+      let np_mhw = 0.0;
+      for (let np_mhi = -2.0; np_mhi <= 2.0; np_mhi = np_mhi + 1.0) {
+        let np_mhwt = exp(-0.5 * np_mhi * np_mhi);
+        np_mhw = np_mhw + np_mhwt;
+        np_mha = np_mha + np_mhwt * pass_r("np_mask_prep", np_mhi * np_mhs, 0.0, 1.0, 0.0);
+      }
+      np_mha = np_mha / max(np_mhw, 0.000001);
+    }
+  }
+  r = clamp(np_mha, 0.0, 1.0);
+  g = clamp(np_mha, 0.0, 1.0);
+  b = clamp(np_mha, 0.0, 1.0);
+  a = 1.0;
+}
+
+pass np_mask_v : rgba32f {
+  let np_mvs = clamp(param("blur_mask"), 0.0, 100.0);
+  let np_mva = 0.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    if (np_mvs < 0.0001) {
+      np_mva = pass_r("np_mask_h", 0.0, 0.0, 1.0, 0.0);
+    } else {
+      let np_mvw = 0.0;
+      for (let np_mvi = -2.0; np_mvi <= 2.0; np_mvi = np_mvi + 1.0) {
+        let np_mvwt = exp(-0.5 * np_mvi * np_mvi);
+        np_mvw = np_mvw + np_mvwt;
+        np_mva = np_mva + np_mvwt * pass_r("np_mask_h", 0.0, np_mvi * np_mvs, 1.0, 0.0);
+      }
+      np_mva = np_mva / max(np_mvw, 0.000001);
+    }
+  }
+  r = clamp(np_mva, 0.0, 1.0);
+  g = clamp(np_mva, 0.0, 1.0);
+  b = clamp(np_mva, 0.0, 1.0);
+  a = 1.0;
+}
+
+shader {
+  let np_w = max(width, 1.0);
+  let np_h = max(height, 1.0);
+  let np_min = min(np_w, np_h);
+  let np_nfu = clamp(param("noise_frequency"), 0.1, 100.0);
+  let np_nfrx = clamp(param("noise_freq_rel_x"), 0.01, 100.0);
+  let np_noct = clamp(floor(param("noise_octaves") + 0.5), 1.0, 10.0);
+  let np_seed = clamp(param("noise_seed"), 0.0, 10000.0) * 53.0 + 3.0;
+  let np_shx = clamp(param_x("noise_shift"), -100.0, 100.0);
+  let np_shy = clamp(param_y("noise_shift"), -100.0, 100.0);
+  let np_sf = clamp(param("stroke_frequency"), 0.1, 200.0);
+  let np_slen = clamp(param("stroke_length"), -64.0, 64.0);
+  let np_align = clamp(param("stroke_align"), 0.0, 16.0);
+  let np_sharp = clamp(param("sharpen"), -8.0, 8.0);
+  let np_shw = clamp(param("sharpen_width"), 0.0, 8.0);
+  let np_jf = floor(clamp(param("jitter_frames"), 0.0, 120.0) + 0.5);
+
+  // Frame-centred coordinates with Noise Shift.
+  let np_u = (x - (np_w - 1.0) * 0.5) / np_min + np_shx;
+  let np_v = (y - (np_h - 1.0) * 0.5) / np_min + np_shy;
+
+  // Jitter Frames: 0 = fixed; N > 0 = hash epoch changes every N frames.
+  let np_jit = 0.0;
+  if (np_jf > 0.5) {
+    np_jit = (floor(frame / np_jf) + 1.0) * 13.37;
+  }
+
+  // Bounded 1..10 octave initial noise (Noise Frequency, Rel X).
+  let np_n0 = 0.0;
+  let np_ns = 0.0;
+  let np_na = 1.0;
+  let np_nf = 1.0;
+  let np_nu0 = np_u * np_nfu * np_nfrx;
+  let np_nv0 = np_v * np_nfu;
+  for (let np_ok = 0.0; np_ok < np_noct; np_ok = np_ok + 1.0) {
+    np_n0 = np_n0 + np_na * noise3(np_nu0 * np_nf, np_nv0 * np_nf, 4.7 + np_seed * 0.37, np_seed + np_ok * 13.7);
+    np_ns = np_ns + np_na;
+    np_na = np_na * 0.5;
+    np_nf = np_nf * 2.0;
+  }
+  let np_base = clamp((np_n0 / max(np_ns, 0.000001) - 0.5) * 2.0 + 0.5, 0.0, 1.0);
+
+  // Stroke coordinates. When Stroke Length is 0 the stroke kernel is isotropic and the direction field is skipped.
+  let np_along = np_u * np_sf;
+  let np_across = np_v * np_sf;
+  if (abs(np_slen) > 0.001) {
+    // Smooth procedural direction angle; Stroke Align lowers its frequency and blends a second smoother field.
+    let np_df = max(0.18, 1.8 / (1.0 + 0.5 * np_align));
+    let np_angp = 6.28318530718 * noise2(np_u * np_df + 3.1, np_v * np_df - 1.7, np_seed + 5.3);
+    let np_dx = cos(np_angp);
+    let np_dy = sin(np_angp);
+    if (np_align > 0.0001) {
+      let np_angl = 6.28318530718 * noise2(np_u * np_df * 0.35 + 1.9, np_v * np_df * 0.35 + 4.2, np_seed + 9.1);
+      let np_wa = np_align / (np_align + 2.0);
+      np_dx = mix(np_dx, cos(np_angl), np_wa);
+      np_dy = mix(np_dy, sin(np_angl), np_wa);
+    }
+    // Fixed 4-tap source luma gradient (no sampling loop): 2 px left/right and up/down.
+    let np_lp = np_luma(sample_r(2.0, 0.0), sample_g(2.0, 0.0), sample_b(2.0, 0.0));
+    let np_lm = np_luma(sample_r(-2.0, 0.0), sample_g(-2.0, 0.0), sample_b(-2.0, 0.0));
+    let np_lq = np_luma(sample_r(0.0, 2.0), sample_g(0.0, 2.0), sample_b(0.0, 2.0));
+    let np_lr = np_luma(sample_r(0.0, -2.0), sample_g(0.0, -2.0), sample_b(0.0, -2.0));
+    let np_sgx = (np_lp - np_lm) * 0.25;
+    let np_sgy = (np_lq - np_lr) * 0.25;
+    let np_sw = clamp(hypot(np_sgx, np_sgy) * np_min * 0.12, 0.0, 1.0);
+    if (np_sw > 0.0001) {
+      // Positive length: along edges (+90 deg from gradient); negative length: perpendicular (gradient direction).
+      let np_sang = atan2(np_sgy, np_sgx) + ((np_slen >= 0.0) ? 1.57079632679 : 0.0);
+      np_dx = mix(np_dx, cos(np_sang), np_sw);
+      np_dy = mix(np_dy, sin(np_sang), np_sw);
+    }
+    let np_dl = max(hypot(np_dx, np_dy), 0.000001);
+    np_dx = np_dx / np_dl;
+    np_dy = np_dy / np_dl;
+    let np_af = np_sf / (1.0 + 0.65 * abs(np_slen));
+    np_along = (np_u * np_dx + np_v * np_dy) * np_af;
+    np_across = (-np_u * np_dy + np_v * np_dx) * np_sf;
+  }
+
+  // Bounded 3-octave anisotropic stroke field: fine (stroke width) and half-frequency soft companion for analytic sharpening.
+  let np_sfmt = 0.0;
+  let np_soft = 0.0;
+  let np_samp = 1.0;
+  let np_sfreq = 1.0;
+  let np_snorm = 0.0;
+  let np_jz = 11.4 + np_jit * 0.73;
+  for (let np_k = 0.0; np_k < 3.0; np_k = np_k + 1.0) {
+    let np_px = np_along * np_sfreq;
+    let np_py = np_across * np_sfreq;
+    np_sfmt = np_sfmt + np_samp * noise3(np_px + 3.1, np_py + 7.7, np_jz + np_k * 3.31, np_seed + 31.7 + np_k * 11.1);
+    np_soft = np_soft + np_samp * noise3(np_px * 0.5 + 3.1, np_py * 0.5 + 7.7, np_jz + np_k * 3.31 + 5.0, np_seed + 67.3 + np_k * 11.1);
+    np_snorm = np_snorm + np_samp;
+    np_samp = np_samp * 0.5;
+    np_sfreq = np_sfreq * 2.0;
+  }
+  let np_inv = 1.0 / max(np_snorm, 0.000001);
+  let np_fine = clamp((np_sfmt * np_inv - 0.5) * 2.35 + 0.5, 0.0, 1.0);
+  let np_coarse = clamp((np_soft * np_inv - 0.5) * 2.35 + 0.5, 0.0, 1.0);
+  // Analytic Sharpen: unsharp detail boost between fine and soft stroke layers; Sharpen Width scales the amount.
+  let np_kgain = clamp(np_sharp * (0.12 + np_shw * 2.2), -4.0, 8.0);
+  let np_sfield = clamp(np_fine + np_kgain * (np_fine - np_coarse), 0.0, 1.0);
+  let np_t = clamp(0.32 * np_base + 0.68 * np_sfield, 0.0, 1.0);
+
+  // Colour: Brightness, Color scale, Saturation, Offset.
+  let np_bri = clamp(param("brightness"), 0.0, 8.0);
+  let np_cr = clamp(param_r("color"), 0.0, 8.0);
+  let np_cg = clamp(param_g("color"), 0.0, 8.0);
+  let np_cb = clamp(param_b("color"), 0.0, 8.0);
+  let np_sat = clamp(param("saturation"), 0.0, 10.0);
+  let np_off = clamp(param("offset"), -8.0, 2.0);
+  let np_tr0 = np_t * np_bri * np_cr;
+  let np_tg0 = np_t * np_bri * np_cg;
+  let np_tb0 = np_t * np_bri * np_cb;
+  let np_yl = 0.2126 * np_tr0 + 0.7152 * np_tg0 + 0.0722 * np_tb0;
+  let np_tr = clamp(np_yl + (np_tr0 - np_yl) * np_sat + np_off, 0.0, 1.0);
+  let np_tg = clamp(np_yl + (np_tg0 - np_yl) * np_sat + np_off, 0.0, 1.0);
+  let np_tb = clamp(np_yl + (np_tb0 - np_yl) * np_sat + np_off, 0.0, 1.0);
+
+  // Background layer: optional background input, else the implicit source.
+  let np_bgon = input_available("background");
+  let np_br0 = np_bgon ? input_r("background", x, y, 0.0, 0.0) : r;
+  let np_bg0 = np_bgon ? input_g("background", x, y, 0.0, 0.0) : g;
+  let np_bb0 = np_bgon ? input_b("background", x, y, 0.0, 0.0) : b;
+  let np_ba0 = np_bgon ? clamp(input_a("background", x, y, 0.0, 0.0), 0.0, 1.0) : clamp(a, 0.0, 1.0);
+  let np_sa = clamp(a, 0.0, 1.0);
+  let np_in_all = param_enum_is("input_opacity", "All Opaque");
+  let np_in_pre = param_enum_is("input_opacity", "As Premult");
+  let np_bi = (np_ba0 > 0.00001) ? (1.0 / np_ba0) : 0.0;
+  let np_bgr0 = (np_in_all || np_in_pre) ? clamp(np_br0, 0.0, 1.0) : clamp(np_br0 * np_bi, 0.0, 1.0);
+  let np_bgg0 = (np_in_all || np_in_pre) ? clamp(np_bg0, 0.0, 1.0) : clamp(np_bg0 * np_bi, 0.0, 1.0);
+  let np_bgb0 = (np_in_all || np_in_pre) ? clamp(np_bb0, 0.0, 1.0) : clamp(np_bb0 * np_bi, 0.0, 1.0);
+  let np_bgb = clamp(param("bg_brightness"), 0.0, 8.0);
+  let np_bkr = clamp(np_bgr0 * np_bgb, 0.0, 1.0);
+  let np_bkg = clamp(np_bgg0 * np_bgb, 0.0, 1.0);
+  let np_bkb = clamp(np_bgb0 * np_bgb, 0.0, 1.0);
+
+  // Combine texture with Background (straight channels).
+  let np_cmode = param_enum("combine");
+  let np_or = np_tr;
+  let np_og = np_tg;
+  let np_ob = np_tb;
+  if (np_cmode == 1.0) {
+    np_or = np_tr * np_bkr;
+    np_og = np_tg * np_bkg;
+    np_ob = np_tb * np_bkb;
+  } else if (np_cmode == 2.0) {
+    np_or = np_tr + np_bkr;
+    np_og = np_tg + np_bkg;
+    np_ob = np_tb + np_bkb;
+  } else if (np_cmode == 3.0) {
+    np_or = np_tr + np_bkr - np_tr * np_bkr;
+    np_og = np_tg + np_bkg - np_tg * np_bkg;
+    np_ob = np_tb + np_bkb - np_tb * np_bkb;
+  } else if (np_cmode == 4.0) {
+    np_or = abs(np_tr - np_bkr);
+    np_og = abs(np_tg - np_bkg);
+    np_ob = abs(np_tb - np_bkb);
+  } else if (np_cmode == 5.0) {
+    np_or = (np_bkr < 0.5) ? (2.0 * np_bkr * np_tr) : (1.0 - 2.0 * (1.0 - np_bkr) * (1.0 - np_tr));
+    np_og = (np_bkg < 0.5) ? (2.0 * np_bkg * np_tg) : (1.0 - 2.0 * (1.0 - np_bkg) * (1.0 - np_tg));
+    np_ob = (np_bkb < 0.5) ? (2.0 * np_bkb * np_tb) : (1.0 - 2.0 * (1.0 - np_bkb) * (1.0 - np_tb));
+  }
+  np_or = clamp(np_or, 0.0, 1.0);
+  np_og = clamp(np_og, 0.0, 1.0);
+  np_ob = clamp(np_ob, 0.0, 1.0);
+
+  // Output opacity: All Opaque forces alpha 1; Copy From Input copies source alpha.
+  let np_oa = (param_enum_is("output_opacity", "All Opaque") || np_in_all) ? 1.0 : np_sa;
+
+  // Mask blend: white uses the painted result, black keeps the Source clip.
+  let np_use = param_bool("use_mask") && input_available("mask");
+  if (np_use) {
+    let np_sinv = (np_sa > 0.00001) ? (1.0 / np_sa) : 0.0;
+    let np_ssr = (np_in_all || np_in_pre) ? clamp(r, 0.0, 1.0) : clamp(r * np_sinv, 0.0, 1.0);
+    let np_ssg = (np_in_all || np_in_pre) ? clamp(g, 0.0, 1.0) : clamp(g * np_sinv, 0.0, 1.0);
+    let np_ssb = (np_in_all || np_in_pre) ? clamp(b, 0.0, 1.0) : clamp(b * np_sinv, 0.0, 1.0);
+    let np_mv = clamp(pass_r("np_mask_v", 0.0, 0.0, 1.0, 0.0), 0.0, 1.0);
+    let np_mf = param_bool("invert_mask") ? (1.0 - np_mv) : np_mv;
+    np_or = mix(np_ssr, np_or, np_mf);
+    np_og = mix(np_ssg, np_og, np_mf);
+    np_ob = mix(np_ssb, np_ob, np_mf);
+  }
+
+  // Premultiplied RGBA8 output.
+  r = clamp(np_or * np_oa, 0.0, 1.0);
+  g = clamp(np_og * np_oa, 0.0, 1.0);
+  b = clamp(np_ob * np_oa, 0.0, 1.0);
+  a = clamp(np_oa, 0.0, 1.0);
+}

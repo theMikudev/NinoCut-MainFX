@@ -1,0 +1,146 @@
+// BCC+ Skin Tone - NinoCut MainFX (v3)
+// Clean-room skin-tone colorization filter with optional grad/corner pin.
+output rgba8;
+
+shader {
+  let st_a = clamp(a, 0.0, 1.0);
+  let st_inv = (st_a > 0.000001) ? 1.0 / st_a : 0.0;
+  let st_sr = clamp(r * st_inv, 0.0, 1.0);
+  let st_sg = clamp(g * st_inv, 0.0, 1.0);
+  let st_sb = clamp(b * st_inv, 0.0, 1.0);
+
+  // Clean-room skin-tone colorization filter presets (base tint).
+  let st_br = 1.0;
+  let st_bg = 1.0;
+  let st_bb = 1.0;
+  if (param_enum_is("skin_tone", "Warm Peach")) { st_br = 1.00; st_bg = 0.86; st_bb = 0.78; }
+  if (param_enum_is("skin_tone", "Golden Honey")) { st_br = 1.00; st_bg = 0.83; st_bb = 0.62; }
+  if (param_enum_is("skin_tone", "Rose")) { st_br = 1.00; st_bg = 0.80; st_bb = 0.84; }
+  if (param_enum_is("skin_tone", "Olive")) { st_br = 0.95; st_bg = 0.89; st_bb = 0.72; }
+  if (param_enum_is("skin_tone", "Bronze")) { st_br = 0.94; st_bg = 0.72; st_bb = 0.55; }
+  if (param_enum_is("skin_tone", "Porcelain")) { st_br = 1.00; st_bg = 0.95; st_bb = 0.93; }
+  if (param_enum_is("skin_tone", "Custom")) { st_br = 1.00; st_bg = 1.00; st_bb = 1.00; }
+
+  // Color picker multiplies the preset tint (white = preset unchanged; Custom base is white).
+  let st_cr = clamp(param_r("color"), 0.0, 1.0);
+  let st_cg = clamp(param_g("color"), 0.0, 1.0);
+  let st_cb = clamp(param_b("color"), 0.0, 1.0);
+  let st_tr = clamp(st_br * st_cr, 0.0, 1.0);
+  let st_tg = clamp(st_bg * st_cg, 0.0, 1.0);
+  let st_tb = clamp(st_bb * st_cb, 0.0, 1.0);
+
+  let st_opac = clamp(param("opacity"), 0.0, 100.0) / 100.0;
+  let st_phld = clamp(param("preserve_highlights"), 0.0, 100.0) / 100.0;
+  let st_gain = exp2(clamp(param("exposure_compensation"), -4.0, 4.0));
+  let st_mix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+
+  // Grad mask: 1 full-frame by default; optional corner-pinnable gradient when Enable Grad is on.
+  let st_mask = 1.0;
+  if (param_bool("grad_enable")) {
+    let st_pu = (x + 0.5) / width;
+    let st_pv = (y + 0.5) / height;
+    let st_ulx = param_x("upper_left");
+    let st_uly = param_y("upper_left");
+    let st_urx = param_x("upper_right");
+    let st_ury = param_y("upper_right");
+    let st_lrx = param_x("lower_right");
+    let st_lry = param_y("lower_right");
+    let st_llx = param_x("lower_left");
+    let st_lly = param_y("lower_left");
+    let st_pind = abs(st_ulx) + abs(st_uly) + abs(st_urx - 1.0) + abs(st_ury) + abs(st_lrx - 1.0) + abs(st_lry - 1.0) + abs(st_llx) + abs(st_lly - 1.0);
+    let st_lu = st_pu;
+    let st_lv = st_pv;
+    if (st_pind > 0.00001) {
+      let st_ax = st_urx - st_ulx;
+      let st_ay = st_ury - st_uly;
+      let st_bx = st_llx - st_ulx;
+      let st_by = st_lly - st_uly;
+      let st_cx = st_lrx - st_urx - st_llx + st_ulx;
+      let st_cy = st_lry - st_ury - st_lly + st_uly;
+      let st_qs = st_pu;
+      let st_qt = st_pv;
+      for (let st_it = 0.0; st_it < 3.0; st_it += 1.0) {
+        let st_fx = st_ulx + st_qs * st_ax + st_qt * st_bx + st_qs * st_qt * st_cx - st_pu;
+        let st_fy = st_uly + st_qs * st_ay + st_qt * st_by + st_qs * st_qt * st_cy - st_pv;
+        let st_j00 = st_ax + st_qt * st_cx;
+        let st_j01 = st_bx + st_qs * st_cx;
+        let st_j10 = st_ay + st_qt * st_cy;
+        let st_j11 = st_by + st_qs * st_cy;
+        let st_det = st_j00 * st_j11 - st_j01 * st_j10;
+        if (abs(st_det) > 0.000001) {
+          st_qs = st_qs - (st_fx * st_j11 - st_fy * st_j01) / st_det;
+          st_qt = st_qt - (st_fy * st_j00 - st_fx * st_j10) / st_det;
+        }
+      }
+      st_lu = st_qs;
+      st_lv = st_qt;
+    }
+    let st_basex = 0.0;
+    let st_basey = 1.0;
+    let st_strip = 0.0;
+    if (param_enum_is("type", "Bottom-to-top")) { st_basex = 0.0; st_basey = -1.0; }
+    if (param_enum_is("type", "Left-to-right")) { st_basex = 1.0; st_basey = 0.0; }
+    if (param_enum_is("type", "Right-to-left")) { st_basex = -1.0; st_basey = 0.0; }
+    if (param_enum_is("type", "Horizontal Strip")) { st_basex = 0.0; st_basey = 1.0; st_strip = 1.0; }
+    if (param_enum_is("type", "Vertical Strip")) { st_basex = 1.0; st_basey = 0.0; st_strip = 1.0; }
+    let st_ang = radians(clamp(param("angle"), -180.0, 180.0));
+    let st_ca = cos(st_ang);
+    let st_sa = sin(st_ang);
+    let st_dirx = st_basex * st_ca - st_basey * st_sa;
+    let st_diry = st_basex * st_sa + st_basey * st_ca;
+    let st_ext = max(0.5 * (abs(st_dirx) + abs(st_diry)), 0.0001);
+    let st_proj = (st_lu - 0.5) * st_dirx + (st_lv - 0.5) * st_diry;
+    let st_coord = 0.5 + st_proj / (2.0 * st_ext);
+    if (st_strip > 0.5) {
+      st_coord = abs(st_proj) / st_ext;
+    }
+    let st_sz = clamp(param("size"), 0.0, 100.0) / 100.0;
+    if (st_sz > 0.000001) {
+      st_mask = 1.0 - smoothstep(0.0, st_sz, clamp(st_coord, 0.0, 1.0));
+    } else {
+      st_mask = 0.0;
+    }
+  }
+
+  // Highlight protection scales filter weight on Rec.709 luma 0.5..1.0.
+  let st_luma = 0.2126 * st_sr + 0.7152 * st_sg + 0.0722 * st_sb;
+  let st_hp = 1.0 - st_phld * smoothstep(0.5, 1.0, st_luma);
+  let st_wf = st_mask * st_opac * st_hp;
+  let st_wfinal = st_wf * (1.0 - st_mix);
+
+  if (param_enum_is("view", "Grad")) {
+    // Diagnostic tint gradient layer over black, weighted by mask, opacity and highlight protection.
+    let st_lr = clamp(st_tr * st_gain, 0.0, 1.0);
+    let st_lg = clamp(st_tg * st_gain, 0.0, 1.0);
+    let st_lb = clamp(st_tb * st_gain, 0.0, 1.0);
+    r = st_lr * st_wf * st_a;
+    g = st_lg * st_wf * st_a;
+    b = st_lb * st_wf * st_a;
+    a = st_a;
+  } else {
+    // Multiplicative skin-tone colorization: source * effective tint * 2^exposure.
+    let st_tonr = clamp(st_sr * st_tr * st_gain, 0.0, 1.0);
+    let st_tong = clamp(st_sg * st_tg * st_gain, 0.0, 1.0);
+    let st_tonb = clamp(st_sb * st_tb * st_gain, 0.0, 1.0);
+    let st_or = clamp(mix(st_sr, st_tonr, st_wfinal), 0.0, 1.0);
+    let st_og = clamp(mix(st_sg, st_tong, st_wfinal), 0.0, 1.0);
+    let st_ob = clamp(mix(st_sb, st_tonb, st_wfinal), 0.0, 1.0);
+
+    // Optional matte restriction (simplified Pixel Chooser stand-in).
+    if (param_bool("use_matte")) {
+      let st_ma = clamp(input_a("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+      let st_minv = (st_ma > 0.0) ? 1.0 / st_ma : 0.0;
+      let st_mr0 = clamp(input_r("matte", x, y, 0.0, 0.0) * st_minv, 0.0, 1.0);
+      let st_mg0 = clamp(input_g("matte", x, y, 0.0, 0.0) * st_minv, 0.0, 1.0);
+      let st_mb0 = clamp(input_b("matte", x, y, 0.0, 0.0) * st_minv, 0.0, 1.0);
+      let st_mmask = clamp((0.2126 * st_mr0 + 0.7152 * st_mg0 + 0.0722 * st_mb0) * st_ma, 0.0, 1.0);
+      st_or = mix(st_sr, st_or, st_mmask);
+      st_og = mix(st_sg, st_og, st_mmask);
+      st_ob = mix(st_sb, st_ob, st_mmask);
+    }
+    r = clamp(st_or, 0.0, 1.0) * st_a;
+    g = clamp(st_og, 0.0, 1.0) * st_a;
+    b = clamp(st_ob, 0.0, 1.0) * st_a;
+    a = st_a;
+  }
+}

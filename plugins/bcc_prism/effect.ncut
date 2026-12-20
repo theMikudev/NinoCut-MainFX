@@ -1,0 +1,221 @@
+// BCC Prism - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 documentation of the controls.
+// Single shader: up to 17 bilinear source taps along a depth-warped radial/spiral prism path,
+// triangular Short/Mid/Long color bands, 24 apply modes and edge handling. No passes or buffers.
+output rgba8;
+
+fn pr_burn(b, s) = (b >= 0.99999) ? 1.0 : ((s <= 0.00001) ? 0.0 : (1.0 - min(1.0, (1.0 - b) / s)));
+fn pr_dodge(b, s) = (b <= 0.00001) ? 0.0 : ((s >= 0.99999) ? 1.0 : min(1.0, b / (1.0 - s)));
+fn pr_vivid(b, s) = (s < 0.5) ? pr_burn(b, 2.0 * s) : pr_dodge(b, 2.0 * (s - 0.5));
+fn pr_overlay(b, s) = (b < 0.5) ? (2.0 * b * s) : (1.0 - 2.0 * (1.0 - b) * (1.0 - s));
+fn pr_soft(b, s) = (1.0 - 2.0 * s) * b * b + 2.0 * s * b;
+fn pr_hard(b, s) = (s < 0.5) ? (2.0 * b * s) : (1.0 - 2.0 * (1.0 - b) * (1.0 - s));
+fn pr_pin(b, s) = (s < 0.5) ? min(b, 2.0 * s) : max(b, 2.0 * s - 1.0);
+fn pr_div(b, s) = (b <= 0.00001) ? 0.0 : ((s <= 0.00001) ? 1.0 : min(1.0, b / s));
+
+// Separable modes 0..18 and 23; modes 19..22 (Hue, Saturation, Color, Luminosity) are handled in the shader.
+fn pr_blend_ch(b, s, m) =
+  (m < 0.5) ? s :
+  ((m < 1.5) ? min(b, s) :
+  ((m < 2.5) ? (b * s) :
+  ((m < 3.5) ? pr_burn(b, s) :
+  ((m < 4.5) ? clamp(b + s - 1.0, 0.0, 1.0) :
+  ((m < 5.5) ? max(b, s) :
+  ((m < 6.5) ? (b + s - b * s) :
+  ((m < 7.5) ? pr_dodge(b, s) :
+  ((m < 8.5) ? clamp(b + s, 0.0, 1.0) :
+  ((m < 9.5) ? pr_overlay(b, s) :
+  ((m < 10.5) ? pr_soft(b, s) :
+  ((m < 11.5) ? pr_hard(b, s) :
+  ((m < 12.5) ? pr_vivid(b, s) :
+  ((m < 13.5) ? clamp(b + 2.0 * s - 1.0, 0.0, 1.0) :
+  ((m < 14.5) ? pr_pin(b, s) :
+  ((m < 15.5) ? abs(b - s) :
+  ((m < 16.5) ? (b + s - 2.0 * b * s) :
+  ((m < 17.5) ? clamp(b - s, 0.0, 1.0) :
+  ((m < 18.5) ? pr_div(b, s) :
+  ((m < 22.5) ? s : ((b + s >= 0.5) ? 1.0 : 0.0))))))))))))))))))));
+
+// Non-separable blend helpers (Photoshop-style Lum/Sat/SetLum/ClipColor).
+fn pr_lum(rr, gg, bb) = 0.3 * rr + 0.59 * gg + 0.11 * bb;
+fn pr_sat(rr, gg, bb) = max(rr, max(gg, bb)) - min(rr, min(gg, bb));
+fn pr_setsat(c, rr, gg, bb, s) =
+  (pr_sat(rr, gg, bb) > 0.00001)
+  ? ((c >= max(rr, max(gg, bb))) ? s
+    : ((c <= min(rr, min(gg, bb))) ? 0.0
+      : clamp((c - min(rr, min(gg, bb))) * s / (max(rr, max(gg, bb)) - min(rr, min(gg, bb))), 0.0, 1.0)))
+  : 0.0;
+fn pr_clip1(c, rr, gg, bb) =
+  (min(rr, min(gg, bb)) < 0.0)
+  ? (pr_lum(rr, gg, bb) + (c - pr_lum(rr, gg, bb)) * pr_lum(rr, gg, bb) / max(pr_lum(rr, gg, bb) - min(rr, min(gg, bb)), 0.00001))
+  : ((max(rr, max(gg, bb)) > 1.0)
+    ? (pr_lum(rr, gg, bb) + (c - pr_lum(rr, gg, bb)) * (1.0 - pr_lum(rr, gg, bb)) / max(max(rr, max(gg, bb)) - pr_lum(rr, gg, bb), 0.00001))
+    : c);
+fn pr_setlum(c, rr, gg, bb, l2) =
+  clamp(pr_clip1(c + (l2 - pr_lum(rr, gg, bb)), rr + (l2 - pr_lum(rr, gg, bb)), gg + (l2 - pr_lum(rr, gg, bb)), bb + (l2 - pr_lum(rr, gg, bb))), 0.0, 1.0);
+
+shader {
+  let pr_gt = clamp(param("global_transform"), 0.0, 200.0) / 100.0;
+  let pr_lock = param_bool("lock_center");
+  let pr_csx = clamp(param_x("center_start"), 0.0, 1.0);
+  let pr_csy = clamp(param_y("center_start"), 0.0, 1.0);
+  let pr_cex0 = clamp(param_x("center_end"), 0.0, 1.0);
+  let pr_cey0 = clamp(param_y("center_end"), 0.0, 1.0);
+  let pr_cex = pr_lock ? pr_csx : pr_cex0;
+  let pr_cey = pr_lock ? pr_csy : pr_cey0;
+  let pr_sc0 = clamp(param("scale_start"), 0.1, 4.0);
+  let pr_sc1i = clamp(param("scale_end"), 0.1, 4.0);
+  let pr_an0 = clamp(param("angle_start"), -360.0, 360.0);
+  let pr_an1i = clamp(param("angle_end"), -360.0, 360.0);
+  let pr_of0 = clamp(param("offset_start"), -128.0, 128.0);
+  let pr_of1i = clamp(param("offset_end"), -128.0, 128.0);
+  let pr_fall = clamp(param("falloff"), -100.0, 100.0) / 100.0;
+  let pr_fexp = exp2(-pr_fall);
+  let pr_weight = clamp(param("weight"), 0.0, 100.0) / 100.0;
+  let pr_smode = param_enum("smooth_mode");
+
+  // Estimate total displacement to choose Automatic taps and detect the identity case.
+  let pr_diag = hypot(max(width - 1.0, 1.0), max(height - 1.0, 1.0));
+  let pr_disp = abs(pr_gt * (pr_sc1i - pr_sc0)) * pr_diag * 0.5
+              + abs(radians(pr_gt * (pr_an1i - pr_an0))) * pr_diag * 0.5
+              + abs(pr_gt * (pr_of1i - pr_of0))
+              + hypot((pr_cex - pr_csx) * pr_gt * (width - 1.0), (pr_cey - pr_csy) * pr_gt * (height - 1.0));
+  let pr_nodisp = (pr_gt <= 0.00001) || (pr_disp <= 0.0001);
+  let pr_autotaps = clamp(3.0 + floor(pr_disp / 12.0), 3.0, 9.0);
+  let pr_taps = (pr_smode < 0.5) ? pr_autotaps : clamp(round(param("smoothness")), 2.0, 17.0);
+  // Weight collapses the layer count from taps down to 3 (3 stepped color layers at Weight 0).
+  let pr_n = min(pr_taps, max(2.0, floor(mix(3.0, pr_taps, pr_weight) + 0.5)));
+
+  // Straight source color (RGB is premultiplied) and premultiplied source.
+  let pr_srca = clamp(a, 0.0, 1.0);
+  let pr_srinv = (pr_srca > 0.00001) ? 1.0 / pr_srca : 0.0;
+  let pr_sr = clamp(r * pr_srinv, 0.0, 1.0);
+  let pr_sg = clamp(g * pr_srinv, 0.0, 1.0);
+  let pr_sb = clamp(b * pr_srinv, 0.0, 1.0);
+
+  // Accumulators hold premultiplied prism color. No-displacement early-out skips the loop entirely.
+  let pr_ar = r;
+  let pr_ag = g;
+  let pr_ab = b;
+  let pr_aa = a;
+
+  if (!pr_nodisp) {
+    pr_ar = 0.0;
+    pr_ag = 0.0;
+    pr_ab = 0.0;
+    pr_aa = 0.0;
+    let pr_edge = param_enum("edge_mode");
+    let pr_trans = pr_edge < 0.5;
+    let pr_wrap = pr_trans ? 0.0 : ((pr_edge < 1.5) ? 1.0 : 2.0);
+
+    for (let pr_k = 0.0; pr_k < pr_n; pr_k += 1.0) {
+      // Uniform depth sample t in (0,1), biased by Falloff; positive Falloff advances toward End.
+      let pr_l_t = (pr_k + 0.5) / pr_n;
+      let pr_l_u = pow(pr_l_t, pr_fexp);
+
+      // Interpolated transformation at depth u; Global Transform scales deviations from neutral.
+      let pr_l_cx = (pr_csx + pr_gt * (pr_cex - pr_csx) * pr_l_u) * (width - 1.0);
+      let pr_l_cy = (pr_csy + pr_gt * (pr_cey - pr_csy) * pr_l_u) * (height - 1.0);
+      let pr_l_sc = 1.0 + pr_gt * (mix(pr_sc0, pr_sc1i, pr_l_u) - 1.0);
+      let pr_l_ang = radians(pr_gt * mix(pr_an0, pr_an1i, pr_l_u));
+      let pr_l_off = pr_gt * mix(pr_of0, pr_of1i, pr_l_u);
+      let pr_l_cos = cos(pr_l_ang);
+      let pr_l_sin = sin(pr_l_ang);
+
+      // Rotate + scale the pixel vector around the depth centre, then add radial offset.
+      let pr_l_vx = x - pr_l_cx;
+      let pr_l_vy = y - pr_l_cy;
+      let pr_l_rad = hypot(pr_l_vx, pr_l_vy);
+      let pr_l_ux = (pr_l_rad > 0.00001) ? (pr_l_vx / pr_l_rad) : 0.0;
+      let pr_l_uy = (pr_l_rad > 0.00001) ? (pr_l_vy / pr_l_rad) : 0.0;
+      let pr_l_rx = (pr_l_vx * pr_l_cos - pr_l_vy * pr_l_sin) * pr_l_sc + pr_l_ux * pr_l_off;
+      let pr_l_ry = (pr_l_vx * pr_l_sin + pr_l_vy * pr_l_cos) * pr_l_sc + pr_l_uy * pr_l_off;
+      let pr_l_sx = pr_l_cx + pr_l_rx;
+      let pr_l_sy = pr_l_cy + pr_l_ry;
+
+      // Prism colour bands: triangular weights peaking at Short (u=0), Mid (0.5), Long (1); sum = 1.
+      let pr_l_ws = clamp(1.0 - 2.0 * pr_l_u, 0.0, 1.0);
+      let pr_l_wl = clamp(2.0 * pr_l_u - 1.0, 0.0, 1.0);
+      let pr_l_wm = 1.0 - pr_l_ws - pr_l_wl;
+      let pr_l_tr = pr_l_ws * clamp(param_r("short_color"), 0.0, 1.0) + pr_l_wm * clamp(param_r("mid_color"), 0.0, 1.0) + pr_l_wl * clamp(param_r("long_color"), 0.0, 1.0);
+      let pr_l_tg = pr_l_ws * clamp(param_g("short_color"), 0.0, 1.0) + pr_l_wm * clamp(param_g("mid_color"), 0.0, 1.0) + pr_l_wl * clamp(param_g("long_color"), 0.0, 1.0);
+      let pr_l_tb = pr_l_ws * clamp(param_b("short_color"), 0.0, 1.0) + pr_l_wm * clamp(param_b("mid_color"), 0.0, 1.0) + pr_l_wl * clamp(param_b("long_color"), 0.0, 1.0);
+
+      let pr_l_ok = !pr_trans || ((pr_l_sx >= -0.5) && (pr_l_sx <= width - 0.5) && (pr_l_sy >= -0.5) && (pr_l_sy <= height - 0.5));
+      if (pr_l_ok) {
+        pr_ar += input_r("source", pr_l_sx, pr_l_sy, 1.0, pr_wrap) * pr_l_tr;
+        pr_ag += input_g("source", pr_l_sx, pr_l_sy, 1.0, pr_wrap) * pr_l_tg;
+        pr_ab += input_b("source", pr_l_sx, pr_l_sy, 1.0, pr_wrap) * pr_l_tb;
+        pr_aa += input_a("source", pr_l_sx, pr_l_sy, 1.0, pr_wrap);
+      }
+    }
+    let pr_invw = 1.0 / pr_n;
+    pr_ar = pr_ar * pr_invw;
+    pr_ag = pr_ag * pr_invw;
+    pr_ab = pr_ab * pr_invw;
+    pr_aa = pr_aa * pr_invw;
+  }
+
+  // Prism straight color and alpha from the accumulated premultiplied average.
+  let pr_pa = clamp(pr_aa, 0.0, 1.0);
+  let pr_pinv = (pr_pa > 0.00001) ? 1.0 / pr_pa : 0.0;
+  let pr_pr = clamp(pr_ar * pr_pinv, 0.0, 1.0);
+  let pr_pg = clamp(pr_ag * pr_pinv, 0.0, 1.0);
+  let pr_pb = clamp(pr_ab * pr_pinv, 0.0, 1.0);
+
+  // Apply Mode: blend prism result (top) with original source pixel (backdrop), mixed back to Normal by Apply Mix.
+  let pr_amix = clamp(param("apply_mix"), 0.0, 100.0) / 100.0;
+  let pr_mode = param_enum("blend_mode");
+  let pr_out_r = pr_pr;
+  let pr_out_g = pr_pg;
+  let pr_out_b = pr_pb;
+  if (pr_amix > 0.0001) {
+    let pr_sel_r = pr_blend_ch(pr_sr, pr_pr, pr_mode);
+    let pr_sel_g = pr_blend_ch(pr_sg, pr_pg, pr_mode);
+    let pr_sel_b = pr_blend_ch(pr_sb, pr_pb, pr_mode);
+    if ((pr_mode > 18.5) && (pr_mode < 22.5)) {
+      let pr_lb = pr_lum(pr_sr, pr_sg, pr_sb);
+      let pr_ls = pr_lum(pr_pr, pr_pg, pr_pb);
+      if (pr_mode < 19.5) {
+        // Hue(source backdrop, prism top): SetLum(SetSat(prism, Sat(source)), Lum(source)).
+        let ph_sb = pr_sat(pr_sr, pr_sg, pr_sb);
+        let ph_r0 = pr_setsat(pr_pr, pr_pr, pr_pg, pr_pb, ph_sb);
+        let ph_g0 = pr_setsat(pr_pg, pr_pr, pr_pg, pr_pb, ph_sb);
+        let ph_b0 = pr_setsat(pr_pb, pr_pr, pr_pg, pr_pb, ph_sb);
+        pr_sel_r = pr_setlum(ph_r0, ph_r0, ph_g0, ph_b0, pr_lb);
+        pr_sel_g = pr_setlum(ph_g0, ph_r0, ph_g0, ph_b0, pr_lb);
+        pr_sel_b = pr_setlum(ph_b0, ph_r0, ph_g0, ph_b0, pr_lb);
+      } else if (pr_mode < 20.5) {
+        // Saturation(source backdrop, prism top): SetLum(SetSat(source, Sat(prism)), Lum(source)).
+        let ps_ss = pr_sat(pr_pr, pr_pg, pr_pb);
+        let ps_r0 = pr_setsat(pr_sr, pr_sr, pr_sg, pr_sb, ps_ss);
+        let ps_g0 = pr_setsat(pr_sg, pr_sr, pr_sg, pr_sb, ps_ss);
+        let ps_b0 = pr_setsat(pr_sb, pr_sr, pr_sg, pr_sb, ps_ss);
+        pr_sel_r = pr_setlum(ps_r0, ps_r0, ps_g0, ps_b0, pr_lb);
+        pr_sel_g = pr_setlum(ps_g0, ps_r0, ps_g0, ps_b0, pr_lb);
+        pr_sel_b = pr_setlum(ps_b0, ps_r0, ps_g0, ps_b0, pr_lb);
+      } else if (pr_mode < 21.5) {
+        // Color: SetLum(prism, Lum(source)).
+        pr_sel_r = pr_setlum(pr_pr, pr_pr, pr_pg, pr_pb, pr_lb);
+        pr_sel_g = pr_setlum(pr_pg, pr_pr, pr_pg, pr_pb, pr_lb);
+        pr_sel_b = pr_setlum(pr_pb, pr_pr, pr_pg, pr_pb, pr_lb);
+      } else {
+        // Luminosity: SetLum(source, Lum(prism)).
+        pr_sel_r = pr_setlum(pr_sr, pr_sr, pr_sg, pr_sb, pr_ls);
+        pr_sel_g = pr_setlum(pr_sg, pr_sr, pr_sg, pr_sb, pr_ls);
+        pr_sel_b = pr_setlum(pr_sb, pr_sr, pr_sg, pr_sb, pr_ls);
+      }
+    }
+    pr_out_r = mix(pr_pr, pr_sel_r, pr_amix);
+    pr_out_g = mix(pr_pg, pr_sel_g, pr_amix);
+    pr_out_b = mix(pr_pb, pr_sel_b, pr_amix);
+  }
+
+  // Premultiply prism result, then blend with the original premultiplied source.
+  let pr_mo = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  let pr_oa = mix(pr_pa, pr_srca, pr_mo);
+  r = clamp(mix(clamp(pr_out_r, 0.0, 1.0) * pr_pa, r, pr_mo), 0.0, 1.0);
+  g = clamp(mix(clamp(pr_out_g, 0.0, 1.0) * pr_pa, g, pr_mo), 0.0, 1.0);
+  b = clamp(mix(clamp(pr_out_b, 0.0, 1.0) * pr_pa, b, pr_mo), 0.0, 1.0);
+  a = clamp(pr_oa, 0.0, 1.0);
+}

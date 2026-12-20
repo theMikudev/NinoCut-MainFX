@@ -1,0 +1,162 @@
+// BCC+ Textures - NinoCut MainFX (v3)
+// Clean-room procedural texture stylizer from public Boris FX Continuum 2027 control docs.
+output rgba8;
+
+// Procedural canvas/fiber/organic texture: mottled fbm + fine grain + warped fibers + cross weave.
+fn tx_tex(u, v, sd, octs) =
+  clamp(
+    0.5
+    + (fbm2(u * 3.6 + sd * 0.731 + 2.3, v * 3.6 + sd * 1.137 + 7.1, sd + 3.0, octs) - 0.5) * 1.10
+    + (noise2(u * 29.0 + sd * 1.7 + 5.0, v * 29.0 + sd * 0.9 + 11.0, sd + 17.0) - 0.5) * 0.24
+    + (noise2(u * 71.0 + sd * 2.3 + 1.0, v * 71.0 + sd * 1.9 + 3.0, sd + 29.0) - 0.5) * 0.14
+    + 0.075 * sin((u * 8.0 + (noise2(u * 2.4 + sd * 0.7 + 4.0, v * 2.4 + 9.0, sd + 7.0) - 0.5) * 2.2) * 6.2831853)
+    + 0.060 * sin((v * 11.0 + (noise2(u * 2.1 + 13.0, v * 2.1 + sd * 0.9 + 5.0, sd + 11.0) - 0.5) * 2.0) * 6.2831853),
+    0.0, 1.0);
+
+fn tx_overlay(bb, ss) = (bb < 0.5) ? (2.0 * bb * ss) : (1.0 - 2.0 * (1.0 - bb) * (1.0 - ss));
+
+shader {
+  let txs_sa = clamp(a, 0.0, 1.0);
+  let txs_view = param_enum("view");
+  let txs_w = max(width, 1.0);
+  let txs_h = max(height, 1.0);
+  let txs_pu = (x + 0.5) / txs_w;
+  let txs_pv = (y + 0.5) / txs_h;
+
+  // Crop rectangle in normalized screen coordinates (texture is absent in cropped margins).
+  let txs_cl = clamp(param("left"), 0.0, 100.0) / 100.0;
+  let txs_cr = clamp(param("right"), 0.0, 100.0) / 100.0;
+  let txs_ct = clamp(param("top"), 0.0, 100.0) / 100.0;
+  let txs_cb = clamp(param("bottom"), 0.0, 100.0) / 100.0;
+  let txs_inside = (txs_pu >= txs_cl) && (txs_pu <= 1.0 - txs_cr) && (txs_pv >= txs_ct) && (txs_pv <= 1.0 - txs_cb);
+  let txs_amt = clamp(param("amount"), 0.0, 100.0) / 100.0;
+
+  if (txs_inside && txs_sa > 0.000001 && (txs_view > 0.5 || txs_amt > 0.000001)) {
+    // ---- Corner pin: inverse bilinear map layer (pu,pv) -> texture-quad (s,t); identity skips the solve ----
+    let txs_ulu = param_x("upper_left");
+    let txs_ulv = param_y("upper_left");
+    let txs_uru = param_x("upper_right");
+    let txs_urv = param_y("upper_right");
+    let txs_lru = param_x("lower_right");
+    let txs_lrv = param_y("lower_right");
+    let txs_llu = param_x("lower_left");
+    let txs_llv = param_y("lower_left");
+    let txs_pind = abs(txs_ulu) + abs(txs_ulv) + abs(txs_uru - 1.0) + abs(txs_urv) + abs(txs_lru - 1.0) + abs(txs_lrv - 1.0) + abs(txs_llu) + abs(txs_llv - 1.0);
+    let txs_s = txs_pu;
+    let txs_t = txs_pv;
+    if (txs_pind > 0.00001) {
+      let txs_ax = txs_uru - txs_ulu;
+      let txs_ay = txs_urv - txs_ulv;
+      let txs_bx = txs_llu - txs_ulu;
+      let txs_by = txs_llv - txs_ulv;
+      let txs_cx = txs_lru - txs_uru - txs_llu + txs_ulu;
+      let txs_cy = txs_lrv - txs_urv - txs_llv + txs_ulv;
+      let txs_gs = txs_pu;
+      let txs_gt = txs_pv;
+      for (let txs_it = 0.0; txs_it < 3.0; txs_it += 1.0) {
+        let txs_fx = txs_ulu + txs_gs * txs_ax + txs_gt * txs_bx + txs_gs * txs_gt * txs_cx - txs_pu;
+        let txs_fy = txs_ulv + txs_gs * txs_ay + txs_gt * txs_by + txs_gs * txs_gt * txs_cy - txs_pv;
+        let txs_j00 = txs_ax + txs_gt * txs_cx;
+        let txs_j01 = txs_bx + txs_gs * txs_cx;
+        let txs_j10 = txs_ay + txs_gt * txs_cy;
+        let txs_j11 = txs_by + txs_gs * txs_cy;
+        let txs_det = txs_j00 * txs_j11 - txs_j01 * txs_j10;
+        if (abs(txs_det) > 0.000001) {
+          txs_gs -= (txs_fx * txs_j11 - txs_fy * txs_j01) / txs_det;
+          txs_gt -= (txs_fy * txs_j00 - txs_fx * txs_j10) / txs_det;
+        }
+      }
+      txs_s = txs_gs;
+      txs_t = txs_gt;
+    }
+
+    // ---- Inverse DVE transform: screen (s,t) -> texture coordinates (u,v) ----
+    let txs_anchx = clamp(param("anchor_x"), 0.0, 1.0);
+    let txs_anchy = clamp(param("anchor_y"), 0.0, 1.0);
+    let txs_posx = clamp(param("position_x"), -1.0, 1.0);
+    let txs_posy = clamp(param("position_y"), -1.0, 1.0);
+    let txs_qx = txs_s - txs_anchx - txs_posx;
+    let txs_qy = txs_t - txs_anchy - txs_posy;
+    let txs_rot = radians(clamp(param("rotate"), -180.0, 180.0));
+    let txs_rc = cos(txs_rot);
+    let txs_rs = sin(txs_rot);
+    let txs_rx = txs_qx * txs_rc + txs_qy * txs_rs;
+    let txs_ry = -txs_qx * txs_rs + txs_qy * txs_rc;
+    let txs_scx = clamp(param("scale_x"), 0.05, 5.0);
+    let txs_scy = param_bool("gang_scale") ? txs_scx : clamp(param("scale_y"), 0.05, 5.0);
+    let txs_usx = txs_rx / txs_scx;
+    let txs_usy = txs_ry / txs_scy;
+    let txs_shx = clamp(clamp(param("shear_x"), -100.0, 100.0) / 100.0, -0.95, 0.95);
+    let txs_shy = clamp(clamp(param("shear_y"), -100.0, 100.0) / 100.0, -0.95, 0.95);
+    let txs_sdet0 = 1.0 - txs_shx * txs_shy;
+    let txs_sdet = (abs(txs_sdet0) < 0.05) ? ((txs_sdet0 >= 0.0) ? 0.05 : -0.05) : txs_sdet0;
+    let txs_uq = (txs_usx - txs_shx * txs_usy) / txs_sdet;
+    let txs_vq = (txs_usy - txs_shy * txs_usx) / txs_sdet;
+    let txs_u = txs_anchx + txs_uq;
+    let txs_v = txs_anchy + txs_vq;
+
+    // ---- Procedural texture sampling with selected reconstruction filter ----
+    let txs_octs = clamp(2.0 + round(clamp(param("complexity"), 0.0, 100.0) / 100.0 * 3.0), 2.0, 5.0);
+    let txs_seed = 7.3 + clamp(param("randomize"), 0.0, 100.0) * 13.37;
+    let txs_filt = param_enum("filter");
+    let txs_val = 0.0;
+    if (txs_filt < 0.5) {
+      // Triangle: single continuous procedural sample.
+      txs_val = tx_tex(txs_u, txs_v, txs_seed, txs_octs);
+    } else {
+      // 3x3 separable kernels: outer weight a, 1D kernel [a, 1-2a, a].
+      let txs_ka = 0.15;
+      let txs_fr = 0.0045;
+      if (txs_filt < 1.5) { txs_ka = 0.20; txs_fr = 0.0025; }
+      if (txs_filt > 1.5 && txs_filt < 2.5) { txs_ka = 0.15; txs_fr = 0.0045; }
+      if (txs_filt > 2.5 && txs_filt < 3.5) { txs_ka = -0.06; txs_fr = 0.0035; }
+      if (txs_filt > 3.5 && txs_filt < 4.5) { txs_ka = 0.25; txs_fr = 0.0100; }
+      if (txs_filt > 4.5 && txs_filt < 5.5) { txs_ka = 0.12; txs_fr = 0.0070; }
+      if (txs_filt > 5.5) { txs_ka = -0.035; txs_fr = 0.0080; }
+      let txs_sum = 0.0;
+      let txs_wsum = 0.0;
+      for (let txs_iy = -1.0; txs_iy <= 1.0; txs_iy += 1.0) {
+        let txs_wy = (txs_iy == 0.0) ? (1.0 - 2.0 * txs_ka) : txs_ka;
+        for (let txs_ix = -1.0; txs_ix <= 1.0; txs_ix += 1.0) {
+          let txs_wx = (txs_ix == 0.0) ? (1.0 - 2.0 * txs_ka) : txs_ka;
+          let txs_wt = txs_wx * txs_wy;
+          txs_sum += txs_wt * tx_tex(txs_u + txs_ix * txs_fr, txs_v + txs_iy * txs_fr, txs_seed, txs_octs);
+          txs_wsum += txs_wt;
+        }
+      }
+      txs_val = clamp(txs_sum / max(txs_wsum, 0.0001), 0.0, 1.0);
+    }
+
+    if (txs_view > 0.5) {
+      // Diagnostic Texture view: generated grayscale texture inside the crop rectangle.
+      r = txs_val * txs_sa;
+      g = txs_val * txs_sa;
+      b = txs_val * txs_sa;
+      a = txs_sa;
+    } else {
+      let txs_inv = 1.0 / txs_sa;
+      let txs_sr = clamp(r * txs_inv, 0.0, 1.0);
+      let txs_sg = clamp(g * txs_inv, 0.0, 1.0);
+      let txs_sb = clamp(b * txs_inv, 0.0, 1.0);
+      let txs_or = mix(txs_sr, tx_overlay(txs_sr, txs_val), txs_amt);
+      let txs_og = mix(txs_sg, tx_overlay(txs_sg, txs_val), txs_amt);
+      let txs_ob = mix(txs_sb, tx_overlay(txs_sb, txs_val), txs_amt);
+      r = clamp(txs_or, 0.0, 1.0) * txs_sa;
+      g = clamp(txs_og, 0.0, 1.0) * txs_sa;
+      b = clamp(txs_ob, 0.0, 1.0) * txs_sa;
+      a = txs_sa;
+    }
+  } else if (txs_view > 0.5) {
+    // Texture view outside crop (or transparent source): black, premultiplied by source alpha.
+    r = 0.0;
+    g = 0.0;
+    b = 0.0;
+    a = txs_sa;
+  } else {
+    // Output early-out: cropped margin, zero amount or transparent source returns the source untouched.
+    r = clamp(r, 0.0, 1.0);
+    g = clamp(g, 0.0, 1.0);
+    b = clamp(b, 0.0, 1.0);
+    a = txs_sa;
+  }
+}

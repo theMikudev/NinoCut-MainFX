@@ -1,0 +1,207 @@
+// BCC+ Linear Luma Key - NinoCut MainFX (v3, clean-room)
+// Pass lk_matte: channel selection -> Key Type/Threshold/Similarity/Softness -> ROI mask.
+// Shader: matte pass -> optional 5-tap post blur -> choke -> gamma -> alpha offset -> views/output modes.
+output rgba8;
+
+pass lk_matte : rgba32f {
+  let lk_sa = clamp(a, 0.0, 1.0);
+  let lk_invs = (lk_sa > 0.0) ? 1.0 / lk_sa : 0.0;
+  let lk_sr = clamp(r * lk_invs, 0.0, 1.0);
+  let lk_sg = clamp(g * lk_invs, 0.0, 1.0);
+  let lk_sb = clamp(b * lk_invs, 0.0, 1.0);
+
+  // Channel selection.
+  let lk_ch = param_enum("channel");
+  let lk_v = 0.2126 * lk_sr + 0.7152 * lk_sg + 0.0722 * lk_sb;
+  if (lk_ch > 0.5 && lk_ch < 1.5) {
+    lk_v = lk_sr;
+  } else if (lk_ch > 1.5 && lk_ch < 2.5) {
+    lk_v = lk_sg;
+  } else if (lk_ch > 2.5) {
+    lk_v = lk_sb;
+  }
+
+  // Key Type + Threshold / Similarity / Softness.
+  let lk_t = clamp(param("threshold"), 0.0, 100.0) / 100.0;
+  let lk_s = clamp(param("similarity"), 0.0, 100.0) / 100.0;
+  let lk_sf = clamp(param("softness"), 0.0, 100.0) / 100.0;
+  let lk_kt = param_enum("key_type");
+  let lk_m = 1.0;
+  if (lk_kt < 0.5) {
+    // Key Out Brighter: keyed when v > T.
+    if (lk_sf <= 0.00001) {
+      lk_m = (lk_v <= lk_t) ? 1.0 : 0.0;
+    } else {
+      lk_m = clamp((lk_t + lk_sf - lk_v) / lk_sf, 0.0, 1.0);
+    }
+  } else if (lk_kt < 1.5) {
+    // Key Out Darker: keyed when v < T.
+    if (lk_sf <= 0.00001) {
+      lk_m = (lk_v >= lk_t) ? 1.0 : 0.0;
+    } else {
+      lk_m = clamp((lk_v - (lk_t - lk_sf)) / lk_sf, 0.0, 1.0);
+    }
+  } else if (lk_kt < 2.5) {
+    // Key Out Similar: keyed when |v - T| <= S (soft ramp outside S).
+    let lk_d1 = abs(lk_v - lk_t);
+    if (lk_sf <= 0.00001) {
+      lk_m = (lk_d1 > lk_s) ? 1.0 : 0.0;
+    } else {
+      lk_m = clamp((lk_d1 - lk_s) / lk_sf, 0.0, 1.0);
+    }
+  } else {
+    // Key Out Dissimilar: keyed when |v - T| > S.
+    let lk_d2 = abs(lk_v - lk_t);
+    if (lk_sf <= 0.00001) {
+      lk_m = (lk_d2 <= lk_s) ? 1.0 : 0.0;
+    } else {
+      lk_m = 1.0 - clamp((lk_d2 - lk_s) / lk_sf, 0.0, 1.0);
+    }
+  }
+
+  // Region of Interest.
+  let lk_rg = param_enum("region");
+  if (lk_rg > 0.5) {
+    let lk_ux = (x + 0.5) / max(width, 1.0);
+    let lk_uy = (y + 0.5) / max(height, 1.0);
+    let lk_rx0 = clamp(param_x("region_top_left"), 0.0, 1.0);
+    let lk_ry0 = clamp(param_y("region_top_left"), 0.0, 1.0);
+    let lk_rx1 = clamp(param_x("region_bottom_right"), 0.0, 1.0);
+    let lk_ry1 = clamp(param_y("region_bottom_right"), 0.0, 1.0);
+    let lk_x0 = min(lk_rx0, lk_rx1);
+    let lk_x1 = max(lk_rx0, lk_rx1);
+    let lk_y0 = min(lk_ry0, lk_ry1);
+    let lk_y1 = max(lk_ry0, lk_ry1);
+    let lk_inside = 0.0 > 1.0;
+    if (lk_rg < 2.5) {
+      lk_inside = (lk_ux >= lk_x0) && (lk_ux <= lk_x1) && (lk_uy >= lk_y0) && (lk_uy <= lk_y1);
+    } else {
+      let lk_cx = 0.5 * (lk_x0 + lk_x1);
+      let lk_cy = 0.5 * (lk_y0 + lk_y1);
+      let lk_erx = max(0.0001, 0.5 * (lk_x1 - lk_x0));
+      let lk_ery = max(0.0001, 0.5 * (lk_y1 - lk_y0));
+      let lk_ex = (lk_ux - lk_cx) / lk_erx;
+      let lk_ey = (lk_uy - lk_cy) / lk_ery;
+      lk_inside = (lk_ex * lk_ex + lk_ey * lk_ey) <= 1.0;
+    }
+    let lk_inreg = (lk_rg < 1.5 || lk_rg > 2.5) ? lk_inside : !lk_inside;
+    if (!lk_inreg) {
+      if (param_enum_is("outside_region", "Use Existing Alpha")) {
+        lk_m = lk_sa;
+      } else {
+        lk_m = 0.0;
+      }
+    }
+  }
+
+  r = clamp(lk_m, 0.0, 1.0);
+  g = clamp(lk_m, 0.0, 1.0);
+  b = clamp(lk_m, 0.0, 1.0);
+  a = 1.0;
+}
+
+shader {
+  let lk_sa = clamp(a, 0.0, 1.0);
+  let lk_invs = (lk_sa > 0.0) ? 1.0 / lk_sa : 0.0;
+  let lk_sr = clamp(r * lk_invs, 0.0, 1.0);
+  let lk_sg = clamp(g * lk_invs, 0.0, 1.0);
+  let lk_sb = clamp(b * lk_invs, 0.0, 1.0);
+
+  // Base matte from pass lk_matte.
+  let lk_m = clamp(pass_r("lk_matte", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+
+  // Post Blur: 5-tap cross on the base matte pass (skipped when 0).
+  let lk_pb = clamp(param("post_blur"), 0.0, 50.0);
+  if (lk_pb > 0.001) {
+    let lk_pr = max(1.0, lk_pb);
+    lk_m = 0.4 * lk_m + 0.15 * (pass_r("lk_matte", -lk_pr, 0.0, 0.0, 0.0) + pass_r("lk_matte", lk_pr, 0.0, 0.0, 0.0) + pass_r("lk_matte", 0.0, -lk_pr, 0.0, 0.0) + pass_r("lk_matte", 0.0, lk_pr, 0.0, 0.0));
+  }
+
+  // Choke: positive tightens via 4-neighbor min, negative expands via 4-neighbor max (base pass taps).
+  let lk_ck = clamp(param("choke"), -100.0, 100.0) / 100.0;
+  if (lk_ck > 0.0001) {
+    let lk_cn = min(min(pass_r("lk_matte", -1.0, 0.0, 0.0, 0.0), pass_r("lk_matte", 1.0, 0.0, 0.0, 0.0)), min(pass_r("lk_matte", 0.0, -1.0, 0.0, 0.0), pass_r("lk_matte", 0.0, 1.0, 0.0, 0.0)));
+    lk_m = mix(lk_m, min(lk_m, lk_cn), lk_ck);
+  } else if (lk_ck < -0.0001) {
+    let lk_cx = max(max(pass_r("lk_matte", -1.0, 0.0, 0.0, 0.0), pass_r("lk_matte", 1.0, 0.0, 0.0, 0.0)), max(pass_r("lk_matte", 0.0, -1.0, 0.0, 0.0), pass_r("lk_matte", 0.0, 1.0, 0.0, 0.0)));
+    lk_m = mix(lk_m, max(lk_m, lk_cx), -lk_ck);
+  }
+
+  // Gamma (positive spreads/opacifies the matte) and Alpha Offset.
+  let lk_gm = clamp(param("gamma"), -100.0, 100.0);
+  lk_m = pow(clamp(lk_m, 0.0, 1.0), 1.0 / max(0.05, 1.0 + lk_gm / 100.0));
+  let lk_ao = clamp(param("alpha_offset"), -100.0, 100.0) / 100.0;
+  lk_m = clamp(lk_m + lk_ao, 0.0, 1.0);
+
+  if (param_enum_is("view", "Matte")) {
+    r = lk_m;
+    g = lk_m;
+    b = lk_m;
+    a = 1.0;
+  } else if (param_enum_is("view", "Matte Invert")) {
+    let lk_vi = 1.0 - lk_m;
+    r = lk_vi;
+    g = lk_vi;
+    b = lk_vi;
+    a = 1.0;
+  } else if (param_enum_is("view", "Mask Transparent Pixels")) {
+    // Source over mid-gray, keyed (transparent) pixels overlaid magenta.
+    let lk_tr = 1.0 - lk_m;
+    let lk_br = lk_sr * lk_sa + 0.5 * (1.0 - lk_sa);
+    let lk_bg = lk_sg * lk_sa + 0.5 * (1.0 - lk_sa);
+    let lk_bb = lk_sb * lk_sa + 0.5 * (1.0 - lk_sa);
+    r = clamp(mix(lk_br, 1.0, lk_tr), 0.0, 1.0);
+    g = clamp(mix(lk_bg, 0.0, lk_tr), 0.0, 1.0);
+    b = clamp(mix(lk_bb, 1.0, lk_tr), 0.0, 1.0);
+    a = 1.0;
+  } else {
+    let lk_om = param_enum("output_mode");
+    if (lk_om < 0.5) {
+      // Composite: keyed premultiplied source (RGB * matte, alpha = source alpha * matte).
+      r = clamp(r * lk_m, 0.0, 1.0);
+      g = clamp(g * lk_m, 0.0, 1.0);
+      b = clamp(b * lk_m, 0.0, 1.0);
+      a = clamp(lk_sa * lk_m, 0.0, 1.0);
+    } else if (lk_om < 1.5) {
+      // Composite-Inv Alpha.
+      let lk_mi = 1.0 - lk_m;
+      r = clamp(r * lk_mi, 0.0, 1.0);
+      g = clamp(g * lk_mi, 0.0, 1.0);
+      b = clamp(b * lk_mi, 0.0, 1.0);
+      a = clamp(lk_sa * lk_mi, 0.0, 1.0);
+    } else if (lk_om < 2.5) {
+      // Show Matte.
+      r = lk_m;
+      g = lk_m;
+      b = lk_m;
+      a = 1.0;
+    } else if (lk_om < 3.5) {
+      // Show Invert Matte.
+      let lk_si = 1.0 - lk_m;
+      r = lk_si;
+      g = lk_si;
+      b = lk_si;
+      a = 1.0;
+    } else if (lk_om < 4.5) {
+      // Gel: gel color with alpha (1 - matte) composited over the source.
+      let lk_ga = 1.0 - lk_m;
+      let lk_gr = clamp(param_r("gel_color"), 0.0, 1.0);
+      let lk_gg = clamp(param_g("gel_color"), 0.0, 1.0);
+      let lk_gb = clamp(param_b("gel_color"), 0.0, 1.0);
+      r = clamp(lk_gr * lk_ga + r * lk_m, 0.0, 1.0);
+      g = clamp(lk_gg * lk_ga + g * lk_m, 0.0, 1.0);
+      b = clamp(lk_gb * lk_ga + b * lk_m, 0.0, 1.0);
+      a = clamp(lk_ga + lk_sa * lk_m, 0.0, 1.0);
+    } else {
+      // Gel-invert-alpha: gel color with alpha matte composited over the source.
+      let lk_gr2 = clamp(param_r("gel_color"), 0.0, 1.0);
+      let lk_gg2 = clamp(param_g("gel_color"), 0.0, 1.0);
+      let lk_gb2 = clamp(param_b("gel_color"), 0.0, 1.0);
+      let lk_inv = 1.0 - lk_m;
+      r = clamp(lk_gr2 * lk_m + r * lk_inv, 0.0, 1.0);
+      g = clamp(lk_gg2 * lk_m + g * lk_inv, 0.0, 1.0);
+      b = clamp(lk_gb2 * lk_m + b * lk_inv, 0.0, 1.0);
+      a = clamp(lk_m + lk_sa * lk_inv, 0.0, 1.0);
+    }
+  }
+}

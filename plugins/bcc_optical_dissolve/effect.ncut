@@ -1,0 +1,54 @@
+// BCC+ Optical Dissolve - NinoCut MainFX (v3, clean-room)
+// Power-law optical film dissolve from source (A side) to the required "to" input (B side).
+// Bright B-side areas appear earlier than darker B-side areas:
+//   exponent e = power^(2*L(B) - 1);  B weight w = 1 - (1 - opacity)^e.
+// power = 1 is a plain linear dissolve, power > 1 widens the highlight-first arrival.
+output rgba8;
+
+fn od_lum(rr, gg, bb) = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
+
+shader {
+  let od_ar = clamp(sample_r(0.0, 0.0), 0.0, 1.0);
+  let od_ag = clamp(sample_g(0.0, 0.0), 0.0, 1.0);
+  let od_ab = clamp(sample_b(0.0, 0.0), 0.0, 1.0);
+  let od_aa = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+  let od_p = clamp(param("opacity"), 0.0, 100.0) / 100.0;
+
+  if (od_p <= 0.000001 || !input_available("to")) {
+    // Opacity 0% (or missing B-side input): neutral early-out returns the A-side source.
+    r = od_ar;
+    g = od_ag;
+    b = od_ab;
+    a = od_aa;
+  } else {
+    let od_br = clamp(input_r("to", x, y, 0.0, 0.0), 0.0, 1.0);
+    let od_bg = clamp(input_g("to", x, y, 0.0, 0.0), 0.0, 1.0);
+    let od_bb = clamp(input_b("to", x, y, 0.0, 0.0), 0.0, 1.0);
+    let od_ba = clamp(input_a("to", x, y, 0.0, 0.0), 0.0, 1.0);
+
+    if (od_p >= 0.999999) {
+      // Opacity 100%: exact B-side early-out.
+      r = od_br;
+      g = od_bg;
+      b = od_bb;
+      a = od_ba;
+    } else {
+      // Straight B-side luminance drives the optical power response.
+      let od_invb = (od_ba > 0.000001) ? (1.0 / od_ba) : 0.0;
+      let od_sr = clamp(od_br * od_invb, 0.0, 1.0);
+      let od_sg = clamp(od_bg * od_invb, 0.0, 1.0);
+      let od_sb = clamp(od_bb * od_invb, 0.0, 1.0);
+      let od_lb = od_lum(od_sr, od_sg, od_sb);
+      let od_pw = clamp(param("power"), 0.25, 8.0);
+      // Bright B (L=1): e = power (arrives earlier). Dark B (L=0): e = 1/power (arrives later).
+      let od_e = pow(od_pw, 2.0 * od_lb - 1.0);
+      let od_q = max(1.0 - od_p, 0.0);
+      let od_w = clamp(1.0 - pow(od_q, od_e), 0.0, 1.0);
+      // Premultiplied dissolve of A toward B with the optical weight.
+      r = clamp(od_ar + (od_br - od_ar) * od_w, 0.0, 1.0);
+      g = clamp(od_ag + (od_bg - od_ag) * od_w, 0.0, 1.0);
+      b = clamp(od_ab + (od_bb - od_ab) * od_w, 0.0, 1.0);
+      a = clamp(od_aa + (od_ba - od_aa) * od_w, 0.0, 1.0);
+    }
+  }
+}

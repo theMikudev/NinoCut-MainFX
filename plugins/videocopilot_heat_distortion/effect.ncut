@@ -1,0 +1,69 @@
+// VC Heat Distortion - NinoCut MainFX (v3)
+// Clean-room implementation of the documented Video Copilot Heat Distortion
+// feature set: realistic heat noise, image distortion, heat haze, advanced
+// noise control and wind. Video Copilot publishes no controls or formulas, so
+// the parameters, defaults and fbm refraction model below are clean-room
+// approximations.
+output rgba8;
+
+shader {
+  let hd_mask = 1.0;
+  if (input_available("mask")) {
+    let hd_mr = input_r("mask", x, y, 1.0, 0.0);
+    let hd_mg = input_g("mask", x, y, 1.0, 0.0);
+    let hd_mb = input_b("mask", x, y, 1.0, 0.0);
+    let hd_ma = input_a("mask", x, y, 1.0, 0.0);
+    let hd_mi = (hd_ma > 0.000001) ? 1.0 / hd_ma : 0.0;
+    hd_mask = clamp(0.2126 * clamp(hd_mr * hd_mi, 0.0, 1.0) + 0.7152 * clamp(hd_mg * hd_mi, 0.0, 1.0) + 0.0722 * clamp(hd_mb * hd_mi, 0.0, 1.0), 0.0, 1.0);
+  }
+  let hd_amp = clamp(param("distortion"), 0.0, 200.0) * (height / 1080.0);
+  let hd_haze_p = clamp(param("heat_haze"), 0.0, 100.0) / 100.0;
+  let hd_strength = hd_amp * hd_mask;
+
+  // Early-out: zero distortion and zero haze (or a fully black mask) copies the source.
+  if (hd_strength <= 0.0001 && hd_haze_p * hd_mask <= 0.0001) {
+    r = clamp(r, 0.0, 1.0);
+    g = clamp(g, 0.0, 1.0);
+    b = clamp(b, 0.0, 1.0);
+    a = clamp(a, 0.0, 1.0);
+  } else {
+    let hd_scale = max(clamp(param("noise_scale"), 4.0, 600.0), 1.0);
+    let hd_oct = clamp(param("detail"), 1.0, 6.0);
+    let hd_seed = param("seed");
+    let hd_wind = clamp(param("wind"), -100.0, 100.0) / 100.0;
+    let hd_wdir = radians(clamp(param("wind_direction"), -180.0, 180.0));
+    let hd_speed = clamp(param("speed"), -5.0, 5.0);
+    let hd_sx = cos(hd_wdir) * hd_wind * 3.0 * time;
+    let hd_sy = (sin(hd_wdir) * hd_wind * 3.0 + hd_speed) * time;
+    let hd_u = x / hd_scale;
+    let hd_v = y / hd_scale;
+
+    // Two decorrelated fbm fields form the refraction vector.
+    let hd_n1 = fbm2(hd_u + hd_sx, hd_v + hd_sy, hd_seed, hd_oct);
+    let hd_n2 = fbm2(hd_u + hd_sx + 31.7, hd_v + hd_sy + 17.3, hd_seed + 19.0, hd_oct);
+    let hd_fx = (hd_n1 - 0.5) * 2.0;
+    let hd_fy = (hd_n2 - 0.5) * 2.0;
+    let hd_rise = clamp(param("rise"), 0.0, 100.0) / 100.0;
+    let hd_qx = x + hd_fx * hd_strength;
+    let hd_qy = y + (hd_fy - 0.6 * hd_rise) * hd_strength;
+
+    // Bilinear refraction tap (clamped edges, premultiplied RGBA).
+    let hd_cr = input_r("source", hd_qx, hd_qy, 1.0, 0.0);
+    let hd_cg = input_g("source", hd_qx, hd_qy, 1.0, 0.0);
+    let hd_cb = input_b("source", hd_qx, hd_qy, 1.0, 0.0);
+    let hd_ca = input_a("source", hd_qx, hd_qy, 1.0, 0.0);
+
+    // Heat haze: warm veil blended over the refracted image where a slow shimmer field peaks.
+    let hd_hz = fbm2(hd_u * 0.6 + hd_sx * 0.7 + 7.1, hd_v * 0.6 + hd_sy * 0.7 + 3.9, hd_seed + 41.0, hd_oct);
+    let hd_hval = clamp(hd_hz * 1.5 - 0.25, 0.0, 1.0);
+    let hd_hm = clamp(hd_haze_p * hd_mask * hd_hval, 0.0, 1.0);
+    let hd_outr = mix(hd_cr, 1.0 * hd_ca, hd_hm);
+    let hd_outg = mix(hd_cg, 0.95 * hd_ca, hd_hm);
+    let hd_outb = mix(hd_cb, 0.88 * hd_ca, hd_hm);
+
+    r = clamp(hd_outr, 0.0, 1.0);
+    g = clamp(hd_outg, 0.0, 1.0);
+    b = clamp(hd_outb, 0.0, 1.0);
+    a = clamp(hd_ca, 0.0, 1.0);
+  }
+}

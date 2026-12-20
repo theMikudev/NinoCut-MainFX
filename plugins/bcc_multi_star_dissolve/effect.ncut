@@ -1,0 +1,188 @@
+// BCC+ Multi-Star Dissolve - NinoCut MainFX (v3, clean-room)
+// Pass 1 (ms_hl) extracts a luminance highlight matte from the timed dissolve of source and to.
+// Final shader gathers that matte with a bounded spoke loop (<= 8 spokes x 2 radii x 2 directions = 32 nearest taps)
+// to grow multi-point diffraction stars from highlights, then composites, color-corrects and early-outs at 0/1.
+output rgba8;
+
+pass ms_hl : rgba32f {
+  let msh_t = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  if ((msh_t <= 0.000001) || (msh_t >= 0.999999)) {
+    r = 0.0; g = 0.0; b = 0.0; a = 0.0;
+  } else {
+    let msh_dd = max(clamp(param("dissolve_duration"), 0.0, 100.0) / 100.0, 0.0001);
+    let msh_d = clamp(0.5 + (msh_t - 0.5) / msh_dd, 0.0, 1.0);
+    let msh_r = mix(sample_r(0.0, 0.0), input_r("to", x, y, 0.0, 0.0), msh_d);
+    let msh_g = mix(sample_g(0.0, 0.0), input_g("to", x, y, 0.0, 0.0), msh_d);
+    let msh_b = mix(sample_b(0.0, 0.0), input_b("to", x, y, 0.0, 0.0), msh_d);
+    let msh_lum = clamp(0.2126 * msh_r + 0.7152 * msh_g + 0.0722 * msh_b, 0.0, 1.0);
+    let msh_pos = clamp(param("matte_position"), 0.0, 100.0) / 100.0;
+    let msh_rng = clamp(param("matte_range"), 0.0, 100.0) / 100.0;
+    let msh_half = max(msh_rng * 0.5, 0.0005);
+    let msh_m = smoothstep(msh_pos - msh_half, msh_pos + msh_half, msh_lum);
+    r = clamp(msh_m, 0.0, 1.0);
+    g = r;
+    b = r;
+    a = 1.0;
+  }
+}
+
+shader {
+  let ms_t = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  if (ms_t <= 0.000001) {
+    r = r; g = g; b = b; a = a;
+  } else if (ms_t >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    // ---- Animation tuning ----
+    let ms_ei = clamp(param("ease_in"), 0.0, 100.0) / 100.0;
+    let ms_em = clamp(param("ease_mid"), 0.0, 100.0) / 100.0;
+    let ms_eo = clamp(param("ease_out"), 0.0, 100.0) / 100.0;
+    let ms_u = mix(ms_t, ms_t * ms_t, ms_ei);
+    ms_u = mix(ms_u, 1.0 - (1.0 - ms_u) * (1.0 - ms_u), ms_eo);
+    ms_u = mix(ms_u, ms_u * ms_u * (3.0 - 2.0 * ms_u), ms_em);
+    let ms_env = pow(max(4.0 * ms_u * (1.0 - ms_u), 0.0), 1.0 + ms_em);
+    let ms_dd = max(clamp(param("dissolve_duration"), 0.0, 100.0) / 100.0, 0.0001);
+    let ms_d = clamp(0.5 + (ms_t - 0.5) / ms_dd, 0.0, 1.0);
+
+    // ---- Underlying dissolve (premultiplied) ----
+    let ms_br = mix(sample_r(0.0, 0.0), input_r("to", x, y, 0.0, 0.0), ms_d);
+    let ms_bg = mix(sample_g(0.0, 0.0), input_g("to", x, y, 0.0, 0.0), ms_d);
+    let ms_bb = mix(sample_b(0.0, 0.0), input_b("to", x, y, 0.0, 0.0), ms_d);
+    let ms_ba = clamp(mix(sample_a(0.0, 0.0), input_a("to", x, y, 0.0, 0.0), ms_d), 0.0, 1.0);
+
+    // ---- Star gather from the highlight matte pass (nearest pass taps) ----
+    let ms_hlc = clamp(pass_r("ms_hl", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    let ms_raw = ms_hlc * 0.55;
+    let ms_n = clamp(round(param("spokes")), 2.0, 8.0);
+    let ms_size = clamp(param("size"), 0.0, 100.0) / 100.0;
+    let ms_reach = max(ms_size * 0.36 * max(min(width, height), 1.0) * (0.55 + 0.45 * ms_env), 0.5);
+    let ms_ang0 = radians(clamp(param("angle"), -180.0, 180.0));
+    let ms_bstar = clamp(param("star_brightness"), 0.0, 400.0) / 100.0;
+    if ((ms_bstar > 0.0001) && (ms_size > 0.0001)) {
+      for (let ms_k = 0.0; ms_k < ms_n; ms_k += 1.0) {
+        let ms_a = ms_ang0 + ms_k * 3.141592653589793 / ms_n;
+        let ms_dx = cos(ms_a);
+        let ms_dy = sin(ms_a);
+        for (let ms_j = 0.0; ms_j < 2.0; ms_j += 1.0) {
+          let ms_f = 0.34 + 0.36 * ms_j;
+          let ms_td = ms_reach * ms_f;
+          let ms_wt = pow(1.0 - ms_f, 1.15) * (1.0 - 0.35 * ms_j);
+          let ms_hp = clamp(pass_r("ms_hl", ms_dx * ms_td, ms_dy * ms_td, 0.0, 0.0), 0.0, 1.0);
+          let ms_hm = clamp(pass_r("ms_hl", -ms_dx * ms_td, -ms_dy * ms_td, 0.0, 0.0), 0.0, 1.0);
+          ms_raw += (ms_hp + ms_hm) * ms_wt;
+        }
+      }
+    }
+    let ms_star = (1.0 - exp(-max(ms_raw, 0.0) * 1.25)) * ms_bstar * ms_env;
+    let ms_cola = clamp(param_a("color"), 0.0, 1.0);
+    let ms_lr = clamp(param_r("color"), 0.0, 1.0) * ms_cola * ms_star;
+    let ms_lg = clamp(param_g("color"), 0.0, 1.0) * ms_cola * ms_star;
+    let ms_lb = clamp(param_b("color"), 0.0, 1.0) * ms_cola * ms_star;
+    let ms_la = clamp(max(ms_lr, max(ms_lg, ms_lb)), 0.0, 1.0);
+    let ms_li = (ms_la > 0.00001) ? (1.0 / ms_la) : 0.0;
+    let ms_lsr = clamp(ms_lr * ms_li, 0.0, 1.0);
+    let ms_lsg = clamp(ms_lg * ms_li, 0.0, 1.0);
+    let ms_lsb = clamp(ms_lb * ms_li, 0.0, 1.0);
+
+    // ---- Composite: stars over (Add/Screen) or behind the mixed clip ----
+    let ms_outa = 1.0;
+    let ms_or = 0.0;
+    let ms_og = 0.0;
+    let ms_ob = 0.0;
+    if (param_bool("star_under_source")) {
+      ms_outa = clamp(ms_ba + ms_la * (1.0 - ms_ba), 0.0, 1.0);
+      ms_or = clamp(ms_br + ms_lr * (1.0 - ms_ba), 0.0, 1.0);
+      ms_og = clamp(ms_bg + ms_lg * (1.0 - ms_ba), 0.0, 1.0);
+      ms_ob = clamp(ms_bb + ms_lb * (1.0 - ms_ba), 0.0, 1.0);
+    } else {
+      ms_outa = clamp(ms_la + ms_ba * (1.0 - ms_la), 0.0, 1.0);
+      let ms_bia = 1.0 / max(ms_ba, 0.00001);
+      let ms_bcr = clamp(ms_br * ms_bia, 0.0, 1.0);
+      let ms_bcg = clamp(ms_bg * ms_bia, 0.0, 1.0);
+      let ms_bcb = clamp(ms_bb * ms_bia, 0.0, 1.0);
+      let ms_sr = 0.0; let ms_sg = 0.0; let ms_sb = 0.0;
+      if (param_enum_is("blend", "Add")) {
+        ms_sr = min(1.0, ms_bcr + ms_lsr);
+        ms_sg = min(1.0, ms_bcg + ms_lsg);
+        ms_sb = min(1.0, ms_bcb + ms_lsb);
+      } else {
+        ms_sr = ms_bcr + ms_lsr - ms_bcr * ms_lsr;
+        ms_sg = ms_bcg + ms_lsg - ms_bcg * ms_lsg;
+        ms_sb = ms_bcb + ms_lsb - ms_bcb * ms_lsb;
+      }
+      ms_or = clamp(mix(ms_bcr, ms_sr, ms_la) * ms_outa, 0.0, 1.0);
+      ms_og = clamp(mix(ms_bcg, ms_sg, ms_la) * ms_outa, 0.0, 1.0);
+      ms_ob = clamp(mix(ms_bcb, ms_sb, ms_la) * ms_outa, 0.0, 1.0);
+    }
+    // ---- Color Correct Group + Mix with Original (premultiplied composite) ----
+    let msc_hue = clamp(param("hue"), -180.0, 180.0);
+    let msc_sat = clamp(param("saturation"), 0.0, 400.0) / 100.0;
+    let msc_bri = clamp(param("brightness"), -100.0, 100.0) / 100.0;
+    let msc_con = clamp(param("contrast"), 0.0, 400.0) / 100.0;
+    let msc_gam = max(clamp(param("gamma"), 0.1, 4.0), 0.1);
+    let msc_tmp = clamp(param("temperature"), -100.0, 100.0) / 100.0;
+    let msc_cm = clamp(param("cyan_magenta"), -100.0, 100.0) / 100.0;
+    let msc_gr = clamp(param("red"), 0.0, 400.0) / 100.0;
+    let msc_gg = clamp(param("green"), 0.0, 400.0) / 100.0;
+    let msc_gb = clamp(param("blue"), 0.0, 400.0) / 100.0;
+    let msc_grade = (abs(msc_hue) > 0.0001) || (abs(msc_sat - 1.0) > 0.0001) || (abs(msc_bri) > 0.0001) || (abs(msc_con - 1.0) > 0.0001) || (abs(msc_gam - 1.0) > 0.0001) || (abs(msc_tmp) > 0.0001) || (abs(msc_cm) > 0.0001) || (abs(msc_gr - 1.0) > 0.0001) || (abs(msc_gg - 1.0) > 0.0001) || (abs(msc_gb - 1.0) > 0.0001);
+    let msc_mixorig = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+    let msc_fr = ms_br;
+    let msc_fg = ms_bg;
+    let msc_fb = ms_bb;
+    let msc_fa = ms_ba;
+    if (msc_mixorig < 0.9999) {
+      let msc_oi = 1.0 / max(ms_outa, 0.00001);
+      let msc_cr = (ms_outa > 0.00001) ? clamp(ms_or * msc_oi, 0.0, 1.0) : 0.0;
+      let msc_cg = (ms_outa > 0.00001) ? clamp(ms_og * msc_oi, 0.0, 1.0) : 0.0;
+      let msc_cb = (ms_outa > 0.00001) ? clamp(ms_ob * msc_oi, 0.0, 1.0) : 0.0;
+      let msc_pr = ms_or;
+      let msc_pg = ms_og;
+      let msc_pb = ms_ob;
+      let msc_pa = ms_outa;
+      if (msc_grade && (ms_outa > 0.000001)) {
+        let msc_xr = msc_cr * msc_gr * (1.0 + 0.20 * msc_tmp) + 0.10 * msc_cm;
+        let msc_xg = msc_cg * msc_gg - 0.10 * msc_cm;
+        let msc_xb = msc_cb * msc_gb * (1.0 - 0.20 * msc_tmp) + 0.10 * msc_cm;
+        let msc_ly = 0.2126 * msc_xr + 0.7152 * msc_xg + 0.0722 * msc_xb;
+        msc_xr = mix(msc_ly, msc_xr, msc_sat);
+        msc_xg = mix(msc_ly, msc_xg, msc_sat);
+        msc_xb = mix(msc_ly, msc_xb, msc_sat);
+        if (abs(msc_hue) > 0.0001) {
+          let msc_ha = radians(msc_hue);
+          let msc_hc = cos(msc_ha);
+          let msc_hs = sin(msc_ha);
+          let msc_hr = (0.213 + msc_hc * 0.787 - msc_hs * 0.213) * msc_xr + (0.715 - msc_hc * 0.715 - msc_hs * 0.715) * msc_xg + (0.072 - msc_hc * 0.072 + msc_hs * 0.928) * msc_xb;
+          let msc_hg = (0.213 - msc_hc * 0.213 + msc_hs * 0.143) * msc_xr + (0.715 + msc_hc * 0.285 + msc_hs * 0.140) * msc_xg + (0.072 - msc_hc * 0.072 - msc_hs * 0.283) * msc_xb;
+          let msc_hb = (0.213 - msc_hc * 0.213 - msc_hs * 0.787) * msc_xr + (0.715 - msc_hc * 0.715 + msc_hs * 0.715) * msc_xg + (0.072 + msc_hc * 0.928 + msc_hs * 0.072) * msc_xb;
+          msc_xr = msc_hr; msc_xg = msc_hg; msc_xb = msc_hb;
+        }
+        msc_xr = (msc_xr + msc_bri - 0.5) * msc_con + 0.5;
+        msc_xg = (msc_xg + msc_bri - 0.5) * msc_con + 0.5;
+        msc_xb = (msc_xb + msc_bri - 0.5) * msc_con + 0.5;
+        msc_xr = pow(max(msc_xr, 0.0), 1.0 / msc_gam);
+        msc_xg = pow(max(msc_xg, 0.0), 1.0 / msc_gam);
+        msc_xb = pow(max(msc_xb, 0.0), 1.0 / msc_gam);
+        msc_pr = clamp(msc_xr, 0.0, 1.0) * ms_outa;
+        msc_pg = clamp(msc_xg, 0.0, 1.0) * ms_outa;
+        msc_pb = clamp(msc_xb, 0.0, 1.0) * ms_outa;
+      }
+      msc_fr = mix(msc_pr, ms_br, msc_mixorig);
+      msc_fg = mix(msc_pg, ms_bg, msc_mixorig);
+      msc_fb = mix(msc_pb, ms_bb, msc_mixorig);
+      msc_fa = mix(msc_pa, ms_ba, msc_mixorig);
+    }
+    ms_or = clamp(msc_fr, 0.0, 1.0);
+    ms_og = clamp(msc_fg, 0.0, 1.0);
+    ms_ob = clamp(msc_fb, 0.0, 1.0);
+    ms_outa = clamp(msc_fa, 0.0, 1.0);
+
+    a = clamp(ms_outa, 0.0, 1.0);
+    r = clamp(ms_or, 0.0, a);
+    g = clamp(ms_og, 0.0, a);
+    b = clamp(ms_ob, 0.0, a);
+  }
+}

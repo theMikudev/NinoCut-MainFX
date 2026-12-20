@@ -1,0 +1,62 @@
+// BCC+ X-Ray - NinoCut MainFX (v3, clean-room)
+// Radiographic negative look derived from the public Boris FX Continuum 2027 BCC+ X-Ray control docs:
+// white-preserving photographic B&W filter weights -> internal negative transfer -> brightness/contrast/gamma
+// -> color tint (Opacity, Color) -> Mix with Original. Single pass, zero extra taps.
+output rgba8;
+
+// Photographic B&W filter weights selected by enum index 0..5 (Normal, Red, Green, Blue, Yellow, Orange).
+fn xr_bw(rr, gg, bb, fm) =
+  (fm < 0.5) ? (0.30 * rr + 0.59 * gg + 0.11 * bb) :
+  (fm < 1.5) ? (0.60 * rr + 0.30 * gg + 0.10 * bb) :
+  (fm < 2.5) ? (0.20 * rr + 0.65 * gg + 0.15 * bb) :
+  (fm < 3.5) ? (0.15 * rr + 0.25 * gg + 0.60 * bb) :
+  (fm < 4.5) ? (0.45 * rr + 0.45 * gg + 0.10 * bb) :
+  (0.55 * rr + 0.38 * gg + 0.07 * bb);
+
+shader {
+  let xr_mix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  if (xr_mix >= 0.9999) {
+    r = r;
+    g = g;
+    b = b;
+    a = a;
+  } else {
+    let xr_sa = clamp(a, 0.0, 1.0);
+    let xr_inv = (xr_sa > 0.000001) ? (1.0 / xr_sa) : 0.0;
+    let xr_sr = clamp(r * xr_inv, 0.0, 1.0);
+    let xr_sg = clamp(g * xr_inv, 0.0, 1.0);
+    let xr_sb = clamp(b * xr_inv, 0.0, 1.0);
+
+    // Black and White Group: filter weights then radiographic negative transfer.
+    let xr_l = clamp(xr_bw(xr_sr, xr_sg, xr_sb, param_enum("filter")), 0.0, 1.0);
+    xr_l = 1.0 - xr_l;
+
+    let xr_br = clamp(param("brightness"), -100.0, 100.0) / 100.0;
+    let xr_co = clamp(param("contrast"), -100.0, 100.0) / 100.0;
+    let xr_ga = clamp(param("gamma"), -100.0, 100.0) / 100.0;
+    xr_l = clamp(xr_l + 0.5 * xr_br, 0.0, 1.0);
+    xr_l = clamp(0.5 + (xr_l - 0.5) * (1.0 + xr_co), 0.0, 1.0);
+    if (abs(xr_ga) > 0.0001) {
+      xr_l = clamp(pow(max(xr_l, 0.000001), exp2(-xr_ga)), 0.0, 1.0);
+    }
+
+    // Color Group: opacity of the color tint and its color.
+    let xr_op = clamp(param("opacity"), 0.0, 100.0) / 100.0;
+    let xr_tr = clamp(param_r("color"), 0.0, 1.0);
+    let xr_tg = clamp(param_g("color"), 0.0, 1.0);
+    let xr_tb = clamp(param_b("color"), 0.0, 1.0);
+    let xr_fr = clamp(xr_l * mix(1.0, 0.15 + 1.75 * xr_tr, xr_op), 0.0, 1.0);
+    let xr_fg = clamp(xr_l * mix(1.0, 0.15 + 1.75 * xr_tg, xr_op), 0.0, 1.0);
+    let xr_fb = clamp(xr_l * mix(1.0, 0.15 + 1.75 * xr_tb, xr_op), 0.0, 1.0);
+
+    // Mix with Original: 0 = full x-ray, 100 = original source.
+    let xr_or = clamp(mix(xr_fr, xr_sr, xr_mix), 0.0, 1.0);
+    let xr_og = clamp(mix(xr_fg, xr_sg, xr_mix), 0.0, 1.0);
+    let xr_ob = clamp(mix(xr_fb, xr_sb, xr_mix), 0.0, 1.0);
+
+    r = xr_or * xr_sa;
+    g = xr_og * xr_sa;
+    b = xr_ob * xr_sa;
+    a = xr_sa;
+  }
+}

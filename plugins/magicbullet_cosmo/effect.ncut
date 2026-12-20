@@ -1,0 +1,200 @@
+// Magic Bullet Cosmo II - NinoCut MainFX clean-room remake (v3)
+// Clean-room skin-tone selection, bilateral skin smoothing, detail/contrast/noise restoration,
+// skin color correction/unification and selection mask view. 1 rgba32f pass + final RGBA8 shader.
+output rgba8;
+
+fn mc_luma(rr, gg, bb) = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
+fn mc_max(rr, gg, bb) = max(max(rr, gg), bb);
+fn mc_min(rr, gg, bb) = min(min(rr, gg), bb);
+fn mc_hue(rr, gg, bb) =
+  (mc_max(rr, gg, bb) - mc_min(rr, gg, bb) < 0.00001) ? 0.0 :
+  ((mc_max(rr, gg, bb) == rr)
+    ? mod((gg - bb) / (mc_max(rr, gg, bb) - mc_min(rr, gg, bb)), 6.0) / 6.0
+    : ((mc_max(rr, gg, bb) == gg)
+      ? ((bb - rr) / (mc_max(rr, gg, bb) - mc_min(rr, gg, bb)) + 2.0) / 6.0
+      : ((rr - gg) / (mc_max(rr, gg, bb) - mc_min(rr, gg, bb)) + 4.0) / 6.0));
+fn mc_rw(lc, ln, sg) = exp(-0.5 * ((ln - lc) / sg) * ((ln - lc) / sg));
+
+// 5-tap cross bilateral filter on straight RGB (center + left/right/up/down at radius 1 or 2 px).
+// Range sigma shrinks as Skin Smooth rises so smoother settings keep more cross-edge averaging.
+pass mc_bilateral : rgba32f {
+  let bl_sm = clamp(param("skin_smooth"), 0.0, 100.0) / 100.0;
+  let bl_rad = 1.0 + floor(bl_sm * 1.999);
+  let bl_sig = 0.05 + 0.16 * bl_sm;
+
+  let bl_ca = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+  let bl_ci = (bl_ca > 0.00001) ? 1.0 / bl_ca : 0.0;
+  let bl_cr = clamp(sample_r(0.0, 0.0) * bl_ci, 0.0, 1.0);
+  let bl_cg = clamp(sample_g(0.0, 0.0) * bl_ci, 0.0, 1.0);
+  let bl_cb = clamp(sample_b(0.0, 0.0) * bl_ci, 0.0, 1.0);
+  let bl_cl = mc_luma(bl_cr, bl_cg, bl_cb);
+
+  let bl_la = clamp(sample_a(-bl_rad, 0.0), 0.0, 1.0);
+  let bl_li = (bl_la > 0.00001) ? 1.0 / bl_la : 0.0;
+  let bl_lr = clamp(sample_r(-bl_rad, 0.0) * bl_li, 0.0, 1.0);
+  let bl_lg = clamp(sample_g(-bl_rad, 0.0) * bl_li, 0.0, 1.0);
+  let bl_lb = clamp(sample_b(-bl_rad, 0.0) * bl_li, 0.0, 1.0);
+  let bl_ll = mc_luma(bl_lr, bl_lg, bl_lb);
+  let bl_lw = 0.25 * mc_rw(bl_cl, bl_ll, bl_sig);
+
+  let bl_ra = clamp(sample_a(bl_rad, 0.0), 0.0, 1.0);
+  let bl_ri = (bl_ra > 0.00001) ? 1.0 / bl_ra : 0.0;
+  let bl_rr = clamp(sample_r(bl_rad, 0.0) * bl_ri, 0.0, 1.0);
+  let bl_rg = clamp(sample_g(bl_rad, 0.0) * bl_ri, 0.0, 1.0);
+  let bl_rb = clamp(sample_b(bl_rad, 0.0) * bl_ri, 0.0, 1.0);
+  let bl_rl = mc_luma(bl_rr, bl_rg, bl_rb);
+  let bl_rw = 0.25 * mc_rw(bl_cl, bl_rl, bl_sig);
+
+  let bl_ua = clamp(sample_a(0.0, -bl_rad), 0.0, 1.0);
+  let bl_ui = (bl_ua > 0.00001) ? 1.0 / bl_ua : 0.0;
+  let bl_ur = clamp(sample_r(0.0, -bl_rad) * bl_ui, 0.0, 1.0);
+  let bl_ug = clamp(sample_g(0.0, -bl_rad) * bl_ui, 0.0, 1.0);
+  let bl_ub = clamp(sample_b(0.0, -bl_rad) * bl_ui, 0.0, 1.0);
+  let bl_ul = mc_luma(bl_ur, bl_ug, bl_ub);
+  let bl_uw = 0.25 * mc_rw(bl_cl, bl_ul, bl_sig);
+
+  let bl_da = clamp(sample_a(0.0, bl_rad), 0.0, 1.0);
+  let bl_di = (bl_da > 0.00001) ? 1.0 / bl_da : 0.0;
+  let bl_dr = clamp(sample_r(0.0, bl_rad) * bl_di, 0.0, 1.0);
+  let bl_dg = clamp(sample_g(0.0, bl_rad) * bl_di, 0.0, 1.0);
+  let bl_db = clamp(sample_b(0.0, bl_rad) * bl_di, 0.0, 1.0);
+  let bl_dl = mc_luma(bl_dr, bl_dg, bl_db);
+  let bl_dw = 0.25 * mc_rw(bl_cl, bl_dl, bl_sig);
+
+  let bl_ws = 1.0 + bl_lw + bl_rw + bl_uw + bl_dw;
+  r = (bl_cr + bl_lr * bl_lw + bl_rr * bl_rw + bl_ur * bl_uw + bl_dr * bl_dw) / bl_ws;
+  g = (bl_cg + bl_lg * bl_lw + bl_rg * bl_rw + bl_ug * bl_uw + bl_dg * bl_dw) / bl_ws;
+  b = (bl_cb + bl_lb * bl_lw + bl_rb * bl_rw + bl_ub * bl_uw + bl_db * bl_dw) / bl_ws;
+  a = bl_ws;
+}
+
+shader {
+  let cs_sa = clamp(a, 0.0, 1.0);
+  let cs_inv = (cs_sa > 0.00001) ? 1.0 / cs_sa : 0.0;
+  let cs_sr = clamp(r * cs_inv, 0.0, 1.0);
+  let cs_sg = clamp(g * cs_inv, 0.0, 1.0);
+  let cs_sb = clamp(b * cs_inv, 0.0, 1.0);
+  let cs_st = clamp(param("strength"), 0.0, 100.0) / 100.0;
+
+  if ((cs_st <= 0.0001) || (cs_sa <= 0.00001)) {
+    // Neutral early-out: Strength 0 (or transparent pixel) returns the source unchanged.
+    r = clamp(sample_r(0.0, 0.0), 0.0, 1.0);
+    g = clamp(sample_g(0.0, 0.0), 0.0, 1.0);
+    b = clamp(sample_b(0.0, 0.0), 0.0, 1.0);
+    a = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+  } else {
+    // 1) Skin selection from Skin Sample color, Selection Offset and Selection Tolerance.
+    let cs_tr = clamp(param_r("skin_sample"), 0.0, 1.0);
+    let cs_tg = clamp(param_g("skin_sample"), 0.0, 1.0);
+    let cs_tb = clamp(param_b("skin_sample"), 0.0, 1.0);
+    let cs_tl = mc_luma(cs_tr, cs_tg, cs_tb);
+    let cs_th = mc_hue(cs_tr, cs_tg, cs_tb);
+    let cs_off = clamp(param("selection_offset"), -100.0, 100.0) / 100.0 * 0.16;
+    let cs_tgt = mod(cs_th + cs_off + 1.0, 1.0);
+    let cs_tol = clamp(param("selection_tolerance"), 0.0, 100.0) / 100.0;
+    let cs_tw = 0.03 + 0.12 * cs_tol;
+
+    let cs_sh = mc_hue(cs_sr, cs_sg, cs_sb);
+    let cs_dh0 = abs(cs_sh - cs_tgt);
+    let cs_dh = min(cs_dh0, 1.0 - cs_dh0);
+    let cs_sl0 = mc_luma(cs_sr, cs_sg, cs_sb);
+    let cs_ch = mc_max(cs_sr, cs_sg, cs_sb) - mc_min(cs_sr, cs_sg, cs_sb);
+    let cs_mask = (1.0 - smoothstep(cs_tw, cs_tw + 0.035, cs_dh))
+      * smoothstep(0.02, 0.09, cs_ch)
+      * smoothstep(0.06, 0.20, cs_sl0) * (1.0 - smoothstep(0.90, 1.0, cs_sl0));
+
+    if (param_bool("show_selection")) {
+      // Show Selection view: grayscale mask, premultiplied by untouched alpha.
+      let cs_mv = clamp(cs_mask, 0.0, 1.0);
+      r = clamp(cs_mv * cs_sa, 0.0, 1.0);
+      g = clamp(cs_mv * cs_sa, 0.0, 1.0);
+      b = clamp(cs_mv * cs_sa, 0.0, 1.0);
+      a = cs_sa;
+    } else {
+      // 2) Smoothed base from the 5-tap cbilateral pass.
+      let cs_smr = pass_r("mc_bilateral", 0.0, 0.0, 0.0, 0.0);
+      let cs_smg = pass_g("mc_bilateral", 0.0, 0.0, 0.0, 0.0);
+      let cs_smb = pass_b("mc_bilateral", 0.0, 0.0, 0.0, 0.0);
+      let cs_dr = cs_sr - cs_smr;
+      let cs_dg = cs_sg - cs_smg;
+      let cs_db = cs_sb - cs_smb;
+
+      // Preserve Contrast: restore low-frequency luminance contouring toward source luma.
+      let cs_pc = clamp(param("preserve_contrast"), 0.0, 100.0) / 100.0;
+      let cs_lsm = mc_luma(cs_smr, cs_smg, cs_smb);
+      let cs_lsrc = mc_luma(cs_sr, cs_sg, cs_sb);
+      let cs_lrest = cs_lsm + cs_pc * 0.70 * (cs_lsrc - cs_lsm);
+      let cs_scale = clamp(cs_lrest / max(cs_lsm, 0.03), 0.45, 1.65);
+      let cs_pr = cs_smr * cs_scale;
+      let cs_pg = cs_smg * cs_scale;
+      let cs_pb = cs_smb * cs_scale;
+
+      // Preserve Detail: add high-frequency detail back; Sharpen Texture re-adds crispness.
+      let cs_pd = clamp(param("preserve_detail"), 0.0, 100.0) / 100.0;
+      let cs_tx = clamp(param("sharpen_texture"), 0.0, 100.0) / 100.0;
+      let cs_dw = cs_pd * 0.85 + cs_tx * 0.90;
+      cs_pr = cs_pr + cs_dr * cs_dw;
+      cs_pg = cs_pg + cs_dg * cs_dw;
+      cs_pb = cs_pb + cs_db * cs_dw;
+
+      // Restore Noise: deterministic fine grain restricted to selected skin.
+      let cs_rn = clamp(param("restore_noise"), 0.0, 100.0) / 100.0;
+      if ((cs_rn > 0.0001) && (cs_mask > 0.001)) {
+        let cs_n = hash3((x + 0.5) * 1.37 + frame * 17.31, (y + 0.5) * 1.71 + frame * 9.17, 4.2) * 2.0 - 1.0;
+        let cs_na = 0.06 * cs_rn * cs_mask * cs_n;
+        cs_pr = cs_pr + cs_na;
+        cs_pg = cs_pg + cs_na;
+        cs_pb = cs_pb + cs_na;
+      }
+
+      // 3) Skin Color: Automatic Color Correct, Skin Color Unify, Skin Yellow/Pink.
+      let cs_acc = clamp(param("automatic_color_correct"), 0.0, 100.0) / 100.0;
+      let cs_su = clamp(param("skin_color_unify"), 0.0, 100.0) / 100.0;
+      let cs_syp = clamp(param("skin_yellow_pink"), -100.0, 100.0) / 100.0;
+      let cs_cl = mc_luma(clamp(cs_pr, 0.0, 1.0), clamp(cs_pg, 0.0, 1.0), clamp(cs_pb, 0.0, 1.0));
+      let cs_ts = cs_cl / max(cs_tl, 0.05);
+      let cs_kr = clamp(cs_tr * cs_ts, 0.0, 1.0);
+      let cs_kg = clamp(cs_tg * cs_ts, 0.0, 1.0);
+      let cs_kb = clamp(cs_tb * cs_ts, 0.0, 1.0);
+      if ((cs_acc > 0.0001) && (cs_mask > 0.001)) {
+        let cs_aw = 0.35 * cs_acc * cs_mask;
+        cs_pr = mix(cs_pr, cs_kr, cs_aw);
+        cs_pg = mix(cs_pg, cs_kg, cs_aw);
+        cs_pb = mix(cs_pb, cs_kb, cs_aw);
+      }
+      if ((cs_su > 0.0001) && (cs_mask > 0.001)) {
+        let cs_uw = 0.65 * cs_su * cs_mask;
+        let cs_ul = mc_luma(clamp(cs_pr, 0.0, 1.0), clamp(cs_pg, 0.0, 1.0), clamp(cs_pb, 0.0, 1.0));
+        let cs_tcr = clamp(cs_tr * cs_ul / max(cs_tl, 0.05), 0.0, 1.0) - cs_ul;
+        let cs_tcg = clamp(cs_tg * cs_ul / max(cs_tl, 0.05), 0.0, 1.0) - cs_ul;
+        let cs_tcb = clamp(cs_tb * cs_ul / max(cs_tl, 0.05), 0.0, 1.0) - cs_ul;
+        cs_pr = cs_ul + mix(cs_pr - cs_ul, cs_tcr, cs_uw);
+        cs_pg = cs_ul + mix(cs_pg - cs_ul, cs_tcg, cs_uw);
+        cs_pb = cs_ul + mix(cs_pb - cs_ul, cs_tcb, cs_uw);
+      }
+      if ((abs(cs_syp) > 0.0001) && (cs_mask > 0.001)) {
+        let cs_sp = max(cs_syp, 0.0) * cs_mask;
+        let cs_sn = max(-cs_syp, 0.0) * cs_mask;
+        cs_pr = cs_pr + 0.050 * cs_sp + 0.020 * cs_sn;
+        cs_pg = cs_pg - 0.025 * cs_sp + 0.045 * cs_sn;
+        cs_pb = cs_pb + 0.040 * cs_sp - 0.055 * cs_sn;
+      }
+
+      // 4) Strength blend, optional skin overlay diagnostic, clamp and premultiply.
+      let cs_or = clamp(mix(cs_sr, clamp(cs_pr, 0.0, 1.0), cs_st), 0.0, 1.0);
+      let cs_og = clamp(mix(cs_sg, clamp(cs_pg, 0.0, 1.0), cs_st), 0.0, 1.0);
+      let cs_ob = clamp(mix(cs_sb, clamp(cs_pb, 0.0, 1.0), cs_st), 0.0, 1.0);
+      if (param_bool("show_skin_overlay")) {
+        if ((cs_mask > 0.35) && ((mod(floor(x), 8.0) < 1.0) || (mod(floor(y), 8.0) < 1.0))) {
+          cs_or = mix(cs_or, 0.15, 0.85);
+          cs_og = mix(cs_og, 1.00, 0.85);
+          cs_ob = mix(cs_ob, 0.35, 0.85);
+        }
+      }
+      r = clamp(cs_or * cs_sa, 0.0, 1.0);
+      g = clamp(cs_og * cs_sa, 0.0, 1.0);
+      b = clamp(cs_ob * cs_sa, 0.0, 1.0);
+      a = cs_sa;
+    }
+  }
+}

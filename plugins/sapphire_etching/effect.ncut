@@ -1,0 +1,225 @@
+// Etching - NinoCut MainFX (v3)
+// Clean-room remake of Boris FX Sapphire 2027 Etching (S_Etching) from public documentation.
+// 2 passes total: optional mask matte + final two-set line shader. Uses bounded 5-tap Smooth
+// Source and 4-neighbour Warp Smooth cross blurs only when their controls are non-zero, plus
+// 2 forward gradient taps for added edges when Edges Scale > 0.
+output rgba8;
+
+fn et_luma(cr, cg, cb) = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
+
+// Line band coverage: th is the band half-width in line cycles (0 vanish, 1 solid),
+// tri is the triangle distance from the nearest line centre in [0, 1].
+fn et_line(tri, th, aa) =
+  (th <= 0.0005) ? 0.0 :
+  ((th >= 0.9995) ? 1.0 :
+    (1.0 - smoothstep(max(th - aa, 0.0), th + aa, tri)));
+
+// Optional mask input -> monochrome matte (1 when disabled or missing).
+pass et_mask : rgba32f {
+  let etm_m = 1.0;
+  if (param_bool("use_mask")) {
+    if (input_available("mask")) {
+      let etm_sig = clamp(param("blur_mask"), 0.0, 100.0);
+      let etm_off = (etm_sig >= 0.0001) ? etm_sig : 0.0;
+      let etm_acc = 0.0;
+      for (let etm_k = 0.0; etm_k < 5.0; etm_k += 1.0) {
+        let etm_ox = 0.0;
+        let etm_oy = 0.0;
+        let etm_w = 0.4;
+        if (etm_k == 1.0) { etm_ox = etm_off; etm_w = 0.15; }
+        if (etm_k == 2.0) { etm_ox = -etm_off; etm_w = 0.15; }
+        if (etm_k == 3.0) { etm_oy = etm_off; etm_w = 0.15; }
+        if (etm_k == 4.0) { etm_oy = -etm_off; etm_w = 0.15; }
+        let etm_v = 0.0;
+        if (param_enum_is("mask_use", "Alpha")) {
+          etm_v = clamp(input_a("mask", x + etm_ox, y + etm_oy, 1.0, 0.0), 0.0, 1.0);
+        } else {
+          let etm_ma = clamp(input_a("mask", x + etm_ox, y + etm_oy, 1.0, 0.0), 0.0, 1.0);
+          let etm_mi = (etm_ma > 0.00001) ? (1.0 / etm_ma) : 0.0;
+          let etm_mr = clamp(input_r("mask", x + etm_ox, y + etm_oy, 1.0, 0.0) * etm_mi, 0.0, 1.0);
+          let etm_mg = clamp(input_g("mask", x + etm_ox, y + etm_oy, 1.0, 0.0) * etm_mi, 0.0, 1.0);
+          let etm_mb = clamp(input_b("mask", x + etm_ox, y + etm_oy, 1.0, 0.0) * etm_mi, 0.0, 1.0);
+          etm_v = et_luma(etm_mr, etm_mg, etm_mb);
+        }
+        etm_acc += etm_w * etm_v;
+      }
+      etm_m = etm_acc;
+    }
+  }
+  if (param_bool("invert_mask")) { etm_m = 1.0 - etm_m; }
+  let etm_o = clamp(etm_m, 0.0, 1.0);
+  r = etm_o;
+  g = etm_o;
+  b = etm_o;
+  a = 1.0;
+}
+
+shader {
+  let et_all = param_enum_is("opacity", "All Opaque");
+  let et_pre = param_enum_is("opacity", "As Premult");
+  let et_sa = clamp(a, 0.0, 1.0);
+  let et_si = (et_sa > 0.00001) ? (1.0 / et_sa) : 0.0;
+  let et_ir = clamp(r, 0.0, 1.0);
+  let et_ig = clamp(g, 0.0, 1.0);
+  let et_ib = clamp(b, 0.0, 1.0);
+  let et_sr0 = (et_all || et_pre) ? et_ir : clamp(r * et_si, 0.0, 1.0);
+  let et_sg0 = (et_all || et_pre) ? et_ig : clamp(g * et_si, 0.0, 1.0);
+  let et_sb0 = (et_all || et_pre) ? et_ib : clamp(b * et_si, 0.0, 1.0);
+  let et_lraw = clamp(et_luma(et_sr0, et_sg0, et_sb0), 0.0, 1.0);
+
+  // Smooth Source: bounded 5-tap cross Gaussian, sigma = value * 0.5 * min(w,h) px.
+  let et_ssig = clamp(param("smooth_source"), 0.0, 100.0) * 0.5 * min(width, height);
+  let et_smr = et_sr0;
+  let et_smg = et_sg0;
+  let et_smb = et_sb0;
+  if (et_ssig > 0.0005) {
+    let et_soff = et_ssig;
+    let et_ar = 0.0;
+    let et_ag = 0.0;
+    let et_ab = 0.0;
+    for (let et_k = 0.0; et_k < 5.0; et_k += 1.0) {
+      let et_ox = 0.0;
+      let et_oy = 0.0;
+      let et_w = 0.4;
+      if (et_k == 1.0) { et_ox = et_soff; et_w = 0.15; }
+      if (et_k == 2.0) { et_ox = -et_soff; et_w = 0.15; }
+      if (et_k == 3.0) { et_oy = et_soff; et_w = 0.15; }
+      if (et_k == 4.0) { et_oy = -et_soff; et_w = 0.15; }
+      let et_tr = input_r("source", x + et_ox, y + et_oy, 1.0, 0.0);
+      let et_tg = input_g("source", x + et_ox, y + et_oy, 1.0, 0.0);
+      let et_tb = input_b("source", x + et_ox, y + et_oy, 1.0, 0.0);
+      let et_ta = clamp(input_a("source", x + et_ox, y + et_oy, 1.0, 0.0), 0.0, 1.0);
+      let et_ti = (et_ta > 0.00001) ? (1.0 / et_ta) : 0.0;
+      let et_nr = (et_all || et_pre) ? clamp(et_tr, 0.0, 1.0) : clamp(et_tr * et_ti, 0.0, 1.0);
+      let et_ng = (et_all || et_pre) ? clamp(et_tg, 0.0, 1.0) : clamp(et_tg * et_ti, 0.0, 1.0);
+      let et_nb = (et_all || et_pre) ? clamp(et_tb, 0.0, 1.0) : clamp(et_tb * et_ti, 0.0, 1.0);
+      et_ar += et_w * et_nr;
+      et_ag += et_w * et_ng;
+      et_ab += et_w * et_nb;
+    }
+    et_smr = clamp(et_ar, 0.0, 1.0);
+    et_smg = clamp(et_ag, 0.0, 1.0);
+    et_smb = clamp(et_ab, 0.0, 1.0);
+  }
+  let et_l = clamp(et_luma(et_smr, et_smg, et_smb), 0.0, 1.0);
+
+  // Warp: brightness-driven pattern displacement; 4-neighbour cross blur of source luma.
+  let et_wa = clamp(param("warp_amp"), -4.0, 4.0);
+  let et_wdx = 0.0;
+  let et_wdy = 0.0;
+  if (abs(et_wa) > 0.0005) {
+    let et_wsig = clamp(param("warp_smooth"), 0.0, 100.0) * 0.5 * min(width, height);
+    let et_wl = et_lraw;
+    if (et_wsig > 0.0005) {
+      et_wl = 0.4 * et_lraw;
+      for (let et_wk = 0.0; et_wk < 4.0; et_wk += 1.0) {
+        let et_wox = 0.0;
+        let et_woy = 0.0;
+        if (et_wk == 0.0) { et_wox = et_wsig; }
+        if (et_wk == 1.0) { et_wox = -et_wsig; }
+        if (et_wk == 2.0) { et_woy = et_wsig; }
+        if (et_wk == 3.0) { et_woy = -et_wsig; }
+        let et_wr = input_r("source", x + et_wox, y + et_woy, 1.0, 0.0);
+        let et_wg = input_g("source", x + et_wox, y + et_woy, 1.0, 0.0);
+        let et_wb = input_b("source", x + et_wox, y + et_woy, 1.0, 0.0);
+        let et_wsa = clamp(input_a("source", x + et_wox, y + et_woy, 1.0, 0.0), 0.0, 1.0);
+        let et_wsi = (et_wsa > 0.00001) ? (1.0 / et_wsa) : 0.0;
+        let et_wnr = (et_all || et_pre) ? clamp(et_wr, 0.0, 1.0) : clamp(et_wr * et_wsi, 0.0, 1.0);
+        let et_wng = (et_all || et_pre) ? clamp(et_wg, 0.0, 1.0) : clamp(et_wg * et_wsi, 0.0, 1.0);
+        let et_wnb = (et_all || et_pre) ? clamp(et_wb, 0.0, 1.0) : clamp(et_wb * et_wsi, 0.0, 1.0);
+        et_wl += 0.15 * et_luma(et_wnr, et_wng, et_wnb);
+      }
+    }
+    et_wdx = et_wa * et_wl * min(width, height) * 0.5;
+    et_wdy = et_wdx * 0.6;
+  }
+
+  // Rotated, shifted line coordinates for both sets (frame-scaled cycles).
+  let et_m = max(min(width, height), 1.0);
+  let et_base = radians(clamp(param("lines_angle"), -360.0, 360.0));
+  let et_ang1 = et_base + radians(clamp(param("lines1_angle"), -360.0, 360.0));
+  let et_ang2 = et_base + radians(clamp(param("lines2_angle"), -360.0, 360.0));
+  let et_lf = clamp(param("lines_frequency"), 0.0, 500.0);
+  let et_f1 = et_lf * clamp(param("lines1_frequency"), 0.0, 10.0);
+  let et_f2 = et_lf * clamp(param("lines2_frequency"), 0.0, 10.0);
+  let et_px = x + 0.5 - 0.5 * width + param_x("lines_shift") * width + et_wdx;
+  let et_py = y + 0.5 - 0.5 * height + param_y("lines_shift") * height + et_wdy;
+  let et_sin1 = sin(et_ang1);
+  let et_cos1 = cos(et_ang1);
+  let et_sin2 = sin(et_ang2);
+  let et_cos2 = cos(et_ang2);
+  let et_u1r = (et_px * et_cos1 + et_py * et_sin1) * (et_f1 / et_m);
+  let et_v1r = (-et_px * et_sin1 + et_py * et_cos1) / et_m;
+  let et_u2r = (et_px * et_cos2 + et_py * et_sin2) * (et_f2 / et_m);
+  let et_v2r = (-et_px * et_sin2 + et_py * et_cos2) / et_m;
+  let et_wamp = clamp(param("wave_amp"), 0.0, 4.0);
+  let et_wfreq = clamp(param("wave_frequency"), 0.0, 100.0);
+  let et_u1 = et_u1r + et_wamp * sin(6.283185307179586 * et_wfreq * et_v1r);
+  let et_u2 = et_u2r + et_wamp * sin(6.283185307179586 * et_wfreq * et_v2r + 1.7);
+
+  // Line thickness follows (1 - smoothed luminance); add width shifts both sets.
+  let et_addw = clamp(param("lines_add_width"), -1.0, 1.0) * 0.5;
+  let et_th = clamp(0.06 + 0.50 * (1.0 - et_l) + et_addw, 0.0, 1.0);
+  let et_sharp = clamp(param("lines_sharpness"), 0.0, 100.0);
+  let et_aa = 0.015 + 0.30 / (1.0 + 2.5 * et_sharp);
+  let et_d1 = abs(fract(et_u1) - 0.5) * 2.0;
+  let et_d2 = abs(fract(et_u2) - 0.5) * 2.0;
+  let et_c1 = et_line(et_d1, et_th, et_aa);
+  let et_c2 = et_line(et_d2, et_th, et_aa);
+  let et_ink = clamp(1.0 - (1.0 - et_c1) * (1.0 - et_c2), 0.0, 1.0);
+
+  // Added source edges: 2 forward luminance taps (right, down) on the unpremultiplied source.
+  let et_es = clamp(param("edges_scale"), 0.0, 8.0);
+  if (et_es > 0.0005) {
+    let et_exa = clamp(input_a("source", x + 1.0, y, 0.0, 0.0), 0.0, 1.0);
+    let et_exi = (et_exa > 0.00001) ? (1.0 / et_exa) : 0.0;
+    let et_exr = input_r("source", x + 1.0, y, 0.0, 0.0);
+    let et_exg = input_g("source", x + 1.0, y, 0.0, 0.0);
+    let et_exb = input_b("source", x + 1.0, y, 0.0, 0.0);
+    let et_nxr = (et_all || et_pre) ? clamp(et_exr, 0.0, 1.0) : clamp(et_exr * et_exi, 0.0, 1.0);
+    let et_nxg = (et_all || et_pre) ? clamp(et_exg, 0.0, 1.0) : clamp(et_exg * et_exi, 0.0, 1.0);
+    let et_nxb = (et_all || et_pre) ? clamp(et_exb, 0.0, 1.0) : clamp(et_exb * et_exi, 0.0, 1.0);
+    let et_eya = clamp(input_a("source", x, y + 1.0, 0.0, 0.0), 0.0, 1.0);
+    let et_eyi = (et_eya > 0.00001) ? (1.0 / et_eya) : 0.0;
+    let et_eyr = input_r("source", x, y + 1.0, 0.0, 0.0);
+    let et_eyg = input_g("source", x, y + 1.0, 0.0, 0.0);
+    let et_eyb = input_b("source", x, y + 1.0, 0.0, 0.0);
+    let et_nyr = (et_all || et_pre) ? clamp(et_eyr, 0.0, 1.0) : clamp(et_eyr * et_eyi, 0.0, 1.0);
+    let et_nyg = (et_all || et_pre) ? clamp(et_eyg, 0.0, 1.0) : clamp(et_eyg * et_eyi, 0.0, 1.0);
+    let et_nyb = (et_all || et_pre) ? clamp(et_eyb, 0.0, 1.0) : clamp(et_eyb * et_eyi, 0.0, 1.0);
+    let et_glx = et_luma(et_nxr, et_nxg, et_nxb) - et_lraw;
+    let et_gly = et_luma(et_nyr, et_nyg, et_nyb) - et_lraw;
+    let et_grad = hypot(et_glx, et_gly);
+    let et_eth = clamp(param("edges_threshold"), 0.0, 8.0);
+    let et_ew = clamp(param("edges_width"), 0.0, 2.0);
+    let et_esh = clamp(param("edges_sharpness"), 0.0, 100.0);
+    let et_eaa = 0.02 + 0.25 / (1.0 + 2.5 * et_esh);
+    let et_ecut = max(0.005, 0.02 + 0.30 * et_eth - et_ew * 0.18);
+    let et_em = smoothstep(et_ecut, et_ecut + 2.0 * et_eaa + et_ew * 0.35, et_grad);
+    let et_eadd = clamp(et_em * et_es, 0.0, 1.0);
+    et_ink = clamp(et_ink + et_eadd * (1.0 - et_ink), 0.0, 1.0);
+  }
+
+  // Map ink coverage from Color1 (bright) to Color0 (dark).
+  let et_c1r = clamp(param_r("color1"), 0.0, 1.0);
+  let et_c1g = clamp(param_g("color1"), 0.0, 1.0);
+  let et_c1b = clamp(param_b("color1"), 0.0, 1.0);
+  let et_c0r = clamp(param_r("color0"), 0.0, 1.0);
+  let et_c0g = clamp(param_g("color0"), 0.0, 1.0);
+  let et_c0b = clamp(param_b("color0"), 0.0, 1.0);
+  let et_rr = mix(et_c1r, et_c0r, et_ink);
+  let et_rg = mix(et_c1g, et_c0g, et_ink);
+  let et_rb = mix(et_c1b, et_c0b, et_ink);
+
+  // Optional matte blend: white = etching, black = original source.
+  let et_mv = clamp(pass_r("et_mask", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+  let et_fr = clamp(mix(et_sr0, et_rr, et_mv), 0.0, 1.0);
+  let et_fg = clamp(mix(et_sg0, et_rg, et_mv), 0.0, 1.0);
+  let et_fb = clamp(mix(et_sb0, et_rb, et_mv), 0.0, 1.0);
+
+  let et_outa = et_all ? 1.0 : et_sa;
+  r = clamp(et_fr * et_outa, 0.0, 1.0);
+  g = clamp(et_fg * et_outa, 0.0, 1.0);
+  b = clamp(et_fb * et_outa, 0.0, 1.0);
+  a = clamp(et_outa, 0.0, 1.0);
+}

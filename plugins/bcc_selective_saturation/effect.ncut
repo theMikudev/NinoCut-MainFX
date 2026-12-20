@@ -1,0 +1,69 @@
+// BCC+ Selective Saturation - NinoCut MainFX (v3)
+// Clean-room single-pass implementation from public Boris FX Continuum 2027 documentation.
+// Independently saturates or desaturates shadows, midtones and highlights by Rec.709 luma bands.
+output rgba8;
+
+// Rec.709 luminance of straight RGB.
+fn ss_luma(ir, ig, ib) = 0.2126 * ir + 0.7152 * ig + 0.0722 * ib;
+
+// Smooth triangular tonal band: 1 at the band centre, 0 at +/- halfWidth.
+fn ss_band(iy, ipos, ihalf) = 1.0 - smoothstep(0.0, max(ihalf, 0.0001), abs(iy - ipos));
+
+shader {
+  let ss_sa = clamp(a, 0.0, 1.0);
+  let ss_inv = (ss_sa > 0.000001) ? 1.0 / ss_sa : 0.0;
+  let ss_sr = clamp(r * ss_inv, 0.0, 1.0);
+  let ss_sg = clamp(g * ss_inv, 0.0, 1.0);
+  let ss_sb = clamp(b * ss_inv, 0.0, 1.0);
+
+  let ss_sat_s = clamp(param("shadows_saturation"), -100.0, 100.0) / 100.0;
+  let ss_sat_m = clamp(param("midtones_saturation"), -100.0, 100.0) / 100.0;
+  let ss_sat_h = clamp(param("highlights_saturation"), -100.0, 100.0) / 100.0;
+  let ss_mix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  let ss_amt_sum = abs(ss_sat_s) + abs(ss_sat_m) + abs(ss_sat_h);
+
+  // Early-out: Output view with neutral saturations or full Mix with Original passes through untouched.
+  if (!param_enum_is("view", "Output") || ((ss_amt_sum > 0.000001) && (ss_mix < 0.999999))) {
+    let ss_y = clamp(ss_luma(ss_sr, ss_sg, ss_sb), 0.0, 1.0);
+
+    // Rec.709 luma band weights. Position is the band centre (0..1), Range sets half-width = range/200.
+    let ss_ws = ss_band(ss_y, clamp(param("shadows_position"), 0.0, 100.0) / 100.0, clamp(param("shadows_range"), 0.0, 100.0) / 200.0);
+    let ss_wm = ss_band(ss_y, clamp(param("midtones_position"), 0.0, 100.0) / 100.0, clamp(param("midtones_range"), 0.0, 100.0) / 200.0);
+    let ss_wh = ss_band(ss_y, clamp(param("highlights_position"), 0.0, 100.0) / 100.0, clamp(param("highlights_range"), 0.0, 100.0) / 200.0);
+
+    if (param_enum_is("view", "Shadows")) {
+      let ss_vs = clamp(ss_ws, 0.0, 1.0);
+      r = ss_vs * ss_sa;
+      g = ss_vs * ss_sa;
+      b = ss_vs * ss_sa;
+      a = ss_sa;
+    } else if (param_enum_is("view", "Midtones")) {
+      let ss_vm = clamp(ss_wm, 0.0, 1.0);
+      r = ss_vm * ss_sa;
+      g = ss_vm * ss_sa;
+      b = ss_vm * ss_sa;
+      a = ss_sa;
+    } else if (param_enum_is("view", "Highlights")) {
+      let ss_vh = clamp(ss_wh, 0.0, 1.0);
+      r = ss_vh * ss_sa;
+      g = ss_vh * ss_sa;
+      b = ss_vh * ss_sa;
+      a = ss_sa;
+    } else {
+      // Additive clean-room model: each band contributes weight * (saturation/100) to the chroma multiplier.
+      let ss_gain = clamp(1.0 + ss_ws * ss_sat_s + ss_wm * ss_sat_m + ss_wh * ss_sat_h, 0.0, 4.0);
+      let ss_fr = clamp(ss_y + (ss_sr - ss_y) * ss_gain, 0.0, 1.0);
+      let ss_fg = clamp(ss_y + (ss_sg - ss_y) * ss_gain, 0.0, 1.0);
+      let ss_fb = clamp(ss_y + (ss_sb - ss_y) * ss_gain, 0.0, 1.0);
+
+      // Mix with Original: 0 = filtered, 100 = original straight RGB; re-premultiply by untouched alpha.
+      let ss_or = mix(ss_fr, ss_sr, ss_mix);
+      let ss_og = mix(ss_fg, ss_sg, ss_mix);
+      let ss_ob = mix(ss_fb, ss_sb, ss_mix);
+      r = clamp(ss_or, 0.0, 1.0) * ss_sa;
+      g = clamp(ss_og, 0.0, 1.0) * ss_sa;
+      b = clamp(ss_ob, 0.0, 1.0) * ss_sa;
+      a = ss_sa;
+    }
+  }
+}

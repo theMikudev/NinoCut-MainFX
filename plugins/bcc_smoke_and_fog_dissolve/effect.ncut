@@ -1,0 +1,161 @@
+// BCC+ Smoke and Fog Dissolve - NinoCut MainFX (v3, clean-room)
+// Pass atmo: eased dissolve + direct-noise fog (Normal/Add/Screen) + rising domain-warped smoke (4 sprite styles).
+// Shader: exact 0/1 early-outs; optional 3-tap prism (smooth radial waves <-> stepped RGB split), nearest sampling.
+output rgba8;
+
+fn sfd_shape(n, c) = smoothstep(0.5 - 0.42 / (0.35 + 2.65 * c), 0.5 + 0.42 / (0.35 + 2.65 * c), n);
+fn sfd_freq(s, sc) = (s == 1.0) ? (4.8 - 2.8 * sc) : (s == 2.0) ? (3.0 - 1.8 * sc) : (s == 3.0) ? (3.7 - 2.1 * sc) : (3.9 - 2.4 * sc);
+fn sfd_warp(s) = (s == 1.0) ? 0.85 : (s == 2.0) ? 0.40 : (s == 3.0) ? 1.05 : 0.55;
+fn sfd_flow(s) = (s == 1.0) ? 0.50 : (s == 2.0) ? 0.22 : (s == 3.0) ? 0.42 : 0.34;
+fn sfd_sx(s) = (s == 1.0) ? 1.35 : (s == 3.0) ? 1.10 : 1.0;
+fn sfd_sy(s) = (s == 1.0) ? 0.72 : (s == 3.0) ? 0.85 : 1.0;
+fn sfd_ob(s) = (s == 1.0) ? -1.0 : (s == 2.0) ? 1.0 : 0.0;
+
+pass atmo : rgba32f {
+  let sf_t = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  if (sf_t <= 0.000001) {
+    r = sample_r(0.0, 0.0); g = sample_g(0.0, 0.0); b = sample_b(0.0, 0.0); a = sample_a(0.0, 0.0);
+  } else if (sf_t >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0); g = input_g("to", x, y, 0.0, 0.0); b = input_b("to", x, y, 0.0, 0.0); a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    let sf_ei = clamp(param("ease_in"), 0.0, 100.0) / 100.0;
+    let sf_em = clamp(param("ease_mid"), 0.0, 100.0) / 100.0;
+    let sf_eo = clamp(param("ease_out"), 0.0, 100.0) / 100.0;
+    let sf_u = mix(sf_t, sf_t * sf_t, sf_ei);
+    sf_u = mix(sf_u, 1.0 - (1.0 - sf_u) * (1.0 - sf_u), sf_eo);
+    let sf_env = pow(max(4.0 * sf_u * (1.0 - sf_u), 0.0), 1.0 + sf_em);
+    let sf_pres = 0.65 + 0.35 * sf_env;
+    let sf_dd = max(clamp(param("dissolve_duration"), 0.0, 100.0) / 100.0, 0.0001);
+    let sf_d = clamp(0.5 + (sf_t - 0.5) / sf_dd, 0.0, 1.0);
+
+    // Underlying premultiplied dissolve.
+    let sf_cr = mix(sample_r(0.0, 0.0), input_r("to", x, y, 0.0, 0.0), sf_d);
+    let sf_cg = mix(sample_g(0.0, 0.0), input_g("to", x, y, 0.0, 0.0), sf_d);
+    let sf_cb = mix(sample_b(0.0, 0.0), input_b("to", x, y, 0.0, 0.0), sf_d);
+    let sf_ca = clamp(mix(sample_a(0.0, 0.0), input_a("to", x, y, 0.0, 0.0), sf_d), 0.0, 1.0);
+
+    let sf_sc = max(min(width, height), 1.0);
+    let sf_cu = (x + 0.5) / sf_sc;
+    let sf_cv = (y + 0.5) / sf_sc;
+
+    // ---- Fog: low-frequency banks with one slow domain warp. ----
+    let sf_fop = clamp(param("fog_opacity"), 0.0, 100.0) / 100.0;
+    let sf_fseed = 71.0;
+    if (param_bool("fog_random")) { sf_fseed = 71.0 + 37.0 * noise1(time * 0.7 + 3.0, 17.0); }
+    if (sf_fop > 0.0001) {
+      let sf_fsc = clamp(param("fog_scale"), 0.0, 100.0) / 100.0;
+      let sf_foct = clamp(round(param("fog_level")), 1.0, 8.0);
+      let sf_ft = time * clamp(param("fog_speed"), -4.0, 4.0);
+      let sf_ffr = 1.1 + 2.2 * (1.0 - sf_fsc);
+      let sf_fu = sf_cu * sf_ffr * 1.12 + 21.7 + sf_ft * 0.13;
+      let sf_fv = sf_cv * sf_ffr * 0.78 - 9.4 - sf_ft * 0.06;
+      let sf_fwarp = fbm2(sf_fu * 0.5 + 2.3, sf_fv * 0.5 + 6.1 + sf_ft * 0.03, sf_fseed + 3.0, 2.0);
+      let sf_fn = fbm2(sf_fu + (sf_fwarp - 0.5) * 1.25, sf_fv + (sf_fwarp - 0.5) * 0.5 + sf_ft * 0.04, sf_fseed, sf_foct);
+      let sf_fc = clamp(param("fog_contrast"), 0.0, 100.0) / 100.0;
+      let sf_fd = clamp(sfd_shape(sf_fn, sf_fc) * sf_fop * sf_pres, 0.0, 1.0);
+      let sf_fr = param_r("fog_color");
+      let sf_fg = param_g("fog_color");
+      let sf_fb = param_b("fog_color");
+      let sf_fmode = param_enum("fog_blend");
+      if (sf_fmode < 0.5) {
+        sf_cr = sf_cr * (1.0 - sf_fd) + sf_fr * sf_fd;
+        sf_cg = sf_cg * (1.0 - sf_fd) + sf_fg * sf_fd;
+        sf_cb = sf_cb * (1.0 - sf_fd) + sf_fb * sf_fd;
+        sf_ca = clamp(sf_ca * (1.0 - sf_fd) + sf_fd, 0.0, 1.0);
+      } else if (sf_fmode < 1.5) {
+        sf_cr += sf_fr * sf_fd; sf_cg += sf_fg * sf_fd; sf_cb += sf_fb * sf_fd;
+        sf_ca = clamp(sf_ca + sf_fd * (1.0 - sf_ca), 0.0, 1.0);
+      } else {
+        sf_cr += sf_fr * sf_fd * (1.0 - clamp(sf_cr, 0.0, 1.0));
+        sf_cg += sf_fg * sf_fd * (1.0 - clamp(sf_cg, 0.0, 1.0));
+        sf_cb += sf_fb * sf_fd * (1.0 - clamp(sf_cb, 0.0, 1.0));
+        sf_ca = clamp(sf_ca + sf_fd * (1.0 - sf_ca), 0.0, 1.0);
+      }
+      sf_cr = clamp(sf_cr, 0.0, sf_ca); sf_cg = clamp(sf_cg, 0.0, sf_ca); sf_cb = clamp(sf_cb, 0.0, sf_ca);
+    }
+
+    // ---- Smoke: rising domain-warped fBm shaped by the procedural sprite style. ----
+    let sf_sop = clamp(param("smoke_opacity"), 0.0, 100.0) / 100.0;
+    if (sf_sop > 0.0001) {
+      let sf_style = param_enum("smoke_sprite");
+      let sf_ssc = clamp(param("smoke_scale"), 0.0, 100.0) / 100.0;
+      let sf_soct = clamp(round(param("smoke_density")) + sfd_ob(sf_style), 1.0, 8.0);
+      let sf_st = time * clamp(param("smoke_speed"), -4.0, 4.0);
+      let sf_sfr = sfd_freq(sf_style, sf_ssc);
+      let sf_su = sf_cu * sf_sfr * sfd_sx(sf_style) + sf_st * 0.15 + 7.0;
+      let sf_sv = sf_cv * sf_sfr * sfd_sy(sf_style) - sf_st * sfd_flow(sf_style) - 4.0;
+      let sf_coh = clamp(param("smoke_coherence"), 0.0, 100.0) / 100.0;
+      let sf_sw = fbm2(sf_su * 0.55 + 4.0 + sf_st * 0.05, sf_sv * 0.55 - 2.0, 53.0, 2.0);
+      let sf_swa = sfd_warp(sf_style) * (0.30 + 0.70 * sf_coh);
+      let sf_sn = fbm2(sf_su + (sf_sw - 0.5) * sf_swa * 3.0, sf_sv + (sf_sw - 0.5) * sf_swa * 2.0 - sf_coh * sf_st * 0.05, 29.0, sf_soct);
+      let sf_scon = clamp(param("smoke_contrast"), 0.0, 100.0) / 100.0;
+      let sf_ssoft = clamp(param("smoke_softness"), 0.0, 100.0) / 100.0;
+      let sf_swid = min(0.48, 0.42 / (0.35 + 2.65 * sf_scon) * (0.55 + 0.90 * sf_ssoft));
+      let sf_sshape = smoothstep(0.5 - sf_swid, 0.5 + sf_swid, sf_sn);
+      let sf_sd = clamp(sf_sshape * sf_sop * sf_pres, 0.0, 1.0);
+      let sf_sr = param_r("smoke_color");
+      let sf_sg = param_g("smoke_color");
+      let sf_sb = param_b("smoke_color");
+      sf_cr = sf_cr * (1.0 - sf_sd) + sf_sr * sf_sd;
+      sf_cg = sf_cg * (1.0 - sf_sd) + sf_sg * sf_sd;
+      sf_cb = sf_cb * (1.0 - sf_sd) + sf_sb * sf_sd;
+      sf_ca = clamp(sf_ca * (1.0 - sf_sd) + sf_sd, 0.0, 1.0);
+      sf_cr = clamp(sf_cr, 0.0, sf_ca); sf_cg = clamp(sf_cg, 0.0, sf_ca); sf_cb = clamp(sf_cb, 0.0, sf_ca);
+    }
+    r = sf_cr; g = sf_cg; b = sf_cb; a = sf_ca;
+  }
+}
+
+shader {
+  let sf2_t = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  let sf2_pr = param_bool("prism_enable") && (clamp(param("prism_amount"), 0.0, 100.0) > 0.0001);
+  if (sf2_t <= 0.000001 || sf2_t >= 0.999999 || !sf2_pr) {
+    r = pass_r("atmo", 0.0, 0.0, 0.0, 0.0);
+    g = pass_g("atmo", 0.0, 0.0, 0.0, 0.0);
+    b = pass_b("atmo", 0.0, 0.0, 0.0, 0.0);
+    a = pass_a("atmo", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    let sf2_ei = clamp(param("ease_in"), 0.0, 100.0) / 100.0;
+    let sf2_em = clamp(param("ease_mid"), 0.0, 100.0) / 100.0;
+    let sf2_eo = clamp(param("ease_out"), 0.0, 100.0) / 100.0;
+    let sf2_u = mix(sf2_t, sf2_t * sf2_t, sf2_ei);
+    sf2_u = mix(sf2_u, 1.0 - (1.0 - sf2_u) * (1.0 - sf2_u), sf2_eo);
+    let sf2_env = pow(max(4.0 * sf2_u * (1.0 - sf2_u), 0.0), 1.0 + sf2_em);
+    let sf2_amt = clamp(param("prism_amount"), 0.0, 100.0) / 100.0 * sf2_env;
+    let sf2_wt = clamp(param("prism_weight"), 0.0, 100.0) / 100.0;
+    let sf2_sc = max(min(width, height), 1.0);
+    let sf2_cx = 0.5 * (width - 1.0);
+    let sf2_cy = 0.5 * (height - 1.0);
+    let sf2_px = x - sf2_cx;
+    let sf2_py = y - sf2_cy;
+    // Continuous radial wave offsets vs stepped horizontal offsets, blended by Weight.
+    let sf2_off = sf2_amt * 0.065;
+    let sf2_lx = mix(x + sf2_amt * 0.03 * sf2_sc, sf2_cx + sf2_px * (1.0 + sf2_off), sf2_wt) - x;
+    let sf2_ly = mix(y, sf2_cy + sf2_py * (1.0 + sf2_off), sf2_wt) - y;
+    let sf2_mx = mix(x, sf2_cx + sf2_px * (1.0 + sf2_off * 0.55), sf2_wt) - x;
+    let sf2_my = mix(y, sf2_cy + sf2_py * (1.0 + sf2_off * 0.55), sf2_wt) - y;
+    let sf2_sx = mix(x - sf2_amt * 0.03 * sf2_sc, sf2_cx + sf2_px * (1.0 + sf2_off * 0.18), sf2_wt) - x;
+    let sf2_sy = mix(y, sf2_cy + sf2_py * (1.0 + sf2_off * 0.18), sf2_wt) - y;
+    let sf2_lr = pass_r("atmo", sf2_lx, sf2_ly, 0.0, 0.0);
+    let sf2_lg = pass_g("atmo", sf2_lx, sf2_ly, 0.0, 0.0);
+    let sf2_lb = pass_b("atmo", sf2_lx, sf2_ly, 0.0, 0.0);
+    let sf2_mr = pass_r("atmo", sf2_mx, sf2_my, 0.0, 0.0);
+    let sf2_mg = pass_g("atmo", sf2_mx, sf2_my, 0.0, 0.0);
+    let sf2_mb = pass_b("atmo", sf2_mx, sf2_my, 0.0, 0.0);
+    let sf2_sr = pass_r("atmo", sf2_sx, sf2_sy, 0.0, 0.0);
+    let sf2_sg = pass_g("atmo", sf2_sx, sf2_sy, 0.0, 0.0);
+    let sf2_sb = pass_b("atmo", sf2_sx, sf2_sy, 0.0, 0.0);
+    let sf2_ba = pass_a("atmo", 0.0, 0.0, 0.0, 0.0);
+    let sf2_br = pass_r("atmo", 0.0, 0.0, 0.0, 0.0);
+    let sf2_bg = pass_g("atmo", 0.0, 0.0, 0.0, 0.0);
+    let sf2_bb = pass_b("atmo", 0.0, 0.0, 0.0, 0.0);
+    let sf2_w = clamp(sf2_amt, 0.0, 1.0);
+    let sf2_or = mix(sf2_br, param_r("long_color") * sf2_lr + param_r("mid_color") * sf2_mr + param_r("short_color") * sf2_sr, sf2_w);
+    let sf2_og = mix(sf2_bg, param_g("long_color") * sf2_lg + param_g("mid_color") * sf2_mg + param_g("short_color") * sf2_sg, sf2_w);
+    let sf2_ob = mix(sf2_bb, param_b("long_color") * sf2_lb + param_b("mid_color") * sf2_mb + param_b("short_color") * sf2_sb, sf2_w);
+    r = clamp(sf2_or, 0.0, sf2_ba);
+    g = clamp(sf2_og, 0.0, sf2_ba);
+    b = clamp(sf2_ob, 0.0, sf2_ba);
+    a = clamp(sf2_ba, 0.0, 1.0);
+  }
+}

@@ -1,0 +1,213 @@
+// DistortBlur - NinoCut MainFX (v3)
+// Clean-room remake of Boris FX Sapphire 2027 DistortBlur (S_DistortBlur) from public documentation.
+// Pass 1 lens height (external lens input or source luminance), Pass 2 5-tap cross Gaussian
+// (Blur Lens), final shader: 4-tap gradient -> rotated blur vector, 5 linear blur taps along
+// the lens gradient plus optional non-blurred Warp Amount lens distortion, Subpixel mode,
+// Wrap X/Y, Opacity, optional matte and Crop. Output is premultiplied RGBA8, same dimensions.
+output rgba8;
+
+fn dbl_luma(cr, cg, cb) = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
+
+// Axis wrap mapping for mode 0 No, 1 Tile, 2 Reflect (pixel-centre mirroring).
+fn dbl_map(q, size, mode) =
+  (mode < 0.5) ? q :
+  ((mode < 1.5) ? mod(q, max(size, 1.0)) :
+    ((size <= 1.0) ? 0.0 :
+      ((mod(q, 2.0 * (size - 1.0)) <= (size - 1.0)) ? mod(q, 2.0 * (size - 1.0)) : 2.0 * (size - 1.0) - mod(q, 2.0 * (size - 1.0)))));
+
+// Matte coverage at continuous pixel coordinates (am > 0.5 selects Alpha, else Rec.709 Luma).
+fn dbl_mval(px, py, ft, am) =
+  (am > 0.5) ? clamp(input_a("matte", px, py, ft, 0.0), 0.0, 1.0) :
+  (0.2126 * clamp(input_r("matte", px, py, ft, 0.0), 0.0, 1.0) + 0.7152 * clamp(input_g("matte", px, py, ft, 0.0), 0.0, 1.0) + 0.0722 * clamp(input_b("matte", px, py, ft, 0.0), 0.0, 1.0));
+
+// Pass 1: raw lens height in [0,1].
+pass dbl_lens : rgba32f {
+  let dbll_h = 0.0;
+  if (param_bool("use_lens_input")) {
+    let dbll_la = clamp(input_a("lens", x, y, 0.0, 0.0), 0.0, 1.0);
+    let dbll_li = (dbll_la > 0.00001) ? (1.0 / dbll_la) : 0.0;
+    dbll_h = dbl_luma(clamp(input_r("lens", x, y, 0.0, 0.0) * dbll_li, 0.0, 1.0), clamp(input_g("lens", x, y, 0.0, 0.0) * dbll_li, 0.0, 1.0), clamp(input_b("lens", x, y, 0.0, 0.0) * dbll_li, 0.0, 1.0));
+  } else {
+    let dbll_sa = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+    let dbll_si = (dbll_sa > 0.00001) ? (1.0 / dbll_sa) : 0.0;
+    dbll_h = dbl_luma(clamp(sample_r(0.0, 0.0) * dbll_si, 0.0, 1.0), clamp(sample_g(0.0, 0.0) * dbll_si, 0.0, 1.0), clamp(sample_b(0.0, 0.0) * dbll_si, 0.0, 1.0));
+  }
+  r = clamp(dbll_h, 0.0, 1.0);
+  g = 0.0;
+  b = 0.0;
+  a = 0.0;
+}
+
+// Pass 2: Blur Lens 5-tap cross Gaussian (centre 1, four cardinal neighbours at +/-sigma px weight exp(-0.5)).
+pass dbl_lens_blur : rgba32f {
+  let dblb_sig = clamp(param("blur_lens"), 0.0, 50.0);
+  let dblb_h = 0.0;
+  if (dblb_sig <= 0.0001) {
+    dblb_h = pass_r("dbl_lens", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    let dblb_w = exp(-0.5);
+    let dblb_n = 1.0 + 4.0 * dblb_w;
+    dblb_h = (pass_r("dbl_lens", 0.0, 0.0, 1.0, 0.0) + dblb_w * (pass_r("dbl_lens", dblb_sig, 0.0, 1.0, 0.0) + pass_r("dbl_lens", -dblb_sig, 0.0, 1.0, 0.0) + pass_r("dbl_lens", 0.0, dblb_sig, 1.0, 0.0) + pass_r("dbl_lens", 0.0, -dblb_sig, 1.0, 0.0))) / dblb_n;
+  }
+  r = dblb_h;
+  g = 0.0;
+  b = 0.0;
+  a = 0.0;
+}
+
+shader {
+  let db_cl = clamp(param("crop_left"), 0.0, max(width - 1.0, 0.0));
+  let db_cr = max(width - 1.0 - clamp(param("crop_right"), 0.0, max(width - 1.0, 0.0)), db_cl);
+  let db_ct = clamp(param("crop_top"), 0.0, max(height - 1.0, 0.0));
+  let db_cb = max(height - 1.0 - clamp(param("crop_bottom"), 0.0, max(height - 1.0, 0.0)), db_ct);
+  if ((x < db_cl) || (x > db_cr) || (y < db_ct) || (y > db_cb)) {
+    r = 0.0;
+    g = 0.0;
+    b = 0.0;
+    a = 0.0;
+  } else {
+    // Original centre source pixel (premultiplied RGBA8).
+    let db_or = clamp(sample_r(0.0, 0.0), 0.0, 1.0);
+    let db_og = clamp(sample_g(0.0, 0.0), 0.0, 1.0);
+    let db_ob = clamp(sample_b(0.0, 0.0), 0.0, 1.0);
+    let db_oa = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+
+    // Matte coverage at the output pixel (optional 5-tap cross blur and Invert Matte).
+    let db_hasm = param_bool("use_matte") && input_available("matte");
+    let db_am = param_enum_is("matte_use", "Alpha") ? 1.0 : 0.0;
+    let db_cov = 1.0;
+    if (db_hasm) {
+      let db_msig = clamp(param("blur_matte"), 0.0, 50.0);
+      if (db_msig <= 0.0001) {
+        db_cov = dbl_mval(x, y, 0.0, db_am);
+      } else {
+        let db_mw = exp(-0.5);
+        let db_mn = 1.0 + 4.0 * db_mw;
+        db_cov = (dbl_mval(x, y, 1.0, db_am) + db_mw * (dbl_mval(x + db_msig, y, 1.0, db_am) + dbl_mval(x - db_msig, y, 1.0, db_am) + dbl_mval(x, y + db_msig, 1.0, db_am) + dbl_mval(x, y - db_msig, 1.0, db_am))) / db_mn;
+      }
+      if (param_bool("invert_matte")) { db_cov = 1.0 - db_cov; }
+      db_cov = clamp(db_cov, 0.0, 1.0);
+    }
+
+    let db_bamt = clamp(param("blur_amount"), 0.0, 10.0);
+    let db_wamt = clamp(param("warp_amount"), -10.0, 10.0);
+
+    // Masked-out early-out (matte black -> untouched source).
+    if (db_hasm && (db_cov < 0.00001)) {
+      r = db_or;
+      g = db_og;
+      b = db_ob;
+      a = db_oa;
+    } else if ((db_bamt <= 0.000001) && (abs(db_wamt) <= 0.000001)) {
+      // Both amounts zero: identity early-out.
+      r = db_or;
+      g = db_og;
+      b = db_ob;
+      a = db_oa;
+    } else {
+      // Lens gradient from four neighbouring blurred-lens height taps.
+      let db_hx = 0.5 * (pass_r("dbl_lens_blur", 1.0, 0.0, 0.0, 0.0) - pass_r("dbl_lens_blur", -1.0, 0.0, 0.0, 0.0));
+      let db_hy = 0.5 * (pass_r("dbl_lens_blur", 0.0, 1.0, 0.0, 0.0) - pass_r("dbl_lens_blur", 0.0, -1.0, 0.0, 0.0));
+
+      // Rotate Blur Dir rotates the gradient vector; Amount Rel then scales X and Y.
+      let db_rot = radians(clamp(param("rotate_blur_dir"), -360.0, 360.0));
+      let db_cr = cos(db_rot);
+      let db_sr = sin(db_rot);
+      let db_rx = db_hx * db_cr - db_hy * db_sr;
+      let db_ry = db_hx * db_sr + db_hy * db_cr;
+      let db_relx = clamp(param_x("amount_rel"), 0.0, 4.0);
+      let db_rely = clamp(param_y("amount_rel"), 0.0, 4.0);
+      let db_gx = db_rx * db_relx;
+      let db_gy = db_ry * db_rely;
+
+      // Non-blurred lens warp (Warp Amount): 32 px per unit height slope, same direction as Distort.
+      let db_wdx = db_gx * db_wamt * 32.0;
+      let db_wdy = db_gy * db_wamt * 32.0;
+      // Blur half-length vector: 24 px per unit height slope at Blur Amount 1.
+      let db_bdx = db_gx * db_bamt * 24.0;
+      let db_bdy = db_gy * db_bamt * 24.0;
+      let db_rad = hypot(db_bdx, db_bdy);
+
+      let db_wx = param_enum("wrap_x");
+      let db_wy = param_enum("wrap_y");
+      let db_sub = param_bool("subpixel");
+      let db_accr = 0.0;
+      let db_accg = 0.0;
+      let db_accb = 0.0;
+      let db_acca = 0.0;
+
+      if (db_rad <= 0.0001) {
+        // Zero blur radius early-out: single warped (or unwarped) source sample.
+        let db_px = x - db_wdx;
+        let db_py = y - db_wdy;
+        let db_ok = ((db_wx >= 0.5) || ((db_px >= 0.0) && (db_px <= width - 1.0))) && ((db_wy >= 0.5) || ((db_py >= 0.0) && (db_py <= height - 1.0)));
+        if (db_ok) {
+          let db_mx = dbl_map(db_px, width, db_wx);
+          let db_my = dbl_map(db_py, height, db_wy);
+          let db_ft = db_sub ? 1.0 : 0.0;
+          db_accr = input_r("source", db_mx, db_my, db_ft, 0.0);
+          db_accg = input_g("source", db_mx, db_my, db_ft, 0.0);
+          db_accb = input_b("source", db_mx, db_my, db_ft, 0.0);
+          db_acca = input_a("source", db_mx, db_my, db_ft, 0.0);
+        }
+      } else {
+        // 5 linear taps along the blur vector: k in {-1, -0.5, 0, 0.5, 1}, equal weights.
+        // Subpixel on: fractional offsets with bilinear filtering; off: offsets rounded to whole pixels, nearest.
+        for (let db_i = 0.0; db_i < 5.0; db_i += 1.0) {
+          let db_k = (db_i - 2.0) * 0.5;
+          let db_tx = db_bdx * db_k;
+          let db_ty = db_bdy * db_k;
+          if (!db_sub) {
+            db_tx = round(db_tx);
+            db_ty = round(db_ty);
+          }
+          let db_px = x - db_wdx + db_tx;
+          let db_py = y - db_wdy + db_ty;
+          let db_ok = ((db_wx >= 0.5) || ((db_px >= 0.0) && (db_px <= width - 1.0))) && ((db_wy >= 0.5) || ((db_py >= 0.0) && (db_py <= height - 1.0)));
+          if (db_ok) {
+            let db_mx = dbl_map(db_px, width, db_wx);
+            let db_my = dbl_map(db_py, height, db_wy);
+            let db_ft = db_sub ? 1.0 : 0.0;
+            db_accr = db_accr + input_r("source", db_mx, db_my, db_ft, 0.0);
+            db_accg = db_accg + input_g("source", db_mx, db_my, db_ft, 0.0);
+            db_accb = db_accb + input_b("source", db_mx, db_my, db_ft, 0.0);
+            db_acca = db_acca + input_a("source", db_mx, db_my, db_ft, 0.0);
+          }
+        }
+        db_accr = db_accr * 0.2;
+        db_accg = db_accg * 0.2;
+        db_accb = db_accb * 0.2;
+        db_acca = db_acca * 0.2;
+      }
+
+      // Opacity handling on the blurred/warped sample.
+      let db_sa = clamp(db_acca, 0.0, 1.0);
+      let db_all = param_enum_is("opacity", "All Opaque");
+      let db_as = param_enum_is("opacity", "As Premult");
+      let db_outa = db_all ? 1.0 : db_sa;
+      let db_er = 0.0;
+      let db_eg = 0.0;
+      let db_eb = 0.0;
+      if (db_all) {
+        db_er = clamp(db_accr, 0.0, 1.0);
+        db_eg = clamp(db_accg, 0.0, 1.0);
+        db_eb = clamp(db_accb, 0.0, 1.0);
+      } else if (db_as) {
+        db_er = min(clamp(db_accr, 0.0, 1.0), db_outa);
+        db_eg = min(clamp(db_accg, 0.0, 1.0), db_outa);
+        db_eb = min(clamp(db_accb, 0.0, 1.0), db_outa);
+      } else {
+        let db_inv = (db_sa > 0.00001) ? (1.0 / db_sa) : 0.0;
+        db_er = clamp(db_accr * db_inv, 0.0, 1.0) * db_outa;
+        db_eg = clamp(db_accg * db_inv, 0.0, 1.0) * db_outa;
+        db_eb = clamp(db_accb * db_inv, 0.0, 1.0) * db_outa;
+      }
+
+      // Post-effect matte interpolation (white = blurred/warped result, black = source clip).
+      r = clamp(mix(db_or, db_er, db_cov), 0.0, 1.0);
+      g = clamp(mix(db_og, db_eg, db_cov), 0.0, 1.0);
+      b = clamp(mix(db_ob, db_eb, db_cov), 0.0, 1.0);
+      a = clamp(mix(db_oa, db_outa, db_cov), 0.0, 1.0);
+    }
+  }
+}

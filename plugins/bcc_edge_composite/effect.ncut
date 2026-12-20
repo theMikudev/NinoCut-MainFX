@@ -1,0 +1,142 @@
+// BCC Edge Composite - NinoCut MainFX (v3, clean-room)
+// Edge matte from existing alpha -> optional 5-tap cross blur on edge pixels -> edge color correct
+// -> blend edge color in by edge matte -> edge opacity fades foreground to optional background.
+output rgba8;
+
+fn ec_lum(rr, gg, bb) = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
+
+fn ec_chan(vv, shift, gg) = pow(clamp(vv + shift, 0.0, 1.0), 1.0 / max(0.05, 1.0 + gg / 100.0));
+
+shader {
+  let ec_sa = clamp(a, 0.0, 1.0);
+  let ec_invs = (ec_sa > 0.0) ? 1.0 / ec_sa : 0.0;
+  let ec_sr = clamp(r * ec_invs, 0.0, 1.0);
+  let ec_sg = clamp(g * ec_invs, 0.0, 1.0);
+  let ec_sb = clamp(b * ec_invs, 0.0, 1.0);
+
+  // Edge matte from existing alpha (5-tap cross at +-max(1, edge_size)).
+  let ec_sz = clamp(param("edge_size"), 0.0, 50.0);
+  let ec_e = 0.0;
+  if (ec_sz > 0.0001) {
+    let ec_r = max(1.0, ec_sz);
+    let ec_al = clamp(sample_a(-ec_r, 0.0), 0.0, 1.0);
+    let ec_ar = clamp(sample_a(ec_r, 0.0), 0.0, 1.0);
+    let ec_au = clamp(sample_a(0.0, -ec_r), 0.0, 1.0);
+    let ec_ad = clamp(sample_a(0.0, ec_r), 0.0, 1.0);
+    let ec_mx = max(ec_sa, max(max(ec_al, ec_ar), max(ec_au, ec_ad)));
+    let ec_mn = min(ec_sa, min(min(ec_al, ec_ar), min(ec_au, ec_ad)));
+    let ec_side = param_enum("side");
+    if (ec_side < 0.5) {
+      ec_e = clamp(ec_mx - ec_mn, 0.0, 1.0);
+    } else if (ec_side < 1.5) {
+      ec_e = clamp(ec_sa - ec_mn, 0.0, 1.0);
+    } else {
+      ec_e = clamp(ec_mx - ec_sa, 0.0, 1.0) * ec_sa;
+    }
+  }
+
+  if (param_enum_is("view", "Matte")) {
+    r = ec_e;
+    g = ec_e;
+    b = ec_e;
+    a = 1.0;
+  } else {
+    // Edge color starts as source straight color; processed only inside the edge matte.
+    let ec_cr = ec_sr;
+    let ec_cg = ec_sg;
+    let ec_cb = ec_sb;
+    if (ec_e > 0.0001 && ec_sa > 0.0) {
+      // Optional edge blur: 5-tap cross of premultiplied samples (centre 0.4, axial 0.15), normalized by alpha.
+      let ec_bx0 = clamp(param("blur_x"), 0.0, 50.0);
+      let ec_by0 = param_bool("blur_gang") ? ec_bx0 : clamp(param("blur_y"), 0.0, 50.0);
+      let ec_inr = ec_sr;
+      let ec_ing = ec_sg;
+      let ec_inb = ec_sb;
+      if (ec_bx0 > 0.001 || ec_by0 > 0.001) {
+        let ec_rx = (ec_bx0 > 0.001) ? max(1.0, ec_bx0) : 0.0;
+        let ec_ry = (ec_by0 > 0.001) ? max(1.0, ec_by0) : 0.0;
+        let ec_accr = 0.4 * r;
+        let ec_accg = 0.4 * g;
+        let ec_accb = 0.4 * b;
+        let ec_acca = 0.4 * ec_sa;
+        if (ec_bx0 > 0.001) {
+          ec_accr += 0.15 * sample_r(-ec_rx, 0.0);
+          ec_accg += 0.15 * sample_g(-ec_rx, 0.0);
+          ec_accb += 0.15 * sample_b(-ec_rx, 0.0);
+          ec_acca += 0.15 * sample_a(-ec_rx, 0.0);
+          ec_accr += 0.15 * sample_r(ec_rx, 0.0);
+          ec_accg += 0.15 * sample_g(ec_rx, 0.0);
+          ec_accb += 0.15 * sample_b(ec_rx, 0.0);
+          ec_acca += 0.15 * sample_a(ec_rx, 0.0);
+        }
+        if (ec_by0 > 0.001) {
+          ec_accr += 0.15 * sample_r(0.0, -ec_ry);
+          ec_accg += 0.15 * sample_g(0.0, -ec_ry);
+          ec_accb += 0.15 * sample_b(0.0, -ec_ry);
+          ec_acca += 0.15 * sample_a(0.0, -ec_ry);
+          ec_accr += 0.15 * sample_r(0.0, ec_ry);
+          ec_accg += 0.15 * sample_g(0.0, ec_ry);
+          ec_accb += 0.15 * sample_b(0.0, ec_ry);
+          ec_acca += 0.15 * sample_a(0.0, ec_ry);
+        }
+        let ec_aden = max(0.0001, ec_acca);
+        ec_inr = clamp(ec_accr / ec_aden, 0.0, 1.0);
+        ec_ing = clamp(ec_accg / ec_aden, 0.0, 1.0);
+        ec_inb = clamp(ec_accb / ec_aden, 0.0, 1.0);
+      }
+
+      // Edge Color Correct: hue (YIQ rotation) -> saturation -> brightness/contrast -> shifts -> gamma.
+      let ec_ha = radians(clamp(param("hue"), -180.0, 180.0));
+      let ec_hc = cos(ec_ha);
+      let ec_hs = sin(ec_ha);
+      let ec_yy = 0.299 * ec_inr + 0.587 * ec_ing + 0.114 * ec_inb;
+      let ec_ii = 0.596 * ec_inr - 0.274 * ec_ing - 0.322 * ec_inb;
+      let ec_qq = 0.211 * ec_inr - 0.523 * ec_ing + 0.312 * ec_inb;
+      let ec_ir = ec_ii * ec_hc - ec_qq * ec_hs;
+      let ec_qr = ec_ii * ec_hs + ec_qq * ec_hc;
+      let ec_h1r = clamp(ec_yy + 0.956 * ec_ir + 0.621 * ec_qr, 0.0, 1.0);
+      let ec_h1g = clamp(ec_yy - 0.272 * ec_ir - 0.647 * ec_qr, 0.0, 1.0);
+      let ec_h1b = clamp(ec_yy - 1.106 * ec_ir + 1.703 * ec_qr, 0.0, 1.0);
+      let ec_sat = 1.0 + clamp(param("saturation"), -100.0, 100.0) / 100.0;
+      let ec_sy = ec_lum(ec_h1r, ec_h1g, ec_h1b);
+      let ec_s1r = ec_sy + (ec_h1r - ec_sy) * ec_sat;
+      let ec_s1g = ec_sy + (ec_h1g - ec_sy) * ec_sat;
+      let ec_s1b = ec_sy + (ec_h1b - ec_sy) * ec_sat;
+      let ec_br = clamp(param("brightness"), -100.0, 100.0) / 200.0;
+      let ec_ct = 1.0 + clamp(param("contrast"), -100.0, 100.0) / 100.0;
+      let ec_tp = clamp(param("temperature"), -100.0, 100.0) / 1000.0;
+      let ec_cm = clamp(param("cyan_magenta"), -100.0, 100.0) / 1000.0;
+      let ec_shr = ec_tp + ec_cm + clamp(param("red"), -100.0, 100.0) / 200.0;
+      let ec_shg = -ec_cm + clamp(param("green"), -100.0, 100.0) / 200.0;
+      let ec_shb = -ec_tp + clamp(param("blue"), -100.0, 100.0) / 200.0;
+      let ec_gm = clamp(param("gamma"), -100.0, 100.0);
+      ec_cr = ec_chan((ec_s1r + ec_br - 0.5) * ec_ct + 0.5, ec_shr, ec_gm);
+      ec_cg = ec_chan((ec_s1g + ec_br - 0.5) * ec_ct + 0.5, ec_shg, ec_gm);
+      ec_cb = ec_chan((ec_s1b + ec_br - 0.5) * ec_ct + 0.5, ec_shb, ec_gm);
+    }
+
+    if (param_enum_is("view", "Edge")) {
+      let ec_ea = clamp(ec_e * ec_sa, 0.0, 1.0);
+      r = clamp(ec_cr * ec_ea, 0.0, 1.0);
+      g = clamp(ec_cg * ec_ea, 0.0, 1.0);
+      b = clamp(ec_cb * ec_ea, 0.0, 1.0);
+      a = ec_ea;
+    } else {
+      // Blend processed edge color in by edge matte, reduce alpha by edge opacity, composite over optional background.
+      let ec_fr = mix(ec_sr, ec_cr, ec_e);
+      let ec_fg = mix(ec_sg, ec_cg, ec_e);
+      let ec_fb = mix(ec_sb, ec_cb, ec_e);
+      let ec_eop = clamp(param("opacity"), 0.0, 100.0) / 100.0;
+      let ec_fa = clamp(ec_sa * (1.0 - ec_e * ec_eop), 0.0, 1.0);
+      let ec_hasbg = input_available("background");
+      let ec_bgr = ec_hasbg ? clamp(input_r("background", x, y, 0.0, 0.0), 0.0, 1.0) : 0.0;
+      let ec_bgg = ec_hasbg ? clamp(input_g("background", x, y, 0.0, 0.0), 0.0, 1.0) : 0.0;
+      let ec_bgb = ec_hasbg ? clamp(input_b("background", x, y, 0.0, 0.0), 0.0, 1.0) : 0.0;
+      let ec_bga = ec_hasbg ? clamp(input_a("background", x, y, 0.0, 0.0), 0.0, 1.0) : 0.0;
+      r = clamp(ec_fr * ec_fa + ec_bgr * (1.0 - ec_fa), 0.0, 1.0);
+      g = clamp(ec_fg * ec_fa + ec_bgg * (1.0 - ec_fa), 0.0, 1.0);
+      b = clamp(ec_fb * ec_fa + ec_bgb * (1.0 - ec_fa), 0.0, 1.0);
+      a = clamp(ec_fa + ec_bga * (1.0 - ec_fa), 0.0, 1.0);
+    }
+  }
+}

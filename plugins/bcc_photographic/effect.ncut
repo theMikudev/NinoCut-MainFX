@@ -1,0 +1,163 @@
+// BCC+ Photographic - NinoCut MainFX (v3)
+// Clean-room digital Wratten-style gelatin filter with optional grad/corner pin.
+// Approximate RGB transmission multipliers, not measured spectral curves.
+output rgba8;
+
+shader {
+  let ph_a = clamp(a, 0.0, 1.0);
+  let ph_inv = (ph_a > 0.000001) ? 1.0 / ph_a : 0.0;
+  let ph_sr = clamp(r * ph_inv, 0.0, 1.0);
+  let ph_sg = clamp(g * ph_inv, 0.0, 1.0);
+  let ph_sb = clamp(b * ph_inv, 0.0, 1.0);
+
+  // Selected Wratten-style filter transmission (clean-room RGB approximations).
+  let ph_fr = 1.0;
+  let ph_fg = 1.0;
+  let ph_fb = 1.0;
+  if (param_enum_is("filter", "None")) { ph_fr = 1.00; ph_fg = 1.00; ph_fb = 1.00; }
+  if (param_enum_is("filter", "8 Yellow (Photographic)")) { ph_fr = 1.00; ph_fg = 0.90; ph_fb = 0.47; }
+  if (param_enum_is("filter", "12 Yellow (Photographic)")) { ph_fr = 1.00; ph_fg = 0.84; ph_fb = 0.33; }
+  if (param_enum_is("filter", "25 Red (Photographic)")) { ph_fr = 1.00; ph_fg = 0.28; ph_fb = 0.22; }
+  if (param_enum_is("filter", "47 Blue (Photographic)")) { ph_fr = 0.16; ph_fg = 0.37; ph_fb = 1.00; }
+  if (param_enum_is("filter", "58 Green (Photographic)")) { ph_fr = 0.24; ph_fg = 1.00; ph_fb = 0.46; }
+  if (param_enum_is("filter", "80A (Color Conversion)")) { ph_fr = 0.46; ph_fg = 0.66; ph_fb = 1.00; }
+  if (param_enum_is("filter", "80B (Color Conversion)")) { ph_fr = 0.57; ph_fg = 0.76; ph_fb = 1.00; }
+  if (param_enum_is("filter", "85 (Color Conversion)")) { ph_fr = 1.00; ph_fg = 0.76; ph_fb = 0.49; }
+  if (param_enum_is("filter", "85B (Color Conversion)")) { ph_fr = 1.00; ph_fg = 0.69; ph_fb = 0.39; }
+  if (param_enum_is("filter", "81A (Light Balancing)")) { ph_fr = 1.00; ph_fg = 0.88; ph_fb = 0.74; }
+  if (param_enum_is("filter", "81B (Light Balancing)")) { ph_fr = 1.00; ph_fg = 0.85; ph_fb = 0.67; }
+  if (param_enum_is("filter", "82A (Light Balancing)")) { ph_fr = 0.86; ph_fg = 0.92; ph_fb = 1.00; }
+  if (param_enum_is("filter", "82B (Light Balancing)")) { ph_fr = 0.81; ph_fg = 0.89; ph_fb = 1.00; }
+  if (param_enum_is("filter", "CC05R (Color Compensating)")) { ph_fr = 1.00; ph_fg = 0.93; ph_fb = 0.89; }
+  if (param_enum_is("filter", "CC10R (Color Compensating)")) { ph_fr = 1.00; ph_fg = 0.86; ph_fb = 0.78; }
+  if (param_enum_is("filter", "CC10Y (Color Compensating)")) { ph_fr = 1.00; ph_fg = 0.91; ph_fb = 0.71; }
+  if (param_enum_is("filter", "CC10C (Color Compensating)")) { ph_fr = 0.72; ph_fg = 0.94; ph_fb = 1.00; }
+  if (param_enum_is("filter", "CC10M (Color Compensating)")) { ph_fr = 1.00; ph_fg = 0.72; ph_fb = 1.00; }
+  if (param_enum_is("filter", "CC10G (Color Compensating)")) { ph_fr = 0.84; ph_fg = 1.00; ph_fb = 0.84; }
+  if (param_enum_is("filter", "CC10B (Color Compensating)")) { ph_fr = 0.84; ph_fg = 0.90; ph_fb = 1.00; }
+
+  // Color picker modulates the selected filter; effective tint = filter * color.
+  let ph_cr = clamp(param_r("color"), 0.0, 1.0);
+  let ph_cg = clamp(param_g("color"), 0.0, 1.0);
+  let ph_cb = clamp(param_b("color"), 0.0, 1.0);
+  let ph_tr = clamp(ph_fr * ph_cr, 0.0, 1.0);
+  let ph_tg = clamp(ph_fg * ph_cg, 0.0, 1.0);
+  let ph_tb = clamp(ph_fb * ph_cb, 0.0, 1.0);
+
+  let ph_opac = clamp(param("opacity"), 0.0, 100.0) / 100.0;
+  let ph_phld = clamp(param("preserve_highlights"), 0.0, 100.0) / 100.0;
+  let ph_ev = exp2(clamp(param("exposure_compensation"), -4.0, 4.0));
+  let ph_nd = exp2(-clamp(param("nd_brightness"), 0.0, 4.0));
+  let ph_mix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+
+  // Grad mask: 1 full-frame by default; optional corner-pinnable gradient when Enable Grad is on.
+  let ph_mask = 1.0;
+  if (param_bool("grad_enable")) {
+    let ph_pu = (x + 0.5) / width;
+    let ph_pv = (y + 0.5) / height;
+    let ph_ulx = param_x("upper_left");
+    let ph_uly = param_y("upper_left");
+    let ph_urx = param_x("upper_right");
+    let ph_ury = param_y("upper_right");
+    let ph_lrx = param_x("lower_right");
+    let ph_lry = param_y("lower_right");
+    let ph_llx = param_x("lower_left");
+    let ph_lly = param_y("lower_left");
+    let ph_pind = abs(ph_ulx) + abs(ph_uly) + abs(ph_urx - 1.0) + abs(ph_ury) + abs(ph_lrx - 1.0) + abs(ph_lry - 1.0) + abs(ph_llx) + abs(ph_lly - 1.0);
+    let ph_lu = ph_pu;
+    let ph_lv = ph_pv;
+    if (ph_pind > 0.00001) {
+      let ph_ax = ph_urx - ph_ulx;
+      let ph_ay = ph_ury - ph_uly;
+      let ph_bx = ph_llx - ph_ulx;
+      let ph_by = ph_lly - ph_uly;
+      let ph_cx = ph_lrx - ph_urx - ph_llx + ph_ulx;
+      let ph_cy = ph_lry - ph_ury - ph_lly + ph_uly;
+      let ph_qs = ph_pu;
+      let ph_qt = ph_pv;
+      for (let ph_it = 0.0; ph_it < 3.0; ph_it += 1.0) {
+        let ph_fx = ph_ulx + ph_qs * ph_ax + ph_qt * ph_bx + ph_qs * ph_qt * ph_cx - ph_pu;
+        let ph_fy = ph_uly + ph_qs * ph_ay + ph_qt * ph_by + ph_qs * ph_qt * ph_cy - ph_pv;
+        let ph_j00 = ph_ax + ph_qt * ph_cx;
+        let ph_j01 = ph_bx + ph_qs * ph_cx;
+        let ph_j10 = ph_ay + ph_qt * ph_cy;
+        let ph_j11 = ph_by + ph_qs * ph_cy;
+        let ph_det = ph_j00 * ph_j11 - ph_j01 * ph_j10;
+        if (abs(ph_det) > 0.000001) {
+          ph_qs = ph_qs - (ph_fx * ph_j11 - ph_fy * ph_j01) / ph_det;
+          ph_qt = ph_qt - (ph_fy * ph_j00 - ph_fx * ph_j10) / ph_det;
+        }
+      }
+      ph_lu = ph_qs;
+      ph_lv = ph_qt;
+    }
+    let ph_basex = 0.0;
+    let ph_basey = 1.0;
+    let ph_strip = 0.0;
+    if (param_enum_is("type", "Bottom-to-top")) { ph_basex = 0.0; ph_basey = -1.0; }
+    if (param_enum_is("type", "Left-to-right")) { ph_basex = 1.0; ph_basey = 0.0; }
+    if (param_enum_is("type", "Right-to-left")) { ph_basex = -1.0; ph_basey = 0.0; }
+    if (param_enum_is("type", "Horizontal Strip")) { ph_basex = 0.0; ph_basey = 1.0; ph_strip = 1.0; }
+    if (param_enum_is("type", "Vertical Strip")) { ph_basex = 1.0; ph_basey = 0.0; ph_strip = 1.0; }
+    let ph_ang = radians(clamp(param("angle"), -180.0, 180.0));
+    let ph_ca = cos(ph_ang);
+    let ph_sa = sin(ph_ang);
+    let ph_dirx = ph_basex * ph_ca - ph_basey * ph_sa;
+    let ph_diry = ph_basex * ph_sa + ph_basey * ph_ca;
+    let ph_ext = max(0.5 * (abs(ph_dirx) + abs(ph_diry)), 0.0001);
+    let ph_proj = (ph_lu - 0.5) * ph_dirx + (ph_lv - 0.5) * ph_diry;
+    let ph_coord = 0.5 + ph_proj / (2.0 * ph_ext);
+    if (ph_strip > 0.5) {
+      ph_coord = abs(ph_proj) / ph_ext;
+    }
+    let ph_sz = clamp(param("size"), 0.0, 100.0) / 100.0;
+    if (ph_sz > 0.000001) {
+      ph_mask = 1.0 - smoothstep(0.0, ph_sz, clamp(ph_coord, 0.0, 1.0));
+    } else {
+      ph_mask = 0.0;
+    }
+  }
+
+  // Highlight protection scales the filter weight on Rec.709 luma 0.5..1.0.
+  let ph_luma = 0.2126 * ph_sr + 0.7152 * ph_sg + 0.0722 * ph_sb;
+  let ph_hp = 1.0 - ph_phld * smoothstep(0.5, 1.0, ph_luma);
+  let ph_wf = ph_mask * ph_opac * ph_hp;
+  let ph_wfinal = ph_wf * (1.0 - ph_mix);
+  let ph_gain = ph_ev * ph_nd;
+
+  if (param_enum_is("view", "Grad")) {
+    // Diagnostic gel gradient layer over black, weighted by mask, opacity and highlight protection.
+    let ph_lr = clamp(ph_tr * ph_gain, 0.0, 1.0);
+    let ph_lg = clamp(ph_tg * ph_gain, 0.0, 1.0);
+    let ph_lb = clamp(ph_tb * ph_gain, 0.0, 1.0);
+    r = ph_lr * ph_wf * ph_a;
+    g = ph_lg * ph_wf * ph_a;
+    b = ph_lb * ph_wf * ph_a;
+    a = ph_a;
+  } else {
+    // Multiplicative photographic filter: source * effective tint * 2^exposure * 2^-ND.
+    let ph_tonr = clamp(ph_sr * ph_tr * ph_gain, 0.0, 1.0);
+    let ph_tong = clamp(ph_sg * ph_tg * ph_gain, 0.0, 1.0);
+    let ph_tonb = clamp(ph_sb * ph_tb * ph_gain, 0.0, 1.0);
+    let ph_or = clamp(mix(ph_sr, ph_tonr, ph_wfinal), 0.0, 1.0);
+    let ph_og = clamp(mix(ph_sg, ph_tong, ph_wfinal), 0.0, 1.0);
+    let ph_ob = clamp(mix(ph_sb, ph_tonb, ph_wfinal), 0.0, 1.0);
+
+    // Optional matte restriction (simplified Pixel Chooser stand-in).
+    if (param_bool("use_matte")) {
+      let ph_ma = clamp(input_a("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+      let ph_minv = (ph_ma > 0.0) ? 1.0 / ph_ma : 0.0;
+      let ph_mr0 = clamp(input_r("matte", x, y, 0.0, 0.0) * ph_minv, 0.0, 1.0);
+      let ph_mg0 = clamp(input_g("matte", x, y, 0.0, 0.0) * ph_minv, 0.0, 1.0);
+      let ph_mb0 = clamp(input_b("matte", x, y, 0.0, 0.0) * ph_minv, 0.0, 1.0);
+      let ph_mmask = clamp((0.2126 * ph_mr0 + 0.7152 * ph_mg0 + 0.0722 * ph_mb0) * ph_ma, 0.0, 1.0);
+      ph_or = mix(ph_sr, ph_or, ph_mmask);
+      ph_og = mix(ph_sg, ph_og, ph_mmask);
+      ph_ob = mix(ph_sb, ph_ob, ph_mmask);
+    }
+    r = clamp(ph_or, 0.0, 1.0) * ph_a;
+    g = clamp(ph_og, 0.0, 1.0) * ph_a;
+    b = clamp(ph_ob, 0.0, 1.0) * ph_a;
+    a = ph_a;
+  }
+}

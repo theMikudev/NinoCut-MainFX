@@ -1,0 +1,312 @@
+// BCC+ Ripple Dissolve (slug bcc_ripple_dissolve_2) - NinoCut MainFX (v3, clean-room)
+// Two-input transition with up to three independent ripple origins, animated or static
+// centres, nine waveforms (shape + 14-spectrum hybrid), distortion, twirl modes, stretch,
+// global scaling, pin width, crest light with blend modes + ambient, film glow, apply-to
+// modes, Color Correct and ease tuning. Single pass, bounded nearest taps, exact 0/1 early-outs.
+output rgba8;
+
+fn rd2_luma(rr, gg, bb) = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
+fn rd2_cpos(is_anim, u, c, st, en, ease) = (is_anim < 0.5) ? c : mix(st, en, mix(u, u * u * (3.0 - 2.0 * u), ease));
+fn rd2_corner(cx, cy, w, h) = max(max(hypot(cx, cy), hypot(w - cx, cy)), max(hypot(cx, h - cy), hypot(w - cx, h - cy)));
+fn rd2_cyc(ph) = fract(ph / 6.28318530718);
+fn rd2_circ(ph) = sqrt(max(1.0 - (2.0 * rd2_cyc(ph) - 1.0) * (2.0 * rd2_cyc(ph) - 1.0), 0.0));
+fn rd2_shapeval(shape, ph) = (shape < 0.5) ? sin(ph) : ((shape < 1.5) ? (1.0 - 4.0 * abs(rd2_cyc(ph) - 0.5)) : ((shape < 2.5) ? ((rd2_cyc(ph) < 0.5) ? 1.0 : -1.0) : ((shape < 3.5) ? (2.0 * rd2_cyc(ph) - 1.0) : ((shape < 4.5) ? (2.0 * rd2_circ(ph) - 1.0) : ((shape < 5.5) ? rd2_circ(ph) : ((shape < 6.5) ? (-rd2_circ(ph)) : ((shape < 7.5) ? ((rd2_cyc(ph) < 0.5) ? sin(6.28318530718 * rd2_cyc(ph)) : 0.0) : 0.0)))))));
+fn rd2_sp1(ph, idx) = (sin(ph + idx * 0.7) + 0.5 * sin(2.0 * ph + idx * 1.3) + 0.25 * sin(3.0 * ph + idx * 2.1)) / 1.65;
+fn rd2_spec(ph, hyb) = mix(rd2_sp1(ph, clamp(floor(max(hyb, 1.0)), 1.0, 14.0)), rd2_sp1(ph, clamp(floor(max(hyb, 1.0)) + 1.0, 1.0, 14.0)), fract(max(hyb, 1.0)));
+fn rd2_wave(shape, ph, hyb, bstr, dist) = (shape > 7.5) ? rd2_spec(ph + dist * 0.015 * sin(2.0 * ph), hyb) : mix(rd2_shapeval(shape, ph + dist * 0.015 * sin(2.0 * ph)), rd2_spec(ph + dist * 0.015 * sin(2.0 * ph), hyb), bstr);
+fn rd2_lblend(fb, fs, fm) = (fm < 0.5) ? min(1.0, fb + fs) : ((fm < 1.5) ? (1.0 - (1.0 - fb) * (1.0 - fs)) : ((fm < 2.5) ? (fb * fs) : ((fm < 3.5) ? ((fb < 0.5) ? (2.0 * fb * fs) : (1.0 - 2.0 * (1.0 - fb) * (1.0 - fs))) : ((fm < 4.5) ? ((fs < 0.5) ? (fb - (1.0 - 2.0 * fs) * fb * (1.0 - fb)) : (fb + (2.0 * fs - 1.0) * (sqrt(max(fb, 0.0)) - fb))) : ((fs < 0.5) ? (2.0 * fb * fs) : (1.0 - 2.0 * (1.0 - fb) * (1.0 - fs)))))));
+
+shader {
+  let rd2_raw = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  if (param_enum_is("animation", "Auto")) {
+    let rd2_tot = duration * fps;
+    rd2_raw = (rd2_tot > 1.000001) ? clamp(frame / (rd2_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  if (rd2_raw <= 0.000001) {
+    r = r; g = g; b = b; a = a;
+  } else if (rd2_raw >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    let rd2_ei = clamp(param("ease_in"), 0.0, 100.0) / 100.0;
+    let rd2_em = clamp(param("ease_mid"), 0.0, 100.0) / 100.0;
+    let rd2_eo = clamp(param("ease_out"), 0.0, 100.0) / 100.0;
+    let rd2_u1 = mix(rd2_raw, rd2_raw * rd2_raw, rd2_ei);
+    let rd2_u2 = mix(rd2_u1, 1.0 - (1.0 - rd2_u1) * (1.0 - rd2_u1), rd2_eo);
+    let rd2_env = pow(max(4.0 * rd2_u2 * (1.0 - rd2_u2), 0.0), mix(1.0, 0.45, rd2_em));
+    let rd2_dd = max(clamp(param("dissolve_duration"), 0.0, 100.0) / 100.0, 0.0001);
+    let rd2_d = clamp(0.5 + (rd2_u2 - 0.5) / rd2_dd, 0.0, 1.0);
+    let rd2_short = max(min(width, height), 1.0);
+
+    let rd2_grad = clamp(param("global_radius"), 10.0, 300.0) / 100.0;
+    let rd2_gh = clamp(param("global_height"), 10.0, 300.0) / 100.0;
+    let rd2_gp = clamp(param("global_perp_height"), 10.0, 300.0) / 100.0;
+    let rd2_gw = clamp(param("global_wave_width"), 10.0, 300.0) / 100.0;
+    let rd2_gph = radians(clamp(param("global_phase"), -360.0, 360.0));
+    let rd2_shape = param_enum("waveform_shape");
+    let rd2_hyb = clamp(param("spectrum_hybrid"), 0.0, 140.0) / 10.0;
+    let rd2_bstr = clamp(param("spectrum_blend_strength"), 0.0, 100.0) / 100.0;
+    let rd2_dist = clamp(param("wave_distortion"), -100.0, 100.0);
+    let rd2_twirl = param_enum("twirl_perp_height");
+    let rd2_intmode = param_enum("intensity");
+    let rd2_imult = (rd2_intmode < 0.5) ? 0.1 : ((rd2_intmode > 1.5) ? 10.0 : 1.0);
+    let rd2_stretch = clamp(param("stretch"), 0.0, 100.0) / 100.0;
+    let rd2_sang = radians(clamp(param("stretch_angle"), -180.0, 180.0));
+    let rd2_sc = cos(rd2_sang);
+    let rd2_ss = sin(rd2_sang);
+    let rd2_stk = 1.0 + 0.75 * rd2_stretch;
+    let rd2_pinpx = clamp(param("pin_width"), 0.0, 100.0) / 100.0 * 0.22 * rd2_short;
+    let rd2_maxoff = 0.12 * rd2_short;
+    let rd2_pin = 1.0;
+    if (rd2_pinpx > 0.0001) {
+      rd2_pin = smoothstep(0.0, rd2_pinpx, x) * smoothstep(0.0, rd2_pinpx, (width - 1.0) - x) * smoothstep(0.0, rd2_pinpx, y) * smoothstep(0.0, rd2_pinpx, (height - 1.0) - y);
+    }
+
+    // Ripple 1 centre (always active).
+    let rd2_c1px = clamp(rd2_cpos(param_enum("point1_anim"), rd2_u2, param_x("center1"), param_x("center1_start"), param_x("center1_end"), clamp(param("center1_ease"), 0.0, 100.0) / 100.0), 0.0, 1.0) * (width - 1.0);
+    let rd2_c1py = clamp(rd2_cpos(param_enum("point1_anim"), rd2_u2, param_y("center1"), param_y("center1_start"), param_y("center1_end"), clamp(param("center1_ease"), 0.0, 100.0) / 100.0), 0.0, 1.0) * (height - 1.0);
+    let rd2_dx1 = x - rd2_c1px;
+    let rd2_dy1 = y - rd2_c1py;
+    let rd2_au1 = (rd2_dx1 * rd2_sc + rd2_dy1 * rd2_ss) / rd2_stk;
+    let rd2_sv1 = -rd2_dx1 * rd2_ss + rd2_dy1 * rd2_sc;
+    let rd2_rw1 = hypot(rd2_au1, rd2_sv1);
+    let rd2_r1 = hypot(rd2_dx1, rd2_dy1);
+    let rd2_gx1 = (rd2_rw1 > 0.0001) ? (((rd2_au1 / rd2_stk) * rd2_sc - rd2_sv1 * rd2_ss) / rd2_rw1) : 0.0;
+    let rd2_gy1 = (rd2_rw1 > 0.0001) ? (((rd2_au1 / rd2_stk) * rd2_ss + rd2_sv1 * rd2_sc) / rd2_rw1) : 0.0;
+    let rd2_peak1 = max(rd2_corner(rd2_c1px, rd2_c1py, width - 1.0, height - 1.0) * clamp(param("r1_radius_peak"), 1.0, 300.0) / 100.0 * rd2_grad, 1.0);
+    let rd2_front1 = rd2_peak1 * clamp(rd2_u2 * 2.0, 0.0, 1.0);
+    let rd2_inr1 = clamp(param("r1_inside_radius"), 0.0, 100.0) / 100.0 * rd2_front1;
+    let rd2_fd1 = max(rd2_front1 - rd2_inr1, 0.25 * rd2_front1) * (0.06 + 0.55 * clamp(param("r1_falloff"), 0.0, 100.0) / 100.0);
+    let rd2_reg1 = clamp(((rd2_inr1 > 0.0001) ? smoothstep(rd2_inr1 - rd2_fd1, rd2_inr1 + rd2_fd1, rd2_r1) : 1.0) * (1.0 - smoothstep(rd2_front1 - rd2_fd1, rd2_front1 + rd2_fd1, rd2_r1)), 0.0, 1.0);
+    let rd2_wl1 = max(2.0, clamp(param("r1_wave_width"), 1.0, 200.0) / 100.0 * 0.30 * rd2_short * rd2_gw * (1.0 + clamp(param("r1_width_pct_increase"), 0.0, 300.0) / 100.0 * rd2_u2));
+    let rd2_trv1 = rd2_u2 * (clamp(param("r1_speed"), -300.0, 300.0) / 100.0) * (1.0 - 0.5 * clamp(param("r1_speed_decel"), 0.0, 100.0) / 100.0 * rd2_u2);
+    let rd2_ph1 = 6.28318530718 * (rd2_rw1 / rd2_wl1 - rd2_trv1) + radians(clamp(param("r1_phase"), -360.0, 360.0)) + rd2_gph;
+    let rd2_wv1 = rd2_wave(rd2_shape, rd2_ph1, rd2_hyb, rd2_bstr, rd2_dist);
+    let rd2_cv1 = cos(rd2_ph1);
+    let rd2_tw1 = (rd2_twirl < 0.5) ? 1.0 : ((rd2_twirl < 1.5) ? (1.0 + 1.5 * clamp(rd2_r1 / rd2_peak1, 0.0, 2.0)) : ((rd2_twirl < 2.5) ? (1.0 + 3.0 * clamp(rd2_r1 / rd2_peak1, 0.0, 2.0)) : (1.0 + 5.0 * clamp(rd2_r1 / rd2_peak1, 0.0, 2.0))));
+    let rd2_ar1 = clamp(param("r1_height"), 0.0, 300.0) / 100.0 * rd2_gh * rd2_imult * rd2_env * rd2_reg1 * rd2_pin * rd2_wl1 * 0.55;
+    let rd2_ap1 = clamp(param("r1_perpendicular_height"), 0.0, 300.0) / 100.0 * rd2_gp * rd2_imult * rd2_env * rd2_reg1 * rd2_pin * rd2_wl1 * 0.35 * rd2_tw1;
+    let rd2_ddx = clamp(rd2_gx1 * rd2_wv1 * rd2_ar1 - rd2_gy1 * rd2_cv1 * rd2_ap1, -rd2_maxoff, rd2_maxoff);
+    let rd2_ddy = clamp(rd2_gy1 * rd2_wv1 * rd2_ar1 + rd2_gx1 * rd2_cv1 * rd2_ap1, -rd2_maxoff, rd2_maxoff);
+
+    if (param_bool("ripple2_enable")) {
+      let rd2_c2px = param_bool("ripple2_link_center") ? rd2_c1px : clamp(rd2_cpos(param_enum("point2_anim"), rd2_u2, param_x("center2"), param_x("center2_start"), param_x("center2_end"), clamp(param("center2_ease"), 0.0, 100.0) / 100.0), 0.0, 1.0) * (width - 1.0);
+      let rd2_c2py = param_bool("ripple2_link_center") ? rd2_c1py : clamp(rd2_cpos(param_enum("point2_anim"), rd2_u2, param_y("center2"), param_y("center2_start"), param_y("center2_end"), clamp(param("center2_ease"), 0.0, 100.0) / 100.0), 0.0, 1.0) * (height - 1.0);
+      let rd2_dx2 = x - rd2_c2px;
+      let rd2_dy2 = y - rd2_c2py;
+      let rd2_au2 = (rd2_dx2 * rd2_sc + rd2_dy2 * rd2_ss) / rd2_stk;
+      let rd2_sv2 = -rd2_dx2 * rd2_ss + rd2_dy2 * rd2_sc;
+      let rd2_rw2 = hypot(rd2_au2, rd2_sv2);
+      let rd2_r2 = hypot(rd2_dx2, rd2_dy2);
+      let rd2_gx2 = (rd2_rw2 > 0.0001) ? (((rd2_au2 / rd2_stk) * rd2_sc - rd2_sv2 * rd2_ss) / rd2_rw2) : 0.0;
+      let rd2_gy2 = (rd2_rw2 > 0.0001) ? (((rd2_au2 / rd2_stk) * rd2_ss + rd2_sv2 * rd2_sc) / rd2_rw2) : 0.0;
+      let rd2_peak2 = max(rd2_corner(rd2_c2px, rd2_c2py, width - 1.0, height - 1.0) * clamp(param("r2_radius_peak"), 1.0, 300.0) / 100.0 * rd2_grad, 1.0);
+      let rd2_front2 = rd2_peak2 * clamp(rd2_u2 * 2.0, 0.0, 1.0);
+      let rd2_inr2 = clamp(param("r2_inside_radius"), 0.0, 100.0) / 100.0 * rd2_front2;
+      let rd2_fd2 = max(rd2_front2 - rd2_inr2, 0.25 * rd2_front2) * (0.06 + 0.55 * clamp(param("r2_falloff"), 0.0, 100.0) / 100.0);
+      let rd2_reg2 = clamp(((rd2_inr2 > 0.0001) ? smoothstep(rd2_inr2 - rd2_fd2, rd2_inr2 + rd2_fd2, rd2_r2) : 1.0) * (1.0 - smoothstep(rd2_front2 - rd2_fd2, rd2_front2 + rd2_fd2, rd2_r2)), 0.0, 1.0);
+      let rd2_wl2 = max(2.0, clamp(param("r2_wave_width"), 1.0, 200.0) / 100.0 * 0.30 * rd2_short * rd2_gw * (1.0 + clamp(param("r2_width_pct_increase"), 0.0, 300.0) / 100.0 * rd2_u2));
+      let rd2_trv2 = rd2_u2 * (clamp(param("r2_speed"), -300.0, 300.0) / 100.0) * (1.0 - 0.5 * clamp(param("r2_speed_decel"), 0.0, 100.0) / 100.0 * rd2_u2);
+      let rd2_ph2 = 6.28318530718 * (rd2_rw2 / rd2_wl2 - rd2_trv2) + radians(clamp(param("r2_phase"), -360.0, 360.0)) + rd2_gph;
+      let rd2_wv2 = rd2_wave(rd2_shape, rd2_ph2, rd2_hyb, rd2_bstr, rd2_dist);
+      let rd2_cv2 = cos(rd2_ph2);
+      let rd2_tw2 = (rd2_twirl < 0.5) ? 1.0 : ((rd2_twirl < 1.5) ? (1.0 + 1.5 * clamp(rd2_r2 / rd2_peak2, 0.0, 2.0)) : ((rd2_twirl < 2.5) ? (1.0 + 3.0 * clamp(rd2_r2 / rd2_peak2, 0.0, 2.0)) : (1.0 + 5.0 * clamp(rd2_r2 / rd2_peak2, 0.0, 2.0))));
+      let rd2_ar2 = clamp(param("r2_height"), 0.0, 300.0) / 100.0 * rd2_gh * rd2_imult * rd2_env * rd2_reg2 * rd2_pin * rd2_wl2 * 0.55;
+      let rd2_ap2 = clamp(param("r2_perpendicular_height"), 0.0, 300.0) / 100.0 * rd2_gp * rd2_imult * rd2_env * rd2_reg2 * rd2_pin * rd2_wl2 * 0.35 * rd2_tw2;
+      rd2_ddx = clamp(rd2_ddx + clamp(rd2_gx2 * rd2_wv2 * rd2_ar2 - rd2_gy2 * rd2_cv2 * rd2_ap2, -rd2_maxoff, rd2_maxoff), -rd2_maxoff, rd2_maxoff);
+      rd2_ddy = clamp(rd2_ddy + clamp(rd2_gy2 * rd2_wv2 * rd2_ar2 + rd2_gx2 * rd2_cv2 * rd2_ap2, -rd2_maxoff, rd2_maxoff), -rd2_maxoff, rd2_maxoff);
+    }
+
+    if (param_bool("ripple3_enable")) {
+      let rd2_c3px = param_bool("ripple3_link_center") ? rd2_c1px : clamp(rd2_cpos(param_enum("point3_anim"), rd2_u2, param_x("center3"), param_x("center3_start"), param_x("center3_end"), clamp(param("center3_ease"), 0.0, 100.0) / 100.0), 0.0, 1.0) * (width - 1.0);
+      let rd2_c3py = param_bool("ripple3_link_center") ? rd2_c1py : clamp(rd2_cpos(param_enum("point3_anim"), rd2_u2, param_y("center3"), param_y("center3_start"), param_y("center3_end"), clamp(param("center3_ease"), 0.0, 100.0) / 100.0), 0.0, 1.0) * (height - 1.0);
+      let rd2_dx3 = x - rd2_c3px;
+      let rd2_dy3 = y - rd2_c3py;
+      let rd2_au3 = (rd2_dx3 * rd2_sc + rd2_dy3 * rd2_ss) / rd2_stk;
+      let rd2_sv3 = -rd2_dx3 * rd2_ss + rd2_dy3 * rd2_sc;
+      let rd2_rw3 = hypot(rd2_au3, rd2_sv3);
+      let rd2_r3 = hypot(rd2_dx3, rd2_dy3);
+      let rd2_gx3 = (rd2_rw3 > 0.0001) ? (((rd2_au3 / rd2_stk) * rd2_sc - rd2_sv3 * rd2_ss) / rd2_rw3) : 0.0;
+      let rd2_gy3 = (rd2_rw3 > 0.0001) ? (((rd2_au3 / rd2_stk) * rd2_ss + rd2_sv3 * rd2_sc) / rd2_rw3) : 0.0;
+      let rd2_peak3 = max(rd2_corner(rd2_c3px, rd2_c3py, width - 1.0, height - 1.0) * clamp(param("r3_radius_peak"), 1.0, 300.0) / 100.0 * rd2_grad, 1.0);
+      let rd2_front3 = rd2_peak3 * clamp(rd2_u2 * 2.0, 0.0, 1.0);
+      let rd2_inr3 = clamp(param("r3_inside_radius"), 0.0, 100.0) / 100.0 * rd2_front3;
+      let rd2_fd3 = max(rd2_front3 - rd2_inr3, 0.25 * rd2_front3) * (0.06 + 0.55 * clamp(param("r3_falloff"), 0.0, 100.0) / 100.0);
+      let rd2_reg3 = clamp(((rd2_inr3 > 0.0001) ? smoothstep(rd2_inr3 - rd2_fd3, rd2_inr3 + rd2_fd3, rd2_r3) : 1.0) * (1.0 - smoothstep(rd2_front3 - rd2_fd3, rd2_front3 + rd2_fd3, rd2_r3)), 0.0, 1.0);
+      let rd2_wl3 = max(2.0, clamp(param("r3_wave_width"), 1.0, 200.0) / 100.0 * 0.30 * rd2_short * rd2_gw * (1.0 + clamp(param("r3_width_pct_increase"), 0.0, 300.0) / 100.0 * rd2_u2));
+      let rd2_trv3 = rd2_u2 * (clamp(param("r3_speed"), -300.0, 300.0) / 100.0) * (1.0 - 0.5 * clamp(param("r3_speed_decel"), 0.0, 100.0) / 100.0 * rd2_u2);
+      let rd2_ph3 = 6.28318530718 * (rd2_rw3 / rd2_wl3 - rd2_trv3) + radians(clamp(param("r3_phase"), -360.0, 360.0)) + rd2_gph;
+      let rd2_wv3 = rd2_wave(rd2_shape, rd2_ph3, rd2_hyb, rd2_bstr, rd2_dist);
+      let rd2_cv3 = cos(rd2_ph3);
+      let rd2_tw3 = (rd2_twirl < 0.5) ? 1.0 : ((rd2_twirl < 1.5) ? (1.0 + 1.5 * clamp(rd2_r3 / rd2_peak3, 0.0, 2.0)) : ((rd2_twirl < 2.5) ? (1.0 + 3.0 * clamp(rd2_r3 / rd2_peak3, 0.0, 2.0)) : (1.0 + 5.0 * clamp(rd2_r3 / rd2_peak3, 0.0, 2.0))));
+      let rd2_ar3 = clamp(param("r3_height"), 0.0, 300.0) / 100.0 * rd2_gh * rd2_imult * rd2_env * rd2_reg3 * rd2_pin * rd2_wl3 * 0.55;
+      let rd2_ap3 = clamp(param("r3_perpendicular_height"), 0.0, 300.0) / 100.0 * rd2_gp * rd2_imult * rd2_env * rd2_reg3 * rd2_pin * rd2_wl3 * 0.35 * rd2_tw3;
+      rd2_ddx = clamp(rd2_ddx + clamp(rd2_gx3 * rd2_wv3 * rd2_ar3 - rd2_gy3 * rd2_cv3 * rd2_ap3, -rd2_maxoff, rd2_maxoff), -rd2_maxoff, rd2_maxoff);
+      rd2_ddy = clamp(rd2_ddy + clamp(rd2_gy3 * rd2_wv3 * rd2_ar3 + rd2_gx3 * rd2_cv3 * rd2_ap3, -rd2_maxoff, rd2_maxoff), -rd2_maxoff, rd2_maxoff);
+    }
+
+    // Apply Ripple To: one 8-tap nearest-sampling path for every mode.
+    let rd2_amode = param_enum("apply_ripple_to");
+    let rd2_ascl = clamp(param("apply_scale"), 0.0, 300.0) / 100.0;
+    let rd2_osx = 0.0; let rd2_osy = 0.0; let rd2_otx = 0.0; let rd2_oty = 0.0;
+    if (rd2_amode < 0.5) {
+      rd2_osx = rd2_ddx; rd2_osy = rd2_ddy; rd2_otx = rd2_ddx; rd2_oty = rd2_ddy;
+    } else if (rd2_amode < 1.5) {
+      rd2_osx = rd2_ddx * rd2_ascl; rd2_osy = rd2_ddy * rd2_ascl;
+    } else if (rd2_amode < 2.5) {
+      rd2_otx = rd2_ddx * rd2_ascl; rd2_oty = rd2_ddy * rd2_ascl;
+    } else if (rd2_amode < 3.5) {
+      rd2_osx = rd2_ddx * rd2_ascl; rd2_osy = rd2_ddy * rd2_ascl; rd2_otx = rd2_ddx * rd2_ascl; rd2_oty = rd2_ddy * rd2_ascl;
+    }
+    let rd2_sr = input_r("source", x + rd2_osx, y + rd2_osy, 0.0, 0.0);
+    let rd2_sg = input_g("source", x + rd2_osx, y + rd2_osy, 0.0, 0.0);
+    let rd2_sb = input_b("source", x + rd2_osx, y + rd2_osy, 0.0, 0.0);
+    let rd2_sa = clamp(input_a("source", x + rd2_osx, y + rd2_osy, 0.0, 0.0), 0.0, 1.0);
+    let rd2_tr = input_r("to", x + rd2_otx, y + rd2_oty, 0.0, 0.0);
+    let rd2_tg = input_g("to", x + rd2_otx, y + rd2_oty, 0.0, 0.0);
+    let rd2_tb = input_b("to", x + rd2_otx, y + rd2_oty, 0.0, 0.0);
+    let rd2_ta = clamp(input_a("to", x + rd2_otx, y + rd2_oty, 0.0, 0.0), 0.0, 1.0);
+    let rd2_oa = clamp(mix(rd2_sa, rd2_ta, rd2_d), 0.0, 1.0);
+    let rd2_mr = mix(rd2_sr, rd2_tr, rd2_d);
+    let rd2_mg = mix(rd2_sg, rd2_tg, rd2_d);
+    let rd2_mb = mix(rd2_sb, rd2_tb, rd2_d);
+
+    let rd2_amb = clamp(param("ambient_light"), 0.0, 200.0) / 100.0;
+    let rd2_br = rd2_mr * rd2_amb;
+    let rd2_bg = rd2_mg * rd2_amb;
+    let rd2_bb = rd2_mb * rd2_amb;
+    let rd2_hr = rd2_br;
+    let rd2_hg = rd2_bg;
+    let rd2_hb = rd2_bb;
+    let rd2_ll = clamp(param("light_level"), 0.0, 400.0) / 100.0;
+    if (rd2_ll > 0.0001) {
+      let rd2_lang = radians(clamp(param("light_angle"), -360.0, 360.0));
+      let rd2_elev = clamp(param("light_elevation"), 0.0, 200.0) / 100.0;
+      let rd2_lw = mix(0.18, 0.62, clamp(param("light_width"), 0.0, 100.0) / 100.0) * mix(0.7, 1.5, clamp(param("light_focus"), 0.0, 100.0) / 100.0) * mix(0.55, 1.7, clamp(rd2_elev * 0.5, 0.0, 1.0));
+      let rd2_crest = clamp(0.5 + 0.5 * rd2_wv1, 0.0, 1.0);
+      let rd2_bd = (rd2_crest - 1.0) / max(rd2_lw, 0.01);
+      let rd2_bump = exp(-rd2_bd * rd2_bd);
+      let rd2_u1x = (rd2_r1 > 0.0001) ? (rd2_dx1 / rd2_r1) : 0.0;
+      let rd2_u1y = (rd2_r1 > 0.0001) ? (rd2_dy1 / rd2_r1) : 0.0;
+      let rd2_align = clamp(0.55 + 0.45 * (rd2_u1x * cos(rd2_lang) + rd2_u1y * sin(rd2_lang)), 0.05, 1.2);
+      let rd2_lamt = clamp(rd2_ll * rd2_env * rd2_bump * rd2_align * (0.55 + 0.45 * rd2_elev) * rd2_reg1 * rd2_pin, 0.0, 2.0);
+      let rd2_lcr = clamp(param_r("light_color"), 0.0, 1.0);
+      let rd2_lcg = clamp(param_g("light_color"), 0.0, 1.0);
+      let rd2_lcb = clamp(param_b("light_color"), 0.0, 1.0);
+      let rd2_lmode = param_enum("light_blend_mode");
+      let rd2_lam1 = clamp(rd2_lamt, 0.0, 1.0);
+      if (rd2_lmode < 0.5) {
+        rd2_hr = clamp(rd2_br + rd2_lcr * rd2_lamt, 0.0, 1.0);
+        rd2_hg = clamp(rd2_bg + rd2_lcg * rd2_lamt, 0.0, 1.0);
+        rd2_hb = clamp(rd2_bb + rd2_lcb * rd2_lamt, 0.0, 1.0);
+      } else {
+        rd2_hr = mix(clamp(rd2_br, 0.0, 1.0), rd2_lblend(clamp(rd2_br, 0.0, 1.0), rd2_lcr, rd2_lmode), rd2_lam1);
+        rd2_hg = mix(clamp(rd2_bg, 0.0, 1.0), rd2_lblend(clamp(rd2_bg, 0.0, 1.0), rd2_lcg, rd2_lmode), rd2_lam1);
+        rd2_hb = mix(clamp(rd2_bb, 0.0, 1.0), rd2_lblend(clamp(rd2_bb, 0.0, 1.0), rd2_lcb, rd2_lmode), rd2_lam1);
+      }
+    }
+
+    // Film Glow Group: 9 nearest taps (centre + 8-tap elliptical ring) around the dissolved clips.
+    if (param_bool("glow_enable")) {
+      let rd2_gint = clamp(param("glow_intensity"), 0.0, 400.0) / 100.0 * rd2_env;
+      if (rd2_gint > 0.0001) {
+        let rd2_gcolr = clamp(param_r("glow_color"), 0.0, 1.0);
+        let rd2_gcolg = clamp(param_g("glow_color"), 0.0, 1.0);
+        let rd2_gcolb = clamp(param_b("glow_color"), 0.0, 1.0);
+        let rd2_gdesat = clamp(param("glow_desaturation"), 0.0, 100.0) / 100.0;
+        let rd2_gthr = clamp(param("glow_threshold"), 0.0, 100.0) / 100.0;
+        let rd2_gbase = clamp(param("glow_radius"), 0.0, 100.0) / 100.0 * 0.22 * rd2_short;
+        let rd2_grx = rd2_gbase * clamp(param("glow_radius_x"), 0.0, 200.0) / 100.0;
+        let rd2_gry = rd2_gbase * clamp(param("glow_radius_y"), 0.0, 200.0) / 100.0;
+        let rd2_gred = clamp(param("glow_red"), 0.0, 200.0) / 100.0;
+        let rd2_ggrn = clamp(param("glow_green"), 0.0, 200.0) / 100.0;
+        let rd2_gblu = clamp(param("glow_blue"), 0.0, 200.0) / 100.0;
+        let rd2_gaccr = 0.0; let rd2_gaccg = 0.0; let rd2_gaccb = 0.0;
+        for (let rd2_gk = 0.0; rd2_gk < 9.0; rd2_gk += 1.0) {
+          let rd2_gth = (rd2_gk < 0.5) ? 0.0 : ((rd2_gk - 1.0) * 0.78539816339);
+          let rd2_goff = (rd2_gk < 0.5) ? 0.0 : 1.0;
+          let rd2_gqx = x + cos(rd2_gth) * rd2_grx * rd2_goff;
+          let rd2_gqy = y + sin(rd2_gth) * rd2_gry * rd2_goff;
+          let rd2_gsa = clamp(input_a("source", rd2_gqx, rd2_gqy, 0.0, 0.0), 0.0, 1.0);
+          let rd2_gsi = (rd2_gsa > 0.00001) ? (1.0 / rd2_gsa) : 0.0;
+          let rd2_gsr = clamp(input_r("source", rd2_gqx, rd2_gqy, 0.0, 0.0) * rd2_gsi, 0.0, 1.0);
+          let rd2_gsg = clamp(input_g("source", rd2_gqx, rd2_gqy, 0.0, 0.0) * rd2_gsi, 0.0, 1.0);
+          let rd2_gsb = clamp(input_b("source", rd2_gqx, rd2_gqy, 0.0, 0.0) * rd2_gsi, 0.0, 1.0);
+          let rd2_gta = clamp(input_a("to", rd2_gqx, rd2_gqy, 0.0, 0.0), 0.0, 1.0);
+          let rd2_gti = (rd2_gta > 0.00001) ? (1.0 / rd2_gta) : 0.0;
+          let rd2_gtr = clamp(input_r("to", rd2_gqx, rd2_gqy, 0.0, 0.0) * rd2_gti, 0.0, 1.0);
+          let rd2_gtg = clamp(input_g("to", rd2_gqx, rd2_gqy, 0.0, 0.0) * rd2_gti, 0.0, 1.0);
+          let rd2_gtb = clamp(input_b("to", rd2_gqx, rd2_gqy, 0.0, 0.0) * rd2_gti, 0.0, 1.0);
+          let rd2_gsr2 = mix(rd2_gsr, rd2_gtr, rd2_d);
+          let rd2_gsg2 = mix(rd2_gsg, rd2_gtg, rd2_d);
+          let rd2_gsb2 = mix(rd2_gsb, rd2_gtb, rd2_d);
+          let rd2_gl = rd2_luma(rd2_gsr2, rd2_gsg2, rd2_gsb2);
+          let rd2_gm = smoothstep(rd2_gthr, min(rd2_gthr + 0.25, 1.0), rd2_gl);
+          let rd2_gw = ((rd2_gk < 0.5) ? 0.2 : 0.1) * rd2_gm * rd2_gint;
+          rd2_gaccr = rd2_gaccr + rd2_gw * mix(rd2_gl, rd2_gsr2, 1.0 - rd2_gdesat);
+          rd2_gaccg = rd2_gaccg + rd2_gw * mix(rd2_gl, rd2_gsg2, 1.0 - rd2_gdesat);
+          rd2_gaccb = rd2_gaccb + rd2_gw * mix(rd2_gl, rd2_gsb2, 1.0 - rd2_gdesat);
+        }
+        let rd2_glr = rd2_gaccr * rd2_gred * rd2_gcolr;
+        let rd2_glg = rd2_gaccg * rd2_ggrn * rd2_gcolg;
+        let rd2_glb = rd2_gaccb * rd2_gblu * rd2_gcolb;
+        rd2_hr = 1.0 - (1.0 - clamp(rd2_hr, 0.0, 1.0)) * (1.0 - clamp(rd2_glr, 0.0, 1.0));
+        rd2_hg = 1.0 - (1.0 - clamp(rd2_hg, 0.0, 1.0)) * (1.0 - clamp(rd2_glg, 0.0, 1.0));
+        rd2_hb = 1.0 - (1.0 - clamp(rd2_hb, 0.0, 1.0)) * (1.0 - clamp(rd2_glb, 0.0, 1.0));
+      }
+    }
+
+    let rd2_fr = clamp(rd2_hr, 0.0, 1.0) * min(1.0, rd2_oa);
+    let rd2_fg = clamp(rd2_hg, 0.0, 1.0) * min(1.0, rd2_oa);
+    let rd2_fb = clamp(rd2_hb, 0.0, 1.0) * min(1.0, rd2_oa);
+    if (param_bool("color_correct_enable") && rd2_oa > 0.000001) {
+      let rd2_inva = 1.0 / rd2_oa;
+      let rd2_gr = clamp(rd2_fr * rd2_inva, 0.0, 1.0);
+      let rd2_gg = clamp(rd2_fg * rd2_inva, 0.0, 1.0);
+      let rd2_gb = clamp(rd2_fb * rd2_inva, 0.0, 1.0);
+      let rd2_hue = clamp(param("hue"), -180.0, 180.0);
+      let rd2_sat = clamp(param("saturation"), 0.0, 400.0) / 100.0;
+      let rd2_bri = clamp(param("brightness"), -100.0, 100.0) / 100.0;
+      let rd2_con = clamp(param("contrast"), 0.0, 400.0) / 100.0;
+      let rd2_gam = clamp(param("gamma"), 0.1, 4.0);
+      let rd2_tmp = clamp(param("temperature"), -100.0, 100.0) / 100.0;
+      let rd2_cm = clamp(param("cyan_magenta"), -100.0, 100.0) / 100.0;
+      let rd2_grg = clamp(param("red"), 0.0, 400.0) / 100.0;
+      let rd2_ggg = clamp(param("green"), 0.0, 400.0) / 100.0;
+      let rd2_gbg = clamp(param("blue"), 0.0, 400.0) / 100.0;
+      let rd2_xr = rd2_gr * rd2_grg * (1.0 + 0.20 * rd2_tmp) + 0.10 * rd2_cm;
+      let rd2_xg = rd2_gg * rd2_ggg - 0.10 * rd2_cm;
+      let rd2_xb = rd2_gb * rd2_gbg * (1.0 - 0.20 * rd2_tmp) + 0.10 * rd2_cm;
+      let rd2_lum = 0.213 * rd2_xr + 0.715 * rd2_xg + 0.072 * rd2_xb;
+      rd2_xr = mix(rd2_lum, rd2_xr, rd2_sat);
+      rd2_xg = mix(rd2_lum, rd2_xg, rd2_sat);
+      rd2_xb = mix(rd2_lum, rd2_xb, rd2_sat);
+      if (abs(rd2_hue) > 0.0001) {
+        let rd2_ha = radians(rd2_hue);
+        let rd2_hc = cos(rd2_ha);
+        let rd2_hs = sin(rd2_ha);
+        let rd2_hrr = (0.213 + rd2_hc * 0.787 - rd2_hs * 0.213) * rd2_xr + (0.715 - rd2_hc * 0.715 - rd2_hs * 0.715) * rd2_xg + (0.072 - rd2_hc * 0.072 + rd2_hs * 0.928) * rd2_xb;
+        let rd2_hgg = (0.213 - rd2_hc * 0.213 + rd2_hs * 0.143) * rd2_xr + (0.715 + rd2_hc * 0.285 + rd2_hs * 0.140) * rd2_xg + (0.072 - rd2_hc * 0.072 - rd2_hs * 0.283) * rd2_xb;
+        let rd2_hbb = (0.213 - rd2_hc * 0.213 - rd2_hs * 0.787) * rd2_xr + (0.715 - rd2_hc * 0.715 + rd2_hs * 0.715) * rd2_xg + (0.072 + rd2_hc * 0.928 + rd2_hs * 0.072) * rd2_xb;
+        rd2_xr = rd2_hrr;
+        rd2_xg = rd2_hgg;
+        rd2_xb = rd2_hbb;
+      }
+      rd2_xr = (rd2_xr + rd2_bri - 0.5) * rd2_con + 0.5;
+      rd2_xg = (rd2_xg + rd2_bri - 0.5) * rd2_con + 0.5;
+      rd2_xb = (rd2_xb + rd2_bri - 0.5) * rd2_con + 0.5;
+      rd2_xr = pow(max(rd2_xr, 0.0), 1.0 / rd2_gam);
+      rd2_xg = pow(max(rd2_xg, 0.0), 1.0 / rd2_gam);
+      rd2_xb = pow(max(rd2_xb, 0.0), 1.0 / rd2_gam);
+      rd2_fr = clamp(rd2_xr, 0.0, 1.0) * rd2_oa;
+      rd2_fg = clamp(rd2_xg, 0.0, 1.0) * rd2_oa;
+      rd2_fb = clamp(rd2_xb, 0.0, 1.0) * rd2_oa;
+    }
+    r = clamp(rd2_fr, 0.0, rd2_oa);
+    g = clamp(rd2_fg, 0.0, rd2_oa);
+    b = clamp(rd2_fb, 0.0, rd2_oa);
+    a = rd2_oa;
+  }
+}

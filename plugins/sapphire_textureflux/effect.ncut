@@ -1,0 +1,290 @@
+// TextureFlux - NinoCut MainFX (v3)
+// Clean-room remake of Boris FX Sapphire 2027 TextureFlux (S_TextureFlux) from public documentation.
+// Fluctuating liquid/cellular texture: smooth 3D-noise bubble warp field (Bubble Amount/Smooth, Rotate Warp Dir,
+// Morph Speed/vector) drives a bounded fBm field; analytic bubble profile, optional analytic low-pass Filter,
+// five-stop colour ramp, grade, combine and mask. No source resampling or sampling loops.
+output rgba8;
+
+fn tf_ramp(a0, a1, a2, a3, a4, tt, f1, f2, f3) =
+  ((f1 < 0.5) && (f2 < 0.5) && (f3 < 0.5)) ? mix(a0, a4, tt) :
+  ((f1 > 0.5) && (f2 < 0.5) && (f3 < 0.5)) ? ((tt < 0.5) ? mix(a0, a1, tt * 2.0) : mix(a1, a4, (tt - 0.5) * 2.0)) :
+  ((f1 < 0.5) && (f2 > 0.5) && (f3 < 0.5)) ? ((tt < 0.5) ? mix(a0, a2, tt * 2.0) : mix(a2, a4, (tt - 0.5) * 2.0)) :
+  ((f1 < 0.5) && (f2 < 0.5) && (f3 > 0.5)) ? ((tt < 0.5) ? mix(a0, a3, tt * 2.0) : mix(a3, a4, (tt - 0.5) * 2.0)) :
+  (f3 < 0.5) ? ((tt < 0.33333334) ? mix(a0, a1, tt * 3.0) : ((tt < 0.6666667) ? mix(a1, a2, (tt - 0.33333334) * 3.0) : mix(a2, a4, (tt - 0.6666667) * 3.0))) :
+  (f2 < 0.5) ? ((tt < 0.33333334) ? mix(a0, a1, tt * 3.0) : ((tt < 0.6666667) ? mix(a1, a3, (tt - 0.33333334) * 3.0) : mix(a3, a4, (tt - 0.6666667) * 3.0))) :
+  (f1 < 0.5) ? ((tt < 0.33333334) ? mix(a0, a2, tt * 3.0) : ((tt < 0.6666667) ? mix(a2, a3, (tt - 0.33333334) * 3.0) : mix(a3, a4, (tt - 0.6666667) * 3.0))) :
+  ((tt < 0.25) ? mix(a0, a1, tt * 4.0) : ((tt < 0.5) ? mix(a1, a2, (tt - 0.25) * 4.0) : ((tt < 0.75) ? mix(a2, a3, (tt - 0.5) * 4.0) : mix(a3, a4, (tt - 0.75) * 4.0))));
+
+// Pass 1-3: optional Mask input -> monochrome matte (Luma of straight RGB, or Alpha), 5-tap separable blur.
+pass tf_mask_prep : rgba32f {
+  let tf_mp = 0.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    let tf_mpa = clamp(input_a("mask", x, y, 0.0, 0.0), 0.0, 1.0);
+    if (param_enum_is("mask_use", "Alpha")) {
+      tf_mp = tf_mpa;
+    } else {
+      let tf_minv = (tf_mpa > 0.00001) ? (1.0 / tf_mpa) : 0.0;
+      let tf_mr = clamp(input_r("mask", x, y, 0.0, 0.0) * tf_minv, 0.0, 1.0);
+      let tf_mg = clamp(input_g("mask", x, y, 0.0, 0.0) * tf_minv, 0.0, 1.0);
+      let tf_mb = clamp(input_b("mask", x, y, 0.0, 0.0) * tf_minv, 0.0, 1.0);
+      tf_mp = clamp(0.2126 * tf_mr + 0.7152 * tf_mg + 0.0722 * tf_mb, 0.0, 1.0);
+    }
+  }
+  r = tf_mp;
+  g = tf_mp;
+  b = tf_mp;
+  a = 1.0;
+}
+
+pass tf_mask_h : rgba32f {
+  let tf_mhs = clamp(param("blur_mask"), 0.0, 100.0);
+  let tf_mha = 0.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    if (tf_mhs < 0.0001) {
+      tf_mha = pass_r("tf_mask_prep", 0.0, 0.0, 1.0, 0.0);
+    } else {
+      let tf_mhw = 0.0;
+      for (let tf_mhi = -2.0; tf_mhi <= 2.0; tf_mhi = tf_mhi + 1.0) {
+        let tf_mhwt = exp(-0.5 * tf_mhi * tf_mhi);
+        tf_mhw = tf_mhw + tf_mhwt;
+        tf_mha = tf_mha + tf_mhwt * pass_r("tf_mask_prep", tf_mhi * tf_mhs, 0.0, 1.0, 0.0);
+      }
+      tf_mha = tf_mha / max(tf_mhw, 0.000001);
+    }
+  }
+  r = clamp(tf_mha, 0.0, 1.0);
+  g = clamp(tf_mha, 0.0, 1.0);
+  b = clamp(tf_mha, 0.0, 1.0);
+  a = 1.0;
+}
+
+pass tf_mask_v : rgba32f {
+  let tf_mvs = clamp(param("blur_mask"), 0.0, 100.0);
+  let tf_mva = 0.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    if (tf_mvs < 0.0001) {
+      tf_mva = pass_r("tf_mask_h", 0.0, 0.0, 1.0, 0.0);
+    } else {
+      let tf_mvw = 0.0;
+      for (let tf_mvi = -2.0; tf_mvi <= 2.0; tf_mvi = tf_mvi + 1.0) {
+        let tf_mvwt = exp(-0.5 * tf_mvi * tf_mvi);
+        tf_mvw = tf_mvw + tf_mvwt;
+        tf_mva = tf_mva + tf_mvwt * pass_r("tf_mask_h", 0.0, tf_mvi * tf_mvs, 1.0, 0.0);
+      }
+      tf_mva = tf_mva / max(tf_mvw, 0.000001);
+    }
+  }
+  r = clamp(tf_mva, 0.0, 1.0);
+  g = clamp(tf_mva, 0.0, 1.0);
+  b = clamp(tf_mva, 0.0, 1.0);
+  a = 1.0;
+}
+
+shader {
+  let tf_sr = r;
+  let tf_sg = g;
+  let tf_sb = b;
+  let tf_sa = clamp(a, 0.0, 1.0);
+  let tf_w = max(width, 1.0);
+  let tf_h = max(height, 1.0);
+  let tf_min = min(tf_w, tf_h);
+  let tf_ux = (x - (tf_w - 1.0) * 0.5) / tf_min;
+  let tf_uy = (y - (tf_h - 1.0) * 0.5) / tf_min;
+  let tf_sx = clamp(param_x("shift"), -100.0, 100.0);
+  let tf_sy = clamp(param_y("shift"), -100.0, 100.0);
+
+  // Pattern frequency, seed, Morph Speed and Morph direction (noise drift + z evolution).
+  let tf_oct = clamp(floor(param("octaves") + 0.5), 1.0, 10.0);
+  let tf_fmax = 0.5 * tf_min / pow(2.0, tf_oct - 1.0);
+  let tf_fbase = clamp(min(clamp(param("frequency"), 0.01, 100.0), tf_fmax), 0.001, 100.0);
+  let tf_relx = clamp(param("frequency_rel_x"), 0.01, 100.0);
+  let tf_seed = clamp(param("seed"), 0.0, 10000.0) * 53.0 + 3.0;
+  let tf_ms = clamp(param("morph_speed"), -32.0, 32.0);
+  let tf_mx = clamp(param_x("morph"), -16.0, 16.0);
+  let tf_my = clamp(param_y("morph"), -16.0, 16.0);
+  let tf_mt = tf_ms * time;
+  let tf_ux2 = tf_ux + tf_sx + 0.25 * tf_mx * tf_mt;
+  let tf_uy2 = tf_uy + tf_sy + 0.25 * tf_my * tf_mt;
+  let tf_z = 0.35 * tf_mt;
+
+  // Bubble warp field: two smooth low-frequency 3D noise samples rotated by Rotate Warp Dir.
+  let tf_amt = clamp(param("bubble_amount"), -8.0, 8.0);
+  let tf_sm = clamp(param("bubble_smooth"), 0.008, 8.0);
+  let tf_rot = radians(clamp(param("rotate_warp_dir"), -1440.0, 1440.0));
+  let tf_rc = cos(tf_rot);
+  let tf_rs = sin(tf_rot);
+  let tf_wx = min(tf_fbase * tf_relx * 0.55, tf_fmax);
+  let tf_wy = min(tf_fbase * 0.55, tf_fmax);
+  let tf_w1 = noise3(tf_ux2 * tf_wx + 5.2, tf_uy2 * tf_wy + 1.7, tf_z, tf_seed + 77.0);
+  let tf_w2 = noise3(tf_ux2 * tf_wx - 3.4, tf_uy2 * tf_wy + 8.9, tf_z + 4.1, tf_seed + 113.0);
+  let tf_wa = tf_rc * (tf_w1 - 0.5) - tf_rs * (tf_w2 - 0.5);
+  let tf_wb = tf_rs * (tf_w1 - 0.5) + tf_rc * (tf_w2 - 0.5);
+  let tf_ws = clamp(tf_amt * (0.35 + 1.3 * tf_sm), -6.0, 6.0);
+  let tf_bx = tf_ux2 * tf_fbase * tf_relx + 1.6 * tf_ws * tf_wa;
+  let tf_by = tf_uy2 * tf_fbase + 1.6 * tf_ws * tf_wb;
+
+  // Warped fBm noise field for fluctuating liquid/cellular cells (bounded octaves).
+  let tf_acc = 0.0;
+  let tf_amps = 0.0;
+  let tf_amp = 1.0;
+  let tf_frq = 1.0;
+  for (let tf_i = 0.0; tf_i < tf_oct; tf_i += 1.0) {
+    let tf_zz = tf_z * (1.0 + 0.25 * tf_i) + tf_i * 9.3;
+    tf_acc = tf_acc + tf_amp * noise3(tf_bx * tf_frq, tf_by * tf_frq, tf_zz, tf_seed + tf_i * 17.31);
+    tf_amps = tf_amps + tf_amp;
+    tf_amp = tf_amp * 0.5;
+    tf_frq = tf_frq * 2.0;
+  }
+  let tf_n = clamp((tf_acc / max(tf_amps, 0.0001) - 0.5) * 1.9 + 0.5, 0.0, 1.0);
+
+  // Bubble shaping: positive amount -> dark bubble cores with bright rims; negative -> bright blobs with dark edges.
+  let tf_bub0 = max(sin(3.14159265 * tf_n), 0.0);
+  let tf_bexp = 1.0 / (1.0 + 0.9 * tf_sm);
+  let tf_bub = pow(tf_bub0, tf_bexp);
+  let tf_str = clamp(abs(tf_amt), 0.0, 1.0);
+  let tf_shape = (tf_amt >= 0.0) ? (1.0 - tf_bub) : tf_bub;
+  let tf_t = clamp(mix(tf_n, tf_shape, tf_str), 0.0, 1.0);
+
+  // Filter: analytic low-pass smoothing (no sampling loop).
+  if (param_bool("filter")) {
+    tf_t = clamp(0.5 + (tf_t - 0.5) * 0.72, 0.0, 1.0);
+  }
+
+  // Pre Scale Lights / Pre Offset Darks on the procedural scalar.
+  tf_t = tf_t * clamp(param("pre_scale_lights"), 0.0, 8.0);
+  tf_t = tf_t + clamp(param("pre_offset_darks"), -8.0, 8.0) * (1.0 - clamp(tf_t, 0.0, 1.0));
+  tf_t = clamp(tf_t, 0.0, 1.0);
+
+  // Five-stop colour ramp: Color0 (0) -> Mid Color3 (0.25) -> Mid Color2 (0.5) -> Mid Color1 (0.75) -> Color1 (1).
+  let tf_b1 = clamp(param("brightness1"), 0.0, 8.0);
+  let tf_off0 = clamp(param("offset0"), -8.0, 8.0);
+  let tf_c0r = clamp(param_r("color0") + tf_off0, 0.0, 1.0);
+  let tf_c0g = clamp(param_g("color0") + tf_off0, 0.0, 1.0);
+  let tf_c0b = clamp(param_b("color0") + tf_off0, 0.0, 1.0);
+  let tf_c1r = clamp(param_r("color1") * tf_b1, 0.0, 1.0);
+  let tf_c1g = clamp(param_g("color1") * tf_b1, 0.0, 1.0);
+  let tf_c1b = clamp(param_b("color1") * tf_b1, 0.0, 1.0);
+  let tf_m3r = clamp(param_r("mid_color3"), 0.0, 1.0);
+  let tf_m3g = clamp(param_g("mid_color3"), 0.0, 1.0);
+  let tf_m3b = clamp(param_b("mid_color3"), 0.0, 1.0);
+  let tf_m2r = clamp(param_r("mid_color2"), 0.0, 1.0);
+  let tf_m2g = clamp(param_g("mid_color2"), 0.0, 1.0);
+  let tf_m2b = clamp(param_b("mid_color2"), 0.0, 1.0);
+  let tf_m1r = clamp(param_r("mid_color1"), 0.0, 1.0);
+  let tf_m1g = clamp(param_g("mid_color1"), 0.0, 1.0);
+  let tf_m1b = clamp(param_b("mid_color1"), 0.0, 1.0);
+  let tf_r1 = param_bool("mid_color3_enable") ? 1.0 : 0.0;
+  let tf_r2 = param_bool("mid_color2_enable") ? 1.0 : 0.0;
+  let tf_r3 = param_bool("mid_color1_enable") ? 1.0 : 0.0;
+  let tf_cr = tf_ramp(tf_c0r, tf_m3r, tf_m2r, tf_m1r, tf_c1r, tf_t, tf_r1, tf_r2, tf_r3);
+  let tf_cg = tf_ramp(tf_c0g, tf_m3g, tf_m2g, tf_m1g, tf_c1g, tf_t, tf_r1, tf_r2, tf_r3);
+  let tf_cb = tf_ramp(tf_c0b, tf_m3b, tf_m2b, tf_m1b, tf_c1b, tf_t, tf_r1, tf_r2, tf_r3);
+
+  // Grade: Scale Lights -> Offset Darks -> Hue Shift -> Saturation.
+  let tf_scl = clamp(param("scale_lights"), 0.0, 8.0);
+  tf_cr = tf_cr * tf_scl;
+  tf_cg = tf_cg * tf_scl;
+  tf_cb = tf_cb * tf_scl;
+  let tf_dk = 1.0 - clamp(0.2126 * tf_cr + 0.7152 * tf_cg + 0.0722 * tf_cb, 0.0, 1.0);
+  let tf_od = clamp(param("offset_darks"), -8.0, 2.0) * tf_dk;
+  tf_cr = tf_cr + tf_od;
+  tf_cg = tf_cg + tf_od;
+  tf_cb = tf_cb + tf_od;
+  let tf_hue = clamp(param("hue_shift"), -8.0, 8.0);
+  if (abs(tf_hue) > 0.00001) {
+    let tf_ha = tf_hue * 6.28318530718;
+    let tf_hc = cos(tf_ha);
+    let tf_hs = sin(tf_ha);
+    let tf_hq = 0.57735026919 * tf_hs;
+    let tf_hx = (1.0 + 2.0 * tf_hc) / 3.0;
+    let tf_hb0 = (1.0 - tf_hc) / 3.0;
+    let tf_hm = tf_hb0 - tf_hq;
+    let tf_hp = tf_hb0 + tf_hq;
+    let tf_hr = tf_hx * tf_cr + tf_hm * tf_cg + tf_hp * tf_cb;
+    let tf_hg = tf_hp * tf_cr + tf_hx * tf_cg + tf_hm * tf_cb;
+    let tf_hb = tf_hm * tf_cr + tf_hp * tf_cg + tf_hx * tf_cb;
+    tf_cr = tf_hr;
+    tf_cg = tf_hg;
+    tf_cb = tf_hb;
+  }
+  let tf_sat = clamp(param("saturation"), -2.0, 8.0);
+  let tf_yl = 0.2126 * tf_cr + 0.7152 * tf_cg + 0.0722 * tf_cb;
+  tf_cr = clamp(tf_yl + (tf_cr - tf_yl) * tf_sat, 0.0, 1.0);
+  tf_cg = clamp(tf_yl + (tf_cg - tf_yl) * tf_sat, 0.0, 1.0);
+  tf_cb = clamp(tf_yl + (tf_cb - tf_yl) * tf_sat, 0.0, 1.0);
+
+  // Texture colour already graded (straight, clamped).
+  let tf_tr = clamp(tf_cr, 0.0, 1.0);
+  let tf_tg = clamp(tf_cg, 0.0, 1.0);
+  let tf_tb = clamp(tf_cb, 0.0, 1.0);
+
+  // Background layer: optional background input, else the implicit source.
+  let tf_bgon = input_available("background");
+  let tf_br0 = tf_bgon ? input_r("background", x, y, 0.0, 0.0) : tf_sr;
+  let tf_bg0 = tf_bgon ? input_g("background", x, y, 0.0, 0.0) : tf_sg;
+  let tf_bb0 = tf_bgon ? input_b("background", x, y, 0.0, 0.0) : tf_sb;
+  let tf_ba0 = tf_bgon ? clamp(input_a("background", x, y, 0.0, 0.0), 0.0, 1.0) : tf_sa;
+  let tf_in_all = param_enum_is("input_opacity", "All Opaque");
+  let tf_in_pre = param_enum_is("input_opacity", "As Premult");
+  let tf_bi = (tf_ba0 > 0.00001) ? (1.0 / tf_ba0) : 0.0;
+  let tf_bgr0 = (tf_in_all || tf_in_pre) ? clamp(tf_br0, 0.0, 1.0) : clamp(tf_br0 * tf_bi, 0.0, 1.0);
+  let tf_bgg0 = (tf_in_all || tf_in_pre) ? clamp(tf_bg0, 0.0, 1.0) : clamp(tf_bg0 * tf_bi, 0.0, 1.0);
+  let tf_bgb0 = (tf_in_all || tf_in_pre) ? clamp(tf_bb0, 0.0, 1.0) : clamp(tf_bb0 * tf_bi, 0.0, 1.0);
+  let tf_bgb = clamp(param("bg_brightness"), 0.0, 8.0);
+  let tf_bkr = clamp(tf_bgr0 * tf_bgb, 0.0, 1.0);
+  let tf_bkg = clamp(tf_bgg0 * tf_bgb, 0.0, 1.0);
+  let tf_bkb = clamp(tf_bgb0 * tf_bgb, 0.0, 1.0);
+
+  // Combine texture with Background (straight channels); mode 0 = Texture Only.
+  let tf_cmode = param_enum("combine");
+  let tf_or = tf_tr;
+  let tf_og = tf_tg;
+  let tf_ob = tf_tb;
+  if (tf_cmode == 1.0) {
+    tf_or = tf_tr * tf_bkr;
+    tf_og = tf_tg * tf_bkg;
+    tf_ob = tf_tb * tf_bkb;
+  } else if (tf_cmode == 2.0) {
+    tf_or = tf_tr + tf_bkr;
+    tf_og = tf_tg + tf_bkg;
+    tf_ob = tf_tb + tf_bkb;
+  } else if (tf_cmode == 3.0) {
+    tf_or = tf_tr + tf_bkr - tf_tr * tf_bkr;
+    tf_og = tf_tg + tf_bkg - tf_tg * tf_bkg;
+    tf_ob = tf_tb + tf_bkb - tf_tb * tf_bkb;
+  } else if (tf_cmode == 4.0) {
+    tf_or = abs(tf_tr - tf_bkr);
+    tf_og = abs(tf_tg - tf_bkg);
+    tf_ob = abs(tf_tb - tf_bkb);
+  } else if (tf_cmode == 5.0) {
+    tf_or = (tf_bkr < 0.5) ? (2.0 * tf_bkr * tf_tr) : (1.0 - 2.0 * (1.0 - tf_bkr) * (1.0 - tf_tr));
+    tf_og = (tf_bkg < 0.5) ? (2.0 * tf_bkg * tf_tg) : (1.0 - 2.0 * (1.0 - tf_bkg) * (1.0 - tf_tg));
+    tf_ob = (tf_bkb < 0.5) ? (2.0 * tf_bkb * tf_tb) : (1.0 - 2.0 * (1.0 - tf_bkb) * (1.0 - tf_tb));
+  }
+  tf_or = clamp(tf_or, 0.0, 1.0);
+  tf_og = clamp(tf_og, 0.0, 1.0);
+  tf_ob = clamp(tf_ob, 0.0, 1.0);
+
+  // Output opacity: All Opaque forces alpha 1; Copy From Input copies source alpha.
+  let tf_oa = (param_enum_is("output_opacity", "All Opaque") || tf_in_all) ? 1.0 : tf_sa;
+
+  // Mask blend: white uses the texture result, black keeps the Source clip.
+  let tf_use = param_bool("use_mask") && input_available("mask");
+  if (tf_use) {
+    let tf_sinv = (tf_sa > 0.00001) ? (1.0 / tf_sa) : 0.0;
+    let tf_ssr = (tf_in_all || tf_in_pre) ? clamp(tf_sr, 0.0, 1.0) : clamp(tf_sr * tf_sinv, 0.0, 1.0);
+    let tf_ssg = (tf_in_all || tf_in_pre) ? clamp(tf_sg, 0.0, 1.0) : clamp(tf_sg * tf_sinv, 0.0, 1.0);
+    let tf_ssb = (tf_in_all || tf_in_pre) ? clamp(tf_sb, 0.0, 1.0) : clamp(tf_sb * tf_sinv, 0.0, 1.0);
+    let tf_mv = clamp(pass_r("tf_mask_v", 0.0, 0.0, 1.0, 0.0), 0.0, 1.0);
+    let tf_mf = param_bool("invert_mask") ? (1.0 - tf_mv) : tf_mv;
+    tf_or = mix(tf_ssr, tf_or, tf_mf);
+    tf_og = mix(tf_ssg, tf_og, tf_mf);
+    tf_ob = mix(tf_ssb, tf_ob, tf_mf);
+  }
+
+  // Premultiplied RGBA8 output.
+  r = clamp(tf_or * tf_oa, 0.0, 1.0);
+  g = clamp(tf_og * tf_oa, 0.0, 1.0);
+  b = clamp(tf_ob * tf_oa, 0.0, 1.0);
+  a = clamp(tf_oa, 0.0, 1.0);
+}

@@ -1,0 +1,257 @@
+// GradientMulti - NinoCut MainFX (v3)
+// Clean-room remake from public Boris FX Sapphire 2027 documentation (S_GradientMulti).
+// Multi-point color field: up to six enabled control points blend by inverse quartic distance
+// weights shaped by Softness, per-point Softness/Size and Softness Falloff, then combine with
+// the background layer and an optional blurred Mask.
+output rgba8;
+
+// Separable 5-tap Gaussian prefilter for the optional Mask input (truncated at +/-2 sigma).
+pass gm_mask_h : rgba32f {
+  let gm_on = param_bool("use_mask");
+  let gm_sig = clamp(param("blur_mask"), 0.0, 100.0);
+  let gm_blur = gm_on && (gm_sig > 0.0501);
+  let gm_sum = 0.0;
+  let gm_wsum = 0.0;
+  if (gm_on) {
+    let gm_alpha = param_enum_is("mask_use", "Alpha");
+    if (gm_blur) {
+      for (let gm_k = -2.0; gm_k <= 2.0; gm_k += 1.0) {
+        let gm_off = gm_k * gm_sig;
+        let gm_w = exp(-0.5 * gm_k * gm_k);
+        let gm_val = 0.0;
+        if (gm_alpha) {
+          gm_val = input_a("mask", x + gm_off, y, 1.0, 0.0);
+        } else {
+          let gm_ma = input_a("mask", x + gm_off, y, 1.0, 0.0);
+          let gm_inv = (gm_ma > 0.0) ? 1.0 / gm_ma : 0.0;
+          let gm_lr = clamp(input_r("mask", x + gm_off, y, 1.0, 0.0) * gm_inv, 0.0, 1.0);
+          let gm_lg = clamp(input_g("mask", x + gm_off, y, 1.0, 0.0) * gm_inv, 0.0, 1.0);
+          let gm_lb = clamp(input_b("mask", x + gm_off, y, 1.0, 0.0) * gm_inv, 0.0, 1.0);
+          gm_val = 0.2126 * gm_lr + 0.7152 * gm_lg + 0.0722 * gm_lb;
+        }
+        gm_sum += gm_w * gm_val;
+        gm_wsum += gm_w;
+      }
+      gm_sum = gm_sum / max(gm_wsum, 0.000001);
+    } else {
+      if (gm_alpha) {
+        gm_sum = input_a("mask", x, y, 0.0, 0.0);
+      } else {
+        let gm_na = input_a("mask", x, y, 0.0, 0.0);
+        let gm_ninv = (gm_na > 0.0) ? 1.0 / gm_na : 0.0;
+        let gm_nr = clamp(input_r("mask", x, y, 0.0, 0.0) * gm_ninv, 0.0, 1.0);
+        let gm_ng = clamp(input_g("mask", x, y, 0.0, 0.0) * gm_ninv, 0.0, 1.0);
+        let gm_nb = clamp(input_b("mask", x, y, 0.0, 0.0) * gm_ninv, 0.0, 1.0);
+        gm_sum = 0.2126 * gm_nr + 0.7152 * gm_ng + 0.0722 * gm_nb;
+      }
+    }
+  }
+  r = clamp(gm_sum, 0.0, 1.0);
+  g = 0.0;
+  b = 0.0;
+  a = 1.0;
+}
+
+pass gm_mask_v : rgba32f {
+  let gm_on = param_bool("use_mask");
+  let gm_sig = clamp(param("blur_mask"), 0.0, 100.0);
+  let gm_blur = gm_on && (gm_sig > 0.0501);
+  let gm_sum = 0.0;
+  let gm_wsum = 0.0;
+  if (gm_on) {
+    if (gm_blur) {
+      for (let gm_k = -2.0; gm_k <= 2.0; gm_k += 1.0) {
+        let gm_off = gm_k * gm_sig;
+        let gm_w = exp(-0.5 * gm_k * gm_k);
+        gm_sum += gm_w * pass_r("gm_mask_h", 0.0, gm_off, 1.0, 0.0);
+        gm_wsum += gm_w;
+      }
+      gm_sum = gm_sum / max(gm_wsum, 0.000001);
+    } else {
+      gm_sum = pass_r("gm_mask_h", 0.0, 0.0, 0.0, 0.0);
+    }
+  }
+  r = clamp(gm_sum, 0.0, 1.0);
+  g = 1.0;
+  b = 0.0;
+  a = 1.0;
+}
+
+shader {
+  // Centered normalized layer coordinates: center 0,0; edges -1..+1; x right, y down.
+  let gm_nx = ((x + 0.5) / width - 0.5) * 2.0;
+  let gm_ny = ((y + 0.5) / height - 0.5) * 2.0;
+
+  // Straight (unpremultiplied) source / background colors.
+  let gm_src_a = clamp(a, 0.0, 1.0);
+  let gm_inv_a = (gm_src_a > 0.0) ? 1.0 / gm_src_a : 0.0;
+  let gm_sr = clamp(r * gm_inv_a, 0.0, 1.0);
+  let gm_sg = clamp(g * gm_inv_a, 0.0, 1.0);
+  let gm_sb = clamp(b * gm_inv_a, 0.0, 1.0);
+
+  // Multi-point color field: w_i = 1 / ((1 + (d_i / radius_i)^2)^2 * (1 + 2*falloff*d_i)),
+  // radius_i = Softness * Softness_i * Size_i. Larger Softness/Size blend wider; Softness Falloff
+  // reduces the influence radius away from points for sharper regions near the frame edges.
+  let gm_soft = clamp(param("softness"), 0.01, 8.0);
+  let gm_fall = clamp(param("softness_falloff"), 0.0, 4.0);
+  let gm_wsum = 0.0;
+  let gm_cr = 0.0;
+  let gm_cg = 0.0;
+  let gm_cb = 0.0;
+
+  if (param_bool("point1_enable")) {
+    let gm_dx = gm_nx - param_x("point1");
+    let gm_dy = gm_ny - param_y("point1");
+    let gm_d = sqrt(gm_dx * gm_dx + gm_dy * gm_dy);
+    let gm_rad = gm_soft * clamp(param("softness1"), 0.1, 8.0) * clamp(param("size1"), 0.1, 8.0);
+    let gm_t = min(gm_d / max(gm_rad, 0.0001), 1000.0);
+    let gm_q = 1.0 + gm_t * gm_t;
+    let gm_w = 1.0 / ((gm_q * gm_q) * (1.0 + 2.0 * gm_fall * gm_d));
+    gm_wsum += gm_w;
+    gm_cr += gm_w * param_r("color1");
+    gm_cg += gm_w * param_g("color1");
+    gm_cb += gm_w * param_b("color1");
+  }
+  if (param_bool("point2_enable")) {
+    let gm_dx = gm_nx - param_x("point2");
+    let gm_dy = gm_ny - param_y("point2");
+    let gm_d = sqrt(gm_dx * gm_dx + gm_dy * gm_dy);
+    let gm_rad = gm_soft * clamp(param("softness2"), 0.1, 8.0) * clamp(param("size2"), 0.1, 8.0);
+    let gm_t = min(gm_d / max(gm_rad, 0.0001), 1000.0);
+    let gm_q = 1.0 + gm_t * gm_t;
+    let gm_w = 1.0 / ((gm_q * gm_q) * (1.0 + 2.0 * gm_fall * gm_d));
+    gm_wsum += gm_w;
+    gm_cr += gm_w * param_r("color2");
+    gm_cg += gm_w * param_g("color2");
+    gm_cb += gm_w * param_b("color2");
+  }
+  if (param_bool("point3_enable")) {
+    let gm_dx = gm_nx - param_x("point3");
+    let gm_dy = gm_ny - param_y("point3");
+    let gm_d = sqrt(gm_dx * gm_dx + gm_dy * gm_dy);
+    let gm_rad = gm_soft * clamp(param("softness3"), 0.1, 8.0) * clamp(param("size3"), 0.1, 8.0);
+    let gm_t = min(gm_d / max(gm_rad, 0.0001), 1000.0);
+    let gm_q = 1.0 + gm_t * gm_t;
+    let gm_w = 1.0 / ((gm_q * gm_q) * (1.0 + 2.0 * gm_fall * gm_d));
+    gm_wsum += gm_w;
+    gm_cr += gm_w * param_r("color3");
+    gm_cg += gm_w * param_g("color3");
+    gm_cb += gm_w * param_b("color3");
+  }
+  if (param_bool("point4_enable")) {
+    let gm_dx = gm_nx - param_x("point4");
+    let gm_dy = gm_ny - param_y("point4");
+    let gm_d = sqrt(gm_dx * gm_dx + gm_dy * gm_dy);
+    let gm_rad = gm_soft * clamp(param("softness4"), 0.1, 8.0) * clamp(param("size4"), 0.1, 8.0);
+    let gm_t = min(gm_d / max(gm_rad, 0.0001), 1000.0);
+    let gm_q = 1.0 + gm_t * gm_t;
+    let gm_w = 1.0 / ((gm_q * gm_q) * (1.0 + 2.0 * gm_fall * gm_d));
+    gm_wsum += gm_w;
+    gm_cr += gm_w * param_r("color4");
+    gm_cg += gm_w * param_g("color4");
+    gm_cb += gm_w * param_b("color4");
+  }
+  if (param_bool("point5_enable")) {
+    let gm_dx = gm_nx - param_x("point5");
+    let gm_dy = gm_ny - param_y("point5");
+    let gm_d = sqrt(gm_dx * gm_dx + gm_dy * gm_dy);
+    let gm_rad = gm_soft * clamp(param("softness5"), 0.1, 8.0) * clamp(param("size5"), 0.1, 8.0);
+    let gm_t = min(gm_d / max(gm_rad, 0.0001), 1000.0);
+    let gm_q = 1.0 + gm_t * gm_t;
+    let gm_w = 1.0 / ((gm_q * gm_q) * (1.0 + 2.0 * gm_fall * gm_d));
+    gm_wsum += gm_w;
+    gm_cr += gm_w * param_r("color5");
+    gm_cg += gm_w * param_g("color5");
+    gm_cb += gm_w * param_b("color5");
+  }
+  if (param_bool("point6_enable")) {
+    let gm_dx = gm_nx - param_x("point6");
+    let gm_dy = gm_ny - param_y("point6");
+    let gm_d = sqrt(gm_dx * gm_dx + gm_dy * gm_dy);
+    let gm_rad = gm_soft * clamp(param("softness6"), 0.1, 8.0) * clamp(param("size6"), 0.1, 8.0);
+    let gm_t = min(gm_d / max(gm_rad, 0.0001), 1000.0);
+    let gm_q = 1.0 + gm_t * gm_t;
+    let gm_w = 1.0 / ((gm_q * gm_q) * (1.0 + 2.0 * gm_fall * gm_d));
+    gm_wsum += gm_w;
+    gm_cr += gm_w * param_r("color6");
+    gm_cg += gm_w * param_g("color6");
+    gm_cb += gm_w * param_b("color6");
+  }
+
+  let gm_gr = 0.0;
+  let gm_gg = 0.0;
+  let gm_gb = 0.0;
+  if (gm_wsum > 0.000000001) {
+    gm_gr = clamp(gm_cr / gm_wsum, 0.0, 1.0);
+    gm_gg = clamp(gm_cg / gm_wsum, 0.0, 1.0);
+    gm_gb = clamp(gm_cb / gm_wsum, 0.0, 1.0);
+  }
+
+  // Background color according to Input Opacity.
+  let gm_bg_r = gm_sr;
+  let gm_bg_g = gm_sg;
+  let gm_bg_b = gm_sb;
+  let gm_bg_a = gm_src_a;
+  if (param_enum_is("input_opacity", "All Opaque")) {
+    gm_bg_a = 1.0;
+  } else if (param_enum_is("input_opacity", "As Premult")) {
+    gm_bg_r = clamp(r, 0.0, 1.0);
+    gm_bg_g = clamp(g, 0.0, 1.0);
+    gm_bg_b = clamp(b, 0.0, 1.0);
+  }
+  let gm_bgb = clamp(param("bg_brightness"), 0.0, 10.0);
+  gm_bg_r = clamp(gm_bg_r * gm_bgb, 0.0, 1.0);
+  gm_bg_g = clamp(gm_bg_g * gm_bgb, 0.0, 1.0);
+  gm_bg_b = clamp(gm_bg_b * gm_bgb, 0.0, 1.0);
+
+  // Combine gradient with background.
+  let gm_res_r = gm_gr;
+  let gm_res_g = gm_gg;
+  let gm_res_b = gm_gb;
+  if (param_enum_is("combine", "Mult")) {
+    gm_res_r = gm_bg_r * gm_gr;
+    gm_res_g = gm_bg_g * gm_gg;
+    gm_res_b = gm_bg_b * gm_gb;
+  } else if (param_enum_is("combine", "Add")) {
+    gm_res_r = gm_bg_r + gm_gr;
+    gm_res_g = gm_bg_g + gm_gg;
+    gm_res_b = gm_bg_b + gm_gb;
+  } else if (param_enum_is("combine", "Screen")) {
+    gm_res_r = gm_bg_r + gm_gr - gm_bg_r * gm_gr;
+    gm_res_g = gm_bg_g + gm_gg - gm_bg_g * gm_gg;
+    gm_res_b = gm_bg_b + gm_gb - gm_bg_b * gm_gb;
+  } else if (param_enum_is("combine", "Difference")) {
+    gm_res_r = abs(gm_bg_r - gm_gr);
+    gm_res_g = abs(gm_bg_g - gm_gg);
+    gm_res_b = abs(gm_bg_b - gm_gb);
+  } else if (param_enum_is("combine", "Overlay")) {
+    gm_res_r = (gm_bg_r < 0.5) ? (2.0 * gm_bg_r * gm_gr) : (1.0 - 2.0 * (1.0 - gm_bg_r) * (1.0 - gm_gr));
+    gm_res_g = (gm_bg_g < 0.5) ? (2.0 * gm_bg_g * gm_gg) : (1.0 - 2.0 * (1.0 - gm_bg_g) * (1.0 - gm_gg));
+    gm_res_b = (gm_bg_b < 0.5) ? (2.0 * gm_bg_b * gm_gb) : (1.0 - 2.0 * (1.0 - gm_bg_b) * (1.0 - gm_gb));
+  }
+  gm_res_r = clamp(gm_res_r, 0.0, 1.0);
+  gm_res_g = clamp(gm_res_g, 0.0, 1.0);
+  gm_res_b = clamp(gm_res_b, 0.0, 1.0);
+
+  // Optional Mask input: white = gradient result, black = source clip.
+  if (param_bool("use_mask")) {
+    let gm_m = clamp(pass_r("gm_mask_v", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    if (param_bool("invert_mask")) {
+      gm_m = 1.0 - gm_m;
+    }
+    gm_res_r = mix(gm_sr, gm_res_r, gm_m);
+    gm_res_g = mix(gm_sg, gm_res_g, gm_m);
+    gm_res_b = mix(gm_sb, gm_res_b, gm_m);
+  }
+
+  // Output opacity and premultiplication.
+  let gm_out_a = gm_bg_a;
+  if (param_enum_is("output_opacity", "All Opaque")) {
+    gm_out_a = 1.0;
+  }
+  gm_out_a = clamp(gm_out_a, 0.0, 1.0);
+  r = clamp(gm_res_r, 0.0, 1.0) * gm_out_a;
+  g = clamp(gm_res_g, 0.0, 1.0) * gm_out_a;
+  b = clamp(gm_res_b, 0.0, 1.0) * gm_out_a;
+  a = gm_out_a;
+}

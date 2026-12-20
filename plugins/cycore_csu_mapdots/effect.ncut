@@ -1,0 +1,111 @@
+// CSU MapDots - NinoCut MainFX (v3, clean-room)
+// Cycore CFX Sphere Utilities MapDots approximation from the public manual control list.
+// Equal-area latitude rings: sin(lat_i) = 1 - (2i+1)/R; each ring has
+// n_i = max(1, round(pi*R*cos(lat_i))) staggered dots, so cells are near-square on the sphere.
+// Each pixel maps to lon/lat -> unit sphere vector; only the nearest row (in sin-lat) and its
+// two adjacent rows are tested (3 constant candidates, no loop over dots), each using the
+// nearest staggered longitude dot and antialiased central-angle coverage.
+// Early-outs: zero opacity/color alpha or zero coverage -> pass-through (composite on) or
+// transparent (composite off). No lookup tables, neighbors, state or clock.
+output rgba8;
+
+shader {
+  let cs_op = clamp(param("opacity"), 0.0, 100.0) * 0.01;
+  let cs_cr = clamp(param_r("color"), 0.0, 1.0);
+  let cs_cg = clamp(param_g("color"), 0.0, 1.0);
+  let cs_cb = clamp(param_b("color"), 0.0, 1.0);
+  let cs_ca = clamp(param_a("color"), 0.0, 1.0);
+  let cs_vis = param_bool("composite_with_original");
+  let cs_sr = clamp(r, 0.0, 1.0);
+  let cs_sg = clamp(g, 0.0, 1.0);
+  let cs_sb = clamp(b, 0.0, 1.0);
+  let cs_sa = clamp(a, 0.0, 1.0);
+
+  // Default: source pass-through (composite on) or transparent black (composite off).
+  let cs_or = cs_vis ? cs_sr : 0.0;
+  let cs_og = cs_vis ? cs_sg : 0.0;
+  let cs_ob = cs_vis ? cs_sb : 0.0;
+  let cs_oa = cs_vis ? cs_sa : 0.0;
+
+  let cs_amax = cs_op * cs_ca;
+  if (cs_amax > 0.0001) {
+    let cs_rows = clamp(round(param("density")), 2.0, 48.0);
+    let cs_dsz = clamp(param("size"), 1.0, 100.0);
+    let cs_pi = 3.141592653589793;
+
+    // Equirectangular pixel center -> longitude (-pi..pi) and latitude (-pi/2..pi/2).
+    let cs_lon = ((x + 0.5) / max(width, 1.0) * 2.0 - 1.0) * cs_pi;
+    let cs_lat = (0.5 - (y + 0.5) / max(height, 1.0)) * cs_pi;
+    let cs_sinp = sin(cs_lat);
+    let cs_cosp = cos(cs_lat);
+    let cs_px = cs_cosp * cos(cs_lon);
+    let cs_py = cs_sinp;
+    let cs_pz = cs_cosp * sin(cs_lon);
+
+    // Angular dot radius = (size/100) * 0.95/R radians (nearly touches at 100%).
+    let cs_rad = cs_dsz * 0.01 * 0.95 / cs_rows;
+    // Angular antialiasing width from the local lon/lat pixel footprint.
+    let cs_pxw = max(2.0 * cs_pi / max(width, 1.0), 0.0001);
+    let cs_pxh = max(cs_pi / max(height, 1.0), 0.0001);
+    let cs_aa = max(0.75 * max(cs_pxw * cs_cosp, cs_pxh), 0.0005);
+
+    // Nearest equal-area ring index in sin(lat) space; test that ring and its neighbors.
+    let cs_ic = ((1.0 - cs_sinp) * cs_rows - 1.0) * 0.5;
+    let cs_i0 = floor(cs_ic + 0.5);
+    let cs_cov = 0.0;
+    for (let cs_k = -1.0; cs_k <= 1.0; cs_k += 1.0) {
+      let cs_ri = cs_i0 + cs_k;
+      if ((cs_ri >= 0.0) && (cs_ri <= cs_rows - 1.0)) {
+        // Ring center on the unit sphere.
+        let cs_sl = 1.0 - (2.0 * cs_ri + 1.0) / cs_rows;
+        let cs_cl = sqrt(max(1.0 - cs_sl * cs_sl, 0.0));
+        // Dot count around this latitude: round(pi*R*cos(lat)), half-step stagger on odd rings.
+        let cs_n = max(1.0, round(cs_pi * cs_rows * cs_cl));
+        let cs_dl = 2.0 * cs_pi / cs_n;
+        let cs_iso = (mod(cs_ri, 2.0) > 0.5) ? 0.5 : 0.0;
+        let cs_kk = round((cs_lon - cs_iso * cs_dl) / cs_dl);
+        let cs_ld = cs_iso * cs_dl + cs_kk * cs_dl;
+        let cs_cx = cs_cl * cos(cs_ld);
+        let cs_cy = cs_sl;
+        let cs_cz = cs_cl * sin(cs_ld);
+        // Central angle between pixel direction and dot center.
+        let cs_dx = cs_px - cs_cx;
+        let cs_dy = cs_py - cs_cy;
+        let cs_dz = cs_pz - cs_cz;
+        let cs_chord = sqrt(cs_dx * cs_dx + cs_dy * cs_dy + cs_dz * cs_dz);
+        let cs_theta = 2.0 * asin(clamp(cs_chord * 0.5, 0.0, 1.0));
+        if (cs_theta < cs_rad + cs_aa) {
+          let cs_c = 1.0 - smoothstep(max(cs_rad - cs_aa, 0.0001), cs_rad + cs_aa, cs_theta);
+          cs_cov = max(cs_cov, cs_c);
+        }
+      }
+    }
+
+    if (cs_cov > 0.0001) {
+      // Premultiplied dot layer: alpha = coverage * opacity * color alpha.
+      let cs_da = clamp(cs_cov * cs_amax, 0.0, 1.0);
+      let cs_dr = cs_cr * cs_da;
+      let cs_dg = cs_cg * cs_da;
+      let cs_db = cs_cb * cs_da;
+      if (cs_vis) {
+        // Dots over source (premultiplied over operator).
+        let cs_ik = 1.0 - cs_da;
+        cs_or = clamp(cs_dr + cs_sr * cs_ik, 0.0, 1.0);
+        cs_og = clamp(cs_dg + cs_sg * cs_ik, 0.0, 1.0);
+        cs_ob = clamp(cs_db + cs_sb * cs_ik, 0.0, 1.0);
+        cs_oa = clamp(cs_da + cs_sa * cs_ik, 0.0, 1.0);
+      } else {
+        // Dots only over transparent black.
+        cs_or = clamp(cs_dr, 0.0, 1.0);
+        cs_og = clamp(cs_dg, 0.0, 1.0);
+        cs_ob = clamp(cs_db, 0.0, 1.0);
+        cs_oa = cs_da;
+      }
+    }
+  }
+
+  r = cs_or;
+  g = cs_og;
+  b = cs_ob;
+  a = cs_oa;
+}

@@ -1,0 +1,204 @@
+// BCC+ Swish Warp - NinoCut MainFX (v3, clean-room)
+// Single shader: eased horizontal swish pan + radial lens warp (Distortion, X/Y Correction) + quality blur.
+// Bounded 9-tap cross kernel, separate Warp and Blur Edge Modes, Color Correct; nearest sampling only.
+// Exact 0/1 completion early-outs.
+output rgba8;
+
+fn sw_in(px, py) = (px >= -0.5) && (px < width - 0.5) && (py >= -0.5) && (py < height - 0.5);
+// Edge mode enum: 0 Transparent, 1 Repeat (clamp), 2 Reflect (mirror).
+fn sw_wrap(m) = (m < 1.5) ? 0.0 : ((m < 2.5) ? 2.0 : 0.0);
+fn sw_clampv(v, lo, hi) = min(max(v, lo), hi);
+fn sw_mirror(v, n) = (n < 0.5) ? 0.0 : ((mod(v, 2.0 * n) > n) ? (2.0 * n - mod(v, 2.0 * n)) : mod(v, 2.0 * n));
+// Blur Quality weights for 5-tap center + inner pair + outer pair (sum = 1).
+fn sw_k0(q) = (q < 0.5) ? 0.2 : ((q < 1.5) ? 0.333334 : ((q < 2.5) ? 0.30 : 0.402619));
+fn sw_k1(q) = (q < 0.5) ? 0.2 : ((q < 1.5) ? 0.222222 : ((q < 2.5) ? 0.25 : 0.244203));
+fn sw_k2(q) = (q < 0.5) ? 0.2 : ((q < 1.5) ? 0.111111 : ((q < 2.5) ? 0.10 : 0.054487));
+
+shader {
+  let sw_t = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  if (sw_t <= 0.000001) {
+    r = r; g = g; b = b; a = a;
+  } else if (sw_t >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    // Animation Tuning: quadratic ease-in / ease-out blends.
+    let sw_ei = clamp(param("ease_in"), 0.0, 100.0) / 100.0;
+    let sw_eo = clamp(param("ease_out"), 0.0, 100.0) / 100.0;
+    let sw_u = mix(sw_t, sw_t * sw_t, sw_ei);
+    sw_u = mix(sw_u, 1.0 - (1.0 - sw_u) * (1.0 - sw_u), sw_eo);
+    let sw_env = max(sin(3.14159265358979 * sw_u), 0.0);
+
+    // Warp Group parameters.
+    let sw_cx = 0.5 * (width - 1.0);
+    let sw_cy = 0.5 * (height - 1.0);
+    let sw_hd = max(hypot(sw_cx, sw_cy), 1.0);
+    let sw_corrx = sw_clampv(param_x("x_and_y_correction"), 0.25, 4.0);
+    let sw_corry = sw_clampv(param_y("x_and_y_correction"), 0.25, 4.0);
+    let sw_dist = clamp(param("distortion"), -100.0, 100.0) / 100.0;
+    let sw_kw = sw_dist * 0.65 * sw_env;
+    let sw_wmode = param_enum("warp_edge_mode");
+    let sw_wtrans = sw_wmode < 0.5;
+    let sw_wwrap = sw_wrap(sw_wmode);
+
+    // Blur Group parameters.
+    let sw_q = param_enum("blur_quality");
+    let sw_c0 = sw_k0(sw_q);
+    let sw_c1 = sw_k1(sw_q);
+    let sw_c2 = sw_k2(sw_q);
+    let sw_b = clamp(param("blur"), 0.0, 100.0);
+    let sw_pb = clamp(param("perpendicular_blur"), 0.0, 100.0);
+    let sw_sx = min(0.0008 * sw_b * sw_env * width, 0.12 * width);
+    let sw_sy = min(0.0005 * sw_pb * sw_env * height, 0.08 * height);
+    let sw_hx = sw_sx > 0.0001;
+    let sw_hy = sw_sy > 0.0001;
+    let sw_pv = ((sw_sx + sw_sy) > 0.0001) ? clamp(sw_sy / (sw_sx + sw_sy), 0.0, 1.0) : 0.0;
+    let sw_w0 = ((sw_sx + sw_sy) > 0.0001) ? sw_c0 : 1.0;
+    let sw_bmode = param_enum("blur_edge_mode");
+
+    // Pan geometry: outgoing exits left, incoming enters from the right.
+    let sw_ab = x + sw_u * width;
+    let sw_bb = x - (1.0 - sw_u) * width;
+
+    let sw_ar = 0.0; let sw_ag = 0.0; let sw_abv = 0.0; let sw_aa = 0.0;
+    let sw_br = 0.0; let sw_bg = 0.0; let sw_bbv = 0.0; let sw_ba = 0.0;
+    for (let sw_k = 0.0; sw_k < 9.0; sw_k += 1.0) {
+      let sw_dx = 0.0;
+      let sw_dy = 0.0;
+      let sw_w = 0.0;
+      if (sw_k < 0.5) {
+        sw_w = sw_w0;
+      } else if (sw_k < 1.5) {
+        if (sw_hx) { sw_dx = -sw_sx; sw_w = (1.0 - sw_pv) * sw_c1; }
+      } else if (sw_k < 2.5) {
+        if (sw_hx) { sw_dx = sw_sx; sw_w = (1.0 - sw_pv) * sw_c1; }
+      } else if (sw_k < 3.5) {
+        if (sw_hx) { sw_dx = -2.0 * sw_sx; sw_w = (1.0 - sw_pv) * sw_c2; }
+      } else if (sw_k < 4.5) {
+        if (sw_hx) { sw_dx = 2.0 * sw_sx; sw_w = (1.0 - sw_pv) * sw_c2; }
+      } else if (sw_k < 5.5) {
+        if (sw_hy) { sw_dy = -sw_sy; sw_w = sw_pv * sw_c1; }
+      } else if (sw_k < 6.5) {
+        if (sw_hy) { sw_dy = sw_sy; sw_w = sw_pv * sw_c1; }
+      } else if (sw_k < 7.5) {
+        if (sw_hy) { sw_dy = -2.0 * sw_sy; sw_w = sw_pv * sw_c2; }
+      } else {
+        if (sw_hy) { sw_dy = 2.0 * sw_sy; sw_w = sw_pv * sw_c2; }
+      }
+      if (sw_w > 0.0000001) {
+        // ---- Outgoing source tap ----
+        let sw_apx = sw_ab + sw_dx;
+        let sw_apy = y + sw_dy;
+        let sw_aok = 1.0 > 0.0;
+        if (sw_bmode < 0.5) {
+          sw_aok = sw_in(sw_apx, sw_apy);
+        } else if (sw_bmode < 1.5) {
+          sw_apx = sw_clampv(sw_apx, 0.0, width - 1.0);
+          sw_apy = sw_clampv(sw_apy, 0.0, height - 1.0);
+        } else {
+          sw_apx = sw_mirror(sw_apx, width - 1.0);
+          sw_apy = sw_mirror(sw_apy, height - 1.0);
+        }
+        if (sw_aok) {
+          let sw_aqx = (sw_apx - sw_cx) * sw_corrx / sw_hd;
+          let sw_aqy = (sw_apy - sw_cy) * sw_corry / sw_hd;
+          let sw_ar2 = clamp(sw_aqx * sw_aqx + sw_aqy * sw_aqy, 0.0, 4.0);
+          let sw_afac = max(1.0 + sw_kw * sw_ar2, 0.25);
+          let sw_asx = sw_cx + (sw_apx - sw_cx) * sw_corrx / sw_afac;
+          let sw_asy = sw_cy + (sw_apy - sw_cy) * sw_corry / sw_afac;
+          if (!sw_wtrans || sw_in(sw_asx, sw_asy)) {
+            sw_ar += sw_w * input_r("source", sw_asx, sw_asy, 0.0, sw_wwrap);
+            sw_ag += sw_w * input_g("source", sw_asx, sw_asy, 0.0, sw_wwrap);
+            sw_abv += sw_w * input_b("source", sw_asx, sw_asy, 0.0, sw_wwrap);
+            sw_aa += sw_w * input_a("source", sw_asx, sw_asy, 0.0, sw_wwrap);
+          }
+        }
+        // ---- Incoming to tap ----
+        let sw_bpx = sw_bb + sw_dx;
+        let sw_bpy = y + sw_dy;
+        let sw_bok = 1.0 > 0.0;
+        if (sw_bmode < 0.5) {
+          sw_bok = sw_in(sw_bpx, sw_bpy);
+        } else if (sw_bmode < 1.5) {
+          sw_bpx = sw_clampv(sw_bpx, 0.0, width - 1.0);
+          sw_bpy = sw_clampv(sw_bpy, 0.0, height - 1.0);
+        } else {
+          sw_bpx = sw_mirror(sw_bpx, width - 1.0);
+          sw_bpy = sw_mirror(sw_bpy, height - 1.0);
+        }
+        if (sw_bok) {
+          let sw_bqx = (sw_bpx - sw_cx) * sw_corrx / sw_hd;
+          let sw_bqy = (sw_bpy - sw_cy) * sw_corry / sw_hd;
+          let sw_br2 = clamp(sw_bqx * sw_bqx + sw_bqy * sw_bqy, 0.0, 4.0);
+          let sw_bfac = max(1.0 + sw_kw * sw_br2, 0.25);
+          let sw_bsx = sw_cx + (sw_bpx - sw_cx) * sw_corrx / sw_bfac;
+          let sw_bsy = sw_cy + (sw_bpy - sw_cy) * sw_corry / sw_bfac;
+          if (!sw_wtrans || sw_in(sw_bsx, sw_bsy)) {
+            sw_br += sw_w * input_r("to", sw_bsx, sw_bsy, 0.0, sw_wwrap);
+            sw_bg += sw_w * input_g("to", sw_bsx, sw_bsy, 0.0, sw_wwrap);
+            sw_bbv += sw_w * input_b("to", sw_bsx, sw_bsy, 0.0, sw_wwrap);
+            sw_ba += sw_w * input_a("to", sw_bsx, sw_bsy, 0.0, sw_wwrap);
+          }
+        }
+      }
+    }
+
+    // Geometric pan ownership across the moving seam (1 px anti-aliased handoff).
+    let sw_seam = (1.0 - sw_u) * width;
+    let sw_wb = smoothstep(sw_seam - 0.5, sw_seam + 0.5, x);
+    let sw_or = clamp(mix(sw_ar, sw_br, sw_wb), 0.0, 1.0);
+    let sw_og = clamp(mix(sw_ag, sw_bg, sw_wb), 0.0, 1.0);
+    let sw_ob = clamp(mix(sw_abv, sw_bbv, sw_wb), 0.0, 1.0);
+    let sw_oa = clamp(mix(sw_aa, sw_ba, sw_wb), 0.0, 1.0);
+
+    // Color Correct Group on the active transition.
+    let swc_hue = clamp(param("hue"), -180.0, 180.0);
+    let swc_sat = clamp(param("saturation"), 0.0, 400.0) / 100.0;
+    let swc_bri = clamp(param("brightness"), -100.0, 100.0) / 100.0;
+    let swc_con = clamp(param("contrast"), 0.0, 400.0) / 100.0;
+    let swc_gam = max(clamp(param("gamma"), 0.1, 4.0), 0.1);
+    let swc_tmp = clamp(param("temperature"), -100.0, 100.0) / 100.0;
+    let swc_cm = clamp(param("cyan_magenta"), -100.0, 100.0) / 100.0;
+    let swc_gr = clamp(param("red"), 0.0, 400.0) / 100.0;
+    let swc_gg = clamp(param("green"), 0.0, 400.0) / 100.0;
+    let swc_gb = clamp(param("blue"), 0.0, 400.0) / 100.0;
+    let swc_grade = (abs(swc_hue) > 0.0001) || (abs(swc_sat - 1.0) > 0.0001) || (abs(swc_bri) > 0.0001) || (abs(swc_con - 1.0) > 0.0001) || (abs(swc_gam - 1.0) > 0.0001) || (abs(swc_tmp) > 0.0001) || (abs(swc_cm) > 0.0001) || (abs(swc_gr - 1.0) > 0.0001) || (abs(swc_gg - 1.0) > 0.0001) || (abs(swc_gb - 1.0) > 0.0001);
+    if (swc_grade && (sw_oa > 0.000001)) {
+      let swc_ia = 1.0 / sw_oa;
+      let swc_cr = clamp(sw_or * swc_ia, 0.0, 1.0);
+      let swc_cg = clamp(sw_og * swc_ia, 0.0, 1.0);
+      let swc_cb = clamp(sw_ob * swc_ia, 0.0, 1.0);
+      let swc_xr = swc_cr * swc_gr * (1.0 + 0.20 * swc_tmp) + 0.10 * swc_cm;
+      let swc_xg = swc_cg * swc_gg - 0.10 * swc_cm;
+      let swc_xb = swc_cb * swc_gb * (1.0 - 0.20 * swc_tmp) + 0.10 * swc_cm;
+      let swc_ly = 0.2126 * swc_xr + 0.7152 * swc_xg + 0.0722 * swc_xb;
+      swc_xr = mix(swc_ly, swc_xr, swc_sat);
+      swc_xg = mix(swc_ly, swc_xg, swc_sat);
+      swc_xb = mix(swc_ly, swc_xb, swc_sat);
+      if (abs(swc_hue) > 0.0001) {
+        let swc_ha = radians(swc_hue);
+        let swc_hc = cos(swc_ha);
+        let swc_hs = sin(swc_ha);
+        let swc_hr = (0.213 + swc_hc * 0.787 - swc_hs * 0.213) * swc_xr + (0.715 - swc_hc * 0.715 - swc_hs * 0.715) * swc_xg + (0.072 - swc_hc * 0.072 + swc_hs * 0.928) * swc_xb;
+        let swc_hg = (0.213 - swc_hc * 0.213 + swc_hs * 0.143) * swc_xr + (0.715 + swc_hc * 0.285 + swc_hs * 0.140) * swc_xg + (0.072 - swc_hc * 0.072 - swc_hs * 0.283) * swc_xb;
+        let swc_hb = (0.213 - swc_hc * 0.213 - swc_hs * 0.787) * swc_xr + (0.715 - swc_hc * 0.715 + swc_hs * 0.715) * swc_xg + (0.072 + swc_hc * 0.928 + swc_hs * 0.072) * swc_xb;
+        swc_xr = swc_hr; swc_xg = swc_hg; swc_xb = swc_hb;
+      }
+      swc_xr = (swc_xr + swc_bri - 0.5) * swc_con + 0.5;
+      swc_xg = (swc_xg + swc_bri - 0.5) * swc_con + 0.5;
+      swc_xb = (swc_xb + swc_bri - 0.5) * swc_con + 0.5;
+      swc_xr = pow(max(swc_xr, 0.0), 1.0 / swc_gam);
+      swc_xg = pow(max(swc_xg, 0.0), 1.0 / swc_gam);
+      swc_xb = pow(max(swc_xb, 0.0), 1.0 / swc_gam);
+      sw_or = clamp(swc_xr, 0.0, 1.0) * sw_oa;
+      sw_og = clamp(swc_xg, 0.0, 1.0) * sw_oa;
+      sw_ob = clamp(swc_xb, 0.0, 1.0) * sw_oa;
+    }
+    a = clamp(sw_oa, 0.0, 1.0);
+    r = clamp(sw_or, 0.0, a);
+    g = clamp(sw_og, 0.0, a);
+    b = clamp(sw_ob, 0.0, a);
+  }
+}

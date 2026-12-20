@@ -1,0 +1,297 @@
+// BCC Correct Selected Color - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 documentation.
+// Two passes: (1) color-range matte from the selected color and matching mode; (2) color correction/treatment.
+output rgba8;
+
+fn cc_luma(ir, ig, ib) = 0.2126 * ir + 0.7152 * ig + 0.0722 * ib;
+fn cc_hdist(ha, hb) = min(abs(ha - hb), 1.0 - abs(ha - hb));
+
+// Pass 1: raw selection matte in 0..1 from Color Matching, Selected Color, Color Range, Blend, Reverse.
+pass raw_matte_prep : rgba32f {
+  let rm_sa = clamp(a, 0.0, 1.0);
+  let rm_inv = (rm_sa > 0.000001) ? 1.0 / rm_sa : 0.0;
+  let rm_r = clamp(r * rm_inv, 0.0, 1.0);
+  let rm_g = clamp(g * rm_inv, 0.0, 1.0);
+  let rm_b = clamp(b * rm_inv, 0.0, 1.0);
+
+  // Pixel HSL coordinates.
+  let rm_mx = max(rm_r, max(rm_g, rm_b));
+  let rm_mn = min(rm_r, min(rm_g, rm_b));
+  let rm_cd = rm_mx - rm_mn;
+  let rm_h = 0.0;
+  if (rm_cd > 0.00001) {
+    if (rm_mx == rm_r) {
+      rm_h = mod((rm_g - rm_b) / rm_cd, 6.0) / 6.0;
+    } else if (rm_mx == rm_g) {
+      rm_h = ((rm_b - rm_r) / rm_cd + 2.0) / 6.0;
+    } else {
+      rm_h = ((rm_r - rm_g) / rm_cd + 4.0) / 6.0;
+    }
+    rm_h = mod(rm_h, 1.0);
+  }
+  let rm_l = 0.5 * (rm_mx + rm_mn);
+  let rm_s = (rm_cd > 0.00001) ? clamp(rm_cd / max(1.0 - abs(2.0 * rm_l - 1.0), 0.00001), 0.0, 1.0) : 0.0;
+
+  // Selected Color HSL coordinates.
+  let rm_tr = clamp(param_r("selected_color"), 0.0, 1.0);
+  let rm_tg = clamp(param_g("selected_color"), 0.0, 1.0);
+  let rm_tb = clamp(param_b("selected_color"), 0.0, 1.0);
+  let rm_tmx = max(rm_tr, max(rm_tg, rm_tb));
+  let rm_tmn = min(rm_tr, min(rm_tg, rm_tb));
+  let rm_tcd = rm_tmx - rm_tmn;
+  let rm_th = 0.0;
+  if (rm_tcd > 0.00001) {
+    if (rm_tmx == rm_tr) {
+      rm_th = mod((rm_tg - rm_tb) / rm_tcd, 6.0) / 6.0;
+    } else if (rm_tmx == rm_tg) {
+      rm_th = ((rm_tb - rm_tr) / rm_tcd + 2.0) / 6.0;
+    } else {
+      rm_th = ((rm_tr - rm_tg) / rm_tcd + 4.0) / 6.0;
+    }
+    rm_th = mod(rm_th, 1.0);
+  }
+  let rm_tl = 0.5 * (rm_tmx + rm_tmn);
+  let rm_ts = (rm_tcd > 0.00001) ? clamp(rm_tcd / max(1.0 - abs(2.0 * rm_tl - 1.0), 0.00001), 0.0, 1.0) : 0.0;
+
+  // Normalized colour distance 0..1 for the selected Color Matching mode.
+  let rm_d = 0.0;
+  if (param_enum_is("color_matching", "RGB")) {
+    let rm_dr = rm_r - rm_tr;
+    let rm_dg = rm_g - rm_tg;
+    let rm_db = rm_b - rm_tb;
+    rm_d = sqrt((rm_dr * rm_dr + rm_dg * rm_dg + rm_db * rm_db) / 3.0);
+  } else if (param_enum_is("color_matching", "HSL")) {
+    let rm_dh = cc_hdist(rm_h, rm_th);
+    let rm_sw = min(rm_s, rm_ts);
+    let rm_ds = rm_s - rm_ts;
+    let rm_dl = rm_l - rm_tl;
+    let rm_ht = rm_sw * rm_dh;
+    rm_d = sqrt(rm_ht * rm_ht + rm_ds * rm_ds + 0.25 * rm_dl * rm_dl) / 1.2247449;
+  } else if (param_enum_is("color_matching", "Chroma")) {
+    let rm_dh2 = cc_hdist(rm_h, rm_th);
+    let rm_sw2 = min(rm_s, rm_ts);
+    let rm_ds2 = rm_s - rm_ts;
+    let rm_ht2 = rm_sw2 * rm_dh2;
+    rm_d = sqrt(rm_ht2 * rm_ht2 + rm_ds2 * rm_ds2) / 1.11803399;
+  } else {
+    let rm_dh3 = cc_hdist(rm_h, rm_th);
+    rm_d = clamp(rm_dh3 * 2.0, 0.0, 1.0);
+  }
+  rm_d = clamp(rm_d, 0.0, 1.0);
+
+  // Color Range = threshold radius (0 = exact match only); Blend = feather width around the threshold.
+  let rm_rad = clamp(param("color_range"), 0.0, 100.0) / 100.0;
+  let rm_bl = clamp(param("blend"), 0.0, 100.0) / 100.0;
+  let rm_m = 0.0;
+  if (rm_rad <= 0.000001) {
+    rm_m = (rm_d <= 0.000001) ? 1.0 : 0.0;
+  } else if (rm_bl > 0.000001) {
+    let rm_lo = max(rm_rad - 0.5 * rm_bl, 0.0);
+    let rm_hi = rm_rad + 0.5 * rm_bl;
+    rm_m = 1.0 - smoothstep(rm_lo, rm_hi, rm_d);
+  } else {
+    rm_m = (rm_d <= rm_rad) ? 1.0 : 0.0;
+  }
+  if (param_bool("reverse_color_range")) {
+    rm_m = 1.0 - rm_m;
+  }
+  rm_m = clamp(rm_m, 0.0, 1.0);
+  r = rm_m;
+  g = rm_m;
+  b = rm_m;
+  a = 1.0;
+}
+
+// Pass 2: matte treatment (blur matte + choke) and selected-region colour correction.
+// Stores straight corrected RGB in RGB and the final matte in A.
+pass corrected_prep : rgba32f {
+  let cp_sa = clamp(a, 0.0, 1.0);
+  let cp_inv = (cp_sa > 0.000001) ? 1.0 / cp_sa : 0.0;
+  let cp_sr = clamp(r * cp_inv, 0.0, 1.0);
+  let cp_sg = clamp(g * cp_inv, 0.0, 1.0);
+  let cp_sb = clamp(b * cp_inv, 0.0, 1.0);
+
+  // Raw matte with optional 5-point cross Blur Matte.
+  let cp_bm = clamp(param("blur_matte"), 0.0, 100.0);
+  let cp_m = clamp(pass_r("raw_matte_prep", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+  if (cp_bm > 0.000001) {
+    let cp_bp = max(1.0, round(cp_bm));
+    let cp_m0 = pass_r("raw_matte_prep", 0.0, 0.0, 0.0, 0.0);
+    let cp_mx1 = pass_r("raw_matte_prep", cp_bp, 0.0, 0.0, 0.0);
+    let cp_mx2 = pass_r("raw_matte_prep", -cp_bp, 0.0, 0.0, 0.0);
+    let cp_my1 = pass_r("raw_matte_prep", 0.0, cp_bp, 0.0, 0.0);
+    let cp_my2 = pass_r("raw_matte_prep", 0.0, -cp_bp, 0.0, 0.0);
+    cp_m = clamp(0.4 * cp_m0 + 0.15 * (cp_mx1 + cp_mx2 + cp_my1 + cp_my2), 0.0, 1.0);
+  }
+
+  // Analytic Choke: positive tightens around the matte (threshold transfer), negative expands nonzero matte.
+  let cp_choke = clamp(param("choke"), -100.0, 100.0) / 100.0;
+  if (cp_choke > 0.000001) {
+    cp_m = clamp((cp_m - 0.5 * cp_choke) / max(1.0 - 0.5 * cp_choke, 0.5), 0.0, 1.0);
+  } else if (cp_choke < -0.000001) {
+    cp_m = clamp(cp_m * (1.0 + 0.75 * (-cp_choke)), 0.0, 1.0);
+  }
+
+  // Correction parameters.
+  let cp_bri = clamp(param("brightness"), -100.0, 100.0) / 100.0;
+  let cp_con = clamp(param("contrast"), -100.0, 100.0) / 100.0;
+  let cp_hue = clamp(param("hue"), -180.0, 180.0) + clamp(param("hue_fine"), -180.0, 180.0);
+  let cp_sat = clamp(param("saturation"), -100.0, 100.0) / 100.0;
+  let cp_obl = clamp(param("output_black"), 0.0, 100.0) / 100.0;
+  let cp_owh = clamp(param("output_white"), 0.0, 100.0) / 100.0;
+  let cp_amt = clamp(param("blur_amount"), 0.0, 100.0);
+  let cp_post = param_enum_is("blur", "Post Correct");
+  let cp_pre = param_enum_is("blur", "Pre Correct");
+  let cp_blur_on = (cp_amt > 0.000001) && (cp_post || cp_pre);
+  let cp_sum = abs(cp_bri) + abs(cp_con) + abs(cp_hue) + abs(cp_sat) + abs(cp_obl) + abs(cp_owh - 1.0);
+
+  // Base colour for correction: blurred source for Post Correct (blur before correction), center source otherwise.
+  let cp_br = cp_sr;
+  let cp_bg = cp_sg;
+  let cp_bb = cp_sb;
+  if (cp_blur_on && cp_post) {
+    let cp_px = max(1.0, round(cp_amt));
+    let cp_pr0 = sample_r(0.0, 0.0);
+    let cp_pg0 = sample_g(0.0, 0.0);
+    let cp_pb0 = sample_b(0.0, 0.0);
+    let cp_pa0 = sample_a(0.0, 0.0);
+    let cp_prx1 = sample_r(cp_px, 0.0);
+    let cp_prx2 = sample_r(-cp_px, 0.0);
+    let cp_pry1 = sample_r(0.0, cp_px);
+    let cp_pry2 = sample_r(0.0, -cp_px);
+    let cp_pgx1 = sample_g(cp_px, 0.0);
+    let cp_pgx2 = sample_g(-cp_px, 0.0);
+    let cp_pgy1 = sample_g(0.0, cp_px);
+    let cp_pgy2 = sample_g(0.0, -cp_px);
+    let cp_pbx1 = sample_b(cp_px, 0.0);
+    let cp_pbx2 = sample_b(-cp_px, 0.0);
+    let cp_pby1 = sample_b(0.0, cp_px);
+    let cp_pby2 = sample_b(0.0, -cp_px);
+    let cp_pax1 = sample_a(cp_px, 0.0);
+    let cp_pax2 = sample_a(-cp_px, 0.0);
+    let cp_pay1 = sample_a(0.0, cp_px);
+    let cp_pay2 = sample_a(0.0, -cp_px);
+    let cp_brp = 0.4 * cp_pr0 + 0.15 * (cp_prx1 + cp_prx2 + cp_pry1 + cp_pry2);
+    let cp_bgp = 0.4 * cp_pg0 + 0.15 * (cp_pgx1 + cp_pgx2 + cp_pgy1 + cp_pgy2);
+    let cp_bbp = 0.4 * cp_pb0 + 0.15 * (cp_pbx1 + cp_pbx2 + cp_pby1 + cp_pby2);
+    let cp_bap = 0.4 * cp_pa0 + 0.15 * (cp_pax1 + cp_pax2 + cp_pay1 + cp_pay2);
+    let cp_binv = (cp_bap > 0.000001) ? 1.0 / cp_bap : 0.0;
+    cp_br = clamp(cp_brp * cp_binv, 0.0, 1.0);
+    cp_bg = clamp(cp_bgp * cp_binv, 0.0, 1.0);
+    cp_bb = clamp(cp_bbp * cp_binv, 0.0, 1.0);
+  }
+
+  let cp_fr = cp_br;
+  let cp_fg = cp_bg;
+  let cp_fb = cp_bb;
+  if (cp_sum > 0.000001) {
+    // Brightness: additive offset (brightness/100 * 0.5).
+    cp_fr = cp_fr + cp_bri * 0.5;
+    cp_fg = cp_fg + cp_bri * 0.5;
+    cp_fb = cp_fb + cp_bri * 0.5;
+
+    // Contrast: gain 1 + contrast/100 around mid-grey 0.5.
+    let cp_gain = 1.0 + cp_con;
+    cp_fr = 0.5 + (cp_fr - 0.5) * cp_gain;
+    cp_fg = 0.5 + (cp_fg - 0.5) * cp_gain;
+    cp_fb = 0.5 + (cp_fb - 0.5) * cp_gain;
+
+    // Hue + Hue Fine Control: closed-form hue rotation around luma.
+    if (abs(cp_hue) > 0.000001) {
+      let cp_ang = radians(cp_hue);
+      let cp_hc = cos(cp_ang);
+      let cp_hs = sin(cp_ang);
+      let cp_hr = (0.213 + 0.787 * cp_hc - 0.213 * cp_hs) * cp_fr + (0.715 - 0.715 * cp_hc - 0.715 * cp_hs) * cp_fg + (0.072 - 0.072 * cp_hc + 0.928 * cp_hs) * cp_fb;
+      let cp_hg = (0.213 - 0.213 * cp_hc + 0.143 * cp_hs) * cp_fr + (0.715 + 0.285 * cp_hc + 0.140 * cp_hs) * cp_fg + (0.072 - 0.072 * cp_hc - 0.283 * cp_hs) * cp_fb;
+      let cp_hb = (0.213 - 0.213 * cp_hc - 0.787 * cp_hs) * cp_fr + (0.715 - 0.715 * cp_hc + 0.715 * cp_hs) * cp_fg + (0.072 + 0.928 * cp_hc + 0.072 * cp_hs) * cp_fb;
+      cp_fr = cp_hr;
+      cp_fg = cp_hg;
+      cp_fb = cp_hb;
+    }
+    cp_fr = clamp(cp_fr, 0.0, 1.0);
+    cp_fg = clamp(cp_fg, 0.0, 1.0);
+    cp_fb = clamp(cp_fb, 0.0, 1.0);
+
+    // Saturation: scale chroma around Rec.709 luma by 1 + saturation/100.
+    if (abs(cp_sat) > 0.000001) {
+      let cp_sl = cc_luma(cp_fr, cp_fg, cp_fb);
+      let cp_sf = 1.0 + cp_sat;
+      cp_fr = cp_sl + (cp_fr - cp_sl) * cp_sf;
+      cp_fg = cp_sl + (cp_fg - cp_sl) * cp_sf;
+      cp_fb = cp_sl + (cp_fb - cp_sl) * cp_sf;
+    }
+
+    // Output Black / Output White: remap luminance levels 0..1 to output_black..output_white.
+    cp_fr = cp_obl + (cp_owh - cp_obl) * cp_fr;
+    cp_fg = cp_obl + (cp_owh - cp_obl) * cp_fg;
+    cp_fb = cp_obl + (cp_owh - cp_obl) * cp_fb;
+    cp_fr = clamp(cp_fr, 0.0, 1.0);
+    cp_fg = clamp(cp_fg, 0.0, 1.0);
+    cp_fb = clamp(cp_fb, 0.0, 1.0);
+  }
+
+  r = cp_fr;
+  g = cp_fg;
+  b = cp_fb;
+  a = cp_m;
+}
+
+shader {
+  let cs_sa = clamp(a, 0.0, 1.0);
+  let cs_mix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  let cs_amt = clamp(param("blur_amount"), 0.0, 100.0);
+  let cs_pre = param_enum_is("blur", "Pre Correct");
+  let cs_post = param_enum_is("blur", "Post Correct");
+  let cs_blur_on = (cs_amt > 0.000001) && (cs_pre || cs_post);
+  let cs_ccsum = abs(clamp(param("brightness"), -100.0, 100.0)) + abs(clamp(param("contrast"), -100.0, 100.0)) + abs(clamp(param("hue"), -180.0, 180.0) + clamp(param("hue_fine"), -180.0, 180.0)) + abs(clamp(param("saturation"), -100.0, 100.0)) + abs(clamp(param("output_black"), 0.0, 100.0)) + abs(clamp(param("output_white"), 0.0, 100.0) - 100.0);
+
+  if (param_enum_is("view", "Source")) {
+    // Diagnostic source: exact pass-through.
+  } else if (param_enum_is("view", "Matte")) {
+    let cs_mv = clamp(pass_a("corrected_prep", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    r = cs_mv * cs_sa;
+    g = cs_mv * cs_sa;
+    b = cs_mv * cs_sa;
+    a = cs_sa;
+  } else if ((cs_sa <= 0.000001) || (cs_mix >= 0.999999) || ((cs_ccsum <= 0.000001) && (!cs_blur_on))) {
+    // Early-out: Output view with neutral correction + no blur, transparent pixel, or Mix with Original 100.
+    r = clamp(r, 0.0, 1.0);
+    g = clamp(g, 0.0, 1.0);
+    b = clamp(b, 0.0, 1.0);
+    a = cs_sa;
+  } else {
+    let cs_inv = 1.0 / cs_sa;
+    let cs_sr = clamp(r * cs_inv, 0.0, 1.0);
+    let cs_sg = clamp(g * cs_inv, 0.0, 1.0);
+    let cs_sb = clamp(b * cs_inv, 0.0, 1.0);
+    let cs_mv = clamp(pass_a("corrected_prep", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    let cs_cr = clamp(pass_r("corrected_prep", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    let cs_cg = clamp(pass_g("corrected_prep", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    let cs_cb = clamp(pass_b("corrected_prep", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+
+    // Pre Correct: low-tap 5-point cross blur applied to the already-corrected pass.
+    if (cs_blur_on && cs_pre) {
+      let cs_px = max(1.0, round(cs_amt));
+      let cs_w0 = 0.4;
+      let cs_w1 = 0.15;
+      let cs_br = cs_w0 * pass_r("corrected_prep", 0.0, 0.0, 0.0, 0.0) + cs_w1 * (pass_r("corrected_prep", cs_px, 0.0, 0.0, 0.0) + pass_r("corrected_prep", -cs_px, 0.0, 0.0, 0.0) + pass_r("corrected_prep", 0.0, cs_px, 0.0, 0.0) + pass_r("corrected_prep", 0.0, -cs_px, 0.0, 0.0));
+      let cs_bg = cs_w0 * pass_g("corrected_prep", 0.0, 0.0, 0.0, 0.0) + cs_w1 * (pass_g("corrected_prep", cs_px, 0.0, 0.0, 0.0) + pass_g("corrected_prep", -cs_px, 0.0, 0.0, 0.0) + pass_g("corrected_prep", 0.0, cs_px, 0.0, 0.0) + pass_g("corrected_prep", 0.0, -cs_px, 0.0, 0.0));
+      let cs_bb = cs_w0 * pass_b("corrected_prep", 0.0, 0.0, 0.0, 0.0) + cs_w1 * (pass_b("corrected_prep", cs_px, 0.0, 0.0, 0.0) + pass_b("corrected_prep", -cs_px, 0.0, 0.0, 0.0) + pass_b("corrected_prep", 0.0, cs_px, 0.0, 0.0) + pass_b("corrected_prep", 0.0, -cs_px, 0.0, 0.0));
+      cs_cr = clamp(cs_br, 0.0, 1.0);
+      cs_cg = clamp(cs_bg, 0.0, 1.0);
+      cs_cb = clamp(cs_bb, 0.0, 1.0);
+    }
+
+    // Selected color correction blended by the final matte, then Mix with Original in straight RGB.
+    let cs_er = mix(cs_sr, cs_cr, cs_mv);
+    let cs_eg = mix(cs_sg, cs_cg, cs_mv);
+    let cs_eb = mix(cs_sb, cs_cb, cs_mv);
+    let cs_or = clamp(mix(cs_er, cs_sr, cs_mix), 0.0, 1.0);
+    let cs_og = clamp(mix(cs_eg, cs_sg, cs_mix), 0.0, 1.0);
+    let cs_ob = clamp(mix(cs_eb, cs_sb, cs_mix), 0.0, 1.0);
+    r = cs_or * cs_sa;
+    g = cs_og * cs_sa;
+    b = cs_ob * cs_sa;
+    a = cs_sa;
+  }
+}

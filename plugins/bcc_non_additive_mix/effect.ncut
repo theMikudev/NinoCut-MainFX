@@ -1,0 +1,84 @@
+// BCC+ Non-Additive Mix - NinoCut MainFX (v3, clean-room)
+// Luminance-priority non-additive blend of foreground (source, Black Clip shaped) with an optional
+// background input. Per pixel the relative luminance of both layers decides which one takes over
+// earlier as Mix rises; equal-luminance pixels crossfade linearly. Pure convex mix, never additive.
+output rgba8;
+
+fn nm_lum(rr, gg, bb) = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
+
+shader {
+  let nm_mx = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  let nm_sr = clamp(sample_r(0.0, 0.0), 0.0, 1.0);
+  let nm_sg = clamp(sample_g(0.0, 0.0), 0.0, 1.0);
+  let nm_sb = clamp(sample_b(0.0, 0.0), 0.0, 1.0);
+  let nm_sa = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+
+  if (nm_mx >= 0.999999) {
+    // Mix With Original = 100%: neutral early-out returns the source unchanged.
+    r = nm_sr;
+    g = nm_sg;
+    b = nm_sb;
+    a = nm_sa;
+  } else {
+    // Foreground: source scaled by luma Black Clip (blacks become blacker).
+    let nm_bc = clamp(param("black_clip"), 0.0, 100.0) / 100.0;
+    let nm_fl = nm_lum(nm_sr, nm_sg, nm_sb);
+    let nm_gain = clamp((nm_fl - nm_bc) / max(0.0001, 1.0 - nm_bc), 0.0, 1.0);
+    let nm_fr = nm_sr * nm_gain;
+    let nm_fg = nm_sg * nm_gain;
+    let nm_fb = nm_sb * nm_gain;
+    let nm_fa = clamp(nm_sa * nm_gain, 0.0, 1.0);
+
+    // Background selection: Background Input / Transparent Black / Foreground.
+    let nm_hasbg = input_available("background");
+    let nm_inr = nm_hasbg ? clamp(input_r("background", x, y, 0.0, 0.0), 0.0, 1.0) : 0.0;
+    let nm_ing = nm_hasbg ? clamp(input_g("background", x, y, 0.0, 0.0), 0.0, 1.0) : 0.0;
+    let nm_inb = nm_hasbg ? clamp(input_b("background", x, y, 0.0, 0.0), 0.0, 1.0) : 0.0;
+    let nm_ina = nm_hasbg ? clamp(input_a("background", x, y, 0.0, 0.0), 0.0, 1.0) : 0.0;
+    let nm_bsrc = param_enum("background_source");
+    let nm_bgr = (nm_bsrc > 0.5 && nm_bsrc < 1.5) ? 0.0 : ((nm_bsrc >= 1.5) ? nm_sr : nm_inr);
+    let nm_bgg = (nm_bsrc > 0.5 && nm_bsrc < 1.5) ? 0.0 : ((nm_bsrc >= 1.5) ? nm_sg : nm_ing);
+    let nm_bgb = (nm_bsrc > 0.5 && nm_bsrc < 1.5) ? 0.0 : ((nm_bsrc >= 1.5) ? nm_sb : nm_inb);
+    let nm_bga = (nm_bsrc > 0.5 && nm_bsrc < 1.5) ? 0.0 : ((nm_bsrc >= 1.5) ? nm_sa : nm_ina);
+
+    let nm_or = nm_fr;
+    let nm_og = nm_fg;
+    let nm_ob = nm_fb;
+    let nm_oa = nm_fa;
+
+    if (param_enum_is("view", "Foreground")) {
+      nm_or = nm_fr;
+      nm_og = nm_fg;
+      nm_ob = nm_fb;
+      nm_oa = nm_fa;
+    } else if (param_enum_is("view", "Background")) {
+      nm_or = nm_bgr;
+      nm_og = nm_bgg;
+      nm_ob = nm_bgb;
+      nm_oa = nm_bga;
+    } else {
+      let nm_t = clamp(param("mix"), 0.0, 100.0) / 100.0;
+      // Relative luminance dominance of foreground vs background (0.5 when equal).
+      let nm_lf = nm_lum(nm_fr, nm_fg, nm_fb);
+      let nm_lb = nm_lum(nm_bgr, nm_bgg, nm_bgb);
+      let nm_d = nm_lf / (nm_lf + nm_lb + 0.000001);
+      // Luminance-priority weight: equal luminance gives w = t (linear crossfade);
+      // the brighter source takes over earlier, the darker one later. Softening constant 0.25.
+      let nm_aw = nm_d + 0.25;
+      let nm_bw = (1.0 - nm_d) + 0.25;
+      let nm_den = nm_t * nm_aw + (1.0 - nm_t) * nm_bw;
+      let nm_w = (nm_den > 0.000001) ? clamp((nm_t * nm_aw) / nm_den, 0.0, 1.0) : 0.0;
+      // Non-additive convex mix of background and foreground (never sums the two layers).
+      nm_or = nm_bgr + (nm_fr - nm_bgr) * nm_w;
+      nm_og = nm_bgg + (nm_fg - nm_bgg) * nm_w;
+      nm_ob = nm_bgb + (nm_fb - nm_bgb) * nm_w;
+      nm_oa = nm_bga + (nm_fa - nm_bga) * nm_w;
+    }
+
+    // Mix with Original: 0% = mix result, 100% = untouched source.
+    r = clamp(mix(nm_or, nm_sr, nm_mx), 0.0, 1.0);
+    g = clamp(mix(nm_og, nm_sg, nm_mx), 0.0, 1.0);
+    b = clamp(mix(nm_ob, nm_sb, nm_mx), 0.0, 1.0);
+    a = clamp(mix(nm_oa, nm_sa, nm_mx), 0.0, 1.0);
+  }
+}

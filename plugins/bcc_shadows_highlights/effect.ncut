@@ -1,0 +1,90 @@
+// BCC+ Shadows/Highlights - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 documentation.
+output rgba8;
+
+fn sh_luma(ir, ig, ib) = 0.2126 * ir + 0.7152 * ig + 0.0722 * ib;
+
+shader {
+  let sh_a = clamp(a, 0.0, 1.0);
+  let sh_inv = (sh_a > 0.000001) ? 1.0 / sh_a : 0.0;
+  let sh_sr = clamp(r * sh_inv, 0.0, 1.0);
+  let sh_sg = clamp(g * sh_inv, 0.0, 1.0);
+  let sh_sb = clamp(b * sh_inv, 0.0, 1.0);
+  let sh_l = clamp(sh_luma(sh_sr, sh_sg, sh_sb), 0.0, 1.0);
+
+  let sh_samt = clamp(param("shadows"), 0.0, 100.0) / 100.0;
+  let sh_spos = clamp(param("shadows_position"), 0.0, 100.0) / 100.0;
+  let sh_srng = clamp(param("shadows_range"), 0.0, 100.0) / 100.0;
+  let sh_hamt = clamp(param("highlights"), 0.0, 100.0) / 100.0;
+  let sh_hpos = clamp(param("highlights_position"), 0.0, 100.0) / 100.0;
+  let sh_hrng = clamp(param("highlights_range"), 0.0, 100.0) / 100.0;
+
+  // Shadow weight: full at or below Position, fading to 0 over Range above it.
+  let sh_ws = 1.0;
+  if (sh_spos >= 0.9999) {
+    sh_ws = 1.0;
+  } else if (sh_srng <= 0.0001) {
+    sh_ws = (sh_l <= sh_spos) ? 1.0 : 0.0;
+  } else {
+    sh_ws = 1.0 - smoothstep(sh_spos, min(sh_spos + sh_srng, 1.0), sh_l);
+  }
+
+  // Highlight weight: full at or above Position, fading to 0 over Range below it.
+  let sh_wh = 1.0;
+  if (sh_hpos <= 0.0001) {
+    sh_wh = 1.0;
+  } else if (sh_hrng <= 0.0001) {
+    sh_wh = (sh_l >= sh_hpos) ? 1.0 : 0.0;
+  } else {
+    sh_wh = smoothstep(max(sh_hpos - sh_hrng, 0.0), sh_hpos, sh_l);
+  }
+
+  // Clean-room tonal curve: gamma-style lift for shadows and darken for highlights.
+  // exponent = (1 + 1.5 * highlights * w_h) / (1 + 1.5 * shadows * w_s)
+  let sh_exp = (1.0 + 1.5 * sh_hamt * sh_wh) / (1.0 + 1.5 * sh_samt * sh_ws);
+  let sh_fr = sh_sr;
+  let sh_fg = sh_sg;
+  let sh_fb = sh_sb;
+  if (abs(sh_exp - 1.0) > 0.000001) {
+    sh_fr = pow(sh_sr, sh_exp);
+    sh_fg = pow(sh_sg, sh_exp);
+    sh_fb = pow(sh_sb, sh_exp);
+  }
+
+  // Mix with Original: 0 = filtered, 100 = original source.
+  let sh_mix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  sh_fr = clamp(mix(sh_fr, sh_sr, sh_mix), 0.0, 1.0);
+  sh_fg = clamp(mix(sh_fg, sh_sg, sh_mix), 0.0, 1.0);
+  sh_fb = clamp(mix(sh_fb, sh_sb, sh_mix), 0.0, 1.0);
+
+  // Optional matte restriction (simplified Pixel Chooser stand-in, Output view only).
+  if (param_bool("use_matte")) {
+    let sh_ma = clamp(input_a("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+    let sh_minv = (sh_ma > 0.0) ? 1.0 / sh_ma : 0.0;
+    let sh_mr = clamp(input_r("matte", x, y, 0.0, 0.0) * sh_minv, 0.0, 1.0);
+    let sh_mg = clamp(input_g("matte", x, y, 0.0, 0.0) * sh_minv, 0.0, 1.0);
+    let sh_mb = clamp(input_b("matte", x, y, 0.0, 0.0) * sh_minv, 0.0, 1.0);
+    let sh_mask = clamp(sh_luma(sh_mr, sh_mg, sh_mb) * sh_ma, 0.0, 1.0);
+    sh_fr = mix(sh_sr, sh_fr, sh_mask);
+    sh_fg = mix(sh_sg, sh_fg, sh_mask);
+    sh_fb = mix(sh_sb, sh_fb, sh_mask);
+  }
+
+  if (param_enum_is("view", "Shadows")) {
+    // Diagnostic grayscale shadow weight (matte/mix do not affect mask views).
+    let sh_v = clamp(sh_ws, 0.0, 1.0);
+    r = sh_v * sh_a;
+    g = sh_v * sh_a;
+    b = sh_v * sh_a;
+  } else if (param_enum_is("view", "Highlights")) {
+    let sh_v = clamp(sh_wh, 0.0, 1.0);
+    r = sh_v * sh_a;
+    g = sh_v * sh_a;
+    b = sh_v * sh_a;
+  } else {
+    r = clamp(sh_fr, 0.0, 1.0) * sh_a;
+    g = clamp(sh_fg, 0.0, 1.0) * sh_a;
+    b = clamp(sh_fb, 0.0, 1.0) * sh_a;
+  }
+  a = sh_a;
+}

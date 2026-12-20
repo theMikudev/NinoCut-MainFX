@@ -1,0 +1,122 @@
+// BCC+ Spin Blur Dissolve - NinoCut MainFX (v3, clean-room)
+// Pass spin_blur: eased rotation/zoom + bounded 7-tap nearest rotational blur of the dissolving clips.
+// Shader: exact 0/1 early-outs; optional 3-tap prismatic colour split (long/mid/short waves + colour chips).
+output rgba8;
+
+fn spn_w(k) = 4.0 - abs(k - 3.0);
+
+pass spin_blur : rgba32f {
+  let sp_t = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  if (sp_t <= 0.000001) {
+    r = sample_r(0.0, 0.0); g = sample_g(0.0, 0.0); b = sample_b(0.0, 0.0); a = sample_a(0.0, 0.0);
+  } else if (sp_t >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0); g = input_g("to", x, y, 0.0, 0.0); b = input_b("to", x, y, 0.0, 0.0); a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    let sp_ei = clamp(param("ease_in"), 0.0, 100.0) / 100.0;
+    let sp_em = clamp(param("ease_mid"), 0.0, 100.0) / 100.0;
+    let sp_eo = clamp(param("ease_out"), 0.0, 100.0) / 100.0;
+    let sp_u = mix(sp_t, sp_t * sp_t, sp_ei);
+    sp_u = mix(sp_u, 1.0 - (1.0 - sp_u) * (1.0 - sp_u), sp_eo);
+    let sp_env = pow(max(4.0 * sp_u * (1.0 - sp_u), 0.0), 1.0 + sp_em);
+    let sp_dd = max(clamp(param("dissolve_duration"), 0.0, 100.0) / 100.0, 0.0001);
+    let sp_d = clamp(0.5 + (sp_t - 0.5) / sp_dd, 0.0, 1.0);
+
+    // Center position: static Center or eased Center Start -> Center End.
+    let sp_cnx = param_x("center");
+    let sp_cny = param_y("center");
+    if (!param_enum_is("center_animation", "Center")) {
+      let sp_ce = mix(sp_u, sp_u * sp_u * (3.0 - 2.0 * sp_u), clamp(param("center_ease"), 0.0, 100.0) / 100.0);
+      sp_cnx = mix(param_x("center_start"), param_x("center_end"), sp_ce);
+      sp_cny = mix(param_y("center_start"), param_y("center_end"), sp_ce);
+    }
+    let sp_cx = sp_cnx * (width - 1.0);
+    let sp_cy = sp_cny * (height - 1.0);
+
+    // Spin direction, total angle, zoom and bounded 7-tap blur arc.
+    let sp_sgn = param_bool("reverse_blur_direction") ? -1.0 : 1.0;
+    let sp_theta = sp_sgn * radians(clamp(param("angle_delta"), -720.0, 720.0)) * sp_u;
+    if (param_bool("lock_start_rotation")) { sp_theta = sp_theta * sp_env; }
+    let sp_zdir = param_bool("reverse_zoom_spiral") ? -1.0 : 1.0;
+    let sp_zoom = max(1.0 + sp_zdir * clamp(param("zoom_delta"), 0.0, 2.0) * sp_env, 0.05);
+    let sp_arc = (clamp(param("blur_amount"), 0.0, 100.0) / 100.0) * sp_env * 1.25;
+    let sp_wrp = param_enum("edge_mode");
+
+    let sp_r = 0.0; let sp_g = 0.0; let sp_b = 0.0; let sp_a = 0.0;
+    let sp_ws = 0.0;
+    let sp_dx = x - sp_cx;
+    let sp_dy = y - sp_cy;
+    for (let sp_k = 0.0; sp_k < 7.0; sp_k += 1.0) {
+      let sp_off = 0.0;
+      if (param_bool("bi_directional_blur")) {
+        sp_off = (sp_k / 6.0 - 0.5) * sp_arc;
+      } else {
+        sp_off = (sp_k / 6.0) * sp_arc;
+      }
+      let sp_ang = sp_theta + sp_sgn * sp_off;
+      let sp_ca = cos(sp_ang);
+      let sp_sa = sin(sp_ang);
+      let sp_qx = sp_cx + (sp_dx * sp_ca + sp_dy * sp_sa) / sp_zoom;
+      let sp_qy = sp_cy + (-sp_dx * sp_sa + sp_dy * sp_ca) / sp_zoom;
+      let sp_wk = spn_w(sp_k);
+      sp_r += sp_wk * mix(input_r("source", sp_qx, sp_qy, 0.0, sp_wrp), input_r("to", sp_qx, sp_qy, 0.0, sp_wrp), sp_d);
+      sp_g += sp_wk * mix(input_g("source", sp_qx, sp_qy, 0.0, sp_wrp), input_g("to", sp_qx, sp_qy, 0.0, sp_wrp), sp_d);
+      sp_b += sp_wk * mix(input_b("source", sp_qx, sp_qy, 0.0, sp_wrp), input_b("to", sp_qx, sp_qy, 0.0, sp_wrp), sp_d);
+      sp_a += sp_wk * mix(input_a("source", sp_qx, sp_qy, 0.0, sp_wrp), input_a("to", sp_qx, sp_qy, 0.0, sp_wrp), sp_d);
+      sp_ws += sp_wk;
+    }
+    let sp_inv = 1.0 / max(sp_ws, 0.0001);
+    sp_a = clamp(sp_a * sp_inv, 0.0, 1.0);
+    r = clamp(sp_r * sp_inv, 0.0, sp_a);
+    g = clamp(sp_g * sp_inv, 0.0, sp_a);
+    b = clamp(sp_b * sp_inv, 0.0, sp_a);
+    a = sp_a;
+  }
+}
+
+shader {
+  let sp2_t = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  let sp2_pwraw = clamp(param("prism_weight"), 0.0, 100.0) / 100.0;
+  if (sp2_t <= 0.000001 || sp2_t >= 0.999999 || sp2_pwraw <= 0.0001) {
+    r = pass_r("spin_blur", 0.0, 0.0, 0.0, 0.0);
+    g = pass_g("spin_blur", 0.0, 0.0, 0.0, 0.0);
+    b = pass_b("spin_blur", 0.0, 0.0, 0.0, 0.0);
+    a = pass_a("spin_blur", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    let sp2_ei = clamp(param("ease_in"), 0.0, 100.0) / 100.0;
+    let sp2_em = clamp(param("ease_mid"), 0.0, 100.0) / 100.0;
+    let sp2_eo = clamp(param("ease_out"), 0.0, 100.0) / 100.0;
+    let sp2_u = mix(sp2_t, sp2_t * sp2_t, sp2_ei);
+    sp2_u = mix(sp2_u, 1.0 - (1.0 - sp2_u) * (1.0 - sp2_u), sp2_eo);
+    let sp2_env = pow(max(4.0 * sp2_u * (1.0 - sp2_u), 0.0), 1.0 + sp2_em);
+    let sp2_pw = sp2_pwraw * sp2_env;
+    let sp2_cnx = param_x("center");
+    let sp2_cny = param_y("center");
+    if (!param_enum_is("center_animation", "Center")) {
+      let sp2_ce = mix(sp2_u, sp2_u * sp2_u * (3.0 - 2.0 * sp2_u), clamp(param("center_ease"), 0.0, 100.0) / 100.0);
+      sp2_cnx = mix(param_x("center_start"), param_x("center_end"), sp2_ce);
+      sp2_cny = mix(param_y("center_start"), param_y("center_end"), sp2_ce);
+    }
+    let sp2_cx = sp2_cnx * (width - 1.0);
+    let sp2_cy = sp2_cny * (height - 1.0);
+    let sp2_dx = (x - sp2_cx) * sp2_pw * 0.065;
+    let sp2_dy = (y - sp2_cy) * sp2_pw * 0.065;
+    let sp2_lr = pass_r("spin_blur", sp2_dx, sp2_dy, 0.0, 0.0);
+    let sp2_lg = pass_g("spin_blur", sp2_dx, sp2_dy, 0.0, 0.0);
+    let sp2_lb = pass_b("spin_blur", sp2_dx, sp2_dy, 0.0, 0.0);
+    let sp2_mr = pass_r("spin_blur", 0.0, 0.0, 0.0, 0.0);
+    let sp2_mg = pass_g("spin_blur", 0.0, 0.0, 0.0, 0.0);
+    let sp2_mb = pass_b("spin_blur", 0.0, 0.0, 0.0, 0.0);
+    let sp2_sr = pass_r("spin_blur", -sp2_dx * 0.75, -sp2_dy * 0.75, 0.0, 0.0);
+    let sp2_sg = pass_g("spin_blur", -sp2_dx * 0.75, -sp2_dy * 0.75, 0.0, 0.0);
+    let sp2_sb = pass_b("spin_blur", -sp2_dx * 0.75, -sp2_dy * 0.75, 0.0, 0.0);
+    let sp2_a = clamp(pass_a("spin_blur", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    let sp2_w = clamp(sp2_pw, 0.0, 1.0);
+    let sp2_or = mix(sp2_mr, param_r("long_color") * sp2_lr + param_r("mid_color") * sp2_mr + param_r("short_color") * sp2_sr, sp2_w);
+    let sp2_og = mix(sp2_mg, param_g("long_color") * sp2_lg + param_g("mid_color") * sp2_mg + param_g("short_color") * sp2_sg, sp2_w);
+    let sp2_ob = mix(sp2_mb, param_b("long_color") * sp2_lb + param_b("mid_color") * sp2_mb + param_b("short_color") * sp2_sb, sp2_w);
+    r = clamp(sp2_or, 0.0, sp2_a);
+    g = clamp(sp2_og, 0.0, sp2_a);
+    b = clamp(sp2_ob, 0.0, sp2_a);
+    a = sp2_a;
+  }
+}

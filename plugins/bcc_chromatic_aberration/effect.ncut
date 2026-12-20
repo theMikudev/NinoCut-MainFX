@@ -1,0 +1,61 @@
+// BCC+ Chromatic Aberration - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 documentation of the controls.
+// Up to three nearest source taps per pixel (one scalar fetch per colour channel); identity early-out leaves the source untouched.
+output rgba8;
+
+shader {
+  let ca_rc = clamp(param("red_cyan"), -100.0, 100.0);
+  let ca_gm = clamp(param("green_magenta"), -100.0, 100.0);
+  let ca_by = clamp(param("blue_yellow"), -100.0, 100.0);
+  let ca_sq = clamp(param("anamorphic_squeeze"), -100.0, 100.0) * 0.01;
+  let ca_kx = clamp(param("curvature_x"), -100.0, 100.0) * 0.004;
+  let ca_ky = clamp(param("curvature_y"), -100.0, 100.0) * 0.004;
+  let ca_mix = clamp(param("mix_with_original"), 0.0, 100.0) * 0.01;
+  let ca_keep = param_bool("preserve_alpha");
+
+  // Pair strengths: each pair moves its primary channel opposite to the other two.
+  let ca_kr = (ca_rc - 0.5 * (ca_gm + ca_by)) * 0.004;
+  let ca_kg = (ca_gm - 0.5 * (ca_rc + ca_by)) * 0.004;
+  let ca_kb = (ca_by - 0.5 * (ca_rc + ca_gm)) * 0.004;
+
+  let ca_amt = abs(ca_rc) + abs(ca_gm) + abs(ca_by) + abs(ca_sq) + abs(ca_kx) + abs(ca_ky);
+  if ((ca_amt > 0.000001) && (ca_mix > 0.0001)) {
+    let ca_rad = max(0.5 * hypot(width, height), 0.0001);
+    let ca_cx = clamp(param_x("center"), -1.0, 2.0) * width;
+    let ca_cy = clamp(param_y("center"), -1.0, 2.0) * height;
+    let ca_ux = (x - ca_cx) / ca_rad;
+    let ca_uy = (y - ca_cy) / ca_rad;
+    // Anamorphic squeeze weights the radial metric horizontally vs vertically without moving the centre.
+    let ca_ax = ca_ux * (1.0 + 0.35 * ca_sq);
+    let ca_ay = ca_uy * (1.0 - 0.35 * ca_sq);
+    let ca_r2 = ca_ax * ca_ax + ca_ay * ca_ay;
+    // Per-channel radial inverse factor: positive strength samples closer to centre (pushes corners outward).
+    let ca_fr = 1.0 / max(1.0 + ca_kr * ca_r2, 0.2);
+    let ca_fg = 1.0 / max(1.0 + ca_kg * ca_r2, 0.2);
+    let ca_fb = 1.0 / max(1.0 + ca_kb * ca_r2, 0.2);
+    let ca_curx = ca_kx * ca_ux * abs(ca_ux);
+    let ca_cury = ca_ky * ca_uy * abs(ca_uy);
+    let ca_pxr = clamp(ca_cx + (ca_ux * ca_fr + ca_curx) * ca_rad, 0.0, width - 1.0);
+    let ca_pyr = clamp(ca_cy + (ca_uy * ca_fr + ca_cury) * ca_rad, 0.0, height - 1.0);
+    let ca_pxg = clamp(ca_cx + (ca_ux * ca_fg + ca_curx) * ca_rad, 0.0, width - 1.0);
+    let ca_pyg = clamp(ca_cy + (ca_uy * ca_fg + ca_cury) * ca_rad, 0.0, height - 1.0);
+    let ca_pxb = clamp(ca_cx + (ca_ux * ca_fb + ca_curx) * ca_rad, 0.0, width - 1.0);
+    let ca_pyb = clamp(ca_cy + (ca_uy * ca_fb + ca_cury) * ca_rad, 0.0, height - 1.0);
+
+    let ca_or = r;
+    let ca_og = g;
+    let ca_ob = b;
+    let ca_oa = a;
+    let ca_nr = clamp(input_r("source", ca_pxr, ca_pyr, 0.0, 0.0), 0.0, 1.0);
+    let ca_ng = clamp(input_g("source", ca_pxg, ca_pyg, 0.0, 0.0), 0.0, 1.0);
+    let ca_nb = clamp(input_b("source", ca_pxb, ca_pyb, 0.0, 0.0), 0.0, 1.0);
+    let ca_na = ca_oa;
+    if (!ca_keep) {
+      ca_na = clamp(input_a("source", ca_pxg, ca_pyg, 0.0, 0.0), 0.0, 1.0);
+    }
+    r = mix(ca_or, ca_nr, ca_mix);
+    g = mix(ca_og, ca_ng, ca_mix);
+    b = mix(ca_ob, ca_nb, ca_mix);
+    a = mix(ca_oa, ca_na, ca_mix);
+  }
+}

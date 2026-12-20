@@ -1,0 +1,239 @@
+// Rowbyte Data Glitch - NinoCut MainFX (v3)
+// Clean-room digital glitch built from public Rowbyte Data Glitch controls.
+// Four procedural generators (Scan, Block, Offset, Rect) with per-generator amount/amplitude/
+// channel targeting/per-channel seed, Image vs Strip scanning, RGB/YUV math, compression
+// quantization (with optional quality map), optional block map and three alpha modes.
+output rgba8;
+
+fn dg_pick(idx, av, bv, cv) = (idx < 0.5) ? av : ((idx < 1.5) ? bv : cv);
+
+shader {
+  let dg_strip = param_enum_is("scan_type", "Strip");
+  let dg_yuv = param_enum_is("color_space", "YUV");
+  let dg_normal = param_enum_is("alpha_mode", "Normal");
+  let dg_opaque = param_enum_is("alpha_mode", "Opaque");
+  let dg_w = max(width, 1.0);
+  let dg_h = max(height, 1.0);
+  let dg_gc = clamp(param("glitch_count"), 1.0, 32.0);
+  let dg_sd = clamp(param("seed"), 0.0, 9999.0);
+  let dg_sh = dg_strip ? clamp(param("strip_size"), 4.0, 1024.0) : dg_h;
+  let dg_si = dg_strip ? floor(y / dg_sh) : 0.0;
+  let dg_by = dg_si * dg_sh;
+  let dg_ly = y - dg_by;
+  let dg_ts = floor(time * clamp(param("animation_rate"), 0.0, 60.0) + 0.0001) + dg_sd * 13.0;
+  let dg_base = dg_ts * 13.31 + dg_si * 47.17 + dg_sd * 0.731;
+
+  // Normalized generator amounts/amplitudes and channel selectors (0 All, 1 R/Y, 2 G/U, 3 B/V).
+  let dg_scan_a = clamp(param("scan_glitch_amount"), 0.0, 100.0) * 0.01;
+  let dg_scan_amp = clamp(param("scan_glitch_amplitude"), 0.0, 100.0) * 0.01;
+  let dg_sel_s = param("scan_apply_to");
+  let dg_psc = param_bool("scan_per_channel_seed");
+  let dg_blk_a = clamp(param("block_glitch_amount"), 0.0, 100.0) * 0.01;
+  let dg_blk_amp = clamp(param("block_glitch_amplitude"), 0.0, 100.0) * 0.01;
+  let dg_sel_b = param("block_apply_to");
+  let dg_pcb = param_bool("block_per_channel_seed");
+  let dg_off_a = clamp(param("offset_glitch_amount"), 0.0, 100.0) * 0.01;
+  let dg_off_amp = clamp(param("offset_glitch_amplitude"), 0.0, 100.0) * 0.01;
+  let dg_sel_o = param("offset_apply_to");
+  let dg_pco = param_bool("offset_per_channel_seed");
+  let dg_rect_a = clamp(param("rect_glitch_amount"), 0.0, 100.0) * 0.01;
+  let dg_rect_amp = clamp(param("rect_glitch_amplitude"), 0.0, 100.0) * 0.01;
+  let dg_sel_r = param("rect_apply_to");
+  let dg_pcr = param_bool("rect_per_channel_seed");
+
+  // Optional inputs: normalized sampling so differently sized maps align with the frame.
+  let dg_qmul = 1.0;
+  if (input_available("quality_map")) {
+    let dg_qmx = (x + 0.5) / dg_w * input_width("quality_map") - 0.5;
+    let dg_qmy = (y + 0.5) / dg_h * input_height("quality_map") - 0.5;
+    let dg_ql = 0.2126 * input_r("quality_map", dg_qmx, dg_qmy, 0.0, 0.0) + 0.7152 * input_g("quality_map", dg_qmx, dg_qmy, 0.0, 0.0) + 0.0722 * input_b("quality_map", dg_qmx, dg_qmy, 0.0, 0.0);
+    dg_qmul = clamp(dg_ql, 0.0, 1.0);
+  }
+  let dg_bmul = 1.0;
+  if (input_available("block_map")) {
+    let dg_bmx = (x + 0.5) / dg_w * input_width("block_map") - 0.5;
+    let dg_bmy = (y + 0.5) / dg_h * input_height("block_map") - 0.5;
+    let dg_bl = 0.2126 * input_r("block_map", dg_bmx, dg_bmy, 0.0, 0.0) + 0.7152 * input_g("block_map", dg_bmx, dg_bmy, 0.0, 0.0) + 0.0722 * input_b("block_map", dg_bmx, dg_bmy, 0.0, 0.0);
+    dg_bmul = clamp(dg_bl, 0.0, 1.0);
+  }
+
+  let dg_or = 0.0;
+  let dg_og = 0.0;
+  let dg_ob = 0.0;
+  let dg_cy = 0.0;
+  let dg_cu = 0.0;
+  let dg_cv = 0.0;
+
+  for (let dg_c = 0.0; dg_c < 3.0; dg_c = dg_c + 1.0) {
+    let dg_dx = 0.0;
+    let dg_dy = 0.0;
+    let dg_add = 0.0;
+
+    // Scan glitch: up to two trigger lines per image/strip; following lines shift and brighten.
+    if (dg_scan_a > 0.0001) {
+      let dg_stg = (dg_sel_s < 0.5) || (abs(dg_sel_s - 1.0 - dg_c) < 0.25);
+      if (dg_stg) {
+        let dg_sfb = dg_base + 101.0 + (dg_psc ? dg_c * 31.7 : 0.0);
+        let dg_sp = clamp(dg_scan_a * dg_gc * 0.14, 0.0, 0.85);
+        let dg_ty0 = floor(hash2(dg_sfb + 1.7, 11.3) * dg_sh);
+        let dg_on0 = hash2(dg_sfb + 3.1, 23.7) < dg_sp;
+        let dg_ty1 = floor(hash2(dg_sfb + 5.9, 17.3) * dg_sh);
+        let dg_on1 = hash2(dg_sfb + 7.3, 29.1) < dg_sp * 0.6;
+        let dg_sl0 = (dg_on0 && dg_ly >= dg_ty0) ? 1.0 : 0.0;
+        let dg_sl1 = (dg_on1 && dg_ly >= dg_ty1) ? 0.6 : 0.0;
+        let dg_sl = dg_sl0 + dg_sl1;
+        dg_dx += (hash2(dg_sfb + 9.1, 37.3) - 0.5) * 2.0 * dg_sl * dg_scan_amp * 0.9;
+        dg_add += dg_sl * dg_scan_amp * 0.55;
+      }
+    }
+
+    // Offset glitch: random horizontal/vertical row bands shifted across the image/strip.
+    if (dg_off_a > 0.0001) {
+      let dg_otg = (dg_sel_o < 0.5) || (abs(dg_sel_o - 1.0 - dg_c) < 0.25);
+      if (dg_otg) {
+        let dg_ofb = dg_base + 131.0 + (dg_pco ? dg_c * 31.7 : 0.0);
+        let dg_oiv = dg_sh / max(1.0, dg_gc * dg_off_a * 2.0);
+        let dg_oi = floor(dg_ly / max(dg_oiv, 1.0));
+        let dg_oh = hash2(dg_oi * 1.73 + 5.1, dg_ofb);
+        let dg_op = clamp(dg_off_a * 0.6, 0.0, 0.9);
+        if (dg_oh < dg_op) {
+          let dg_omx = (hash2(dg_oi * 2.31 + 9.7, dg_ofb + 13.0) - 0.5) * 2.0;
+          let dg_omy = (hash2(dg_oi * 1.19 + 3.3, dg_ofb + 7.0) - 0.5) * 2.0;
+          dg_dx += dg_omx * dg_off_amp * dg_w * 0.45;
+          dg_dy += dg_omy * dg_off_amp * 12.0;
+        }
+      }
+    }
+
+    // Rect glitch: hashed rectangles remap their interior (mirror/transpose/zoom/pan) and add tint.
+    if (dg_rect_a > 0.0001) {
+      let dg_rtg = (dg_sel_r < 0.5) || (abs(dg_sel_r - 1.0 - dg_c) < 0.25);
+      if (dg_rtg) {
+        let dg_rfb = dg_base + 307.0 + (dg_pcr ? dg_c * 31.7 : 0.0);
+        let dg_rn = max(1.0, round(sqrt(dg_gc * dg_rect_a * 1.5)));
+        let dg_cw = dg_w / dg_rn;
+        let dg_ch = dg_sh / dg_rn;
+        let dg_rx = floor(x / dg_cw);
+        let dg_ry = floor(dg_ly / dg_ch);
+        let dg_rx0 = dg_rx * dg_cw;
+        let dg_ry0 = dg_ry * dg_ch;
+        let dg_rh = hash2(dg_rx * 1.37 + 9.1, dg_ry * 2.11 + 3.7 + dg_rfb);
+        let dg_rp = clamp(dg_rect_a * 0.75, 0.0, 0.9);
+        if (dg_rh < dg_rp) {
+          let dg_rh1 = hash2(dg_rx * 0.61 + 2.3, dg_ry * 1.59 + 5.7 + dg_rfb);
+          let dg_rh2 = hash2(dg_rx * 1.77 + 7.9, dg_ry * 0.47 + 1.3 + dg_rfb);
+          let dg_rh3 = hash2(dg_rx * 2.39 + 4.1, dg_ry * 1.13 + 8.3 + dg_rfb);
+          let dg_rh4 = hash2(dg_rx * 0.93 + 6.7, dg_ry * 2.53 + 3.1 + dg_rfb);
+          let dg_ra0 = dg_rx0 + dg_cw * dg_rh1 * 0.35;
+          let dg_ra1 = dg_rx0 + dg_cw * (1.0 - dg_rh2 * 0.35);
+          let dg_rb0 = dg_ry0 + dg_ch * dg_rh2 * 0.35;
+          let dg_rb1 = dg_ry0 + dg_ch * (1.0 - dg_rh3 * 0.35);
+          if (x >= dg_ra0 && x <= dg_ra1 && dg_ly >= dg_rb0 && dg_ly <= dg_rb1) {
+            let dg_lu = (x - dg_ra0) / max(dg_ra1 - dg_ra0, 0.001);
+            let dg_lv = (dg_ly - dg_rb0) / max(dg_rb1 - dg_rb0, 0.001);
+            let dg_ru0 = (dg_rh3 > 0.5) ? 1.0 - dg_lu : dg_lu;
+            let dg_rv0 = (dg_rh4 > 0.5) ? 1.0 - dg_lv : dg_lv;
+            let dg_swap = dg_rh1 > 0.5;
+            let dg_ru = dg_swap ? dg_rv0 : dg_ru0;
+            let dg_rv = dg_swap ? dg_ru0 : dg_rv0;
+            let dg_rzm = 1.0 / (1.0 + dg_rect_amp * 0.8);
+            let dg_ru2 = clamp(0.5 + (dg_ru - 0.5) * dg_rzm + (dg_rh2 - 0.5) * dg_rect_amp * 0.35, 0.0, 1.0);
+            let dg_rv2 = clamp(0.5 + (dg_rv - 0.5) * dg_rzm + (dg_rh1 - 0.5) * dg_rect_amp * 0.35, 0.0, 1.0);
+            let dg_rqx = dg_ra0 + dg_ru2 * (dg_ra1 - dg_ra0);
+            let dg_rqy = dg_by + dg_rb0 + dg_rv2 * (dg_rb1 - dg_rb0);
+            dg_dx = clamp(dg_rqx, 0.0, dg_w - 1.0) - x;
+            dg_dy = clamp(dg_rqy, 0.0, dg_h - 1.0) - y;
+            dg_add += (dg_rh4 - 0.5) * 2.0 * dg_rect_amp * 0.55;
+          }
+        }
+      }
+    }
+
+    // Block glitch (last, overrides rect): tiny scrambled blocks, gated by optional block map.
+    if (dg_blk_a > 0.0001 && dg_bmul > 0.0001) {
+      let dg_btg = (dg_sel_b < 0.5) || (abs(dg_sel_b - 1.0 - dg_c) < 0.25);
+      if (dg_btg) {
+        let dg_bfb = dg_base + 211.0 + (dg_pcb ? dg_c * 31.7 : 0.0);
+        let dg_bsz = clamp(8.0 + 10.0 * (1.0 - dg_blk_amp), 4.0, 24.0);
+        let dg_bx = floor(x / dg_bsz);
+        let dg_byy = floor(dg_ly / dg_bsz);
+        let dg_bden = clamp(dg_blk_a * dg_gc * 0.11 * dg_bmul, 0.0, 0.9);
+        let dg_bh = hash2(dg_bx * 1.31 + 2.7, dg_byy * 1.93 + 4.1 + dg_bfb);
+        if (dg_bh < dg_bden) {
+          let dg_bqx = floor(hash2(dg_bx * 0.73 + 6.1, dg_byy * 1.17 + 8.3 + dg_bfb) * dg_w);
+          let dg_bqy = dg_by + floor(hash2(dg_bx * 1.91 + 3.3, dg_byy * 0.57 + 5.9 + dg_bfb) * dg_sh);
+          dg_dx = clamp(dg_bqx, 0.0, dg_w - 1.0) - x;
+          dg_dy = clamp(dg_bqy, 0.0, dg_h - 1.0) - y;
+          dg_add += (hash2(dg_bx * 2.17 + 1.1, dg_byy * 0.83 + 7.7 + dg_bfb) - 0.5) * 2.0 * dg_blk_amp * 0.9;
+        }
+      }
+    }
+
+    // Sample this channel's regenerated data at the displaced coordinate (repeat wrap).
+    let dg_qx = x + dg_dx;
+    let dg_qy = y + dg_dy;
+    let dg_val = 0.0;
+    if (dg_yuv) {
+      let dg_rr = input_r("source", dg_qx, dg_qy, 0.0, 1.0);
+      let dg_gg = input_g("source", dg_qx, dg_qy, 0.0, 1.0);
+      let dg_bb = input_b("source", dg_qx, dg_qy, 0.0, 1.0);
+      if (dg_opaque) {
+        let dg_ai = 1.0 / max(input_a("source", dg_qx, dg_qy, 0.0, 1.0), 0.0001);
+        dg_rr = clamp(dg_rr * dg_ai, 0.0, 1.0);
+        dg_gg = clamp(dg_gg * dg_ai, 0.0, 1.0);
+        dg_bb = clamp(dg_bb * dg_ai, 0.0, 1.0);
+      }
+      let dg_yy = 0.299 * dg_rr + 0.587 * dg_gg + 0.114 * dg_bb;
+      let dg_uu = -0.168736 * dg_rr - 0.331264 * dg_gg + 0.5 * dg_bb + 0.5;
+      let dg_vv = 0.5 * dg_rr - 0.418688 * dg_gg - 0.081312 * dg_bb + 0.5;
+      let dg_cv0 = dg_pick(dg_c, dg_yy, dg_uu, dg_vv);
+      dg_val = dg_cv0 + ((dg_c > 0.5) ? dg_add * 0.6 : dg_add);
+    } else {
+      let dg_rr2 = input_r("source", dg_qx, dg_qy, 0.0, 1.0);
+      let dg_gg2 = input_g("source", dg_qx, dg_qy, 0.0, 1.0);
+      let dg_bb2 = input_b("source", dg_qx, dg_qy, 0.0, 1.0);
+      if (dg_opaque) {
+        let dg_ai2 = 1.0 / max(input_a("source", dg_qx, dg_qy, 0.0, 1.0), 0.0001);
+        dg_rr2 = clamp(dg_rr2 * dg_ai2, 0.0, 1.0);
+        dg_gg2 = clamp(dg_gg2 * dg_ai2, 0.0, 1.0);
+        dg_bb2 = clamp(dg_bb2 * dg_ai2, 0.0, 1.0);
+      }
+      dg_val = dg_pick(dg_c, dg_rr2, dg_gg2, dg_bb2) + dg_add;
+    }
+    if (dg_c < 0.5) {
+      dg_cy = dg_val;
+      dg_or = dg_val;
+    } else {
+      if (dg_c < 1.5) {
+        dg_cu = dg_val;
+        dg_og = dg_val;
+      } else {
+        dg_cv = dg_val;
+        dg_ob = dg_val;
+      }
+    }
+  }
+
+  // YUV decode back to RGB (BT.601 full-range with 0.5 chroma bias).
+  if (dg_yuv) {
+    dg_or = clamp(dg_cy + 1.402 * (dg_cv - 0.5), 0.0, 1.0);
+    dg_og = clamp(dg_cy - 0.344136 * (dg_cu - 0.5) - 0.714136 * (dg_cv - 0.5), 0.0, 1.0);
+    dg_ob = clamp(dg_cy + 1.772 * (dg_cu - 0.5), 0.0, 1.0);
+  }
+
+  // Compression Quality: lower quality (and dark Quality Map areas) coarsen step quantization.
+  let dg_q = clamp(param("compression_quality"), 0.0, 100.0) * 0.01 * dg_qmul;
+  if (dg_q < 0.9995) {
+    let dg_qstep = (1.0 / 255.0) + (1.0 - dg_q) * (1.0 - dg_q) * 0.42;
+    dg_or = round(clamp(dg_or, 0.0, 1.0) / dg_qstep) * dg_qstep;
+    dg_og = round(clamp(dg_og, 0.0, 1.0) / dg_qstep) * dg_qstep;
+    dg_ob = round(clamp(dg_ob, 0.0, 1.0) / dg_qstep) * dg_qstep;
+  }
+
+  let dg_abase = clamp(input_a("source", x, y, 0.0, 0.0), 0.0, 1.0);
+  let dg_lim = dg_normal ? dg_abase : 1.0;
+  r = clamp(dg_or, 0.0, dg_lim);
+  g = clamp(dg_og, 0.0, dg_lim);
+  b = clamp(dg_ob, 0.0, dg_lim);
+  a = dg_lim;
+}

@@ -1,0 +1,292 @@
+// BCC+ Displacement Dissolve - NinoCut MainFX (v3, clean-room)
+// Single shader pass. Direct map sampling (<= 5 bounded pre-blur taps), deterministic glitch offsets, nearest layer sampling (<= 8 layer reads + 4 map reads/tap); exact 0/1 early-outs.
+output rgba8;
+
+fn dd_in(px, py) = (px >= -0.5) && (px < width - 0.5) && (py >= -0.5) && (py < height - 0.5);
+fn dd_pick(cr, cg, cb, ca, k) = (k < 0.5) ? cr : ((k < 1.5) ? cg : ((k < 2.5) ? cb : ((k < 3.5) ? ca : ((k < 4.5) ? (0.2126 * cr + 0.7152 * cg + 0.0722 * cb) : 1.0))));
+// Map transform edge modes: 0 Transparent, 1 Repeat(clamp), 2 Reflect(mirror), 3 Wrap(tile).
+fn dd_mwrap(m) = (m > 2.5) ? 1.0 : ((m > 1.5) ? 2.0 : 0.0);
+fn dd_mneed(m) = (m < 0.5) ? 1.0 : 0.0;
+// Displacement edge modes: 0 Transparent, 1 Repeat(clamp), 2 Reflect(mirror), 3 Wrap(tile).
+fn dd_lwrap(m) = (m < 1.5) ? 0.0 : ((m < 2.5) ? 2.0 : 1.0);
+fn dd_lneed(m) = (m < 0.5) ? 1.0 : 0.0;
+// Glitch edge modes (offset +10 when active): 0 Zero, 1 Tile(repeat), 2 Reflect(mirror), 3 Clamp.
+fn dd_gwrap(m) = (m < 0.5) ? 0.0 : ((m < 1.5) ? 1.0 : ((m < 2.5) ? 2.0 : 0.0));
+fn dd_gneed(m) = (m < 0.5) ? 1.0 : 0.0;
+fn dd_wrapm(m) = (m > 9.5) ? dd_gwrap(m - 10.0) : dd_lwrap(m);
+fn dd_need(m) = (m > 9.5) ? dd_gneed(m - 10.0) : dd_lneed(m);
+fn dd_ok(px, py, m) = (dd_need(m) < 0.5) || dd_in(px, py);
+// Inverse map transform chain: pixel -> cropped/offset normalized -> anchor/aspect -> shear -> rotate -> scale -> map pixels.
+fn dd_uc(px) = (clamp(px / max(width - 1.0, 1.0), 0.0, 1.0) - 0.5) / max(1.0 - 2.0 * clamp(param("crop"), 0.0, 50.0) / 100.0, 0.001) + 0.5 - param_x("position") * 0.5;
+fn dd_vc(py) = (clamp(py / max(height - 1.0, 1.0), 0.0, 1.0) - 0.5) / max(1.0 - 2.0 * clamp(param("crop"), 0.0, 50.0) / 100.0, 0.001) + 0.5 - param_y("position") * 0.5;
+fn dd_rx(px, py) = (dd_uc(px) - param_x("anchor")) * (width / max(height, 1.0));
+fn dd_ry(px, py) = dd_vc(py) - param_y("anchor");
+fn dd_shx(px, py) = dd_rx(px, py) - (clamp(param("shear_x"), -100.0, 100.0) / 100.0 * 0.5) * dd_ry(px, py);
+fn dd_shy(px, py) = dd_ry(px, py) - (clamp(param("shear_y"), -100.0, 100.0) / 100.0 * 0.5) * dd_rx(px, py);
+fn dd_rotx(px, py) = dd_shx(px, py) * cos(radians(clamp(param("rotate"), -180.0, 180.0))) + dd_shy(px, py) * sin(radians(clamp(param("rotate"), -180.0, 180.0)));
+fn dd_roty(px, py) = -dd_shx(px, py) * sin(radians(clamp(param("rotate"), -180.0, 180.0))) + dd_shy(px, py) * cos(radians(clamp(param("rotate"), -180.0, 180.0)));
+fn dd_mapx(px, py) = ((dd_rotx(px, py) / clamp(param("scale_x"), 0.1, 4.0)) / (width / max(height, 1.0)) + param_x("anchor")) * (width - 1.0);
+fn dd_mapy(px, py) = (dd_roty(px, py) / clamp(param("scale_y"), 0.1, 4.0) + param_y("anchor")) * (height - 1.0);
+
+shader {
+  let d_t = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  if (d_t <= 0.000001) {
+    r = r; g = g; b = b; a = a;
+  } else if (d_t >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    // Animation Tuning: eased progress envelope and timed underlying dissolve.
+    let d_u = mix(d_t, d_t * d_t, clamp(param("ease_in"), 0.0, 100.0) / 100.0);
+    let d_ue = clamp(param("ease_out"), 0.0, 100.0) / 100.0;
+    let d_um = clamp(param("ease_mid"), 0.0, 100.0) / 100.0;
+    d_u = mix(d_u, 1.0 - (1.0 - d_u) * (1.0 - d_u), d_ue);
+    d_u = mix(d_u, d_u * d_u * (3.0 - 2.0 * d_u), d_um);
+    let d_env = pow(max(4.0 * d_u * (1.0 - d_u), 0.0), 1.0 + d_um);
+    let d_dd = max(clamp(param("dissolve_duration"), 0.0, 100.0) / 100.0, 0.0001);
+    let d_d = clamp(0.5 + (d_t - 0.5) / d_dd, 0.0, 1.0);
+
+    // Glitch Group: deterministic timed shift bands, skew, jitter, line duplication, block damage and pattern.
+    let dg_I = max(round(param("glitch_interval")), 1.0);
+    let dg_f = max(round(frame), 0.0);
+    let dg_ci = floor(dg_f / dg_I);
+    let dg_s = clamp(param("global_seed"), 0.0, 9999.0);
+    let dg_start = dg_ci * dg_I + floor(hash2(dg_ci, dg_s + 0.37) * clamp(param("interval_randomness"), 0.0, 100.0) / 100.0 * dg_I * 0.5);
+    let dg_dmode = param_enum("duration_mode");
+    let dg_dur = max(round(clamp(param("glitch_duration"), 1.0, 30.0) * mix(1.0, 0.5 + 1.5 * hash2(dg_ci, dg_s + 9.1), clamp(param("duration_randomness"), 0.0, 100.0) / 100.0) * ((dg_dmode > 0.5) ? (0.5 + clamp(param("glitch_intensity"), 0.0, 100.0) / 100.0) : 1.0)), 1.0);
+    let dg_on = param_bool("glitch_on") && (dg_f >= dg_start) && (dg_f < dg_start + dg_dur);
+    let dg_u = clamp((dg_f - dg_start + 0.5) / dg_dur, 0.0, 1.0);
+    let dg_peak = clamp(param("shift_peak_position"), 0.0, 100.0) / 100.0;
+    let dg_shape = clamp(1.0 - abs(dg_u - dg_peak) / max(max(dg_peak, 1.0 - dg_peak), 0.0001), 0.0, 1.0);
+    let dg_gi = dg_on ? (clamp(param("glitch_intensity"), 0.0, 100.0) / 100.0 * mix(1.0, hash2(dg_ci, dg_s + 3.3), clamp(param("intensity_randomness"), 0.0, 100.0) / 100.0)) : 0.0;
+    let dg_g = dg_gi * dg_shape;
+    let dg_apply = (param_enum("apply_to") < 3.5) ? 1.0 : 0.0;
+    let dg_seed = dg_s + dg_ci * 7.0;
+    let dg_H = max(round(height * 0.12 * (1.0 - 0.9 * clamp(param("shift_density"), 0.0, 100.0) / 100.0)), 1.0);
+    let dg_band = floor(y / dg_H);
+    let dg_run = max(round(mix(1.0, 16.0, clamp(param("shift_run_length"), 0.0, 100.0) / 100.0)), 1.0);
+    let dg_grp = floor(dg_band / dg_run);
+    let dg_hb = hash2(dg_band, dg_seed + 1.0);
+    let dg_bon = (hash2(dg_grp, dg_seed + 2.0) > (0.45 - 0.35 * clamp(param("shift_density"), 0.0, 100.0) / 100.0)) && (dg_hb < 0.25 + 0.75 * clamp(param("shift_density"), 0.0, 100.0) / 100.0);
+    let dg_dxs = dg_bon ? ((dg_hb - 0.5) * 2.0 * clamp(param("shift_amount"), 0.0, 100.0) / 100.0 * 0.12 * width * dg_g * clamp(param("shift_intensity"), 0.0, 100.0) / 100.0) : 0.0;
+    let dg_skew = clamp(param("shift_skew"), -100.0, 100.0) / 100.0 * 0.05 * width * (y / max(height, 1.0) - 0.5) * dg_g * clamp(param("shift_intensity"), 0.0, 100.0) / 100.0;
+    let dg_jit = (hash2(y, dg_seed + 4.0) - 0.5) * 2.0 * clamp(param("shift_jitter"), 0.0, 100.0) / 100.0 * 0.03 * width * dg_g * clamp(param("shift_intensity"), 0.0, 100.0) / 100.0;
+    let dg_dup = (hash2(dg_band, dg_seed + 5.0) - 0.5) * 2.0 * clamp(param("line_duplication"), 0.0, 100.0) / 100.0 * dg_H * dg_g;
+    let dg_bsz = clamp(param("block_size"), 8.0, 256.0);
+    let dg_bx = floor(x / dg_bsz);
+    let dg_by = floor(y / dg_bsz);
+    let dg_bh = hash2(dg_bx + dg_by * 131.0, dg_seed + 8.0);
+    let dg_bthr = clamp(param("block_damage_intensity"), 0.0, 100.0) / 100.0 * 0.35 * max(dg_g, clamp(param("block_min_intensity"), 0.0, 100.0) / 100.0 * 0.35) * mix(0.35, 1.0, clamp(param("block_run_length"), 0.0, 100.0) / 100.0);
+    let dg_block = dg_bh < dg_bthr;
+    let dg_pat = dg_block && (hash2(dg_bx + dg_by * 131.0, dg_seed + 12.0) < clamp(param("pattern_amount"), 0.0, 100.0) / 100.0);
+    let dg_bdx = dg_block ? ((hash2(dg_bx + dg_by * 131.0, dg_seed + 9.0) - 0.5) * 1.5 * dg_bsz * dg_g * max(dg_gi, 0.25) + (dg_pat ? ((hash2(dg_by, dg_seed + 13.0) - 0.5) * dg_bsz * clamp(param("pattern_opacity"), 0.0, 100.0) / 100.0) : 0.0)) : 0.0;
+    let dg_bdy = dg_block ? ((hash2(dg_bx + dg_by * 131.0, dg_seed + 10.0) - 0.5) * 1.5 * dg_bsz * dg_g * max(dg_gi, 0.25)) : 0.0;
+    let dg_gdx = (dg_apply > 0.5) ? (dg_dxs + dg_skew + dg_jit + dg_bdx) : 0.0;
+    let dg_gdy = (dg_apply > 0.5) ? (dg_dup + dg_bdy) : 0.0;
+    let dg_eff = dg_on && (dg_apply > 0.5) && (dg_gi > 0.0001);
+
+    // Map layer selection and bounded 5-tap cross pre-blur of the map values.
+    let d_map_layer = param_enum("map_layer");
+    let d_hasmap = input_available("map");
+    let d_le = ((d_map_layer > 1.5) && (d_map_layer < 2.5) && !d_hasmap) ? 3.0 : d_map_layer;
+    let d_mwrap = dd_mwrap(param_enum("map_transform_edge_mode"));
+    let d_mneed = dd_mneed(param_enum("map_transform_edge_mode"));
+    let d_hc = param_enum("horiz_channel");
+    let d_vc = param_enum("vert_channel");
+    let d_pb = clamp(param("pre_blur"), 0.0, 100.0) / 100.0 * 0.08 * min(width, height);
+    let d_taps = (d_pb > 0.01) ? 5.0 : 1.0;
+    let d_hs = 0.0;
+    let d_vs = 0.0;
+    let d_ws = 0.0;
+    for (let ddk = 0.0; ddk < 5.0; ddk += 1.0) {
+      if (ddk < d_taps) {
+        let ddk_ox = (ddk < 0.5) ? 0.0 : ((ddk < 1.5) ? -d_pb : ((ddk < 2.5) ? d_pb : 0.0));
+        let ddk_oy = (ddk < 3.5) ? 0.0 : ((ddk < 4.5) ? -d_pb : d_pb);
+        let ddk_wk = ((ddk < 0.5) && (d_taps > 1.5)) ? 2.0 : 1.0;
+        let ddl_lx = dd_mapx(x + ddk_ox, y + ddk_oy);
+        let ddl_ly = dd_mapy(x + ddk_ox, y + ddk_oy);
+        let ddl_ok = (d_mneed < 0.5) || dd_in(ddl_lx, ddl_ly);
+        let ddl_cr = 0.0;
+        let ddl_cg = 0.0;
+        let ddl_cb = 0.0;
+        let ddl_ca = 0.0;
+        if (d_le < 0.5) {
+          if (ddl_ok) {
+            ddl_cr = input_r("source", ddl_lx, ddl_ly, 0.0, d_mwrap);
+            ddl_cg = input_g("source", ddl_lx, ddl_ly, 0.0, d_mwrap);
+            ddl_cb = input_b("source", ddl_lx, ddl_ly, 0.0, d_mwrap);
+            ddl_ca = input_a("source", ddl_lx, ddl_ly, 0.0, d_mwrap);
+          }
+        } else if (d_le < 1.5) {
+          if (ddl_ok) {
+            ddl_cr = input_r("to", ddl_lx, ddl_ly, 0.0, d_mwrap);
+            ddl_cg = input_g("to", ddl_lx, ddl_ly, 0.0, d_mwrap);
+            ddl_cb = input_b("to", ddl_lx, ddl_ly, 0.0, d_mwrap);
+            ddl_ca = input_a("to", ddl_lx, ddl_ly, 0.0, d_mwrap);
+          }
+        } else if (d_le < 2.5) {
+          if (ddl_ok) {
+            ddl_cr = input_r("map", ddl_lx, ddl_ly, 0.0, d_mwrap);
+            ddl_cg = input_g("map", ddl_lx, ddl_ly, 0.0, d_mwrap);
+            ddl_cb = input_b("map", ddl_lx, ddl_ly, 0.0, d_mwrap);
+            ddl_ca = input_a("map", ddl_lx, ddl_ly, 0.0, d_mwrap);
+          }
+        } else {
+          let ddl_nx = ddl_lx / max(width, 1.0) * (width / max(height, 1.0));
+          let ddl_ny = ddl_ly / max(height, 1.0);
+          let ddl_fr = clamp(param("procedural_scale"), 0.5, 16.0);
+          let ddl_sd = clamp(param("noise_seed"), 0.0, 9999.0);
+          ddl_cr = fbm2(ddl_nx * ddl_fr + ddl_sd * 0.013 + d_t * 0.35, ddl_ny * ddl_fr + 3.1, ddl_sd, 3.0);
+          ddl_cg = fbm2(ddl_nx * ddl_fr + 7.7, ddl_ny * ddl_fr + ddl_sd * 0.017 - d_t * 0.2, ddl_sd + 5.0, 3.0);
+          ddl_cb = clamp(0.5 * (ddl_cr + ddl_cg), 0.0, 1.0);
+          ddl_ca = 1.0;
+        }
+        d_hs += ddk_wk * dd_pick(ddl_cr, ddl_cg, ddl_cb, ddl_ca, d_hc);
+        d_vs += ddk_wk * dd_pick(ddl_cr, ddl_cg, ddl_cb, ddl_ca, d_vc);
+        d_ws += ddk_wk;
+      }
+    }
+
+    // Map Processing: levels, gamma, threshold softening; Displacement: offsets scaled by the midpoint envelope.
+    let d_aw = max(d_ws, 0.0001);
+    let d_bl = clamp(param("map_black_level"), 0.0, 1.0);
+    let d_wh = clamp(param("map_white_level"), 0.0, 1.0);
+    let d_gam = clamp(param("map_gamma"), 0.1, 4.0);
+    let d_bt = clamp(param("blur_threshold"), 0.0, 100.0) / 100.0;
+    let d_hv = pow(clamp((d_hs / d_aw - d_bl) / max(d_wh - d_bl, 0.0001), 0.0, 1.0), 1.0 / d_gam);
+    let d_vv = pow(clamp((d_vs / d_aw - d_bl) / max(d_wh - d_bl, 0.0001), 0.0, 1.0), 1.0 / d_gam);
+    d_hv = mix(d_hv, d_hv * d_hv * (3.0 - 2.0 * d_hv), d_bt);
+    d_vv = mix(d_vv, d_vv * d_vv * (3.0 - 2.0 * d_vv), d_bt);
+    let d_disp = clamp(param("displacement"), 0.0, 200.0) / 100.0;
+    let d_maxoff = 0.35 * min(width, height);
+    let d_dx = clamp(d_disp * clamp(param("horiz_displacement"), -500.0, 500.0) * (d_hv - clamp(param("horiz_reference_level"), 0.0, 1.0)) * d_env, -d_maxoff, d_maxoff);
+    let d_dy = clamp(d_disp * clamp(param("vert_displacement"), -500.0, 500.0) * (d_vv - clamp(param("vert_reference_level"), 0.0, 1.0)) * d_env, -d_maxoff, d_maxoff);
+
+    // Pinning / Apply To and edge handling for displaced layer samples.
+    let d_ap = param_enum("apply_to");
+    let d_sdisp = (d_ap < 1.5) || ((d_ap > 2.5) && (d_ap < 3.5));
+    let d_tdisp = (d_ap < 0.5) || ((d_ap > 1.5) && (d_ap < 3.5));
+    let d_tsgn = ((d_ap > 2.5) && (d_ap < 3.5)) ? -1.0 : 1.0;
+    let d_emode = (dg_eff) ? (10.0 + param_enum("glitch_edge_mode")) : param_enum("disp_edge_mode");
+    let d_wrapm = dd_wrapm(d_emode);
+    let d_ra = clamp(param("red_amount"), 0.0, 200.0) / 100.0;
+    let d_ga = clamp(param("green_amount"), 0.0, 200.0) / 100.0;
+    let d_ba = clamp(param("blue_amount"), 0.0, 200.0) / 100.0;
+    let d_aa = clamp(param("alpha_amount"), 0.0, 200.0) / 100.0;
+
+    // Sample outgoing source layer (displaced or plain + glitch offsets).
+    let s_r = 0.0;
+    let s_g = 0.0;
+    let s_b = 0.0;
+    let s_a = 0.0;
+    let d_px = x + dg_gdx;
+    let d_py = y + dg_gdy;
+    let d_pok = dd_ok(d_px, d_py, d_emode);
+    if (d_sdisp) {
+      let d_sxr = x + d_dx * d_ra + dg_gdx;
+      let d_syr = y + d_dy * d_ra + dg_gdy;
+      let d_sxg = x + d_dx * d_ga + dg_gdx;
+      let d_syg = y + d_dy * d_ga + dg_gdy;
+      let d_sxb = x + d_dx * d_ba + dg_gdx;
+      let d_syb = y + d_dy * d_ba + dg_gdy;
+      let d_sxa = x + d_dx * d_aa + dg_gdx;
+      let d_sya = y + d_dy * d_aa + dg_gdy;
+      if (dd_ok(d_sxr, d_syr, d_emode)) { s_r = input_r("source", d_sxr, d_syr, 0.0, d_wrapm); }
+      if (dd_ok(d_sxg, d_syg, d_emode)) { s_g = input_g("source", d_sxg, d_syg, 0.0, d_wrapm); }
+      if (dd_ok(d_sxb, d_syb, d_emode)) { s_b = input_b("source", d_sxb, d_syb, 0.0, d_wrapm); }
+      if (dd_ok(d_sxa, d_sya, d_emode)) { s_a = input_a("source", d_sxa, d_sya, 0.0, d_wrapm); }
+    } else {
+      if (d_pok) {
+        s_r = input_r("source", d_px, d_py, 0.0, d_wrapm);
+        s_g = input_g("source", d_px, d_py, 0.0, d_wrapm);
+        s_b = input_b("source", d_px, d_py, 0.0, d_wrapm);
+        s_a = input_a("source", d_px, d_py, 0.0, d_wrapm);
+      }
+    }
+
+    // Sample incoming to layer (displaced or plain + glitch offsets).
+    let t_r = 0.0;
+    let t_g = 0.0;
+    let t_b = 0.0;
+    let t_a = 0.0;
+    if (d_tdisp) {
+      let d_txr = x + d_tsgn * d_dx * d_ra + dg_gdx;
+      let d_tyr = y + d_tsgn * d_dy * d_ra + dg_gdy;
+      let d_txg = x + d_tsgn * d_dx * d_ga + dg_gdx;
+      let d_tyg = y + d_tsgn * d_dy * d_ga + dg_gdy;
+      let d_txb = x + d_tsgn * d_dx * d_ba + dg_gdx;
+      let d_tyb = y + d_tsgn * d_dy * d_ba + dg_gdy;
+      let d_txa = x + d_tsgn * d_dx * d_aa + dg_gdx;
+      let d_tya = y + d_tsgn * d_dy * d_aa + dg_gdy;
+      if (dd_ok(d_txr, d_tyr, d_emode)) { t_r = input_r("to", d_txr, d_tyr, 0.0, d_wrapm); }
+      if (dd_ok(d_txg, d_tyg, d_emode)) { t_g = input_g("to", d_txg, d_tyg, 0.0, d_wrapm); }
+      if (dd_ok(d_txb, d_tyb, d_emode)) { t_b = input_b("to", d_txb, d_tyb, 0.0, d_wrapm); }
+      if (dd_ok(d_txa, d_tya, d_emode)) { t_a = input_a("to", d_txa, d_tya, 0.0, d_wrapm); }
+    } else {
+      if (d_pok) {
+        t_r = input_r("to", d_px, d_py, 0.0, d_wrapm);
+        t_g = input_g("to", d_px, d_py, 0.0, d_wrapm);
+        t_b = input_b("to", d_px, d_py, 0.0, d_wrapm);
+        t_a = input_a("to", d_px, d_py, 0.0, d_wrapm);
+      }
+    }
+
+    // Timed dissolve of the sampled layers, then post Color Correct (when enabled).
+    let g_ma = clamp(mix(s_a, t_a, d_d), 0.0, 1.0);
+    let g_r = mix(s_r, t_r, d_d);
+    let g_g = mix(s_g, t_g, d_d);
+    let g_b = mix(s_b, t_b, d_d);
+    let g_cr = 0.0;
+    let g_cg = 0.0;
+    let g_cb = 0.0;
+    if (g_ma > 0.000001) {
+      let g_ia = 1.0 / g_ma;
+      g_cr = clamp(g_r * g_ia, 0.0, 1.0);
+      g_cg = clamp(g_g * g_ia, 0.0, 1.0);
+      g_cb = clamp(g_b * g_ia, 0.0, 1.0);
+    }
+    let g_hue = clamp(param("hue"), -180.0, 180.0);
+    let g_sat = clamp(param("saturation"), 0.0, 400.0) / 100.0;
+    let g_bri = clamp(param("brightness"), -100.0, 100.0) / 100.0;
+    let g_con = clamp(param("contrast"), 0.0, 400.0) / 100.0;
+    let g_gam = clamp(param("gamma"), 0.1, 4.0);
+    let g_tmp = clamp(param("temperature"), -100.0, 100.0) / 100.0;
+    let g_cm = clamp(param("cyan_magenta"), -100.0, 100.0) / 100.0;
+    let g_gr = clamp(param("red"), 0.0, 400.0) / 100.0;
+    let g_gg = clamp(param("green"), 0.0, 400.0) / 100.0;
+    let g_gb = clamp(param("blue"), 0.0, 400.0) / 100.0;
+    let g_ok = param_bool("color_correct_enable") && ((abs(g_hue) > 0.0001) || (abs(g_sat - 1.0) > 0.0001) || (abs(g_bri) > 0.0001) || (abs(g_con - 1.0) > 0.0001) || (abs(g_gam - 1.0) > 0.0001) || (abs(g_tmp) > 0.0001) || (abs(g_cm) > 0.0001) || (abs(g_gr - 1.0) > 0.0001) || (abs(g_gg - 1.0) > 0.0001) || (abs(g_gb - 1.0) > 0.0001));
+    if (g_ok && (g_ma > 0.000001)) {
+      let g_xr = g_cr * g_gr * (1.0 + 0.20 * g_tmp) + 0.10 * g_cm;
+      let g_xg = g_cg * g_gg - 0.10 * g_cm;
+      let g_xb = g_cb * g_gb * (1.0 - 0.20 * g_tmp) + 0.10 * g_cm;
+      let g_luma = 0.213 * g_xr + 0.715 * g_xg + 0.072 * g_xb;
+      g_xr = mix(g_luma, g_xr, g_sat);
+      g_xg = mix(g_luma, g_xg, g_sat);
+      g_xb = mix(g_luma, g_xb, g_sat);
+      if (abs(g_hue) > 0.0001) {
+        let g_ha = radians(g_hue);
+        let g_hc = cos(g_ha);
+        let g_hs = sin(g_ha);
+        let g_hr = (0.213 + g_hc * 0.787 - g_hs * 0.213) * g_xr + (0.715 - g_hc * 0.715 - g_hs * 0.715) * g_xg + (0.072 - g_hc * 0.072 + g_hs * 0.928) * g_xb;
+        let g_hg = (0.213 - g_hc * 0.213 + g_hs * 0.143) * g_xr + (0.715 + g_hc * 0.285 + g_hs * 0.140) * g_xg + (0.072 - g_hc * 0.072 - g_hs * 0.283) * g_xb;
+        let g_hb = (0.213 - g_hc * 0.213 - g_hs * 0.787) * g_xr + (0.715 - g_hc * 0.715 + g_hs * 0.715) * g_xg + (0.072 + g_hc * 0.928 + g_hs * 0.072) * g_xb;
+        g_xr = g_hr;
+        g_xg = g_hg;
+        g_xb = g_hb;
+      }
+      g_xr = (g_xr + g_bri - 0.5) * g_con + 0.5;
+      g_xg = (g_xg + g_bri - 0.5) * g_con + 0.5;
+      g_xb = (g_xb + g_bri - 0.5) * g_con + 0.5;
+      g_cr = clamp(pow(max(g_xr, 0.0), 1.0 / g_gam), 0.0, 1.0);
+      g_cg = clamp(pow(max(g_xg, 0.0), 1.0 / g_gam), 0.0, 1.0);
+      g_cb = clamp(pow(max(g_xb, 0.0), 1.0 / g_gam), 0.0, 1.0);
+    }
+    a = g_ma;
+    r = clamp(g_cr * g_ma, 0.0, g_ma);
+    g = clamp(g_cg * g_ma, 0.0, g_ma);
+    b = clamp(g_cb * g_ma, 0.0, g_ma);
+  }
+}

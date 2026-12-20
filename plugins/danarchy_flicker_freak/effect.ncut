@@ -1,0 +1,78 @@
+// Flicker Freak - NinoCut MainFX (v3, clean-room)
+// Digital Anarchy Flicker Freak approximation from public product-page behavior.
+// Pass ff_build: precompute a 1024-slot deterministic schedule in FF_SCHED once per call
+//   (pixel 0,0): each cycle is 1 visible frame followed by 1..120 blackout frames; the
+//   blackout length is round(Freak Time * (1 + (2*hash-1)*Random Freak/100)).
+// Shader: read FF_SCHED[frame mod 1024]. Visible frames early-out to source. Blackout frames
+//   either black out RGB fully (No Mask) or keep dark pixels via a luma mask shaped by
+//   Increase Freaky; alpha is preserved and RGB stays premultiplied.
+output rgba8;
+
+buffer FF_SCHED[1024];
+
+pass ff_build : rgba8 {
+  r = 0.0;
+  g = 0.0;
+  b = 0.0;
+  a = 0.0;
+  if ((x < 0.5) && (y < 0.5)) {
+    let ff_n = 1024.0;
+    let ff_ft = clamp(round(param("freak_time")), 0.0, 120.0);
+    if (ff_ft >= 0.5) {
+      let ff_rnd = clamp(param("random_freak"), 0.0, 100.0) / 100.0;
+      let ff_seed = param("random_seed");
+      let ff_pos = 0.0;
+      let ff_cycle = 0.0;
+      while (ff_pos < ff_n) {
+        // Every cycle starts with exactly one visible frame.
+        FF_SCHED[ff_pos] = 0.0;
+        ff_pos += 1.0;
+        // Random blackout duration for this cycle, rounded to whole frames.
+        let ff_roll = hash2(ff_cycle * 1.6180339 + 0.37, ff_seed * 0.917 + 3.17);
+        let ff_jit = (ff_roll * 2.0 - 1.0) * ff_rnd;
+        let ff_dur = clamp(round(ff_ft * (1.0 + ff_jit)), 1.0, 120.0);
+        let ff_j = 0.0;
+        while ((ff_j < ff_dur) && (ff_pos < ff_n)) {
+          FF_SCHED[ff_pos] = 1.0;
+          ff_pos += 1.0;
+          ff_j += 1.0;
+        }
+        ff_cycle += 1.0;
+      }
+    }
+  }
+}
+
+shader {
+  let ff_ft = clamp(round(param("freak_time")), 0.0, 120.0);
+  let ff_idx = mod(floor(frame), 1024.0);
+  let ff_black = (FF_SCHED[ff_idx] > 0.5) && (ff_ft >= 0.5);
+  if (!ff_black) {
+    // Visible frame (or Freak Time 0): neutral early-out, no mask work.
+    r = clamp(r, 0.0, 1.0);
+    g = clamp(g, 0.0, 1.0);
+    b = clamp(b, 0.0, 1.0);
+    a = clamp(a, 0.0, 1.0);
+  } else {
+    let ff_sa = clamp(a, 0.0, 1.0);
+    let ff_keep = 0.0;
+    if (param_enum_is("mask_mode", "Luminance Mask") && (ff_sa > 0.0)) {
+      let ff_inv = 1.0 / ff_sa;
+      let ff_lr = clamp(r * ff_inv, 0.0, 1.0);
+      let ff_lg = clamp(g * ff_inv, 0.0, 1.0);
+      let ff_lb = clamp(b * ff_inv, 0.0, 1.0);
+      let ff_luma = 0.2126 * ff_lr + 0.7152 * ff_lg + 0.0722 * ff_lb;
+      let ff_k = clamp(param("increase_freaky"), 0.0, 100.0) / 100.0;
+      let ff_thr = ff_k * 0.45;
+      let ff_wid = mix(0.55, 0.12, ff_k);
+      // cut = 1 over bright areas that flicker off; dark areas keep cut = 0.
+      let ff_cut = smoothstep(ff_thr, ff_thr + ff_wid, ff_luma);
+      ff_keep = 1.0 - ff_cut;
+    }
+    // Premultiplied RGB is dimmed toward black; alpha is preserved.
+    r = clamp(r, 0.0, 1.0) * ff_keep;
+    g = clamp(g, 0.0, 1.0) * ff_keep;
+    b = clamp(b, 0.0, 1.0) * ff_keep;
+    a = ff_sa;
+  }
+}

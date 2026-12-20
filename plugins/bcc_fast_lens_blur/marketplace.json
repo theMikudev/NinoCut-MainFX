@@ -1,0 +1,568 @@
+{
+  "schema": "ninocut.plugin/v3",
+  "id": "com.themikudev.mainfx.bcc_fast_lens_blur",
+  "name": "BCC Fast Lens Blur",
+  "type": "effect",
+  "description": "Clean-room remake of Boris FX Continuum 2027 BCC Fast Lens Blur: compact 9-tap nearest iris bokeh with Circle/3-16 side aperture, curvature, rotation, bokeh shaping, highlight boost modes/noise, optional depth map, iris/focus/mask previews and mix.",
+  "author": "theMikudev",
+  "license": "MIT",
+  "skills": [
+    "SKILL.md"
+  ],
+  "effect": {
+    "name": "BCC Fast Lens Blur",
+    "description": "Defocuses premultiplied RGBA with a compact 9-tap iris kernel: one center tap plus 8 fixed-direction nearest taps on the selected Circle or 3-16 side polygon with Curvature, Rotation, Scale X/Y and Bokeh/Bokeh Shading. Optional z_map (or source channel fallback) drives depth-dependent iris size via Focal Point, Depth of Field, Z Gamma and Near/Far Scale; diagnostic View Iris, View Focus Map, View Z Map and Mask Defocused Pixels views are built in. Highlights can be boosted before convolution (RGB Max, RGB Glow, Luma Boost to White, Luma) with threshold, soften, gamma and deterministic noise. Quality trades center energy for ring crispness; output is premultiplied RGBA8 at source dimensions.",
+    "params": [
+      {
+        "name": "quality",
+        "type": "enum",
+        "default": "Normal",
+        "options": [
+          "Normal",
+          "Sharp",
+          "Sharper"
+        ],
+        "label": "Quality",
+        "group": "Effect controls",
+        "animatable": false,
+        "description": "Controls how the edges of generated highlights are resolved. Compact clean-room model: Normal has the fullest center tap, Sharp reduces center weight to 0.55x, Sharper to 0.2x, pushing energy toward the 8-tap iris ring for crisper highlight edges."
+      },
+      {
+        "name": "iris_scale",
+        "type": "float",
+        "default": 12,
+        "min": 0,
+        "max": 100,
+        "label": "Iris Scale",
+        "group": "Effect controls",
+        "unit": "px",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Radius of the blur iris in pixels at full defocus. 0 or values below 0.25 px pass the source through. Effective radius = Iris Scale * Z defocus weight * (1 + Near/Far Scale)."
+      },
+      {
+        "name": "scale_x",
+        "type": "float",
+        "default": 1,
+        "min": 0.1,
+        "max": 4,
+        "label": "Scale X",
+        "group": "Effect controls",
+        "unit": "x",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Horizontal scale of the iris highlight shape. 2 gives an anamorphic oval; 1 is neutral."
+      },
+      {
+        "name": "scale_y",
+        "type": "float",
+        "default": 1,
+        "min": 0.1,
+        "max": 4,
+        "label": "Scale Y",
+        "group": "Effect controls",
+        "unit": "x",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Vertical scale of the iris highlight shape. 1 is neutral."
+      },
+      {
+        "name": "blur_alpha",
+        "type": "bool",
+        "default": true,
+        "label": "Blur Alpha",
+        "group": "Effect controls",
+        "animatable": false,
+        "description": "When enabled, alpha is accumulated with the same iris weights as RGB. When disabled, source alpha is preserved and blurred RGB is clamped to the preserved alpha."
+      },
+      {
+        "name": "gamma",
+        "type": "float",
+        "default": 1,
+        "min": 0.1,
+        "max": 4,
+        "label": "Gamma",
+        "group": "Effect controls",
+        "unit": "x",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Highlight gamma exponent applied to the normalized highlight mask (smoothstep between Highlight Threshold - Boost Soften and + Boost Soften) before Highlight Boost. 1 is neutral; values above 1 concentrate the boost on the brightest pixels."
+      },
+      {
+        "name": "view_iris",
+        "type": "bool",
+        "default": false,
+        "label": "View Iris",
+        "group": "Effect controls",
+        "animatable": false,
+        "description": "When enabled, displays the generated iris shape as a grayscale preview on black instead of filtering the source. The preview is centered in the frame and scaled to Iris Scale, Scale X/Y, Iris Shape, Iris Curvature, Iris Rotation, Bokeh and Bokeh Shading."
+      },
+      {
+        "name": "gpu_rendering",
+        "type": "enum",
+        "default": "Default",
+        "options": [
+          "Default",
+          "16 Bit Float",
+          "32 Bit Float",
+          "Disabled"
+        ],
+        "label": "GPU Rendering",
+        "group": "Effect controls",
+        "animatable": false,
+        "description": "Host rendering preference (Default, 16 Bit Float, 32 Bit Float, Disabled). Host-only control: NinoCut runs the WASM shader in deterministic 32-bit float, so the value is accepted without changing output."
+      },
+      {
+        "name": "iris_shape",
+        "type": "enum",
+        "default": "Circle",
+        "options": [
+          "Circle",
+          "3 Sides",
+          "4 Sides",
+          "5 Sides",
+          "6 Sides",
+          "7 Sides",
+          "8 Sides",
+          "9 Sides",
+          "10 Sides",
+          "11 Sides",
+          "12 Sides",
+          "13 Sides",
+          "14 Sides",
+          "15 Sides",
+          "16 Sides"
+        ],
+        "label": "Iris Shape",
+        "group": "Iris",
+        "animatable": false,
+        "description": "Aperture blade shape: Circle (wide open, rotationally symmetric) or a regular polygon with 3 to 16 sides. Sides follow discrete blade counts; Circle has no polygon modulation."
+      },
+      {
+        "name": "iris_curvature",
+        "type": "float",
+        "default": 0,
+        "min": -100,
+        "max": 100,
+        "label": "Iris Curvature",
+        "group": "Iris",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Blade curvature. Positive values round polygon corners toward a circle (100 = Circle); negative values sharpen corners and bulge edge midpoints for a more diamond-like iris; 0 keeps straight polygon edges."
+      },
+      {
+        "name": "iris_rotation",
+        "type": "float",
+        "default": 0,
+        "min": -180,
+        "max": 180,
+        "label": "Iris Rotation",
+        "group": "Iris",
+        "unit": "deg",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Rotates the iris shape and its sampling directions around the pixel."
+      },
+      {
+        "name": "bokeh",
+        "type": "float",
+        "default": 0,
+        "min": -100,
+        "max": 100,
+        "label": "Bokeh",
+        "group": "Iris",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Balances energy between the center tap and the 8-tap iris ring. Positive values fill the highlight core (up to 0.55 center weight); negative values hollow the center for ring/donut bokeh (at -100 the center tap is skipped)."
+      },
+      {
+        "name": "bokeh_shading",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 100,
+        "label": "Bokeh Shading",
+        "group": "Iris",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Shades the inner region of the bokeh highlight: lowers center-tap weight by 0.18 per unit and darkens the interior in View Iris preview."
+      },
+      {
+        "name": "z_mode",
+        "type": "enum",
+        "default": "Off",
+        "options": [
+          "Off",
+          "On",
+          "View Focus Map",
+          "View Z Map",
+          "Mask Defocused Pixels"
+        ],
+        "label": "Mode",
+        "group": "Z Map",
+        "animatable": false,
+        "description": "Depth-map operation. Off disables Z depth-of-field; On modulates iris size per pixel from the optional z_map (or source when z_map is absent); View Focus Map displays white = in focus, black = defocused; View Z Map displays the processed depth map; Mask Defocused Pixels overlays ruby red on out-of-focus pixels."
+      },
+      {
+        "name": "z_channel",
+        "type": "enum",
+        "default": "Luminance",
+        "options": [
+          "Luminance",
+          "Alpha",
+          "Red",
+          "Green",
+          "Blue"
+        ],
+        "label": "Z Channel",
+        "group": "Z Map",
+        "animatable": false,
+        "description": "Channel read from z_map (or from the source when z_map is not supplied) as the 0..1 depth value."
+      },
+      {
+        "name": "z_invert",
+        "type": "bool",
+        "default": false,
+        "label": "Invert Z",
+        "group": "Z Map",
+        "animatable": false,
+        "description": "Inverts the depth map value (z = 1 - z) before Z Gamma and focus evaluation."
+      },
+      {
+        "name": "z_smoothness",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 100,
+        "label": "Smoothness",
+        "group": "Z Map",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "When greater than 0, averages the depth channel over a 5-tap cross (center + 4 cardinal neighbors) with probe radius 1..7 pixels to smooth focus transitions. 0 disables smoothing (one depth read)."
+      },
+      {
+        "name": "focal_point",
+        "type": "float",
+        "default": 0.5,
+        "min": 0,
+        "max": 1,
+        "label": "Focal Point",
+        "group": "Z Map",
+        "unit": "normalized",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Depth value (0..1) that is in sharp focus. Lower values focus near the start of the depth map, higher values farther along it."
+      },
+      {
+        "name": "depth_of_field",
+        "type": "float",
+        "default": 0.25,
+        "min": 0,
+        "max": 1,
+        "label": "Depth of Field",
+        "group": "Z Map",
+        "unit": "normalized",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Size of the in-focus depth band around Focal Point as a fraction of the maximum possible distance from it. 0 = only the exact focal value is sharp; 1 = the whole depth range is in focus."
+      },
+      {
+        "name": "z_gamma",
+        "type": "float",
+        "default": 1,
+        "min": 0.1,
+        "max": 4,
+        "label": "Z Gamma",
+        "group": "Z Map",
+        "unit": "x",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Gamma exponent applied to the clamped (and optionally inverted) depth value before focus evaluation. 1 is neutral."
+      },
+      {
+        "name": "near_scale",
+        "type": "float",
+        "default": 0.5,
+        "min": 0,
+        "max": 2,
+        "label": "Near Scale",
+        "group": "Z Map",
+        "unit": "x",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Additional iris size multiplier for depths nearer than Focal Point: radius = Iris Scale * weight * (1 + Near Scale or Far Scale). 0 keeps the base defocus falloff."
+      },
+      {
+        "name": "far_scale",
+        "type": "float",
+        "default": 1,
+        "min": 0,
+        "max": 2,
+        "label": "Far Scale",
+        "group": "Z Map",
+        "unit": "x",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Additional iris size multiplier for depths farther than Focal Point: radius = Iris Scale * weight * (1 + Far Scale)."
+      },
+      {
+        "name": "noise_intensity",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 100,
+        "label": "Noise Intensity",
+        "group": "Noise",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Amount of highlight boost modulation from deterministic value noise: boost is multiplied by 1 + 1.5 * intensity * (noise - 0.5). 0 disables the noise lookup."
+      },
+      {
+        "name": "noise_scale",
+        "type": "float",
+        "default": 6,
+        "min": 1,
+        "max": 20,
+        "label": "Noise Scale",
+        "group": "Noise",
+        "unit": "cells",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Spatial frequency of the highlight noise across the frame (1..20 noise cells per frame axis)."
+      },
+      {
+        "name": "noise_stretch",
+        "type": "float",
+        "default": 1,
+        "min": 0.25,
+        "max": 4,
+        "label": "Noise Stretch",
+        "group": "Noise",
+        "unit": "x",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Horizontal stretch of the noise pattern relative to Noise Scale; values above 1 elongate noise horizontally."
+      },
+      {
+        "name": "noise_seed",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 100,
+        "label": "Noise Seed",
+        "group": "Noise",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Deterministic noise seed for the highlight noise pattern."
+      },
+      {
+        "name": "boost_mode",
+        "type": "enum",
+        "default": "RGB Max",
+        "options": [
+          "RGB Max",
+          "RGB Glow",
+          "Luma Boost to White",
+          "Luma"
+        ],
+        "label": "Boost/Sup Mode",
+        "group": "Highlights",
+        "animatable": false,
+        "description": "How highlight energy is applied. RGB Max: c*(1+k). RGB Glow: c + k*(1.15*c + 0.35*(c-luma)) for brighter, more saturated highlights. Luma Boost to White: mixes each channel toward white by clamp(k,0,0.98). Luma: scales RGB by 1 + k*luma."
+      },
+      {
+        "name": "highlight_boost",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 400,
+        "label": "Highlight Boost",
+        "group": "Highlights",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Strength of highlight boosting applied to each sampled tap before convolution. 0 disables boosting; 100 = unit boost k."
+      },
+      {
+        "name": "highlight_threshold",
+        "type": "float",
+        "default": 70,
+        "min": 0,
+        "max": 100,
+        "label": "Highlight Threshold",
+        "group": "Highlights",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Luminance cutoff (on the 0..100% scale) above which the highlight mask rises from 0 to 1 across Boost Soften. Taps below (threshold - soften) are untouched."
+      },
+      {
+        "name": "suppress_threshold",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 100,
+        "label": "Suppress Threshold",
+        "group": "Highlights",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Shadow damping cutoff: luma below this value is darkened by up to 35% (factor = 1 - 0.35 * smoothstep(threshold, 0, luma)). 0 disables shadow damping."
+      },
+      {
+        "name": "boost_soften",
+        "type": "float",
+        "default": 20,
+        "min": 0,
+        "max": 100,
+        "label": "Boost Soften",
+        "group": "Highlights",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Softness of the highlight threshold transition. The mask ramps over threshold +/- 0.25 * Boost Soften, then Gamma shapes the ramp."
+      },
+      {
+        "name": "mix_with_original",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 100,
+        "label": "Mix with Original",
+        "group": "Blur Map",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Blends the filtered image with the original source: 0 = fully filtered, 100 = original source. Values at or above 99.999% take the zero-tap passthrough. Does not affect diagnostic views."
+      }
+    ],
+    "inputs": [
+      {
+        "name": "z_map",
+        "role": "map",
+        "required": false,
+        "description": "Optional depth map (RGBA8, resampled nearest to the source grid). Used when z_mode is not Off; if omitted, the selected Z Channel is read from the source instead."
+      }
+    ],
+    "output": {
+      "formats": [
+        "rgba8"
+      ],
+      "dimensions": "same"
+    },
+    "presets": [
+      {
+        "name": "soft_circle",
+        "description": "Smooth wide-open circular defocus with gentle glow highlights.",
+        "params": {
+          "quality": "Normal",
+          "iris_shape": "Circle",
+          "iris_scale": 18,
+          "scale_x": 1,
+          "scale_y": 1,
+          "bokeh": 0,
+          "highlight_boost": 40,
+          "highlight_threshold": 65,
+          "boost_mode": "RGB Glow"
+        }
+      },
+      {
+        "name": "hex_bokeh",
+        "description": "Six-sided stopped-down bokeh with rounded blades and bright highlights.",
+        "params": {
+          "quality": "Sharp",
+          "iris_shape": "6 Sides",
+          "iris_curvature": 20,
+          "iris_rotation": 15,
+          "iris_scale": 24,
+          "bokeh": 35,
+          "bokeh_shading": 25,
+          "highlight_boost": 120,
+          "highlight_threshold": 60,
+          "boost_mode": "Luma Boost to White"
+        }
+      },
+      {
+        "name": "anamorphic_oval",
+        "description": "Wide oval highlight shape (1.8x horizontal, 0.7x vertical).",
+        "params": {
+          "iris_shape": "Circle",
+          "iris_scale": 26,
+          "scale_x": 1.8,
+          "scale_y": 0.7,
+          "highlight_boost": 80,
+          "highlight_threshold": 70,
+          "quality": "Normal"
+        }
+      },
+      {
+        "name": "ring_bokeh",
+        "description": "Hollow 8-sided ring bokeh with saturated glow highlights.",
+        "params": {
+          "quality": "Normal",
+          "iris_shape": "8 Sides",
+          "iris_rotation": 22.5,
+          "iris_curvature": 0,
+          "iris_scale": 20,
+          "bokeh": -80,
+          "bokeh_shading": 60,
+          "highlight_boost": 150,
+          "highlight_threshold": 55,
+          "boost_mode": "RGB Glow"
+        }
+      },
+      {
+        "name": "iris_preview",
+        "description": "Diagnostic preview of a rounded pentagon iris on black.",
+        "params": {
+          "view_iris": true,
+          "iris_shape": "5 Sides",
+          "iris_curvature": 35,
+          "iris_rotation": 10,
+          "iris_scale": 24,
+          "bokeh": 20,
+          "bokeh_shading": 30
+        }
+      },
+      {
+        "name": "z_focus_pull",
+        "description": "Depth-driven defocus using z_map (or source luminance): far areas blur more than near areas.",
+        "params": {
+          "iris_shape": "6 Sides",
+          "iris_scale": 18,
+          "z_mode": "On",
+          "z_channel": "Luminance",
+          "focal_point": 0.4,
+          "depth_of_field": 0.2,
+          "near_scale": 0.4,
+          "far_scale": 1.2,
+          "z_smoothness": 40,
+          "highlight_boost": 60,
+          "highlight_threshold": 65
+        }
+      },
+      {
+        "name": "noisy_bokeh",
+        "description": "Seven-sided bokeh with animated-looking grain in the highlight boost.",
+        "params": {
+          "iris_shape": "7 Sides",
+          "iris_scale": 22,
+          "iris_rotation": 12,
+          "bokeh": 15,
+          "noise_intensity": 50,
+          "noise_scale": 8,
+          "noise_stretch": 1.5,
+          "noise_seed": 12,
+          "highlight_boost": 100,
+          "highlight_threshold": 60,
+          "boost_mode": "Luma"
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,455 @@
+{
+  "schema": "ninocut.plugin/v3",
+  "id": "com.themikudev.mainfx.bcc_smear_blur",
+  "name": "BCC+ Smear Blur",
+  "type": "effect",
+  "description": "Clean-room remake of Boris FX Continuum 2027 BCC+ Smear Blur: compact 5-9 tap nearest smear along a Start-to-End transform path in center, scale, angle and depth, with Global Transform, Falloff weighting, Transparent/Repeat/Reflect edges, 12 blend modes, Smooth Automatic/Manual and Mix with Original.",
+  "author": "theMikudev",
+  "license": "MIT",
+  "skills": [
+    "SKILL.md"
+  ],
+  "effect": {
+    "name": "BCC+ Smear Blur",
+    "description": "Smears pixels forward and backward along a Z-axis path defined by Center Start/End, Scale Start/End with per-axis X/Y multipliers, Angle Start/End and depth Offset Start/End. Up to 9 nearest taps (5-9 in Manual Smoothness mode) follow the interpolated path; Falloff exponentially biases weight toward start or end. Global Transform scales all non-identity deltas. Edge Mode supports Transparent, Repeat and Reflect; Blend Mode/Blend Mix apply a clean-room 12-mode composite with the source; Mix with Original blends the result. Premultiplied RGBA8 at source dimensions, alpha smeared with RGB.",
+    "params": [
+      {
+        "name": "allow_resizing",
+        "type": "bool",
+        "default": false,
+        "label": "Allow Resizing",
+        "group": "Effect controls",
+        "animatable": false,
+        "description": "(Adobe After Effects only) Enables automatic resizing to avoid cropping the edge. Host-only control: NinoCut output dimensions are always \"same\", so this flag is accepted but has no shader effect."
+      },
+      {
+        "name": "smooth_mode",
+        "type": "enum",
+        "default": "Automatic",
+        "options": [
+          "Automatic",
+          "Manual"
+        ],
+        "label": "Smooth Mode",
+        "group": "Effect controls",
+        "animatable": false,
+        "description": "Selects how many nearest taps sample the smear path. Automatic uses the full 9-tap path; Manual lets Smoothness choose between 5 and 9 taps. No bilinear filtering is used."
+      },
+      {
+        "name": "smoothness",
+        "type": "float",
+        "default": 60,
+        "min": 0,
+        "max": 100,
+        "label": "Smoothness",
+        "group": "Effect controls",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Manual mode only: tap count = clamp(round(5 + 4*Smoothness/100), 5, 9), giving smoother smear sampling at higher values. Ignored when Smooth Mode is Automatic."
+      },
+      {
+        "name": "global_transform",
+        "type": "float",
+        "default": 100,
+        "min": 0,
+        "max": 200,
+        "label": "Global Transform",
+        "group": "Transformation Group",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Master multiplier for all non-identity transformation deltas (Center Start/End displacement from frame center, Scale-1, Angle and Z Offset). 0% collapses every tap to the identity pixel (no geometric smear); 100% is neutral; 200% doubles all deltas."
+      },
+      {
+        "name": "lock_center_start_end",
+        "type": "bool",
+        "default": true,
+        "label": "Lock Center Start/End",
+        "group": "Transformation Group",
+        "animatable": false,
+        "description": "When enabled, Center End is ignored and both ends of the smear path use Center Start."
+      },
+      {
+        "name": "center_start",
+        "type": "vec2",
+        "default": [
+          0.5,
+          0.5
+        ],
+        "label": "Center Start",
+        "group": "Transformation Group",
+        "animatable": true,
+        "description": "Normalized [x, y] center of the start (backward/negative Z) end of the smear path, 0..1 across the frame. Default [0.5, 0.5] is frame center."
+      },
+      {
+        "name": "center_end",
+        "type": "vec2",
+        "default": [
+          0.5,
+          0.5
+        ],
+        "label": "Center End",
+        "group": "Transformation Group",
+        "animatable": true,
+        "description": "Normalized [x, y] center of the end (forward/positive Z) side of the smear path. Ignored when Lock Center Start/End is enabled."
+      },
+      {
+        "name": "scale_start",
+        "type": "float",
+        "default": 1.12,
+        "min": 0.05,
+        "max": 4,
+        "label": "Scale Start",
+        "group": "Transformation Group",
+        "unit": "x",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Radial scale at the start of the smear path along Z. Multiplied by Scale Start X/Y; effective start scale = 1 + Global * (Scale Start * Scale Start X/Y - 1)."
+      },
+      {
+        "name": "scale_start_x",
+        "type": "float",
+        "default": 1,
+        "min": 0.05,
+        "max": 4,
+        "label": "Scale Start X",
+        "group": "Transformation Group",
+        "unit": "x",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Horizontal multiplier applied to Scale Start at the start of the path."
+      },
+      {
+        "name": "scale_start_y",
+        "type": "float",
+        "default": 1,
+        "min": 0.05,
+        "max": 4,
+        "label": "Scale Start Y",
+        "group": "Transformation Group",
+        "unit": "x",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Vertical multiplier applied to Scale Start at the start of the path."
+      },
+      {
+        "name": "scale_end",
+        "type": "float",
+        "default": 0.88,
+        "min": 0.05,
+        "max": 4,
+        "label": "Scale End",
+        "group": "Transformation Group",
+        "unit": "x",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Radial scale at the end of the smear path. Multiplied by Scale End X/Y; effective end scale = 1 + Global * (Scale End * Scale End X/Y - 1)."
+      },
+      {
+        "name": "scale_end_x",
+        "type": "float",
+        "default": 1,
+        "min": 0.05,
+        "max": 4,
+        "label": "Scale End X",
+        "group": "Transformation Group",
+        "unit": "x",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Horizontal multiplier applied to Scale End at the end of the path."
+      },
+      {
+        "name": "scale_end_y",
+        "type": "float",
+        "default": 1,
+        "min": 0.05,
+        "max": 4,
+        "label": "Scale End Y",
+        "group": "Transformation Group",
+        "unit": "x",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Vertical multiplier applied to Scale End at the end of the path."
+      },
+      {
+        "name": "angle_start",
+        "type": "float",
+        "default": -12,
+        "min": -720,
+        "max": 720,
+        "label": "Angle Start",
+        "group": "Transformation Group",
+        "unit": "deg",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Rotation angle around the moving center at the start of the path, scaled by Global Transform. Combined with changing scale it forms a spiral smear."
+      },
+      {
+        "name": "angle_end",
+        "type": "float",
+        "default": 12,
+        "min": -720,
+        "max": 720,
+        "label": "Angle End",
+        "group": "Transformation Group",
+        "unit": "deg",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Rotation angle around the moving center at the end of the path, scaled by Global Transform."
+      },
+      {
+        "name": "offset_start",
+        "type": "float",
+        "default": 0,
+        "min": -0.9,
+        "max": 2,
+        "label": "Offset Start",
+        "group": "Transformation Group",
+        "unit": "z",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Depth (Z) offset at the start of the path, scaled by Global Transform. Perspective magnification = 1 / max(1 + offset, 0.1): positive moves farther away (smaller), negative moves closer (larger)."
+      },
+      {
+        "name": "offset_end",
+        "type": "float",
+        "default": 0,
+        "min": -0.9,
+        "max": 2,
+        "label": "Offset End",
+        "group": "Transformation Group",
+        "unit": "z",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Depth (Z) offset at the end of the path, scaled by Global Transform; magnification = 1 / max(1 + offset, 0.1)."
+      },
+      {
+        "name": "falloff",
+        "type": "float",
+        "default": 0,
+        "min": -100,
+        "max": 100,
+        "label": "Falloff",
+        "group": "Transformation Group",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Exponentially tilts kernel weights along the Start-to-End path: weight(t) is proportional to exp(3*(Falloff/100)*(t - 0.5)). Positive values bias smear energy toward End, negative toward Start, 0 is uniform. Path coordinates are unchanged."
+      },
+      {
+        "name": "edge_mode",
+        "type": "enum",
+        "default": "Repeat",
+        "options": [
+          "Transparent",
+          "Repeat",
+          "Reflect"
+        ],
+        "label": "Edge Mode",
+        "group": "Transformation Group",
+        "animatable": false,
+        "description": "How out-of-frame samples are handled. Transparent: outside taps contribute zero while keeping their weight, so frame borders fade transparent. Repeat (default): edge pixels extend outward (clamp). Reflect: edge pixels mirror back into the image."
+      },
+      {
+        "name": "blend_mode",
+        "type": "enum",
+        "default": "Normal",
+        "options": [
+          "Normal",
+          "Add",
+          "Screen",
+          "Multiply",
+          "Overlay",
+          "Darken",
+          "Lighten",
+          "Difference",
+          "Soft Light",
+          "Hard Light",
+          "Color Dodge",
+          "Color Burn"
+        ],
+        "label": "Blend Mode",
+        "group": "Transformation Group",
+        "animatable": false,
+        "description": "Clean-room 12-mode subset of the vendor blend modes used to composite the filtered result (top) with the source (base): Normal, Add, Screen, Multiply, Overlay, Darken, Lighten, Difference, Soft Light, Hard Light, Color Dodge, Color Burn."
+      },
+      {
+        "name": "blend_mix",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 100,
+        "label": "Blend Mix",
+        "group": "Transformation Group",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Blends the selected Blend Mode back toward Normal (0 = pure filtered result, 100 = full Blend Mode composite with the source)."
+      },
+      {
+        "name": "mix_with_original",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 100,
+        "label": "Mix with Original",
+        "group": "Transformation Group",
+        "unit": "percent",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Blends the final filtered result with the original source: 0 = fully filtered, 100 = original. Values at or above 99.999% take the zero-tap passthrough."
+      },
+      {
+        "name": "gpu_rendering",
+        "type": "enum",
+        "default": "Default",
+        "options": [
+          "Default",
+          "16 Bit Float",
+          "32 Bit Float",
+          "Disabled"
+        ],
+        "label": "GPU Rendering",
+        "group": "Transformation Group",
+        "animatable": false,
+        "description": "Host rendering preference. Host-only control: NinoCut runs the shader in deterministic 32-bit float, so the value is accepted without changing output."
+      }
+    ],
+    "output": {
+      "formats": [
+        "rgba8"
+      ],
+      "dimensions": "same"
+    },
+    "presets": [
+      {
+        "name": "radial_spin",
+        "description": "Balanced start/end zoom with opposite rotations for a bidirectional spiral smear around frame center.",
+        "params": {
+          "global_transform": 100,
+          "lock_center_start_end": true,
+          "center_start": [
+            0.5,
+            0.5
+          ],
+          "scale_start": 1.18,
+          "scale_end": 0.84,
+          "angle_start": -18,
+          "angle_end": 18,
+          "offset_start": 0,
+          "offset_end": 0,
+          "falloff": 0,
+          "smooth_mode": "Automatic",
+          "edge_mode": "Repeat"
+        }
+      },
+      {
+        "name": "straight_zoom",
+        "description": "Pure radial zoom smear with no rotation and smooth Manual 9-tap sampling.",
+        "params": {
+          "smooth_mode": "Manual",
+          "smoothness": 100,
+          "scale_start": 1.25,
+          "scale_end": 0.75,
+          "angle_start": 0,
+          "angle_end": 0,
+          "falloff": 0,
+          "edge_mode": "Repeat"
+        }
+      },
+      {
+        "name": "spiral_twist",
+        "description": "Wide 140-degree twist with expanded scale and mirrored edges, biased toward the end.",
+        "params": {
+          "scale_start": 0.92,
+          "scale_end": 1.08,
+          "angle_start": -70,
+          "angle_end": 70,
+          "falloff": 25,
+          "smooth_mode": "Manual",
+          "smoothness": 100,
+          "edge_mode": "Reflect"
+        }
+      },
+      {
+        "name": "bias_to_end",
+        "description": "Same spiral as radial_spin but Falloff +65 pushes energy toward the forward/end direction.",
+        "params": {
+          "scale_start": 1.22,
+          "scale_end": 0.85,
+          "angle_start": -25,
+          "angle_end": 25,
+          "falloff": 65,
+          "edge_mode": "Repeat"
+        }
+      },
+      {
+        "name": "bias_to_start",
+        "description": "Same geometry with Falloff -65 favoring the backward/start direction.",
+        "params": {
+          "scale_start": 1.22,
+          "scale_end": 0.85,
+          "angle_start": -25,
+          "angle_end": 25,
+          "falloff": -65,
+          "edge_mode": "Repeat"
+        }
+      },
+      {
+        "name": "transparent_edges",
+        "description": "Radial spin with Transparent edge mode so the frame borders fade to transparent.",
+        "params": {
+          "scale_start": 1.18,
+          "scale_end": 0.84,
+          "angle_start": -18,
+          "angle_end": 18,
+          "edge_mode": "Transparent"
+        }
+      },
+      {
+        "name": "offset_center",
+        "description": "Spiral smear centered on the left quarter of the frame.",
+        "params": {
+          "center_start": [
+            0.25,
+            0.5
+          ],
+          "lock_center_start_end": true,
+          "scale_start": 1.15,
+          "scale_end": 0.9,
+          "angle_start": -25,
+          "angle_end": 25,
+          "edge_mode": "Repeat"
+        }
+      },
+      {
+        "name": "screen_mix",
+        "description": "Screen-blends the smear 50% over the source and mixes 20% back to the original.",
+        "params": {
+          "scale_start": 1.15,
+          "scale_end": 0.88,
+          "angle_start": -12,
+          "angle_end": 12,
+          "blend_mode": "Screen",
+          "blend_mix": 50,
+          "mix_with_original": 20
+        }
+      },
+      {
+        "name": "z_push",
+        "description": "No radial scale or rotation: moves the smear along Z only (near start, far end).",
+        "params": {
+          "scale_start": 1,
+          "scale_end": 1,
+          "angle_start": 0,
+          "angle_end": 0,
+          "offset_start": -0.35,
+          "offset_end": 0.25,
+          "lock_center_start_end": true,
+          "edge_mode": "Repeat"
+        }
+      }
+    ]
+  }
+}

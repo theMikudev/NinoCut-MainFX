@@ -1,0 +1,174 @@
+// WipeStar - NinoCut MainFX (v3)
+// Clean-room remake of the documented Boris FX Sapphire 2027 WipeStar (S_WipeStar) transition.
+// Direct single-pass shader: n-pointed star polygon {n/t} in rotated, frame-width-normalized pattern coordinates.
+// Boundary radius factor shape(theta) = t*sin(alpha) / (t*sin(alpha)*cos(theta_local) + (1 - t*cos(alpha))*sin(theta_local))
+// with alpha = pi/Points, valley ratio t = 1/(1 + Pointiness) and theta_local folded into [0, alpha].
+// Star region: r <= R * shape(theta); R sweeps 0..Rmax (Star Out) or Rmax..0 (Star In), Rmax = max corner r/shape.
+output rgba8;
+
+fn st_fold(px, py, alpha) = abs(fract(atan2(py, px) / (2.0 * alpha) + 0.5) - 0.5) * 2.0 * alpha;
+fn st_shape(px, py, alpha, t) = (t * sin(alpha)) / max(t * sin(alpha) * cos(st_fold(px, py, alpha)) + (1.0 - t * cos(alpha)) * sin(st_fold(px, py, alpha)), 0.000001);
+fn st_need(px, py, co, si, rw, alpha, t) = hypot((px * co + py * si) / rw, -px * si + py * co) / max(st_shape((px * co + py * si) / rw, -px * si + py * co, alpha, t), 0.000001);
+
+shader {
+  let st_prog = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let st_tot = duration * fps;
+    st_prog = (st_tot > 1.000001) ? clamp(frame / (st_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let st_pe = st_prog;
+  if (param_enum_is("transition_dir", "Wipe On from Bg")) {
+    st_pe = 1.0 - st_prog;
+  }
+
+  if (st_pe <= 0.000001) {
+    r = r;
+    g = g;
+    b = b;
+    a = a;
+  } else if (st_pe >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    let st_w = max(width, 1.0);
+    let st_h = max(height, 1.0);
+    let st_cx = (st_w - 1.0) * 0.5 + param_x("center") * st_w;
+    let st_cy = (st_h - 1.0) * 0.5 + param_y("center") * st_w;
+    let st_n = clamp(floor(param_int("points") + 0.5), 3.0, 16.0);
+    let st_alpha = 3.14159265359 / st_n;
+    let st_p = clamp(param("pointiness"), 0.0, 8.0);
+    let st_t = clamp(1.0 / (1.0 + st_p), 0.02, 1.0);
+    let st_rw = clamp(param("rel_width"), 0.1, 20.0);
+    let st_ang = radians(clamp(param("angle"), -360.0, 360.0));
+    let st_co = cos(st_ang);
+    let st_si = sin(st_ang);
+
+    // Frame corner offsets from the star Center in frame-width units.
+    let st_x0 = -st_cx / st_w;
+    let st_x1 = (st_w - 1.0 - st_cx) / st_w;
+    let st_y0 = -st_cy / st_w;
+    let st_y1 = (st_h - 1.0 - st_cy) / st_w;
+
+    // Rmax: largest tip radius needed to engulf the four frame corners (need = r / shape(theta) per corner).
+    let st_n00 = st_need(st_x0, st_y0, st_co, st_si, st_rw, st_alpha, st_t);
+    let st_n10 = st_need(st_x1, st_y0, st_co, st_si, st_rw, st_alpha, st_t);
+    let st_n01 = st_need(st_x0, st_y1, st_co, st_si, st_rw, st_alpha, st_t);
+    let st_n11 = st_need(st_x1, st_y1, st_co, st_si, st_rw, st_alpha, st_t);
+    let st_rmax = max(max(max(st_n00, st_n10), max(st_n01, st_n11)), 0.0001);
+
+    // Pixel in star pattern coordinates: relative to Center, rotated by -Angle, horizontal size scaled by Rel Width.
+    let st_nx = (x - st_cx) / st_w;
+    let st_ny = (y - st_cy) / st_w;
+    let st_px = (st_nx * st_co + st_ny * st_si) / st_rw;
+    let st_py = -st_nx * st_si + st_ny * st_co;
+    let st_r = hypot(st_px, st_py);
+    let st_shp = st_shape(st_px, st_py, st_alpha, st_t);
+
+    let st_out = param_enum_is("wipe_direction", "Star Out");
+    let st_rad = st_out ? st_rmax * st_pe : st_rmax * (1.0 - st_pe);
+    let st_sin = st_rad * st_shp - st_r;
+    // Template convention: st_s > 0 on the not-yet-wiped (source) side, st_s < 0 on the to side.
+    let st_s = st_out ? -st_sin : st_sin;
+
+    // Edge Softness: half-width band in frame-width units around st_s = 0 (negative = to side).
+    let st_half = 0.5 * clamp(param("edge_softness"), 0.0, 1.0);
+    let st_m = 0.0;
+    if (st_half <= 0.000001) {
+      st_m = (st_s <= 0.0) ? 1.0 : 0.0;
+    } else {
+      st_m = 1.0 - smoothstep(-st_half, st_half, st_s);
+    }
+
+    let st_bw = clamp(param("border_width"), 0.0, 1.0);
+    let st_bshift = clamp(param("border_shift"), -1.0, 1.0);
+    let st_bq = abs(st_s - st_bshift);
+    let st_bhalf = 0.5 * st_bw;
+    let st_bmask = 0.0;
+    if (st_bw > 0.000001) {
+      let st_bs = clamp(param("border_softness"), 0.0, 1.0);
+      if (st_bs <= 0.000001) {
+        st_bmask = (st_bq <= st_bhalf) ? 1.0 : 0.0;
+      } else {
+        let st_bhs = 0.5 * st_bs;
+        st_bmask = 1.0 - smoothstep(st_bhalf - st_bhs, st_bhalf + st_bhs, st_bq);
+      }
+    }
+    let st_ba = clamp(st_bmask * clamp(param("border_opacity"), 0.0, 1.0), 0.0, 1.0);
+
+    let st_glow = clamp(param("border_glow"), 0.0, 4.0);
+    let st_ar = 0.0;
+    let st_ag = 0.0;
+    let st_ab = 0.0;
+    if (st_glow > 0.000001) {
+      let st_gdist = max(st_bq - st_bhalf, 0.0);
+      let st_gw = clamp(param("glow_width"), 0.0, 1.0);
+      let st_wr = st_gw * clamp(param("width_red"), 0.0, 4.0);
+      let st_wg = st_gw * clamp(param("width_green"), 0.0, 4.0);
+      let st_wb = st_gw * clamp(param("width_blue"), 0.0, 4.0);
+      let st_fr = (st_wr > 0.000001) ? exp(-3.0 * (st_gdist / st_wr) * (st_gdist / st_wr)) : ((st_gdist <= 0.000001) ? 1.0 : 0.0);
+      let st_fg = (st_wg > 0.000001) ? exp(-3.0 * (st_gdist / st_wg) * (st_gdist / st_wg)) : ((st_gdist <= 0.000001) ? 1.0 : 0.0);
+      let st_fb = (st_wb > 0.000001) ? exp(-3.0 * (st_gdist / st_wb) * (st_gdist / st_wb)) : ((st_gdist <= 0.000001) ? 1.0 : 0.0);
+      let st_nmod = 1.0;
+      let st_namp = clamp(param("noise_amp"), 0.0, 4.0);
+      if (st_namp > 0.000001) {
+        let st_nf = clamp(param("noise_freq"), 0.1, 20.0);
+        let st_nspeed = clamp(param("noise_speed"), -20.0, 20.0);
+        let st_nz = noise3((x / st_w) * st_nf, (y / st_w) * st_nf, time * st_nspeed + 17.3, 4.2);
+        st_nmod = clamp(1.0 + st_namp * (st_nz - 0.5), 0.0, 2.0);
+      }
+      st_ar = st_glow * st_fr * st_nmod * param_r("glow_color");
+      st_ag = st_glow * st_fg * st_nmod * param_g("glow_color");
+      st_ab = st_glow * st_fb * st_nmod * param_b("glow_color");
+    }
+
+    let st_bcolr = param_r("border_color");
+    let st_bcolg = param_g("border_color");
+    let st_bcolb = param_b("border_color");
+    let st_all = param_enum_is("opacity", "All Opaque");
+    let st_sa = clamp(a, 0.0, 1.0);
+    let st_ta = clamp(input_a("to", x, y, 0.0, 0.0), 0.0, 1.0);
+    let st_tpr = input_r("to", x, y, 0.0, 0.0);
+    let st_tpg = input_g("to", x, y, 0.0, 0.0);
+    let st_tpb = input_b("to", x, y, 0.0, 0.0);
+
+    if (st_all) {
+      let st_is = (st_sa > 0.00001) ? (1.0 / st_sa) : 0.0;
+      let st_it = (st_ta > 0.00001) ? (1.0 / st_ta) : 0.0;
+      let st_ssr = clamp(r * st_is, 0.0, 1.0);
+      let st_ssg = clamp(g * st_is, 0.0, 1.0);
+      let st_ssb = clamp(b * st_is, 0.0, 1.0);
+      let st_tsr = clamp(st_tpr * st_it, 0.0, 1.0);
+      let st_tsg = clamp(st_tpg * st_it, 0.0, 1.0);
+      let st_tsb = clamp(st_tpb * st_it, 0.0, 1.0);
+      let st_mr = mix(st_ssr, st_tsr, st_m);
+      let st_mg = mix(st_ssg, st_tsg, st_m);
+      let st_mb = mix(st_ssb, st_tsb, st_m);
+      let st_orr = mix(st_mr, st_bcolr, st_ba) + st_ar;
+      let st_org = mix(st_mg, st_bcolg, st_ba) + st_ag;
+      let st_orb = mix(st_mb, st_bcolb, st_ba) + st_ab;
+      r = clamp(st_orr, 0.0, 1.0);
+      g = clamp(st_org, 0.0, 1.0);
+      b = clamp(st_orb, 0.0, 1.0);
+      a = 1.0;
+    } else {
+      let st_mr2 = mix(r, st_tpr, st_m);
+      let st_mg2 = mix(g, st_tpg, st_m);
+      let st_mb2 = mix(b, st_tpb, st_m);
+      let st_ma = mix(st_sa, st_ta, st_m);
+      let st_or2 = st_mr2 * (1.0 - st_ba) + st_bcolr * st_ba + st_ar;
+      let st_og2 = st_mg2 * (1.0 - st_ba) + st_bcolg * st_ba + st_ag;
+      let st_ob2 = st_mb2 * (1.0 - st_ba) + st_bcolb * st_ba + st_ab;
+      let st_oa = st_ma * (1.0 - st_ba) + st_ba;
+      let st_fr2 = clamp(st_or2, 0.0, 1.0);
+      let st_fg2 = clamp(st_og2, 0.0, 1.0);
+      let st_fb2 = clamp(st_ob2, 0.0, 1.0);
+      let st_fa = clamp(max(st_oa, max(st_fr2, max(st_fg2, st_fb2))), 0.0, 1.0);
+      r = clamp(st_fr2, 0.0, st_fa);
+      g = clamp(st_fg2, 0.0, st_fa);
+      b = clamp(st_fb2, 0.0, st_fa);
+      a = st_fa;
+    }
+  }
+}

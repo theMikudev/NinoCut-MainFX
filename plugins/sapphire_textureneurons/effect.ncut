@@ -1,0 +1,275 @@
+// TextureNeurons - NinoCut MainFX (v3)
+// Clean-room remake of Boris FX Sapphire 2027 TextureNeurons (S_TextureNeurons) from public documentation.
+// Bounded 3x3 hashed neuron-centre search; radial tendrils via angular lobes (Arms, Softness, Thickness),
+// Twist, bounded fBm wiggle noise, analytic glow halo, combine and mask. No image sampling loops.
+output rgba8;
+
+fn nu_ramp(a0, a1, a2, a3, a4, tt, f1, f2, f3) =
+  ((f1 < 0.5) && (f2 < 0.5) && (f3 < 0.5)) ? mix(a0, a4, tt) :
+  ((f1 > 0.5) && (f2 < 0.5) && (f3 < 0.5)) ? ((tt < 0.5) ? mix(a0, a1, tt * 2.0) : mix(a1, a4, (tt - 0.5) * 2.0)) :
+  ((f1 < 0.5) && (f2 > 0.5) && (f3 < 0.5)) ? ((tt < 0.5) ? mix(a0, a2, tt * 2.0) : mix(a2, a4, (tt - 0.5) * 2.0)) :
+  ((f1 < 0.5) && (f2 < 0.5) && (f3 > 0.5)) ? ((tt < 0.5) ? mix(a0, a3, tt * 2.0) : mix(a3, a4, (tt - 0.5) * 2.0)) :
+  (f3 < 0.5) ? ((tt < 0.33333334) ? mix(a0, a1, tt * 3.0) : ((tt < 0.6666667) ? mix(a1, a2, (tt - 0.33333334) * 3.0) : mix(a2, a4, (tt - 0.6666667) * 3.0))) :
+  (f2 < 0.5) ? ((tt < 0.33333334) ? mix(a0, a1, tt * 3.0) : ((tt < 0.6666667) ? mix(a1, a3, (tt - 0.33333334) * 3.0) : mix(a3, a4, (tt - 0.6666667) * 3.0))) :
+  (f1 < 0.5) ? ((tt < 0.33333334) ? mix(a0, a2, tt * 3.0) : ((tt < 0.6666667) ? mix(a2, a3, (tt - 0.33333334) * 3.0) : mix(a3, a4, (tt - 0.6666667) * 3.0))) :
+  ((tt < 0.25) ? mix(a0, a1, tt * 4.0) : ((tt < 0.5) ? mix(a1, a2, (tt - 0.25) * 4.0) : ((tt < 0.75) ? mix(a2, a3, (tt - 0.5) * 4.0) : mix(a3, a4, (tt - 0.75) * 4.0))));
+
+// Mask passes: optional Mask input -> monochrome matte (Luma of straight RGB, or Alpha), capped 5-tap separable blur.
+pass nu_mask_prep : rgba32f {
+  let nu_mp = 0.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    let nu_mpa = clamp(input_a("mask", x, y, 0.0, 0.0), 0.0, 1.0);
+    if (param_enum_is("mask_use", "Alpha")) {
+      nu_mp = nu_mpa;
+    } else {
+      let nu_minv = (nu_mpa > 0.00001) ? (1.0 / nu_mpa) : 0.0;
+      let nu_mr = clamp(input_r("mask", x, y, 0.0, 0.0) * nu_minv, 0.0, 1.0);
+      let nu_mg = clamp(input_g("mask", x, y, 0.0, 0.0) * nu_minv, 0.0, 1.0);
+      let nu_mb = clamp(input_b("mask", x, y, 0.0, 0.0) * nu_minv, 0.0, 1.0);
+      nu_mp = clamp(0.2126 * nu_mr + 0.7152 * nu_mg + 0.0722 * nu_mb, 0.0, 1.0);
+    }
+  }
+  r = nu_mp;
+  g = nu_mp;
+  b = nu_mp;
+  a = 1.0;
+}
+
+pass nu_mask_h : rgba32f {
+  let nu_mhs = clamp(param("blur_mask"), 0.0, 100.0);
+  let nu_mha = 0.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    if (nu_mhs < 0.0001) {
+      nu_mha = pass_r("nu_mask_prep", 0.0, 0.0, 1.0, 0.0);
+    } else {
+      let nu_mhw = 0.0;
+      for (let nu_mhi = -2.0; nu_mhi <= 2.0; nu_mhi = nu_mhi + 1.0) {
+        let nu_mhwt = exp(-0.5 * nu_mhi * nu_mhi);
+        nu_mhw = nu_mhw + nu_mhwt;
+        nu_mha = nu_mha + nu_mhwt * pass_r("nu_mask_prep", nu_mhi * nu_mhs, 0.0, 1.0, 0.0);
+      }
+      nu_mha = nu_mha / max(nu_mhw, 0.000001);
+    }
+  }
+  r = clamp(nu_mha, 0.0, 1.0);
+  g = clamp(nu_mha, 0.0, 1.0);
+  b = clamp(nu_mha, 0.0, 1.0);
+  a = 1.0;
+}
+
+pass nu_mask_v : rgba32f {
+  let nu_mvs = clamp(param("blur_mask"), 0.0, 100.0);
+  let nu_mva = 0.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    if (nu_mvs < 0.0001) {
+      nu_mva = pass_r("nu_mask_h", 0.0, 0.0, 1.0, 0.0);
+    } else {
+      let nu_mvw = 0.0;
+      for (let nu_mvi = -2.0; nu_mvi <= 2.0; nu_mvi = nu_mvi + 1.0) {
+        let nu_mvwt = exp(-0.5 * nu_mvi * nu_mvi);
+        nu_mvw = nu_mvw + nu_mvwt;
+        nu_mva = nu_mva + nu_mvwt * pass_r("nu_mask_h", 0.0, nu_mvi * nu_mvs, 1.0, 0.0);
+      }
+      nu_mva = nu_mva / max(nu_mvw, 0.000001);
+    }
+  }
+  r = clamp(nu_mva, 0.0, 1.0);
+  g = clamp(nu_mva, 0.0, 1.0);
+  b = clamp(nu_mva, 0.0, 1.0);
+  a = 1.0;
+}
+
+shader {
+  let nu_w = max(width, 1.0);
+  let nu_h = max(height, 1.0);
+  let nu_min = min(nu_w, nu_h);
+  let nu_freq = clamp(param("frequency"), 0.01, 100.0);
+  let nu_relx = clamp(param("frequency_rel_x"), 0.01, 100.0);
+  let nu_shx = clamp(param_x("shift"), -100.0, 100.0);
+  let nu_shy = clamp(param_y("shift"), -100.0, 100.0);
+  let nu_fu = (x - (nu_w - 1.0) * 0.5) / nu_min + nu_shx;
+  let nu_fv = (y - (nu_h - 1.0) * 0.5) / nu_min + nu_shy;
+  let nu_u = nu_fu * nu_freq * nu_relx;
+  let nu_v = nu_fv * nu_freq;
+  let nu_sd = clamp(param("seed"), 0.0, 10000.0) * 53.0 + 3.0;
+
+  // Bounded 3x3 hashed grid search for the nearest neuron centre (+-0.4 jitter fits the window).
+  let nu_cu = floor(nu_u);
+  let nu_cv = floor(nu_v);
+  let nu_f1 = 1.0e9;
+  let nu_cdx = 0.0;
+  let nu_cdy = 0.0;
+  let nu_ch = 0.0;
+  for (let nu_j = -1.0; nu_j <= 1.0; nu_j = nu_j + 1.0) {
+    for (let nu_i = -1.0; nu_i <= 1.0; nu_i = nu_i + 1.0) {
+      let nu_gx = nu_cu + nu_i;
+      let nu_gy = nu_cv + nu_j;
+      let nu_hx = hash2(nu_gx + nu_sd, nu_gy - nu_sd * 0.37);
+      let nu_hy = hash2(nu_gx + nu_sd * 0.73 + 17.0, nu_gy + nu_sd);
+      let nu_hz = hash2(nu_gx * 1.31 - nu_sd, nu_gy * 0.79 + nu_sd + 5.0);
+      let nu_px = nu_gx + 0.5 + (nu_hx - 0.5) * 0.8;
+      let nu_py = nu_gy + 0.5 + (nu_hy - 0.5) * 0.8;
+      let nu_dx = nu_u - nu_px;
+      let nu_dy = nu_v - nu_py;
+      let nu_d = hypot(nu_dx, nu_dy);
+      if (nu_d < nu_f1) {
+        nu_f1 = nu_d;
+        nu_cdx = nu_dx;
+        nu_cdy = nu_dy;
+        nu_ch = nu_hz;
+      }
+    }
+  }
+  let nu_r = nu_f1;
+  let nu_theta = atan2(nu_cdy, nu_cdx);
+
+  // Motion: phase rotation (revolutions), Morph shift along Morph vector, Twist by radius.
+  let nu_phsp = clamp(param("phase_speed"), -64.0, 64.0);
+  let nu_ph0 = clamp(param("phase_start"), -100.0, 100.0) + nu_phsp * time;
+  let nu_twist = clamp(param("twist"), -100.0, 100.0);
+  let nu_msp = clamp(param("morph_speed"), -64.0, 64.0);
+  let nu_mx = clamp(param_x("morph"), -64.0, 64.0);
+  let nu_my = clamp(param_y("morph"), -64.0, 64.0);
+
+  // Bounded fBm wiggle noise (1..10 octaves); skipped entirely when Wiggle Amp is zero.
+  let nu_wamp = clamp(param("wiggle_amp"), 0.0, 8.0);
+  let nu_wfreq = clamp(param("wiggle_freq_rel"), 0.0, 64.0);
+  let nu_woct = clamp(floor(param("wiggle_octaves") + 0.5), 1.0, 10.0);
+  let nu_wig = 0.0;
+  if (nu_wamp > 0.0001) {
+    let nu_wu = (nu_u + nu_mx * nu_msp * time * nu_freq) * nu_wfreq;
+    let nu_wv = (nu_v + nu_my * nu_msp * time * nu_freq) * nu_wfreq;
+    let nu_wz = 2.3 + nu_msp * time * 0.6;
+    let nu_wn = 0.0;
+    let nu_wa = 1.0;
+    let nu_wf = 1.0;
+    let nu_ws = 0.0;
+    for (let nu_k = 0.0; nu_k < nu_woct; nu_k = nu_k + 1.0) {
+      nu_wn = nu_wn + nu_wa * noise3(nu_wu * nu_wf + nu_ch * 0.7, nu_wv * nu_wf - nu_ch * 0.4, nu_wz + nu_k * 2.71, nu_sd + nu_k * 19.7 + 41.0);
+      nu_ws = nu_ws + nu_wa;
+      nu_wa = nu_wa * 0.5;
+      nu_wf = nu_wf * 2.0;
+    }
+    nu_wig = (nu_wn / max(nu_ws, 0.000001) - 0.5) * 2.0 * nu_wamp;
+  }
+
+  // Radial tendrils: angular cosine lobes, Softness and Thickness control lobe width; Smooth blends a broader profile.
+  let nu_arms = clamp(floor(param("arms") + 0.5), 0.0, 50.0);
+  let nu_soft = clamp(param("softness"), 0.01, 8.0);
+  let nu_thick = clamp(param("thickness"), 0.0, 8.0);
+  let nu_smooth = clamp(param("smooth"), 0.0, 8.0);
+  let nu_outer = clamp(param("outer_bright"), 0.01, 1.0);
+  let nu_region = mix(nu_outer, 1.0, exp(-nu_r * nu_r * 1.4));
+  let nu_core = exp(-nu_r * nu_r * 9.0);
+  let nu_align = -1.0;
+  let nu_arm = 0.0;
+  if ((nu_arms > 0.5) && (nu_thick > 0.0001)) {
+    let nu_ang = nu_theta + nu_twist * nu_r * 1.2 + nu_wig + nu_ph0 * 6.28318530718 + nu_ch * 6.28318530718;
+    nu_align = cos(nu_ang * nu_arms);
+    let nu_lw = clamp(0.26 * nu_thick * (0.25 + nu_soft), 0.02, 2.95);
+    let nu_sharp = smoothstep(cos(nu_lw), 1.0, nu_align);
+    let nu_sw = clamp(nu_lw * (1.0 + 0.9 * nu_smooth), 0.02, 3.05);
+    let nu_softp = smoothstep(cos(nu_sw), 1.0, nu_align);
+    let nu_smix = clamp(nu_smooth / (nu_smooth + 0.6), 0.0, 0.95);
+    nu_arm = mix(nu_sharp, nu_softp, nu_smix) * (0.75 + 0.25 * clamp(nu_thick, 0.0, 2.0));
+  }
+  let nu_line = clamp((nu_arm + nu_core * 0.85) * nu_region, 0.0, 4.0);
+
+  // Analytic glow halo: broader angular lobes with per-channel widths, radial falloff.
+  let nu_gb = clamp(param("glow_brightness"), 0.0, 8.0);
+  let nu_gw = clamp(param("glow_width"), 0.0, 8.0);
+  let nu_halr = 0.0;
+  let nu_halg = 0.0;
+  let nu_halb = 0.0;
+  if ((nu_gb > 0.0001) && (nu_arms > 0.5) && (nu_thick > 0.0001)) {
+    let nu_gbase = clamp(0.30 * max(nu_thick, 0.15) * (0.35 + nu_soft * 1.25) * nu_gw, 0.02, 2.95);
+    let nu_gwr = clamp(nu_gbase * (0.08 + clamp(param("glow_width_red"), 0.0, 4.0) * 1.7), 0.02, 3.0);
+    let nu_gwg = clamp(nu_gbase * (0.08 + clamp(param("glow_width_grn"), 0.0, 4.0) * 1.7), 0.02, 3.0);
+    let nu_gwb = clamp(nu_gbase * (0.08 + clamp(param("glow_width_blue"), 0.0, 4.0) * 1.7), 0.02, 3.0);
+    let nu_fall = exp(-nu_r * 0.55) * nu_region;
+    nu_halr = smoothstep(cos(nu_gwr), 1.0, nu_align) * nu_fall;
+    nu_halg = smoothstep(cos(nu_gwg), 1.0, nu_align) * nu_fall;
+    nu_halb = smoothstep(cos(nu_gwb), 1.0, nu_align) * nu_fall;
+  }
+  let nu_bri = clamp(param("brightness"), 0.0, 8.0);
+  let nu_cr = clamp(param_r("color"), 0.0, 8.0);
+  let nu_cg = clamp(param_g("color"), 0.0, 8.0);
+  let nu_cb = clamp(param_b("color"), 0.0, 8.0);
+  let nu_gr = clamp(param_r("glow_color"), 0.0, 8.0);
+  let nu_gg = clamp(param_g("glow_color"), 0.0, 8.0);
+  let nu_gc_b = clamp(param_b("glow_color"), 0.0, 8.0);
+  let nu_tr = clamp(nu_line * nu_bri * nu_cr + nu_halr * nu_gb * nu_gr * 0.65, 0.0, 1.0);
+  let nu_tg = clamp(nu_line * nu_bri * nu_cg + nu_halg * nu_gb * nu_gg * 0.65, 0.0, 1.0);
+  let nu_tb = clamp(nu_line * nu_bri * nu_cb + nu_halb * nu_gb * nu_gc_b * 0.65, 0.0, 1.0);
+
+  // Background layer: optional background input, else the implicit source.
+  let nu_bgon = input_available("background");
+  let nu_br0 = nu_bgon ? input_r("background", x, y, 0.0, 0.0) : r;
+  let nu_bg0 = nu_bgon ? input_g("background", x, y, 0.0, 0.0) : g;
+  let nu_bb0 = nu_bgon ? input_b("background", x, y, 0.0, 0.0) : b;
+  let nu_ba0 = nu_bgon ? clamp(input_a("background", x, y, 0.0, 0.0), 0.0, 1.0) : clamp(a, 0.0, 1.0);
+  let nu_sa = clamp(a, 0.0, 1.0);
+  let nu_in_all = param_enum_is("input_opacity", "All Opaque");
+  let nu_in_pre = param_enum_is("input_opacity", "As Premult");
+  let nu_bi = (nu_ba0 > 0.00001) ? (1.0 / nu_ba0) : 0.0;
+  let nu_bgr0 = (nu_in_all || nu_in_pre) ? clamp(nu_br0, 0.0, 1.0) : clamp(nu_br0 * nu_bi, 0.0, 1.0);
+  let nu_bgg0 = (nu_in_all || nu_in_pre) ? clamp(nu_bg0, 0.0, 1.0) : clamp(nu_bg0 * nu_bi, 0.0, 1.0);
+  let nu_bgb0 = (nu_in_all || nu_in_pre) ? clamp(nu_bb0, 0.0, 1.0) : clamp(nu_bb0 * nu_bi, 0.0, 1.0);
+  let nu_bgb = clamp(param("bg_brightness"), 0.0, 8.0);
+  let nu_bkr = clamp(nu_bgr0 * nu_bgb, 0.0, 1.0);
+  let nu_bkg = clamp(nu_bgg0 * nu_bgb, 0.0, 1.0);
+  let nu_bkb = clamp(nu_bgb0 * nu_bgb, 0.0, 1.0);
+
+  // Combine texture with Background (straight channels).
+  let nu_cmode = param_enum("combine");
+  let nu_or = nu_tr;
+  let nu_og = nu_tg;
+  let nu_ob = nu_tb;
+  if (nu_cmode == 1.0) {
+    nu_or = nu_tr * nu_bkr;
+    nu_og = nu_tg * nu_bkg;
+    nu_ob = nu_tb * nu_bkb;
+  } else if (nu_cmode == 2.0) {
+    nu_or = nu_tr + nu_bkr;
+    nu_og = nu_tg + nu_bkg;
+    nu_ob = nu_tb + nu_bkb;
+  } else if (nu_cmode == 3.0) {
+    nu_or = nu_tr + nu_bkr - nu_tr * nu_bkr;
+    nu_og = nu_tg + nu_bkg - nu_tg * nu_bkg;
+    nu_ob = nu_tb + nu_bkb - nu_tb * nu_bkb;
+  } else if (nu_cmode == 4.0) {
+    nu_or = abs(nu_tr - nu_bkr);
+    nu_og = abs(nu_tg - nu_bkg);
+    nu_ob = abs(nu_tb - nu_bkb);
+  } else if (nu_cmode == 5.0) {
+    nu_or = (nu_bkr < 0.5) ? (2.0 * nu_bkr * nu_tr) : (1.0 - 2.0 * (1.0 - nu_bkr) * (1.0 - nu_tr));
+    nu_og = (nu_bkg < 0.5) ? (2.0 * nu_bkg * nu_tg) : (1.0 - 2.0 * (1.0 - nu_bkg) * (1.0 - nu_tg));
+    nu_ob = (nu_bkb < 0.5) ? (2.0 * nu_bkb * nu_tb) : (1.0 - 2.0 * (1.0 - nu_bkb) * (1.0 - nu_tb));
+  }
+  nu_or = clamp(nu_or, 0.0, 1.0);
+  nu_og = clamp(nu_og, 0.0, 1.0);
+  nu_ob = clamp(nu_ob, 0.0, 1.0);
+
+  // Output opacity: All Opaque forces alpha 1; Copy From Input copies source alpha.
+  let nu_oa = (param_enum_is("output_opacity", "All Opaque") || nu_in_all) ? 1.0 : nu_sa;
+
+  // Mask blend: white uses the texture result, black keeps the Source clip.
+  let nu_use = param_bool("use_mask") && input_available("mask");
+  if (nu_use) {
+    let nu_sinv = (nu_sa > 0.00001) ? (1.0 / nu_sa) : 0.0;
+    let nu_ssr = (nu_in_all || nu_in_pre) ? clamp(r, 0.0, 1.0) : clamp(r * nu_sinv, 0.0, 1.0);
+    let nu_ssg = (nu_in_all || nu_in_pre) ? clamp(g, 0.0, 1.0) : clamp(g * nu_sinv, 0.0, 1.0);
+    let nu_ssb = (nu_in_all || nu_in_pre) ? clamp(b, 0.0, 1.0) : clamp(b * nu_sinv, 0.0, 1.0);
+    let nu_mv = clamp(pass_r("nu_mask_v", 0.0, 0.0, 1.0, 0.0), 0.0, 1.0);
+    let nu_mf = param_bool("invert_mask") ? (1.0 - nu_mv) : nu_mv;
+    nu_or = mix(nu_ssr, nu_or, nu_mf);
+    nu_og = mix(nu_ssg, nu_og, nu_mf);
+    nu_ob = mix(nu_ssb, nu_ob, nu_mf);
+  }
+
+  // Premultiplied RGBA8 output.
+  r = clamp(nu_or * nu_oa, 0.0, 1.0);
+  g = clamp(nu_og * nu_oa, 0.0, 1.0);
+  b = clamp(nu_ob * nu_oa, 0.0, 1.0);
+  a = clamp(nu_oa, 0.0, 1.0);
+}

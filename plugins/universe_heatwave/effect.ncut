@@ -1,0 +1,190 @@
+// Universe Heatwave - NinoCut MainFX (v3)
+// Clean-room implementation from public Maxon/Red Giant Universe documentation of the controls.
+// Animated heat-haze distortion (Default/Billowed/Ridged noise, Flow Direction/Speed, Heat Size,
+// detail) with a separate procedural blur map (Size, Feather, Detail, Quality), geometric/matte
+// isolating mask (Ellipse/Rectangle/Layer, Invert, Points A/B, Radius, Feather, Scale, Position),
+// Heat Bias, and diagnostic Output modes. Single nearest lookup for the heat distortion.
+output rgba8;
+
+fn hw_style(nx, ny, st, sd) =
+  st < 0.5 ? (2.0 * fbm2(nx, ny, sd, 4.0) - 1.0) :
+  st < 1.5 ? ((abs(2.0 * fbm2(nx, ny, sd, 4.0) - 1.0) - 0.5) * 2.0) :
+  (1.0 - 2.0 * abs(2.0 * fbm2(nx, ny, sd + 3.0, 4.0) - 1.0));
+
+fn hw_heat(nx, ny, st, det, dsc, sd) =
+  (hw_style(nx, ny, st, sd) + 0.45 * det * (2.0 * fbm2(nx * dsc + 17.3, ny * dsc + 9.1, sd + 5.0, 3.0) - 1.0)) / (1.0 + 0.45 * det);
+
+fn hw_blurfield(nx, ny, det, dsc, sd) =
+  clamp((fbm2(nx + 13.0, ny - 7.0, sd, 3.0) + 0.18 * det * (2.0 * fbm2(nx * dsc + 7.1, ny * dsc + 3.3, sd + 6.0, 2.0) - 1.0)) / (1.0 + 0.18 * det), 0.0, 1.0);
+
+shader {
+  let hw_w = max(width, 1.0);
+  let hw_h = max(height, 1.0);
+  let hw_asp = hw_w / hw_h;
+  let hw_u = (x + 0.5) / hw_w;
+  let hw_v = (y + 0.5) / hw_h;
+  let hw_out = param_enum("output");
+
+  // --- Isolating mask (Ellipse / Rectangle / Layer via optional mask input fallback Ellipse) ---
+  let hw_ax = clamp(param_x("point_a"), -1.0, 2.0);
+  let hw_ay = clamp(param_y("point_a"), -1.0, 2.0);
+  let hw_bx = clamp(param_x("point_b"), -1.0, 2.0);
+  let hw_by = clamp(param_y("point_b"), -1.0, 2.0);
+  let hw_msc = clamp(param("mask_scale"), 0.05, 8.0);
+  let hw_cx = (hw_ax + hw_bx) * 0.5 + param_x("mask_position");
+  let hw_cy = (hw_ay + hw_by) * 0.5 + param_y("mask_position");
+  let hw_hh = max(abs(hw_by - hw_ay) * 0.5, 0.002) * hw_msc;
+  let hw_hw = max(clamp(param("radius"), 0.0, 4.0), 0.002) * hw_msc;
+  let hw_dx = (hw_u - hw_cx) / hw_hw;
+  let hw_dy = (hw_v - hw_cy) / hw_hh;
+  let hw_ft = clamp(param("feather_size"), -1.0, 1.0);
+  let hw_fw = 0.015 + 0.18 * abs(hw_ft);
+  let hw_shift = hw_ft * 0.35;
+  let hw_mask = 0.0;
+  if (param_enum_is("shape", "Layer") && input_available("mask")) {
+    let hw_mr = clamp(input_r("mask", x, y, 0.0, 0.0), 0.0, 1.0);
+    let hw_mg = clamp(input_g("mask", x, y, 0.0, 0.0), 0.0, 1.0);
+    let hw_mb = clamp(input_b("mask", x, y, 0.0, 0.0), 0.0, 1.0);
+    let hw_ma = clamp(input_a("mask", x, y, 0.0, 0.0), 0.0, 1.0);
+    let hw_minv = (hw_ma > 0.00001) ? 1.0 / hw_ma : 0.0;
+    let hw_ml = clamp(0.2126 * hw_mr * hw_minv + 0.7152 * hw_mg * hw_minv + 0.0722 * hw_mb * hw_minv, 0.0, 1.0);
+    let hw_chv = param_enum_is("mask_channel", "Luminance") ? (hw_ml * hw_ma) : hw_ma;
+    let hw_thr = 0.5 + hw_shift * 0.8;
+    let hw_soft = max(0.02, hw_fw);
+    hw_mask = smoothstep(hw_thr - hw_soft, hw_thr + hw_soft, hw_chv);
+  } else {
+    let hw_mtrx = 0.0;
+    if (param_enum_is("shape", "Rectangle")) {
+      hw_mtrx = max(abs(hw_dx), abs(hw_dy));
+    } else {
+      hw_mtrx = hypot(hw_dx, hw_dy);
+    }
+    hw_mask = 1.0 - smoothstep(1.0 + hw_shift - hw_fw, 1.0 + hw_shift + hw_fw, hw_mtrx);
+  }
+  if (param_bool("invert")) {
+    hw_mask = 1.0 - hw_mask;
+  }
+  hw_mask = clamp(hw_mask, 0.0, 1.0);
+
+  // --- Flow / coordinates ---
+  let hw_bias = clamp(param("heat_bias"), 0.0, 100.0) / 100.0;
+  let hw_prom = mix(1.35, 0.25, hw_bias);
+  let hw_int = clamp(param("heat_intensity"), 0.0, 100.0) / 100.0;
+  let hw_speed = clamp(param("flow_speed"), -10.0, 10.0);
+  let hw_dir = radians(clamp(param("flow_direction"), -180.0, 180.0));
+  let hw_size = max(clamp(param("heat_size"), 1.0, 500.0), 1.0);
+  let hw_freq = 100.0 / hw_size;
+  let hw_t = time * hw_speed * 0.35;
+  let hw_nx = ((x + 0.5) / hw_w - 0.5) * hw_asp * hw_freq + cos(hw_dir) * hw_t;
+  let hw_ny = ((y + 0.5) / hw_h - 0.5) * hw_freq + sin(hw_dir) * hw_t;
+
+  // --- Heat distortion noise field ---
+  let hw_st = param_enum("wave_type");
+  let hw_det = clamp(param("heat_detail_amount"), 0.0, 100.0) / 100.0;
+  let hw_dsc = 1.0 + clamp(param("heat_detail_scale"), 0.0, 400.0) / 100.0;
+  let hw_hx = clamp(hw_heat(hw_nx, hw_ny, hw_st, hw_det, hw_dsc, 11.0), -1.0, 1.0);
+  let hw_hy = clamp(hw_heat(hw_nx + 23.7, hw_ny + 41.3, hw_st, hw_det, hw_dsc, 29.0), -1.0, 1.0);
+  let hw_amp = hw_int * 0.02 * min(hw_w, hw_h) * hw_prom;
+  let hw_ddx = hw_hx * hw_amp * hw_mask;
+  let hw_ddy = hw_hy * hw_amp * 1.25 * hw_mask;
+
+  // --- Blur map (separate procedural field) ---
+  let hw_bamt = clamp(param("blur_amount"), 0.0, 100.0) / 100.0;
+  let hw_bsize = max(clamp(param("blur_size"), 1.0, 200.0), 1.0);
+  let hw_bfth = clamp(param("blur_feather"), 0.0, 100.0) / 100.0;
+  let hw_bdet = clamp(param("blur_detail_amount"), 0.0, 100.0) / 100.0;
+  let hw_bdsc = 1.0 + clamp(param("blur_detail_scale"), 0.0, 400.0) / 100.0;
+  let hw_bq = clamp(floor(param_int("blur_quality") + 0.5), 1.0, 16.0);
+  let hw_bnx = ((x + 0.5) / hw_w - 0.5) * hw_asp * 2.0 + cos(hw_dir) * hw_t * 0.6;
+  let hw_bny = ((y + 0.5) / hw_h - 0.5) * 2.0 + sin(hw_dir) * hw_t * 0.6;
+  let hw_b1 = hw_blurfield(hw_bnx, hw_bny, hw_bdet, hw_bdsc, 53.0);
+  let hw_bmap = 0.0;
+  if (hw_bfth < 0.001) {
+    hw_bmap = step(0.5, hw_b1);
+  } else {
+    hw_bmap = smoothstep(0.5 - hw_bfth * 0.45, 0.5 + hw_bfth * 0.45, hw_b1);
+  }
+  let hw_brad = hw_bamt * hw_bsize * 0.35 * hw_prom * hw_bmap * hw_mask;
+
+  let hw_doimg = (hw_out < 0.5) || (hw_out > 3.5);
+  if (!hw_doimg) {
+    if (hw_out < 1.5) {
+      let hw_dg = clamp(0.5 + 0.5 * (hw_hx * 0.70710678 + hw_hy * 0.70710678), 0.0, 1.0);
+      r = hw_dg;
+      g = hw_dg;
+      b = hw_dg;
+      a = 1.0;
+    }
+    if (hw_out > 1.5 && hw_out < 2.5) {
+      let hw_bg = clamp(hw_bmap, 0.0, 1.0);
+      r = hw_bg;
+      g = hw_bg;
+      b = hw_bg;
+      a = 1.0;
+    }
+    if (hw_out > 2.5 && hw_out < 3.5) {
+      r = hw_mask;
+      g = hw_mask;
+      b = hw_mask;
+      a = 1.0;
+    }
+  } else {
+    if (hw_mask <= 0.0001 || (abs(hw_ddx) < 0.00001 && abs(hw_ddy) < 0.00001 && hw_brad < 0.25)) {
+      r = clamp(r, 0.0, 1.0);
+      g = clamp(g, 0.0, 1.0);
+      b = clamp(b, 0.0, 1.0);
+      a = clamp(a, 0.0, 1.0);
+    } else {
+      let hw_sx = x + hw_ddx;
+      let hw_sy = y + hw_ddy;
+      // Heat distortion: single nearest lookup of the displaced coordinate.
+      let hw_cr = input_r("source", hw_sx, hw_sy, 0.0, 0.0);
+      let hw_cg = input_g("source", hw_sx, hw_sy, 0.0, 0.0);
+      let hw_cb = input_b("source", hw_sx, hw_sy, 0.0, 0.0);
+      let hw_ca = input_a("source", hw_sx, hw_sy, 0.0, 0.0);
+      if (hw_brad >= 0.25 && hw_bq > 1.5) {
+        // Additional blur taps only when Blur Amount/Size produce a visible radius.
+        let hw_ar = hw_cr;
+        let hw_ag = hw_cg;
+        let hw_ab = hw_cb;
+        let hw_aa = hw_ca;
+        let hw_cnt = 1.0;
+        for (let hw_k = 1.0; hw_k < hw_bq; hw_k += 1.0) {
+          let hw_fk = hw_k / (hw_bq - 1.0);
+          let hw_ang = hw_k * 2.39996323;
+          let hw_rr = hw_brad * sqrt(hw_fk);
+          let hw_qx = hw_sx + cos(hw_ang) * hw_rr;
+          let hw_qy = hw_sy + sin(hw_ang) * hw_rr;
+          hw_ar += input_r("source", hw_qx, hw_qy, 0.0, 0.0);
+          hw_ag += input_g("source", hw_qx, hw_qy, 0.0, 0.0);
+          hw_ab += input_b("source", hw_qx, hw_qy, 0.0, 0.0);
+          hw_aa += input_a("source", hw_qx, hw_qy, 0.0, 0.0);
+          hw_cnt += 1.0;
+        }
+        hw_cr = hw_ar / hw_cnt;
+        hw_cg = hw_ag / hw_cnt;
+        hw_cb = hw_ab / hw_cnt;
+        hw_ca = hw_aa / hw_cnt;
+      }
+      let hw_fa = clamp(hw_ca, 0.0, 1.0);
+      r = clamp(min(hw_cr, hw_fa), 0.0, 1.0);
+      g = clamp(min(hw_cg, hw_fa), 0.0, 1.0);
+      b = clamp(min(hw_cb, hw_fa), 0.0, 1.0);
+      a = hw_fa;
+      if (hw_out > 3.5) {
+        // Mask Overlay: final image with a translucent red mask overlay.
+        let hw_ov = 0.5 * hw_mask;
+        r = clamp(mix(r, 1.0, hw_ov), 0.0, 1.0);
+        g = clamp(mix(g, 0.1, hw_ov), 0.0, 1.0);
+        b = clamp(mix(b, 0.15, hw_ov), 0.0, 1.0);
+      }
+    }
+    if (hw_out > 3.5 && (hw_mask <= 0.0001 || (abs(hw_ddx) < 0.00001 && abs(hw_ddy) < 0.00001 && hw_brad < 0.25))) {
+      // Ensure mask overlay is visible even in the copy source early-out path.
+      let hw_ov2 = 0.5 * hw_mask;
+      r = clamp(mix(r, 1.0, hw_ov2), 0.0, 1.0);
+      g = clamp(mix(g, 0.1, hw_ov2), 0.0, 1.0);
+      b = clamp(mix(b, 0.15, hw_ov2), 0.0, 1.0);
+    }
+  }
+}

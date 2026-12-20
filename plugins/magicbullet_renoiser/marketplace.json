@@ -1,0 +1,343 @@
+{
+  "schema": "ninocut.plugin/v3",
+  "id": "com.themikudev.mainfx.magicbullet_renoiser",
+  "name": "Magic Bullet Renoiser",
+  "type": "effect",
+  "description": "Clean-room Magic Bullet Renoiser (Maxon/Red Giant): cinematic sharpening (Sharpen, Sharpen Edges Only) followed by procedural film-grain and texture synthesis with Grain Amount, 5 grain presets, Size, Texture detail modulation, Log Grain, Monochrome Grain, per-channel amounts/sizes, Highlight/Midtone/Shadow tonal weights and frame-animated 4-tap value noise.",
+  "author": "theMikudev",
+  "license": "MIT",
+  "skills": [
+    "SKILL.md"
+  ],
+  "effect": {
+    "name": "Magic Bullet Renoiser",
+    "description": "Single-pass clean-room cinematic texture effect: 4-neighbor unsharp sharpening (optionally edges-only) followed by frame-animated 4-tap value-noise grain with grain presets, base Size, Texture-driven amplitude/bias from source detail, log-domain grain option, monochrome or per-channel grain amounts and sizes, and Highlight/Midtone/Shadow tonal weights. Preserves alpha; zero sharpen and grain is an exact pass-through.",
+    "params": [
+      {
+        "name": "sharpen",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 100,
+        "label": "Sharpen",
+        "group": "Sharpening",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Sharpens the image before noise application: adds (source - 4-neighbor average) * 1.8*sharpen/100 at 1 px radius."
+      },
+      {
+        "name": "sharpen_edges_only",
+        "type": "bool",
+        "default": true,
+        "label": "Sharpen Edges Only",
+        "group": "Sharpening",
+        "animatable": false,
+        "description": "When on, sharpening is gated to edges: weight = smoothstep(0.02, 0.09, max(|dL/dx|, |dL/dy|)) from the left/right and up/down luma gradients. When off, sharpening applies uniformly."
+      },
+      {
+        "name": "grain_amount",
+        "type": "float",
+        "default": 50,
+        "min": 0,
+        "max": 100,
+        "label": "Grain Amount",
+        "group": "Grain",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Master amount of grain applied to the image: base amplitude 0.16 * grain_amount/100, scaled by tonal weights, Texture modulation, channel amounts and preset."
+      },
+      {
+        "name": "grain_preset",
+        "type": "enum",
+        "default": "Custom",
+        "options": [
+          "Custom",
+          "16mm Fine",
+          "35mm Classic",
+          "8mm Coarse",
+          "Clean Digital",
+          "Vintage Heavy"
+        ],
+        "label": "Grain Preset",
+        "group": "Grain",
+        "animatable": false,
+        "description": "Grain look preset that populates Size, Texture, Log Grain, Monochrome Grain, channel amounts/sizes and Highlight/Midtone/Shadow. Custom uses the parameter values below directly; any other option overrides those grain fields."
+      },
+      {
+        "name": "size",
+        "type": "float",
+        "default": 1.6,
+        "min": 0.5,
+        "max": 8,
+        "label": "Size",
+        "group": "Grain",
+        "unit": "px",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Base grain cell size in pixels (clamped 0.5..8). Larger values make coarser grain clumps; multiplied by each channel's size multiplier."
+      },
+      {
+        "name": "texture",
+        "type": "float",
+        "default": 30,
+        "min": 0,
+        "max": 100,
+        "label": "Texture",
+        "group": "Grain",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "How much the original image influences grain placement: local source detail (luma minus 4-neighbor mean, scaled x5 and clamped -1..1) modulates grain amplitude (0.35 + 2.2*|detail|) and biases grain toward detail."
+      },
+      {
+        "name": "log_grain",
+        "type": "bool",
+        "default": false,
+        "label": "Log Grain",
+        "group": "Grain",
+        "animatable": false,
+        "description": "When on, grain is generated in a log-encoded domain: encode log2(1+15v)/4, add grain, decode (2^(4e)-1)/15. This compresses grain in highlights for a more filmic response (grain amplitude scaled 0.85)."
+      },
+      {
+        "name": "monochrome_grain",
+        "type": "bool",
+        "default": false,
+        "label": "Monochrome Grain",
+        "group": "Grain",
+        "animatable": false,
+        "description": "When on, one monochrome noise field (using red_size and the average of red/green/blue amounts) drives all three channels. When off, red/green/blue use independent fields, amounts and sizes."
+      },
+      {
+        "name": "red_amount",
+        "type": "float",
+        "default": 100,
+        "min": 0,
+        "max": 200,
+        "label": "Red Amount",
+        "group": "Channels",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Grain amount for the red channel as a percentage of the base amplitude (100 = preset/neutral amount). In Monochrome Grain mode only the average of the three channel amounts is used."
+      },
+      {
+        "name": "green_amount",
+        "type": "float",
+        "default": 100,
+        "min": 0,
+        "max": 200,
+        "label": "Green Amount",
+        "group": "Channels",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Grain amount for the green channel as a percentage of the base amplitude."
+      },
+      {
+        "name": "blue_amount",
+        "type": "float",
+        "default": 100,
+        "min": 0,
+        "max": 200,
+        "label": "Blue Amount",
+        "group": "Channels",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Grain amount for the blue channel as a percentage of the base amplitude."
+      },
+      {
+        "name": "red_size",
+        "type": "float",
+        "default": 1,
+        "min": 0.25,
+        "max": 4,
+        "label": "Red Size",
+        "group": "Channels",
+        "unit": "x",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Multiplier on Size for the red channel's grain lattice (also the mono field size in Monochrome Grain mode)."
+      },
+      {
+        "name": "green_size",
+        "type": "float",
+        "default": 1,
+        "min": 0.25,
+        "max": 4,
+        "label": "Green Size",
+        "group": "Channels",
+        "unit": "x",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Multiplier on Size for the green channel's grain lattice."
+      },
+      {
+        "name": "blue_size",
+        "type": "float",
+        "default": 1,
+        "min": 0.25,
+        "max": 4,
+        "label": "Blue Size",
+        "group": "Channels",
+        "unit": "x",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Multiplier on Size for the blue channel's grain lattice."
+      },
+      {
+        "name": "highlight",
+        "type": "float",
+        "default": 100,
+        "min": 0,
+        "max": 200,
+        "label": "Highlight",
+        "group": "Tonal Range",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "How much grain appears in image highlights: weight = smoothstep(0.5,1.0,L), scaled by highlight/100."
+      },
+      {
+        "name": "midtone",
+        "type": "float",
+        "default": 100,
+        "min": 0,
+        "max": 200,
+        "label": "Midtone",
+        "group": "Tonal Range",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "How much grain appears in image midtones: weight = 1 - shadow - highlight weight, scaled by midtone/100."
+      },
+      {
+        "name": "shadow",
+        "type": "float",
+        "default": 100,
+        "min": 0,
+        "max": 200,
+        "label": "Shadow",
+        "group": "Tonal Range",
+        "unit": "%",
+        "ui": "slider",
+        "animatable": true,
+        "description": "How much grain appears in image shadows: weight = 1 - smoothstep(0.0,0.5,L), scaled by shadow/100."
+      }
+    ],
+    "output": {
+      "formats": [
+        "rgba8"
+      ],
+      "dimensions": "same"
+    },
+    "presets": [
+      {
+        "name": "16mm_fine",
+        "description": "Fine 16mm-style grain with light edge sharpening.",
+        "params": {
+          "grain_preset": "16mm Fine",
+          "grain_amount": 55,
+          "sharpen": 10,
+          "sharpen_edges_only": true
+        }
+      },
+      {
+        "name": "35mm_classic",
+        "description": "Classic 35mm color grain with balanced tonal response and mild edge sharpening.",
+        "params": {
+          "grain_preset": "35mm Classic",
+          "grain_amount": 60,
+          "sharpen": 15,
+          "sharpen_edges_only": true
+        }
+      },
+      {
+        "name": "8mm_coarse",
+        "description": "Coarse monochrome 8mm grain with strong texture influence, no sharpening.",
+        "params": {
+          "grain_preset": "8mm Coarse",
+          "grain_amount": 70,
+          "sharpen": 0
+        }
+      },
+      {
+        "name": "clean_digital",
+        "description": "Very fine restrained grain for clean digital or CGI sources with crisp edge sharpening.",
+        "params": {
+          "grain_preset": "Clean Digital",
+          "grain_amount": 45,
+          "sharpen": 20,
+          "sharpen_edges_only": true
+        }
+      },
+      {
+        "name": "vintage_heavy",
+        "description": "Heavy vintage look with larger log-domain color grain, strong texture and shadow-weighted response.",
+        "params": {
+          "grain_preset": "Vintage Heavy",
+          "grain_amount": 80,
+          "sharpen": 12,
+          "sharpen_edges_only": true
+        }
+      },
+      {
+        "name": "custom_mono_35mm",
+        "description": "Manual monochrome 35mm grain using explicit channel and tonal parameters, plus edge sharpening.",
+        "params": {
+          "grain_preset": "Custom",
+          "grain_amount": 60,
+          "size": 1.8,
+          "texture": 30,
+          "log_grain": false,
+          "monochrome_grain": true,
+          "red_amount": 110,
+          "green_amount": 110,
+          "blue_amount": 110,
+          "red_size": 1,
+          "green_size": 1,
+          "blue_size": 1,
+          "highlight": 55,
+          "midtone": 105,
+          "shadow": 125,
+          "sharpen": 20,
+          "sharpen_edges_only": true
+        }
+      },
+      {
+        "name": "sharpened_grain",
+        "description": "Crisp sharpened plate with textured color grain and slightly larger blue grain.",
+        "params": {
+          "grain_preset": "Custom",
+          "grain_amount": 55,
+          "size": 1.5,
+          "texture": 45,
+          "log_grain": false,
+          "monochrome_grain": false,
+          "red_amount": 100,
+          "green_amount": 100,
+          "blue_amount": 110,
+          "red_size": 1,
+          "green_size": 1,
+          "blue_size": 1.15,
+          "highlight": 50,
+          "midtone": 100,
+          "shadow": 115,
+          "sharpen": 55,
+          "sharpen_edges_only": true
+        }
+      },
+      {
+        "name": "neutral_bypass",
+        "description": "Pass-through: Sharpen 0 and Grain Amount 0 leave the source untouched.",
+        "params": {
+          "grain_preset": "Custom",
+          "sharpen": 0,
+          "grain_amount": 0
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,311 @@
+// BCC+ Mosaic Dissolve - NinoCut MainFX (v3, clean-room)
+// Two passes: md_mix (dissolve + bounded 5-tap channel blur / color smoothness + animated mosaic cells
+// with scramble, shift/drift and blend modes) and the final shader (optional prism chromatic aberration + CC).
+output rgba8;
+
+fn md_in(px, py) = (px >= -0.5) && (px < width - 0.5) && (py >= -0.5) && (py < height - 0.5);
+
+pass md_mix : rgba32f {
+  let md_t = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  if ((md_t <= 0.000001) || (md_t >= 0.999999)) {
+    r = 0.0; g = 0.0; b = 0.0; a = 0.0;
+  } else {
+    // Animation tuning
+    let md_ei = clamp(param("ease_in"), 0.0, 100.0) / 100.0;
+    let md_em = clamp(param("ease_mid"), 0.0, 100.0) / 100.0;
+    let md_eo = clamp(param("ease_out"), 0.0, 100.0) / 100.0;
+    let md_u = mix(md_t, md_t * md_t, md_ei);
+    md_u = mix(md_u, 1.0 - (1.0 - md_u) * (1.0 - md_u), md_eo);
+    md_u = mix(md_u, md_u * md_u * (3.0 - 2.0 * md_u), md_em);
+    let md_env = pow(max(4.0 * md_u * (1.0 - md_u), 0.0), 1.0 + md_em);
+    let md_dd = max(clamp(param("dissolve_duration"), 0.0, 100.0) / 100.0, 0.0001);
+    let md_d = clamp(0.5 + (md_t - 0.5) / md_dd, 0.0, 1.0);
+
+    // Mosaic grid: cell size grows toward the midpoint under the envelope, drifts with shifts.
+    let md_shx = clamp(param("shift_x"), -512.0, 512.0) + clamp(param("shift_drift_x"), -512.0, 512.0) * (md_t - 0.5) * 2.0;
+    let md_shy = clamp(param("shift_y"), -512.0, 512.0) + clamp(param("shift_drift_y"), -512.0, 512.0) * (md_t - 0.5) * 2.0;
+    let md_anim = clamp(md_env * 1.3, 0.0, 1.0);
+    let md_sz = clamp(param("size"), 1.0, 512.0);
+    let md_cw = max(1.0, 1.0 + (max(md_sz * clamp(param("size_x"), 0.25, 4.0), 1.0) - 1.0) * md_anim);
+    let md_ch = max(1.0, 1.0 + (max(md_sz * clamp(param("size_y"), 0.25, 4.0), 1.0) - 1.0) * md_anim);
+    let md_gw = max(1.0, floor(width / md_cw));
+    let md_gh = max(1.0, floor(height / md_ch));
+    let md_cx0 = floor((x + md_shx) / md_cw);
+    let md_cy0 = floor((y + md_shy) / md_ch);
+    let md_seed = clamp(param("scramble_seed"), 0.0, 9999.0);
+    let md_scram = clamp(param("scramble"), 0.0, 100.0) / 100.0;
+    let md_slot = floor(time * 10.0) + md_t * 3.0;
+    let md_rnd = hash2(md_cx0 * 0.731 + md_seed * 0.137 + md_slot * 0.19, md_cy0 * 1.193 + md_seed * 0.211 + 5.7);
+    let md_scx = md_cx0;
+    let md_scy = md_cy0;
+    if ((md_scram > 0.0001) && (md_rnd < md_scram)) {
+      md_scx = clamp(floor(hash2(md_cx0 * 2.17 + md_slot * 1.3, md_cy0 * 1.37 + md_seed * 0.37 + 3.1) * md_gw), 0.0, md_gw - 1.0);
+      md_scy = clamp(floor(hash2(md_cx0 * 1.61 + md_seed * 0.53 + 9.2, md_cy0 * 2.53 + md_slot * 0.7) * md_gh), 0.0, md_gh - 1.0);
+    }
+    let md_spx = clamp((md_scx + 0.5) * md_cw - md_shx, 0.0, width - 1.0);
+    let md_spy = clamp((md_scy + 0.5) * md_ch - md_shy, 0.0, height - 1.0);
+
+    // Channel blur radii (sampled at the mosaic cell center; 5 taps per channel).
+    let md_bamt = clamp(param("blur"), 0.0, 100.0);
+    let md_rxb = min(0.0022 * md_bamt * clamp(param("blur_x"), 0.1, 4.0) * md_env * width, 0.10 * width);
+    let md_ryb = min(0.0022 * md_bamt * clamp(param("blur_y"), 0.1, 4.0) * md_env * height, 0.10 * height);
+    let md_csx = clamp(param("color_smoothness"), 0.0, 64.0) * 0.0015 * width;
+    let md_csy = clamp(param("color_smoothness"), 0.0, 64.0) * 0.0015 * height;
+    let md_rrx = md_rxb * clamp(param("blur_v"), 0.1, 4.0) + md_csx;
+    let md_rry = md_ryb * clamp(param("blur_v"), 0.1, 4.0) + md_csy;
+    let md_rgx = md_rxb * clamp(param("blur_luma"), 0.1, 4.0) + md_csx;
+    let md_rgy = md_ryb * clamp(param("blur_luma"), 0.1, 4.0) + md_csy;
+    let md_rbx = md_rxb * clamp(param("blur_u"), 0.1, 4.0) + md_csx;
+    let md_rby = md_ryb * clamp(param("blur_u"), 0.1, 4.0) + md_csy;
+    let md_rax = md_rxb * clamp(param("blur_alpha"), 0.1, 4.0) + md_csx;
+    let md_ray = md_ryb * clamp(param("blur_alpha"), 0.1, 4.0) + md_csy;
+
+    let md_w0 = 1.0;
+    let md_w1 = 1.0;
+    if (param_enum_is("blur_quality", "Pyramid")) { md_w0 = 2.0; md_w1 = 2.0; }
+    else if (param_enum_is("blur_quality", "Pyramid Smoother")) { md_w0 = 4.0; md_w1 = 1.5; }
+    else if (param_enum_is("blur_quality", "Gaussian")) { md_w0 = 0.4; md_w1 = 0.2; }
+    let md_invw = 1.0 / (md_w0 + 4.0 * md_w1);
+    let md_trans = param_enum_is("edge_mode", "Transparent");
+    let md_wrap = md_trans ? 0.0 : (param_enum_is("edge_mode", "Repeat") ? 1.0 : 2.0);
+
+    let md_ar = 0.0; let md_ag = 0.0; let md_ab = 0.0; let md_aa = 0.0;
+    for (let md_k = 0.0; md_k < 5.0; md_k += 1.0) {
+      let md_tx = 0.0; let md_ty = 0.0; let md_wt = md_w0;
+      if (md_k > 0.5 && md_k < 1.5) { md_tx = -1.0; md_wt = md_w1; }
+      else if (md_k > 1.5 && md_k < 2.5) { md_tx = 1.0; md_wt = md_w1; }
+      else if (md_k > 2.5 && md_k < 3.5) { md_ty = -1.0; md_wt = md_w1; }
+      else if (md_k > 3.5) { md_ty = 1.0; md_wt = md_w1; }
+
+      let md_pxr = md_spx + md_tx * md_rrx;
+      let md_pyr = md_spy + md_ty * md_rry;
+      if (!md_trans || md_in(md_pxr, md_pyr)) {
+        md_ar += md_wt * mix(input_r("source", md_pxr, md_pyr, 0.0, md_wrap), input_r("to", md_pxr, md_pyr, 0.0, md_wrap), md_d);
+      }
+      let md_pxg = md_spx + md_tx * md_rgx;
+      let md_pyg = md_spy + md_ty * md_rgy;
+      if (!md_trans || md_in(md_pxg, md_pyg)) {
+        md_ag += md_wt * mix(input_g("source", md_pxg, md_pyg, 0.0, md_wrap), input_g("to", md_pxg, md_pyg, 0.0, md_wrap), md_d);
+      }
+      let md_pxb = md_spx + md_tx * md_rbx;
+      let md_pyb = md_spy + md_ty * md_rby;
+      if (!md_trans || md_in(md_pxb, md_pyb)) {
+        md_ab += md_wt * mix(input_b("source", md_pxb, md_pyb, 0.0, md_wrap), input_b("to", md_pxb, md_pyb, 0.0, md_wrap), md_d);
+      }
+      let md_pxa = md_spx + md_tx * md_rax;
+      let md_pya = md_spy + md_ty * md_ray;
+      if (!md_trans || md_in(md_pxa, md_pya)) {
+        md_aa += md_wt * mix(input_a("source", md_pxa, md_pya, 0.0, md_wrap), input_a("to", md_pxa, md_pya, 0.0, md_wrap), md_d);
+      }
+    }
+    let md_mr = clamp(md_ar * md_invw, 0.0, 4.0);
+    let md_mg = clamp(md_ag * md_invw, 0.0, 4.0);
+    let md_mb = clamp(md_ab * md_invw, 0.0, 4.0);
+    let md_ma = clamp(md_aa * md_invw, 0.0, 1.0);
+
+    // Base dissolve pixel (nearest) for blending the mosaic layer over it.
+    let md_b0r = mix(sample_r(0.0, 0.0), input_r("to", x, y, 0.0, 0.0), md_d);
+    let md_b0g = mix(sample_g(0.0, 0.0), input_g("to", x, y, 0.0, 0.0), md_d);
+    let md_b0b = mix(sample_b(0.0, 0.0), input_b("to", x, y, 0.0, 0.0), md_d);
+    let md_b0a = clamp(mix(sample_a(0.0, 0.0), input_a("to", x, y, 0.0, 0.0), md_d), 0.0, 1.0);
+    let md_outa = clamp(md_ma + md_b0a * (1.0 - md_ma), 0.0, 1.0);
+    // Normal: mosaic over base (premultiplied).
+    let md_nr = clamp(md_mr + md_b0r * (1.0 - md_ma), 0.0, 1.0);
+    let md_ng = clamp(md_mg + md_b0g * (1.0 - md_ma), 0.0, 1.0);
+    let md_nb = clamp(md_mb + md_b0b * (1.0 - md_ma), 0.0, 1.0);
+    // Straight colors for the selected blend mode.
+    let md_mia = 1.0 / max(md_ma, 0.00001);
+    let md_mcr = clamp(md_mr * md_mia, 0.0, 1.0);
+    let md_mcg = clamp(md_mg * md_mia, 0.0, 1.0);
+    let md_mcb = clamp(md_mb * md_mia, 0.0, 1.0);
+    let md_bia = 1.0 / max(md_b0a, 0.00001);
+    let md_bcr = clamp(md_b0r * md_bia, 0.0, 1.0);
+    let md_bcg = clamp(md_b0g * md_bia, 0.0, 1.0);
+    let md_bcb = clamp(md_b0b * md_bia, 0.0, 1.0);
+    let md_xr = md_mcr; let md_xg = md_mcg; let md_xb = md_mcb;
+    if (param_enum_is("blend_mode", "Add")) {
+      md_xr = min(1.0, md_bcr + md_mcr); md_xg = min(1.0, md_bcg + md_mcg); md_xb = min(1.0, md_bcb + md_mcb);
+    } else if (param_enum_is("blend_mode", "Multiply")) {
+      md_xr = md_bcr * md_mcr; md_xg = md_bcg * md_mcg; md_xb = md_bcb * md_mcb;
+    } else if (param_enum_is("blend_mode", "Screen")) {
+      md_xr = md_bcr + md_mcr - md_bcr * md_mcr; md_xg = md_bcg + md_mcg - md_bcg * md_mcg; md_xb = md_bcb + md_mcb - md_bcb * md_mcb;
+    } else if (param_enum_is("blend_mode", "Overlay")) {
+      md_xr = mix(2.0 * md_bcr * md_mcr, 1.0 - 2.0 * (1.0 - md_bcr) * (1.0 - md_mcr), step(0.5, md_bcr));
+      md_xg = mix(2.0 * md_bcg * md_mcg, 1.0 - 2.0 * (1.0 - md_bcg) * (1.0 - md_mcg), step(0.5, md_bcg));
+      md_xb = mix(2.0 * md_bcb * md_mcb, 1.0 - 2.0 * (1.0 - md_bcb) * (1.0 - md_mcb), step(0.5, md_bcb));
+    } else if (param_enum_is("blend_mode", "Soft Light")) {
+      md_xr = (1.0 - 2.0 * md_mcr) * md_bcr * md_bcr + 2.0 * md_mcr * md_bcr;
+      md_xg = (1.0 - 2.0 * md_mcg) * md_bcg * md_bcg + 2.0 * md_mcg * md_bcg;
+      md_xb = (1.0 - 2.0 * md_mcb) * md_bcb * md_bcb + 2.0 * md_mcb * md_bcb;
+    } else if (param_enum_is("blend_mode", "Hard Light")) {
+      md_xr = mix(2.0 * md_bcr * md_mcr, 1.0 - 2.0 * (1.0 - md_bcr) * (1.0 - md_mcr), step(0.5, md_mcr));
+      md_xg = mix(2.0 * md_bcg * md_mcg, 1.0 - 2.0 * (1.0 - md_bcg) * (1.0 - md_mcg), step(0.5, md_mcg));
+      md_xb = mix(2.0 * md_bcb * md_mcb, 1.0 - 2.0 * (1.0 - md_bcb) * (1.0 - md_mcb), step(0.5, md_mcb));
+    } else if (param_enum_is("blend_mode", "Darken")) {
+      md_xr = min(md_bcr, md_mcr); md_xg = min(md_bcg, md_mcg); md_xb = min(md_bcb, md_mcb);
+    } else if (param_enum_is("blend_mode", "Lighten")) {
+      md_xr = max(md_bcr, md_mcr); md_xg = max(md_bcg, md_mcg); md_xb = max(md_bcb, md_mcb);
+    } else if (param_enum_is("blend_mode", "Difference")) {
+      md_xr = abs(md_bcr - md_mcr); md_xg = abs(md_bcg - md_mcg); md_xb = abs(md_bcb - md_mcb);
+    }
+    let md_mode_r = clamp(mix(md_bcr, md_xr, md_ma) * md_outa, 0.0, 1.0);
+    let md_mode_g = clamp(mix(md_bcg, md_xg, md_ma) * md_outa, 0.0, 1.0);
+    let md_mode_b = clamp(mix(md_bcb, md_xb, md_ma) * md_outa, 0.0, 1.0);
+    let md_bmx = clamp(param("blend_mix"), 0.0, 100.0) / 100.0;
+    r = clamp(mix(md_nr, md_mode_r, md_bmx), 0.0, 1.0);
+    g = clamp(mix(md_ng, md_mode_g, md_bmx), 0.0, 1.0);
+    b = clamp(mix(md_nb, md_mode_b, md_bmx), 0.0, 1.0);
+    a = md_outa;
+  }
+}
+
+shader {
+  let mdf_t = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  if (mdf_t <= 0.000001) {
+    r = r; g = g; b = b; a = a;
+  } else if (mdf_t >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    let mdf_ei = clamp(param("ease_in"), 0.0, 100.0) / 100.0;
+    let mdf_em = clamp(param("ease_mid"), 0.0, 100.0) / 100.0;
+    let mdf_eo = clamp(param("ease_out"), 0.0, 100.0) / 100.0;
+    let mdf_u = mix(mdf_t, mdf_t * mdf_t, mdf_ei);
+    mdf_u = mix(mdf_u, 1.0 - (1.0 - mdf_u) * (1.0 - mdf_u), mdf_eo);
+    mdf_u = mix(mdf_u, mdf_u * mdf_u * (3.0 - 2.0 * mdf_u), mdf_em);
+    let mdf_env = pow(max(4.0 * mdf_u * (1.0 - mdf_u), 0.0), 1.0 + mdf_em);
+
+    let mdf_pr = clamp(pass_r("md_mix", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    let mdf_pg = clamp(pass_g("md_mix", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    let mdf_pb = clamp(pass_b("md_mix", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    let mdf_pa = clamp(pass_a("md_mix", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    let mdf_or = mdf_pr;
+    let mdf_og = mdf_pg;
+    let mdf_ob = mdf_pb;
+    let mdf_oa = mdf_pa;
+
+    let mdf_dp = clamp(param("prism_depth_delta"), -100.0, 100.0) / 100.0;
+    let mdf_wt = clamp(param("prism_weight"), 0.0, 100.0) / 100.0;
+    if (param_bool("prism_enable") && (abs(mdf_dp) > 0.0001) && (mdf_wt > 0.0001) && (mdf_env > 0.0001)) {
+      let mdf_uc = mdf_u * mdf_u * (3.0 - 2.0 * mdf_u);
+      let mdf_cx = mix(param_x("prism_center_start"), param_x("prism_center_end"), mdf_uc) * width;
+      let mdf_cy = mix(param_y("prism_center_start"), param_y("prism_center_end"), mdf_uc) * height;
+      let mdf_sc = mix(clamp(param("prism_scale_start"), 0.1, 4.0), clamp(param("prism_scale_end"), 0.1, 4.0), mdf_uc);
+      let mdf_ang = mix(clamp(param("prism_angle_start"), -360.0, 360.0), clamp(param("prism_angle_end"), -360.0, 360.0), mdf_uc) + clamp(param("prism_angle_delta"), -360.0, 360.0) * (mdf_u - 0.5);
+      let mdf_off = mix(clamp(param("prism_offset_start"), -100.0, 100.0), clamp(param("prism_offset_end"), -100.0, 100.0), mdf_uc) / 100.0;
+      let mdf_fall = clamp(param("prism_falloff"), 0.0, 100.0) / 100.0;
+      let mdf_short = max(min(width, height), 1.0);
+      let mdf_vx = (x - mdf_cx) / mdf_short;
+      let mdf_vy = (y - mdf_cy) / mdf_short;
+      let mdf_rr = hypot(mdf_vx, mdf_vy);
+      let mdf_ar = atan2(mdf_vy, mdf_vx);
+      let mdf_rad = mdf_rr / max(mdf_sc * 0.75, 0.05);
+      let mdf_w = pow(clamp(mdf_rad, 0.0, 1.0), 1.0 + mdf_fall * 1.5);
+      if (param_enum_is("prism_smooth_mode", "Manual")) {
+        let mdf_steps = mix(24.0, 3.0, clamp(param("prism_smoothness"), 0.0, 100.0) / 100.0);
+        let mdf_wq = floor(mdf_w * mdf_steps + 0.5) / mdf_steps;
+        mdf_w = mix(mdf_w, mdf_wq, 0.65);
+      }
+      let mdf_disp = mdf_dp * 0.42 * mdf_env * mdf_w + mdf_off * 0.35 * mdf_env;
+      let mdf_spin = radians(mdf_ang + 90.0);
+      let mdf_ux = cos(mdf_ar + mdf_spin);
+      let mdf_uy = sin(mdf_ar + mdf_spin);
+      let mdf_dxr = mdf_ux * mdf_disp * mdf_wt * mdf_short;
+      let mdf_dyr = mdf_uy * mdf_disp * mdf_wt * mdf_short;
+      let mdf_dxb = -mdf_dxr;
+      let mdf_dyb = -mdf_dyr;
+      let mdf_trans = param_enum_is("prism_edge_mode", "Transparent");
+      let mdf_wrap = mdf_trans ? 0.0 : (param_enum_is("prism_edge_mode", "Repeat") ? 1.0 : 2.0);
+      let mdf_nr = mdf_pr;
+      let mdf_nb = mdf_pb;
+      if (!mdf_trans || md_in(x + mdf_dxr, y + mdf_dyr)) {
+        mdf_nr = clamp(pass_r("md_mix", mdf_dxr, mdf_dyr, 0.0, mdf_wrap), 0.0, 1.0);
+      }
+      if (!mdf_trans || md_in(x + mdf_dxb, y + mdf_dyb)) {
+        mdf_nb = clamp(pass_b("md_mix", mdf_dxb, mdf_dyb, 0.0, mdf_wrap), 0.0, 1.0);
+      }
+      let mdf_pc = clamp(mdf_rad * (0.55 + 0.45 * mdf_env), 0.0, 1.0);
+      let mdf_pcr = (mdf_pc < 0.5) ? mix(param_r("prism_short_color"), param_r("prism_mid_color"), mdf_pc * 2.0) : mix(param_r("prism_mid_color"), param_r("prism_long_color"), (mdf_pc - 0.5) * 2.0);
+      let mdf_pcg = (mdf_pc < 0.5) ? mix(param_g("prism_short_color"), param_g("prism_mid_color"), mdf_pc * 2.0) : mix(param_g("prism_mid_color"), param_g("prism_long_color"), (mdf_pc - 0.5) * 2.0);
+      let mdf_pcb = (mdf_pc < 0.5) ? mix(param_b("prism_short_color"), param_b("prism_mid_color"), mdf_pc * 2.0) : mix(param_b("prism_mid_color"), param_b("prism_long_color"), (mdf_pc - 0.5) * 2.0);
+      let mdf_tint = clamp(abs(mdf_dp) * 2.2 * mdf_env, 0.0, 1.0) * mdf_wt;
+      let mdf_tr = mdf_nr * (1.0 + mdf_tint * (mdf_pcr * 2.0 - 0.6));
+      let mdf_tg = mdf_pg * (1.0 + mdf_tint * (mdf_pcg * 2.0 - 0.6));
+      let mdf_tb = mdf_nb * (1.0 + mdf_tint * (mdf_pcb * 2.0 - 0.6));
+      let mdf_k = clamp(abs(mdf_dp) * 3.0 * mdf_env, 0.0, 1.0);
+      mdf_or = clamp(mix(mdf_pr, mdf_tr, mdf_k), 0.0, 1.0);
+      mdf_og = clamp(mix(mdf_pg, mdf_tg, mdf_k), 0.0, 1.0);
+      mdf_ob = clamp(mix(mdf_pb, mdf_tb, mdf_k), 0.0, 1.0);
+      mdf_oa = mdf_pa;
+    }
+    // ---- Color Correct Group + Mix with Original (premultiplied composite) ----
+    let mfc_hue = clamp(param("hue"), -180.0, 180.0);
+    let mfc_sat = clamp(param("saturation"), 0.0, 400.0) / 100.0;
+    let mfc_bri = clamp(param("brightness"), -100.0, 100.0) / 100.0;
+    let mfc_con = clamp(param("contrast"), 0.0, 400.0) / 100.0;
+    let mfc_gam = max(clamp(param("gamma"), 0.1, 4.0), 0.1);
+    let mfc_tmp = clamp(param("temperature"), -100.0, 100.0) / 100.0;
+    let mfc_cm = clamp(param("cyan_magenta"), -100.0, 100.0) / 100.0;
+    let mfc_gr = clamp(param("red"), 0.0, 400.0) / 100.0;
+    let mfc_gg = clamp(param("green"), 0.0, 400.0) / 100.0;
+    let mfc_gb = clamp(param("blue"), 0.0, 400.0) / 100.0;
+    let mfc_grade = (abs(mfc_hue) > 0.0001) || (abs(mfc_sat - 1.0) > 0.0001) || (abs(mfc_bri) > 0.0001) || (abs(mfc_con - 1.0) > 0.0001) || (abs(mfc_gam - 1.0) > 0.0001) || (abs(mfc_tmp) > 0.0001) || (abs(mfc_cm) > 0.0001) || (abs(mfc_gr - 1.0) > 0.0001) || (abs(mfc_gg - 1.0) > 0.0001) || (abs(mfc_gb - 1.0) > 0.0001);
+    let mfc_mixorig = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+    let mfc_fr = mdf_pr;
+    let mfc_fg = mdf_pg;
+    let mfc_fb = mdf_pb;
+    let mfc_fa = mdf_pa;
+    if (mfc_mixorig < 0.9999) {
+      let mfc_oi = 1.0 / max(mdf_oa, 0.00001);
+      let mfc_cr = (mdf_oa > 0.00001) ? clamp(mdf_or * mfc_oi, 0.0, 1.0) : 0.0;
+      let mfc_cg = (mdf_oa > 0.00001) ? clamp(mdf_og * mfc_oi, 0.0, 1.0) : 0.0;
+      let mfc_cb = (mdf_oa > 0.00001) ? clamp(mdf_ob * mfc_oi, 0.0, 1.0) : 0.0;
+      let mfc_pr = mdf_or;
+      let mfc_pg = mdf_og;
+      let mfc_pb = mdf_ob;
+      let mfc_pa = mdf_oa;
+      if (mfc_grade && (mdf_oa > 0.000001)) {
+        let mfc_xr = mfc_cr * mfc_gr * (1.0 + 0.20 * mfc_tmp) + 0.10 * mfc_cm;
+        let mfc_xg = mfc_cg * mfc_gg - 0.10 * mfc_cm;
+        let mfc_xb = mfc_cb * mfc_gb * (1.0 - 0.20 * mfc_tmp) + 0.10 * mfc_cm;
+        let mfc_ly = 0.2126 * mfc_xr + 0.7152 * mfc_xg + 0.0722 * mfc_xb;
+        mfc_xr = mix(mfc_ly, mfc_xr, mfc_sat);
+        mfc_xg = mix(mfc_ly, mfc_xg, mfc_sat);
+        mfc_xb = mix(mfc_ly, mfc_xb, mfc_sat);
+        if (abs(mfc_hue) > 0.0001) {
+          let mfc_ha = radians(mfc_hue);
+          let mfc_hc = cos(mfc_ha);
+          let mfc_hs = sin(mfc_ha);
+          let mfc_hr = (0.213 + mfc_hc * 0.787 - mfc_hs * 0.213) * mfc_xr + (0.715 - mfc_hc * 0.715 - mfc_hs * 0.715) * mfc_xg + (0.072 - mfc_hc * 0.072 + mfc_hs * 0.928) * mfc_xb;
+          let mfc_hg = (0.213 - mfc_hc * 0.213 + mfc_hs * 0.143) * mfc_xr + (0.715 + mfc_hc * 0.285 + mfc_hs * 0.140) * mfc_xg + (0.072 - mfc_hc * 0.072 - mfc_hs * 0.283) * mfc_xb;
+          let mfc_hb = (0.213 - mfc_hc * 0.213 - mfc_hs * 0.787) * mfc_xr + (0.715 - mfc_hc * 0.715 + mfc_hs * 0.715) * mfc_xg + (0.072 + mfc_hc * 0.928 + mfc_hs * 0.072) * mfc_xb;
+          mfc_xr = mfc_hr; mfc_xg = mfc_hg; mfc_xb = mfc_hb;
+        }
+        mfc_xr = (mfc_xr + mfc_bri - 0.5) * mfc_con + 0.5;
+        mfc_xg = (mfc_xg + mfc_bri - 0.5) * mfc_con + 0.5;
+        mfc_xb = (mfc_xb + mfc_bri - 0.5) * mfc_con + 0.5;
+        mfc_xr = pow(max(mfc_xr, 0.0), 1.0 / mfc_gam);
+        mfc_xg = pow(max(mfc_xg, 0.0), 1.0 / mfc_gam);
+        mfc_xb = pow(max(mfc_xb, 0.0), 1.0 / mfc_gam);
+        mfc_pr = clamp(mfc_xr, 0.0, 1.0) * mdf_oa;
+        mfc_pg = clamp(mfc_xg, 0.0, 1.0) * mdf_oa;
+        mfc_pb = clamp(mfc_xb, 0.0, 1.0) * mdf_oa;
+      }
+      mfc_fr = mix(mfc_pr, mdf_pr, mfc_mixorig);
+      mfc_fg = mix(mfc_pg, mdf_pg, mfc_mixorig);
+      mfc_fb = mix(mfc_pb, mdf_pb, mfc_mixorig);
+      mfc_fa = mix(mfc_pa, mdf_pa, mfc_mixorig);
+    }
+    mdf_or = clamp(mfc_fr, 0.0, 1.0);
+    mdf_og = clamp(mfc_fg, 0.0, 1.0);
+    mdf_ob = clamp(mfc_fb, 0.0, 1.0);
+    mdf_oa = clamp(mfc_fa, 0.0, 1.0);
+
+    a = clamp(mdf_oa, 0.0, 1.0);
+    r = clamp(mdf_or, 0.0, a);
+    g = clamp(mdf_og, 0.0, a);
+    b = clamp(mdf_ob, 0.0, a);
+  }
+}

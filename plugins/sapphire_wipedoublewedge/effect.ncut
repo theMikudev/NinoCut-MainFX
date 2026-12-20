@@ -1,0 +1,171 @@
+// WipeDoubleWedge - NinoCut MainFX (v3)
+// Clean-room remake of the documented Boris FX Sapphire 2027 WipeDoubleWedge (S_WipeDoubleWedge) transition.
+// Direct single-pass shader: two opposing wedge shapes whose straight boundaries are level sets of m = |py| - k*|px|
+// in rotated, frame-width-normalized pattern coordinates (k = Pointiness, rotation = -Angle).
+// A threshold C sweeps the range [C0, C1] of m over the frame: Wedge In holds source inside {m <= C} and shrinks,
+// Wedge Out holds `to` inside {m <= C} and grows. Signed edge distance is exact: (C - m) / sqrt(k^2 + 1).
+output rgba8;
+
+shader {
+  let dw_prog = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let dw_tot = duration * fps;
+    dw_prog = (dw_tot > 1.000001) ? clamp(frame / (dw_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let dw_pe = dw_prog;
+  if (param_enum_is("transition_dir", "Wipe On from Bg")) {
+    dw_pe = 1.0 - dw_prog;
+  }
+
+  if (dw_pe <= 0.000001) {
+    r = r;
+    g = g;
+    b = b;
+    a = a;
+  } else if (dw_pe >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    let dw_w = max(width, 1.0);
+    let dw_h = max(height, 1.0);
+    let dw_hx = (dw_w - 1.0) * 0.5 / dw_w;
+    let dw_hy = (dw_h - 1.0) * 0.5 / dw_w;
+    let dw_ang = radians(clamp(param("angle"), -360.0, 360.0));
+    let dw_co = cos(dw_ang);
+    let dw_si = sin(dw_ang);
+    let dw_k = clamp(param("pointiness"), 0.0, 8.0);
+
+    // Crossings of the pattern axes (px=0, py=0) with the rotated frame edges, in frame-width units.
+    let dw_xax = min(dw_hx / max(abs(dw_co), 0.000001), dw_hy / max(abs(dw_si), 0.000001));
+    let dw_yax = min(dw_hx / max(abs(dw_si), 0.000001), dw_hy / max(abs(dw_co), 0.000001));
+
+    // Four frame corners in pattern space for m = |py| - k*|px|.
+    let dw_c1x = dw_hx * dw_co + dw_hy * dw_si;
+    let dw_c1y = -dw_hx * dw_si + dw_hy * dw_co;
+    let dw_c2x = dw_hx * dw_co - dw_hy * dw_si;
+    let dw_c2y = -dw_hx * dw_si - dw_hy * dw_co;
+    let dw_cm1 = abs(dw_c1y) - dw_k * abs(dw_c1x);
+    let dw_cm2 = abs(dw_c2y) - dw_k * abs(dw_c2x);
+    let dw_cmax = max(max(dw_cm1, dw_cm2), max(abs(-dw_c1y) - dw_k * abs(-dw_c1x), abs(-dw_c2y) - dw_k * abs(-dw_c2x)));
+    let dw_cmin = min(min(dw_cm1, dw_cm2), min(abs(-dw_c1y) - dw_k * abs(-dw_c1x), abs(-dw_c2y) - dw_k * abs(-dw_c2x)));
+
+    // Exact extrema of m over the frame: piecewise-linear in each quadrant, so candidates are corners + axis crossings.
+    let dw_hi = max(dw_yax, dw_cmax);
+    let dw_lo = min(-dw_k * dw_xax, dw_cmin);
+
+    // Pixel in pattern coordinates: frame centered, rotated by -Angle, frame-width units.
+    let dw_nx = (x - (dw_w - 1.0) * 0.5) / dw_w;
+    let dw_ny = (y - (dw_h - 1.0) * 0.5) / dw_w;
+    let dw_px = dw_nx * dw_co + dw_ny * dw_si;
+    let dw_py = -dw_nx * dw_si + dw_ny * dw_co;
+    let dw_met = abs(dw_py) - dw_k * abs(dw_px);
+
+    let dw_out = param_enum_is("wipe_direction", "Wedge Out");
+    let dw_c = dw_out ? mix(dw_lo, dw_hi, dw_pe) : mix(dw_hi, dw_lo, dw_pe);
+    let dw_grad = sqrt(dw_k * dw_k + 1.0);
+    let dw_sin = (dw_c - dw_met) / dw_grad;
+    // Template convention: dw_s > 0 on the not-yet-wiped (source) side, dw_s < 0 on the to side.
+    let dw_s = dw_out ? -dw_sin : dw_sin;
+
+    // Edge Softness: half-width band in frame-width units around dw_s = 0 (negative = to side).
+    let dw_half = 0.5 * clamp(param("edge_softness"), 0.0, 1.0);
+    let dw_m = 0.0;
+    if (dw_half <= 0.000001) {
+      dw_m = (dw_s <= 0.0) ? 1.0 : 0.0;
+    } else {
+      dw_m = 1.0 - smoothstep(-dw_half, dw_half, dw_s);
+    }
+
+    let dw_bw = clamp(param("border_width"), 0.0, 1.0);
+    let dw_bshift = clamp(param("border_shift"), -1.0, 1.0);
+    let dw_bq = abs(dw_s - dw_bshift);
+    let dw_bhalf = 0.5 * dw_bw;
+    let dw_bmask = 0.0;
+    if (dw_bw > 0.000001) {
+      let dw_bs = clamp(param("border_softness"), 0.0, 1.0);
+      if (dw_bs <= 0.000001) {
+        dw_bmask = (dw_bq <= dw_bhalf) ? 1.0 : 0.0;
+      } else {
+        let dw_bhs = 0.5 * dw_bs;
+        dw_bmask = 1.0 - smoothstep(dw_bhalf - dw_bhs, dw_bhalf + dw_bhs, dw_bq);
+      }
+    }
+    let dw_ba = clamp(dw_bmask * clamp(param("border_opacity"), 0.0, 1.0), 0.0, 1.0);
+
+    let dw_glow = clamp(param("border_glow"), 0.0, 4.0);
+    let dw_ar = 0.0;
+    let dw_ag = 0.0;
+    let dw_ab = 0.0;
+    if (dw_glow > 0.000001) {
+      let dw_gdist = max(dw_bq - dw_bhalf, 0.0);
+      let dw_gw = clamp(param("glow_width"), 0.0, 1.0);
+      let dw_wr = dw_gw * clamp(param("width_red"), 0.0, 4.0);
+      let dw_wg = dw_gw * clamp(param("width_green"), 0.0, 4.0);
+      let dw_wb = dw_gw * clamp(param("width_blue"), 0.0, 4.0);
+      let dw_fr = (dw_wr > 0.000001) ? exp(-3.0 * (dw_gdist / dw_wr) * (dw_gdist / dw_wr)) : ((dw_gdist <= 0.000001) ? 1.0 : 0.0);
+      let dw_fg = (dw_wg > 0.000001) ? exp(-3.0 * (dw_gdist / dw_wg) * (dw_gdist / dw_wg)) : ((dw_gdist <= 0.000001) ? 1.0 : 0.0);
+      let dw_fb = (dw_wb > 0.000001) ? exp(-3.0 * (dw_gdist / dw_wb) * (dw_gdist / dw_wb)) : ((dw_gdist <= 0.000001) ? 1.0 : 0.0);
+      let dw_nmod = 1.0;
+      let dw_namp = clamp(param("noise_amp"), 0.0, 4.0);
+      if (dw_namp > 0.000001) {
+        let dw_nf = clamp(param("noise_freq"), 0.1, 20.0);
+        let dw_nspeed = clamp(param("noise_speed"), -20.0, 20.0);
+        let dw_nz = noise3((x / dw_w) * dw_nf, (y / dw_w) * dw_nf, time * dw_nspeed + 17.3, 4.2);
+        dw_nmod = clamp(1.0 + dw_namp * (dw_nz - 0.5), 0.0, 2.0);
+      }
+      dw_ar = dw_glow * dw_fr * dw_nmod * param_r("glow_color");
+      dw_ag = dw_glow * dw_fg * dw_nmod * param_g("glow_color");
+      dw_ab = dw_glow * dw_fb * dw_nmod * param_b("glow_color");
+    }
+
+    let dw_bcolr = param_r("border_color");
+    let dw_bcolg = param_g("border_color");
+    let dw_bcolb = param_b("border_color");
+    let dw_all = param_enum_is("opacity", "All Opaque");
+    let dw_sa = clamp(a, 0.0, 1.0);
+    let dw_ta = clamp(input_a("to", x, y, 0.0, 0.0), 0.0, 1.0);
+    let dw_tpr = input_r("to", x, y, 0.0, 0.0);
+    let dw_tpg = input_g("to", x, y, 0.0, 0.0);
+    let dw_tpb = input_b("to", x, y, 0.0, 0.0);
+
+    if (dw_all) {
+      let dw_is = (dw_sa > 0.00001) ? (1.0 / dw_sa) : 0.0;
+      let dw_it = (dw_ta > 0.00001) ? (1.0 / dw_ta) : 0.0;
+      let dw_ssr = clamp(r * dw_is, 0.0, 1.0);
+      let dw_ssg = clamp(g * dw_is, 0.0, 1.0);
+      let dw_ssb = clamp(b * dw_is, 0.0, 1.0);
+      let dw_tsr = clamp(dw_tpr * dw_it, 0.0, 1.0);
+      let dw_tsg = clamp(dw_tpg * dw_it, 0.0, 1.0);
+      let dw_tsb = clamp(dw_tpb * dw_it, 0.0, 1.0);
+      let dw_mr = mix(dw_ssr, dw_tsr, dw_m);
+      let dw_mg = mix(dw_ssg, dw_tsg, dw_m);
+      let dw_mb = mix(dw_ssb, dw_tsb, dw_m);
+      let dw_orr = mix(dw_mr, dw_bcolr, dw_ba) + dw_ar;
+      let dw_org = mix(dw_mg, dw_bcolg, dw_ba) + dw_ag;
+      let dw_orb = mix(dw_mb, dw_bcolb, dw_ba) + dw_ab;
+      r = clamp(dw_orr, 0.0, 1.0);
+      g = clamp(dw_org, 0.0, 1.0);
+      b = clamp(dw_orb, 0.0, 1.0);
+      a = 1.0;
+    } else {
+      let dw_mr2 = mix(r, dw_tpr, dw_m);
+      let dw_mg2 = mix(g, dw_tpg, dw_m);
+      let dw_mb2 = mix(b, dw_tpb, dw_m);
+      let dw_ma = mix(dw_sa, dw_ta, dw_m);
+      let dw_or2 = dw_mr2 * (1.0 - dw_ba) + dw_bcolr * dw_ba + dw_ar;
+      let dw_og2 = dw_mg2 * (1.0 - dw_ba) + dw_bcolg * dw_ba + dw_ag;
+      let dw_ob2 = dw_mb2 * (1.0 - dw_ba) + dw_bcolb * dw_ba + dw_ab;
+      let dw_oa = dw_ma * (1.0 - dw_ba) + dw_ba;
+      let dw_fr2 = clamp(dw_or2, 0.0, 1.0);
+      let dw_fg2 = clamp(dw_og2, 0.0, 1.0);
+      let dw_fb2 = clamp(dw_ob2, 0.0, 1.0);
+      let dw_fa = clamp(max(dw_oa, max(dw_fr2, max(dw_fg2, dw_fb2))), 0.0, 1.0);
+      r = clamp(dw_fr2, 0.0, dw_fa);
+      g = clamp(dw_fg2, 0.0, dw_fa);
+      b = clamp(dw_fb2, 0.0, dw_fa);
+      a = dw_fa;
+    }
+  }
+}

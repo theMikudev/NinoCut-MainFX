@@ -1,0 +1,201 @@
+// DistortRGB - NinoCut MainFX (v3)
+// Clean-room remake of Boris FX Sapphire 2027 DistortRGB (S_DistortRGB) from public documentation.
+// Pass 1 lens height (external lens input or source luminance), Pass 2 5-tap cross Gaussian
+// (Blur Lens), final shader: 4-tap gradient -> warp vector, then one displaced source tap per
+// channel (Warp Red, Warp Green, Warp Blue), single-sample early-out when warps are equal,
+// Wrap X/Y, Filter, Opacity, optional matte and Crop. Output is premultiplied RGBA8.
+output rgba8;
+
+fn dr_luma(cr, cg, cb) = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
+
+fn dr_map(q, size, mode) =
+  (mode < 0.5) ? q :
+  ((mode < 1.5) ? mod(q, max(size, 1.0)) :
+    ((size <= 1.0) ? 0.0 :
+      ((mod(q, 2.0 * (size - 1.0)) <= (size - 1.0)) ? mod(q, 2.0 * (size - 1.0)) : 2.0 * (size - 1.0) - mod(q, 2.0 * (size - 1.0)))));
+
+fn dr_mval(px, py, ft, am) =
+  (am > 0.5) ? clamp(input_a("matte", px, py, ft, 0.0), 0.0, 1.0) :
+  (0.2126 * clamp(input_r("matte", px, py, ft, 0.0), 0.0, 1.0) + 0.7152 * clamp(input_g("matte", px, py, ft, 0.0), 0.0, 1.0) + 0.0722 * clamp(input_b("matte", px, py, ft, 0.0), 0.0, 1.0));
+
+// Pass 1: raw lens height in [0,1].
+pass dr_lens : rgba32f {
+  let drl_h = 0.0;
+  if (param_bool("use_lens_input")) {
+    let drl_la = clamp(input_a("lens", x, y, 0.0, 0.0), 0.0, 1.0);
+    let drl_li = (drl_la > 0.00001) ? (1.0 / drl_la) : 0.0;
+    drl_h = dr_luma(clamp(input_r("lens", x, y, 0.0, 0.0) * drl_li, 0.0, 1.0), clamp(input_g("lens", x, y, 0.0, 0.0) * drl_li, 0.0, 1.0), clamp(input_b("lens", x, y, 0.0, 0.0) * drl_li, 0.0, 1.0));
+  } else {
+    let drl_sa = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+    let drl_si = (drl_sa > 0.00001) ? (1.0 / drl_sa) : 0.0;
+    drl_h = dr_luma(clamp(sample_r(0.0, 0.0) * drl_si, 0.0, 1.0), clamp(sample_g(0.0, 0.0) * drl_si, 0.0, 1.0), clamp(sample_b(0.0, 0.0) * drl_si, 0.0, 1.0));
+  }
+  r = clamp(drl_h, 0.0, 1.0);
+  g = 0.0;
+  b = 0.0;
+  a = 0.0;
+}
+
+// Pass 2: Blur Lens 5-tap cross Gaussian (centre 1, four cardinal neighbours at +/-sigma px weight exp(-0.5)).
+pass dr_lens_blur : rgba32f {
+  let drb_sig = clamp(param("blur_lens"), 0.0, 50.0);
+  let drb_h = 0.0;
+  if (drb_sig <= 0.0001) {
+    drb_h = pass_r("dr_lens", 0.0, 0.0, 0.0, 0.0);
+  } else {
+    let drb_w = exp(-0.5);
+    let drb_n = 1.0 + 4.0 * drb_w;
+    drb_h = (pass_r("dr_lens", 0.0, 0.0, 1.0, 0.0) + drb_w * (pass_r("dr_lens", drb_sig, 0.0, 1.0, 0.0) + pass_r("dr_lens", -drb_sig, 0.0, 1.0, 0.0) + pass_r("dr_lens", 0.0, drb_sig, 1.0, 0.0) + pass_r("dr_lens", 0.0, -drb_sig, 1.0, 0.0))) / drb_n;
+  }
+  r = drb_h;
+  g = 0.0;
+  b = 0.0;
+  a = 0.0;
+}
+
+shader {
+  let r_cl = clamp(param("crop_left"), 0.0, max(width - 1.0, 0.0));
+  let r_cr = max(width - 1.0 - clamp(param("crop_right"), 0.0, max(width - 1.0, 0.0)), r_cl);
+  let r_ct = clamp(param("crop_top"), 0.0, max(height - 1.0, 0.0));
+  let r_cb = max(height - 1.0 - clamp(param("crop_bottom"), 0.0, max(height - 1.0, 0.0)), r_ct);
+  if ((x < r_cl) || (x > r_cr) || (y < r_ct) || (y > r_cb)) {
+    r = 0.0;
+    g = 0.0;
+    b = 0.0;
+    a = 0.0;
+  } else {
+    let r_or = clamp(sample_r(0.0, 0.0), 0.0, 1.0);
+    let r_og = clamp(sample_g(0.0, 0.0), 0.0, 1.0);
+    let r_ob = clamp(sample_b(0.0, 0.0), 0.0, 1.0);
+    let r_oa = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+
+    // Matte coverage at the output pixel (optional 5-tap cross blur and Invert Matte).
+    let r_hasm = param_bool("use_matte") && input_available("matte");
+    let r_am = param_enum_is("matte_use", "Alpha") ? 1.0 : 0.0;
+    let r_cov = 1.0;
+    if (r_hasm) {
+      let r_msig = clamp(param("blur_matte"), 0.0, 50.0);
+      if (r_msig <= 0.0001) {
+        r_cov = dr_mval(x, y, 0.0, r_am);
+      } else {
+        let r_mw = exp(-0.5);
+        let r_mn = 1.0 + 4.0 * r_mw;
+        r_cov = (dr_mval(x, y, 1.0, r_am) + r_mw * (dr_mval(x + r_msig, y, 1.0, r_am) + dr_mval(x - r_msig, y, 1.0, r_am) + dr_mval(x, y + r_msig, 1.0, r_am) + dr_mval(x, y - r_msig, 1.0, r_am))) / r_mn;
+      }
+      if (param_bool("invert_matte")) { r_cov = 1.0 - r_cov; }
+      r_cov = clamp(r_cov, 0.0, 1.0);
+    }
+
+    if (r_hasm && (r_cov < 0.00001)) {
+      // Masked-out early-out.
+      r = r_or;
+      g = r_og;
+      b = r_ob;
+      a = r_oa;
+    } else {
+      // Lens gradient, rotated and scaled by Amount Rel/Amount (32 px per unit slope).
+      let r_hx = 0.5 * (pass_r("dr_lens_blur", 1.0, 0.0, 0.0, 0.0) - pass_r("dr_lens_blur", -1.0, 0.0, 0.0, 0.0));
+      let r_hy = 0.5 * (pass_r("dr_lens_blur", 0.0, 1.0, 0.0, 0.0) - pass_r("dr_lens_blur", 0.0, -1.0, 0.0, 0.0));
+      let r_rot = radians(clamp(param("rotate_warp_dir"), -360.0, 360.0));
+      let r_c = cos(r_rot);
+      let r_s = sin(r_rot);
+      let r_rx = r_hx * r_c - r_hy * r_s;
+      let r_ry = r_hx * r_s + r_hy * r_c;
+      let r_relx = clamp(param_x("amount_rel"), 0.0, 4.0);
+      let r_rely = clamp(param_y("amount_rel"), 0.0, 4.0);
+      let r_amt = clamp(param("amount"), -10.0, 10.0);
+      let r_dx0 = r_rx * r_relx * r_amt * 32.0;
+      let r_dy0 = r_ry * r_rely * r_amt * 32.0;
+
+      let r_wr = clamp(param("warp_red"), -4.0, 4.0);
+      let r_wg = clamp(param("warp_green"), -4.0, 4.0);
+      let r_wb = clamp(param("warp_blue"), -4.0, 4.0);
+      let r_wx = param_enum("wrap_x");
+      let r_wy = param_enum("wrap_y");
+      let r_filt = param_bool("filter") ? 1.0 : 0.0;
+      let r_sr = 0.0;
+      let r_sg = 0.0;
+      let r_sb = 0.0;
+      let r_ar = 0.0;
+      let r_ag = 0.0;
+      let r_ab = 0.0;
+
+      if (((abs(r_dx0) + abs(r_dy0)) <= 0.000001) || ((abs(r_wr - r_wg) <= 0.0001) && (abs(r_wg - r_wb) <= 0.0001))) {
+        // Single-sample early-out: zero displacement or all three warps equal (uses Warp Green).
+        let r_px = x - r_dx0 * r_wg;
+        let r_py = y - r_dy0 * r_wg;
+        let r_ok = ((r_wx >= 0.5) || ((r_px >= 0.0) && (r_px <= width - 1.0))) && ((r_wy >= 0.5) || ((r_py >= 0.0) && (r_py <= height - 1.0)));
+        if (r_ok) {
+          let r_mx = dr_map(r_px, width, r_wx);
+          let r_my = dr_map(r_py, height, r_wy);
+          r_sr = input_r("source", r_mx, r_my, r_filt, 0.0);
+          r_sg = input_g("source", r_mx, r_my, r_filt, 0.0);
+          r_sb = input_b("source", r_mx, r_my, r_filt, 0.0);
+          r_ag = input_a("source", r_mx, r_my, r_filt, 0.0);
+        }
+        r_ar = r_ag;
+        r_ab = r_ag;
+      } else {
+        // Per-channel displaced taps: red at Warp Red, green at Warp Green, blue at Warp Blue.
+        let r_pxr = x - r_dx0 * r_wr;
+        let r_pyr = y - r_dy0 * r_wr;
+        let r_okr = ((r_wx >= 0.5) || ((r_pxr >= 0.0) && (r_pxr <= width - 1.0))) && ((r_wy >= 0.5) || ((r_pyr >= 0.0) && (r_pyr <= height - 1.0)));
+        if (r_okr) {
+          let r_mxr = dr_map(r_pxr, width, r_wx);
+          let r_myr = dr_map(r_pyr, height, r_wy);
+          r_sr = input_r("source", r_mxr, r_myr, r_filt, 0.0);
+          r_ar = input_a("source", r_mxr, r_myr, r_filt, 0.0);
+        }
+        let r_pxg = x - r_dx0 * r_wg;
+        let r_pyg = y - r_dy0 * r_wg;
+        let r_okg = ((r_wx >= 0.5) || ((r_pxg >= 0.0) && (r_pxg <= width - 1.0))) && ((r_wy >= 0.5) || ((r_pyg >= 0.0) && (r_pyg <= height - 1.0)));
+        if (r_okg) {
+          let r_mxg = dr_map(r_pxg, width, r_wx);
+          let r_myg = dr_map(r_pyg, height, r_wy);
+          r_sg = input_g("source", r_mxg, r_myg, r_filt, 0.0);
+          r_ag = input_a("source", r_mxg, r_myg, r_filt, 0.0);
+        }
+        let r_pxb = x - r_dx0 * r_wb;
+        let r_pyb = y - r_dy0 * r_wb;
+        let r_okb = ((r_wx >= 0.5) || ((r_pxb >= 0.0) && (r_pxb <= width - 1.0))) && ((r_wy >= 0.5) || ((r_pyb >= 0.0) && (r_pyb <= height - 1.0)));
+        if (r_okb) {
+          let r_mxb = dr_map(r_pxb, width, r_wx);
+          let r_myb = dr_map(r_pyb, height, r_wy);
+          r_sb = input_b("source", r_mxb, r_myb, r_filt, 0.0);
+          r_ab = input_a("source", r_mxb, r_myb, r_filt, 0.0);
+        }
+      }
+
+      // Opacity handling. Output alpha follows the green (middle-warp) tap.
+      let r_sa_g = clamp(r_ag, 0.0, 1.0);
+      let r_all = param_enum_is("opacity", "All Opaque");
+      let r_as = param_enum_is("opacity", "As Premult");
+      let r_outa = r_all ? 1.0 : r_sa_g;
+      let r_er = 0.0;
+      let r_eg = 0.0;
+      let r_eb = 0.0;
+      if (r_all) {
+        r_er = clamp(r_sr, 0.0, 1.0);
+        r_eg = clamp(r_sg, 0.0, 1.0);
+        r_eb = clamp(r_sb, 0.0, 1.0);
+      } else if (r_as) {
+        r_er = min(clamp(r_sr, 0.0, 1.0), r_outa);
+        r_eg = min(clamp(r_sg, 0.0, 1.0), r_outa);
+        r_eb = min(clamp(r_sb, 0.0, 1.0), r_outa);
+      } else {
+        let r_invr = (clamp(r_ar, 0.0, 1.0) > 0.00001) ? (1.0 / clamp(r_ar, 0.0, 1.0)) : 0.0;
+        let r_invg = (r_sa_g > 0.00001) ? (1.0 / r_sa_g) : 0.0;
+        let r_invb = (clamp(r_ab, 0.0, 1.0) > 0.00001) ? (1.0 / clamp(r_ab, 0.0, 1.0)) : 0.0;
+        r_er = clamp(r_sr * r_invr, 0.0, 1.0) * r_outa;
+        r_eg = clamp(r_sg * r_invg, 0.0, 1.0) * r_outa;
+        r_eb = clamp(r_sb * r_invb, 0.0, 1.0) * r_outa;
+      }
+
+      // Matte interpolation (white = RGB-warped result, black = source clip).
+      r = clamp(mix(r_or, r_er, r_cov), 0.0, 1.0);
+      g = clamp(mix(r_og, r_eg, r_cov), 0.0, 1.0);
+      b = clamp(mix(r_ob, r_eb, r_cov), 0.0, 1.0);
+      a = clamp(mix(r_oa, r_outa, r_cov), 0.0, 1.0);
+    }
+  }
+}

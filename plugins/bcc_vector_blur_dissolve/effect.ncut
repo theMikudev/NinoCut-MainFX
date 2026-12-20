@@ -1,0 +1,248 @@
+// BCC+ Vector Blur Dissolve - NinoCut MainFX (v3, clean-room)
+// Single shader: eased dissolve + vector field from transition layer / optional external map + bounded 5-tap
+// directional streak kernel, Apply Blur To modes, Prism short/mid/long distance tints, Color Correct.
+// Exact 0/1 completion early-outs; all sampling nearest (filter 0).
+output rgba8;
+
+fn vbd_in(px, py) = (px >= -0.5) && (px < width - 0.5) && (py >= -0.5) && (py < height - 0.5);
+// Edge mode enum: 0 Transparent, 1 Repeat (clamp), 2 Reflect (mirror), 3 Wrap (tile).
+fn vbd_wrap(m) = (m < 1.5) ? 0.0 : ((m < 2.5) ? 2.0 : ((m < 3.5) ? 1.0 : 0.0));
+fn vbd_mx(rr, gg, bb) = max(rr, max(gg, bb));
+fn vbd_mn(rr, gg, bb) = min(rr, min(gg, bb));
+fn vbd_hue(rr, gg, bb) =
+  ((vbd_mx(rr, gg, bb) - vbd_mn(rr, gg, bb)) <= 0.00001) ? 0.0 :
+  ((vbd_mx(rr, gg, bb) == rr) ? (mod((gg - bb) / (vbd_mx(rr, gg, bb) - vbd_mn(rr, gg, bb)), 6.0) / 6.0) :
+    ((vbd_mx(rr, gg, bb) == gg) ? (((bb - rr) / (vbd_mx(rr, gg, bb) - vbd_mn(rr, gg, bb)) + 2.0) / 6.0) :
+      (((rr - gg) / (vbd_mx(rr, gg, bb) - vbd_mn(rr, gg, bb)) + 4.0) / 6.0)));
+fn vbd_sat(rr, gg, bb) = (vbd_mx(rr, gg, bb) > 0.00001) ? ((vbd_mx(rr, gg, bb) - vbd_mn(rr, gg, bb)) / vbd_mx(rr, gg, bb)) : 0.0;
+// Channel enum: 0 Red, 1 Green, 2 Blue, 3 Alpha, 4 Luminance, 5 Hue, 6 Saturation.
+fn vbd_pick(rr, gg, bb, aa, k) =
+  (k < 0.5) ? rr :
+  ((k < 1.5) ? gg :
+  ((k < 2.5) ? bb :
+  ((k < 3.5) ? aa :
+  ((k < 4.5) ? (0.2126 * rr + 0.7152 * gg + 0.0722 * bb) :
+  ((k < 5.5) ? vbd_hue(rr, gg, bb) : vbd_sat(rr, gg, bb))))));
+// Vector map scalar sampling from transition layers / optional external map.
+fn vbd_use_ext() = (param_enum("vector_map") > 0.5) && input_available("map");
+fn vbd_srcval(px, py) = vbd_pick(input_r("source", px, py, 0.0, 0.0), input_g("source", px, py, 0.0, 0.0), input_b("source", px, py, 0.0, 0.0), input_a("source", px, py, 0.0, 0.0), param_enum("channel"));
+fn vbd_toval(px, py) = vbd_pick(input_r("to", px, py, 0.0, 0.0), input_g("to", px, py, 0.0, 0.0), input_b("to", px, py, 0.0, 0.0), input_a("to", px, py, 0.0, 0.0), param_enum("channel"));
+fn vbd_extval(px, py) = vbd_pick(input_r("map", px, py, 0.0, 0.0), input_g("map", px, py, 0.0, 0.0), input_b("map", px, py, 0.0, 0.0), input_a("map", px, py, 0.0, 0.0), param_enum("channel"));
+fn vbd_mval(px, py) =
+  vbd_use_ext() ? vbd_extval(px, py) :
+  ((param_enum("vector_map_layer") < 0.5) ? mix(vbd_srcval(px, py), vbd_toval(px, py), clamp(param("completion"), 0.0, 100.0) / 100.0) :
+  ((param_enum("vector_map_layer") < 1.5) ? vbd_srcval(px, py) : vbd_toval(px, py)));
+// 5-tap normalized triangular streak weights (sum = 1).
+fn vbd_tw(k) = (k < 0.5) ? 0.1 : ((k < 1.5) ? 0.2 : ((k < 2.5) ? 0.4 : ((k < 3.5) ? 0.2 : 0.1)));
+fn vbd_trit(t, a, b, c) = (t < 0.5) ? mix(a, b, t * 2.0) : mix(b, c, (t - 0.5) * 2.0);
+
+shader {
+  let vbd_t = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  if (vbd_t <= 0.000001) {
+    r = r; g = g; b = b; a = a;
+  } else if (vbd_t >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    // Animation Tuning: ease-in, ease-mid (smoothstep + envelope sharpening), ease-out.
+    let vbd_ei = clamp(param("ease_in"), 0.0, 100.0) / 100.0;
+    let vbd_em = clamp(param("ease_mid"), 0.0, 100.0) / 100.0;
+    let vbd_eo = clamp(param("ease_out"), 0.0, 100.0) / 100.0;
+    let vbd_u = mix(vbd_t, vbd_t * vbd_t, vbd_ei);
+    vbd_u = mix(vbd_u, 1.0 - (1.0 - vbd_u) * (1.0 - vbd_u), vbd_eo);
+    vbd_u = mix(vbd_u, vbd_u * vbd_u * (3.0 - 2.0 * vbd_u), vbd_em);
+    let vbd_env = pow(max(4.0 * vbd_u * (1.0 - vbd_u), 0.0), 1.0 + vbd_em);
+
+    // Apply Blur To enum: 0 Dissolve, 1 Outgoing, 2 Incoming, 3 Incoming and Outgoing, 4 Off.
+    let vbd_mode = param_enum("apply_blur_to");
+    let vbd_blur_on = vbd_mode < 3.5;
+    let vbd_need_src = (vbd_mode < 1.5) || ((vbd_mode > 2.5) && (vbd_mode < 3.5));
+    let vbd_need_to = (vbd_mode < 0.5) || (vbd_mode > 1.5);
+    let vbd_len = clamp(param("blur_length"), 0.0, 200.0);
+    let vbd_rev = param_bool("reverse_blur_on_reveal") ? -1.0 : 1.0;
+    let vbd_wmode = param_enum("edge_mode");
+    let vbd_trans = vbd_wmode < 0.5;
+    let vbd_ewrap = vbd_wrap(vbd_wmode);
+
+    // ---- Vector field ----
+    let vbd_ux = 1.0;
+    let vbd_uy = 0.0;
+    let vbd_amp = 0.0;
+    if (vbd_blur_on && (vbd_len > 0.0001)) {
+      let vbd_chan = param_enum("channel");
+      let vbd_m0 = vbd_mval(x, y);
+      let vbd_sr = clamp(param("map_softness"), 0.0, 20.0) * 0.5;
+      let vbd_ms = vbd_m0;
+      if (vbd_sr > 0.01) {
+        // Bounded 5-tap cross map softening (center 0.4, four axial taps 0.15).
+        vbd_ms = 0.4 * vbd_m0 + 0.15 * (vbd_mval(x - vbd_sr, y) + vbd_mval(x + vbd_sr, y) + vbd_mval(x, y - vbd_sr) + vbd_mval(x, y + vbd_sr));
+      }
+      let vbd_bias = clamp(param("bias"), -100.0, 100.0) / 100.0;
+      let vbd_m = clamp(vbd_ms + 0.5 * vbd_bias, 0.0, 1.0);
+      let vbd_fall = clamp(param("falloff"), 0.0, 100.0) / 100.0;
+      let vbd_cyc = clamp(param("cycles"), 0.1, 8.0);
+      let vbd_aoff = radians(clamp(param("angular_offset"), -360.0, 360.0));
+      let vbd_fallatt = (1.0 - vbd_fall) + vbd_fall * smoothstep(0.25, 1.0, vbd_m);
+      if (param_enum("vector_type") < 0.5) {
+        // Value: channel value sets directional cycles and Falloff attenuation.
+        let vbd_theta = vbd_aoff + 6.283185307179586 * vbd_cyc * vbd_m;
+        vbd_ux = cos(vbd_theta);
+        vbd_uy = sin(vbd_theta);
+        vbd_amp = vbd_fallatt;
+      } else {
+        // Gradient: central differences of raw map, damped by Map Softness, magnitude compressed by Gradient Flattening.
+        let vbd_gxm = vbd_mval(x - 1.0, y);
+        let vbd_gxp = vbd_mval(x + 1.0, y);
+        let vbd_gym = vbd_mval(x, y - 1.0);
+        let vbd_gyp = vbd_mval(x, y + 1.0);
+        let vbd_gdamp = 1.0 / (1.0 + vbd_sr * 0.5);
+        let vbd_gx = 0.5 * (vbd_gxp - vbd_gxm) * vbd_gdamp;
+        let vbd_gy = 0.5 * (vbd_gyp - vbd_gym) * vbd_gdamp;
+        let vbd_gmag = hypot(vbd_gx, vbd_gy);
+        let vbd_flat = clamp(param("gradient_flattening"), 0.0, 100.0) / 100.0;
+        let vbd_gshape = clamp(vbd_gmag * 8.0, 0.0, 1.0);
+        let vbd_gbal = mix(vbd_gshape, 0.65 + 0.35 * vbd_gshape, vbd_flat);
+        let vbd_gth = (vbd_gmag > 0.000001) ? (atan2(vbd_gy, vbd_gx) + vbd_aoff + 6.283185307179586 * (vbd_cyc - 1.0) * vbd_m) : vbd_aoff;
+        vbd_ux = cos(vbd_gth);
+        vbd_uy = sin(vbd_gth);
+        vbd_amp = vbd_gbal * vbd_fallatt;
+      }
+    }
+    let vbd_span = vbd_len * vbd_env * vbd_amp;
+    let vbd_ux_to = (vbd_mode > 1.5) ? (vbd_ux * vbd_rev) : vbd_ux;
+    let vbd_uy_to = (vbd_mode > 1.5) ? (vbd_uy * vbd_rev) : vbd_uy;
+
+    let vbd_fr = 0.0; let vbd_fg = 0.0; let vbd_fb = 0.0; let vbd_fa = 0.0;
+    if (vbd_blur_on && (vbd_span > 0.0001)) {
+      let vbd_p_on = param_bool("prism_enable");
+      let vbd_ar = 0.0; let vbd_ag = 0.0; let vbd_ab = 0.0; let vbd_aa = 0.0;
+      let vbd_br = 0.0; let vbd_bg = 0.0; let vbd_bb = 0.0; let vbd_ba = 0.0;
+      for (let vbd_k = 0.0; vbd_k < 5.0; vbd_k += 1.0) {
+        let vbd_w = vbd_tw(vbd_k);
+        let vbd_off = (vbd_k / 4.0 - 0.5) * vbd_span;
+        // Prism distance tint: Short Color at center (short distance), Mid Color halfway, Long Color at outer taps.
+        let vbd_dt = abs(vbd_k - 2.0) / 2.0;
+        let vbd_cr = vbd_trit(vbd_dt, param_r("short_color"), param_r("mid_color"), param_r("long_color"));
+        let vbd_cg = vbd_trit(vbd_dt, param_g("short_color"), param_g("mid_color"), param_g("long_color"));
+        let vbd_cb = vbd_trit(vbd_dt, param_b("short_color"), param_b("mid_color"), param_b("long_color"));
+        let vbd_pgr = vbd_p_on ? mix(1.0, 0.30 + 1.40 * vbd_cr, 0.7) : 1.0;
+        let vbd_pgg = vbd_p_on ? mix(1.0, 0.30 + 1.40 * vbd_cg, 0.7) : 1.0;
+        let vbd_pgb = vbd_p_on ? mix(1.0, 0.30 + 1.40 * vbd_cb, 0.7) : 1.0;
+        if (vbd_need_src) {
+          let vbd_sx = x + vbd_ux * vbd_off;
+          let vbd_sy = y + vbd_uy * vbd_off;
+          if (!vbd_trans || vbd_in(vbd_sx, vbd_sy)) {
+            let vbd_sr = vbd_w * input_r("source", vbd_sx, vbd_sy, 0.0, vbd_ewrap);
+            let vbd_sg = vbd_w * input_g("source", vbd_sx, vbd_sy, 0.0, vbd_ewrap);
+            let vbd_sb = vbd_w * input_b("source", vbd_sx, vbd_sy, 0.0, vbd_ewrap);
+            let vbd_sa = vbd_w * input_a("source", vbd_sx, vbd_sy, 0.0, vbd_ewrap);
+            vbd_ar += vbd_sr * vbd_pgr;
+            vbd_ag += vbd_sg * vbd_pgg;
+            vbd_ab += vbd_sb * vbd_pgb;
+            vbd_aa += vbd_sa;
+          }
+        }
+        if (vbd_need_to) {
+          let vbd_tx = x + vbd_ux_to * vbd_off;
+          let vbd_ty = y + vbd_uy_to * vbd_off;
+          if (!vbd_trans || vbd_in(vbd_tx, vbd_ty)) {
+            let vbd_tr = vbd_w * input_r("to", vbd_tx, vbd_ty, 0.0, vbd_ewrap);
+            let vbd_tg = vbd_w * input_g("to", vbd_tx, vbd_ty, 0.0, vbd_ewrap);
+            let vbd_tb = vbd_w * input_b("to", vbd_tx, vbd_ty, 0.0, vbd_ewrap);
+            let vbd_ta = vbd_w * input_a("to", vbd_tx, vbd_ty, 0.0, vbd_ewrap);
+            vbd_br += vbd_tr * vbd_pgr;
+            vbd_bg += vbd_tg * vbd_pgg;
+            vbd_bb += vbd_tb * vbd_pgb;
+            vbd_ba += vbd_ta;
+          }
+        }
+      }
+      if (vbd_mode < 0.5) {
+        // Dissolve: both layers streaked on the same vector, then mixed by eased progress.
+        vbd_fr = mix(vbd_ar, vbd_br, vbd_u);
+        vbd_fg = mix(vbd_ag, vbd_bg, vbd_u);
+        vbd_fb = mix(vbd_ab, vbd_bb, vbd_u);
+        vbd_fa = mix(vbd_aa, vbd_ba, vbd_u);
+      } else if (vbd_mode < 1.5) {
+        // Outgoing: only source is blurred/tinted; to stays sharp.
+        vbd_fr = mix(vbd_ar, input_r("to", x, y, 0.0, 0.0), vbd_u);
+        vbd_fg = mix(vbd_ag, input_g("to", x, y, 0.0, 0.0), vbd_u);
+        vbd_fb = mix(vbd_ab, input_b("to", x, y, 0.0, 0.0), vbd_u);
+        vbd_fa = mix(vbd_aa, input_a("to", x, y, 0.0, 0.0), vbd_u);
+      } else if (vbd_mode < 2.5) {
+        // Incoming: only to is blurred/tinted (optionally reversed); source stays sharp.
+        vbd_fr = mix(sample_r(0.0, 0.0), vbd_br, vbd_u);
+        vbd_fg = mix(sample_g(0.0, 0.0), vbd_bg, vbd_u);
+        vbd_fb = mix(sample_b(0.0, 0.0), vbd_bb, vbd_u);
+        vbd_fa = mix(sample_a(0.0, 0.0), vbd_ba, vbd_u);
+      } else {
+        // Incoming and Outgoing: both blurred separately (to optionally reversed), then mixed.
+        vbd_fr = mix(vbd_ar, vbd_br, vbd_u);
+        vbd_fg = mix(vbd_ag, vbd_bg, vbd_u);
+        vbd_fb = mix(vbd_ab, vbd_bb, vbd_u);
+        vbd_fa = mix(vbd_aa, vbd_ba, vbd_u);
+      }
+    } else {
+      // Off, Blur Length 0, or zero amplitude: plain eased dissolve.
+      vbd_fr = mix(sample_r(0.0, 0.0), input_r("to", x, y, 0.0, 0.0), vbd_u);
+      vbd_fg = mix(sample_g(0.0, 0.0), input_g("to", x, y, 0.0, 0.0), vbd_u);
+      vbd_fb = mix(sample_b(0.0, 0.0), input_b("to", x, y, 0.0, 0.0), vbd_u);
+      vbd_fa = mix(sample_a(0.0, 0.0), input_a("to", x, y, 0.0, 0.0), vbd_u);
+    }
+
+    let vbd_or = clamp(vbd_fr, 0.0, 1.0);
+    let vbd_og = clamp(vbd_fg, 0.0, 1.0);
+    let vbd_ob = clamp(vbd_fb, 0.0, 1.0);
+    let vbd_oa = clamp(vbd_fa, 0.0, 1.0);
+
+    // Color Correct Group on the transition result.
+    let vbdg_hue = clamp(param("hue"), -180.0, 180.0);
+    let vbdg_sat = clamp(param("saturation"), 0.0, 400.0) / 100.0;
+    let vbdg_bri = clamp(param("brightness"), -100.0, 100.0) / 100.0;
+    let vbdg_con = clamp(param("contrast"), 0.0, 400.0) / 100.0;
+    let vbdg_gam = max(clamp(param("gamma"), 0.1, 4.0), 0.1);
+    let vbdg_tmp = clamp(param("temperature"), -100.0, 100.0) / 100.0;
+    let vbdg_cm = clamp(param("cyan_magenta"), -100.0, 100.0) / 100.0;
+    let vbdg_gr = clamp(param("red"), 0.0, 400.0) / 100.0;
+    let vbdg_gg = clamp(param("green"), 0.0, 400.0) / 100.0;
+    let vbdg_gb = clamp(param("blue"), 0.0, 400.0) / 100.0;
+    let vbdg_grade = (abs(vbdg_hue) > 0.0001) || (abs(vbdg_sat - 1.0) > 0.0001) || (abs(vbdg_bri) > 0.0001) || (abs(vbdg_con - 1.0) > 0.0001) || (abs(vbdg_gam - 1.0) > 0.0001) || (abs(vbdg_tmp) > 0.0001) || (abs(vbdg_cm) > 0.0001) || (abs(vbdg_gr - 1.0) > 0.0001) || (abs(vbdg_gg - 1.0) > 0.0001) || (abs(vbdg_gb - 1.0) > 0.0001);
+    if (vbdg_grade && (vbd_oa > 0.000001)) {
+      let vbdg_ia = 1.0 / vbd_oa;
+      let vbdg_cr = clamp(vbd_or * vbdg_ia, 0.0, 1.0);
+      let vbdg_cg = clamp(vbd_og * vbdg_ia, 0.0, 1.0);
+      let vbdg_cb = clamp(vbd_ob * vbdg_ia, 0.0, 1.0);
+      let vbdg_xr = vbdg_cr * vbdg_gr * (1.0 + 0.20 * vbdg_tmp) + 0.10 * vbdg_cm;
+      let vbdg_xg = vbdg_cg * vbdg_gg - 0.10 * vbdg_cm;
+      let vbdg_xb = vbdg_cb * vbdg_gb * (1.0 - 0.20 * vbdg_tmp) + 0.10 * vbdg_cm;
+      let vbdg_ly = 0.2126 * vbdg_xr + 0.7152 * vbdg_xg + 0.0722 * vbdg_xb;
+      vbdg_xr = mix(vbdg_ly, vbdg_xr, vbdg_sat);
+      vbdg_xg = mix(vbdg_ly, vbdg_xg, vbdg_sat);
+      vbdg_xb = mix(vbdg_ly, vbdg_xb, vbdg_sat);
+      if (abs(vbdg_hue) > 0.0001) {
+        let vbdg_ha = radians(vbdg_hue);
+        let vbdg_hc = cos(vbdg_ha);
+        let vbdg_hs = sin(vbdg_ha);
+        let vbdg_hr = (0.213 + vbdg_hc * 0.787 - vbdg_hs * 0.213) * vbdg_xr + (0.715 - vbdg_hc * 0.715 - vbdg_hs * 0.715) * vbdg_xg + (0.072 - vbdg_hc * 0.072 + vbdg_hs * 0.928) * vbdg_xb;
+        let vbdg_hg = (0.213 - vbdg_hc * 0.213 + vbdg_hs * 0.143) * vbdg_xr + (0.715 + vbdg_hc * 0.285 + vbdg_hs * 0.140) * vbdg_xg + (0.072 - vbdg_hc * 0.072 - vbdg_hs * 0.283) * vbdg_xb;
+        let vbdg_hb = (0.213 - vbdg_hc * 0.213 - vbdg_hs * 0.787) * vbdg_xr + (0.715 - vbdg_hc * 0.715 + vbdg_hs * 0.715) * vbdg_xg + (0.072 + vbdg_hc * 0.928 + vbdg_hs * 0.072) * vbdg_xb;
+        vbdg_xr = vbdg_hr; vbdg_xg = vbdg_hg; vbdg_xb = vbdg_hb;
+      }
+      vbdg_xr = (vbdg_xr + vbdg_bri - 0.5) * vbdg_con + 0.5;
+      vbdg_xg = (vbdg_xg + vbdg_bri - 0.5) * vbdg_con + 0.5;
+      vbdg_xb = (vbdg_xb + vbdg_bri - 0.5) * vbdg_con + 0.5;
+      vbdg_xr = pow(max(vbdg_xr, 0.0), 1.0 / vbdg_gam);
+      vbdg_xg = pow(max(vbdg_xg, 0.0), 1.0 / vbdg_gam);
+      vbdg_xb = pow(max(vbdg_xb, 0.0), 1.0 / vbdg_gam);
+      vbd_or = clamp(vbdg_xr, 0.0, 1.0) * vbd_oa;
+      vbd_og = clamp(vbdg_xg, 0.0, 1.0) * vbd_oa;
+      vbd_ob = clamp(vbdg_xb, 0.0, 1.0) * vbd_oa;
+    }
+    a = vbd_oa;
+    r = clamp(vbd_or, 0.0, a);
+    g = clamp(vbd_og, 0.0, a);
+    b = clamp(vbd_ob, 0.0, a);
+  }
+}

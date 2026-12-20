@@ -1,0 +1,216 @@
+// Knoll Light Transition - NinoCut MainFX (v3)
+// Clean-room remake of Universe | Transitions | Knoll Light Transition.
+// Procedural lens flare travelling over a Linear Wipe or Dissolve, with wireframe preview.
+output rgba8;
+
+fn ukl_bl(cb, cs, md) =
+  (md < 0.5) ? cs :
+  ((md < 1.5) ? (cb + cs - cb * cs) :
+  ((md < 2.5) ? min(1.0, cb + cs) :
+  ((md < 3.5) ? max(cb, cs) :
+  ((md < 4.5) ? ((cb < 0.5) ? (2.0 * cb * cs) : (1.0 - 2.0 * (1.0 - cb) * (1.0 - cs))) :
+  ((md < 5.5) ? ((cs < 0.5) ? (2.0 * cb * cs) : (1.0 - 2.0 * (1.0 - cb) * (1.0 - cs))) :
+  ((md < 6.5) ? ((1.0 - 2.0 * cs) * cb * cb + 2.0 * cs * cb) :
+  abs(cb - cs)))))));
+
+shader {
+  let ukl_c = clamp(param("mix"), 0.0, 100.0) / 100.0;
+  if (ukl_c <= 0.0) {
+    r = sample_r(0.0, 0.0);
+    g = sample_g(0.0, 0.0);
+    b = sample_b(0.0, 0.0);
+    a = sample_a(0.0, 0.0);
+  } else if (ukl_c >= 1.0) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    // Lens style palette and element weights (clean-room archetypes).
+    let ukl_lid = param_enum("lens_style");
+    let ukl_pr = 0.55;
+    let ukl_pg = 0.80;
+    let ukl_pb = 1.0;
+    let ukl_spk = 6.0;
+    let ukl_ghost = 1.0;
+    let ukl_ringw = 0.8;
+    let ukl_corew = 1.0;
+    if (ukl_lid > 0.5 && ukl_lid < 1.5) {
+      // Quantum5
+      ukl_pr = 0.45; ukl_pg = 0.65; ukl_pb = 1.0; ukl_spk = 8.0; ukl_ghost = 0.8; ukl_ringw = 1.0; ukl_corew = 1.1;
+    } else if (ukl_lid > 1.5 && ukl_lid < 2.5) {
+      // Atria
+      ukl_pr = 1.0; ukl_pg = 0.72; ukl_pb = 0.40; ukl_spk = 5.0; ukl_ghost = 1.2; ukl_ringw = 0.8; ukl_corew = 1.0;
+    } else if (ukl_lid > 2.5 && ukl_lid < 3.5) {
+      // Cinematic Warm
+      ukl_pr = 1.0; ukl_pg = 0.65; ukl_pb = 0.32; ukl_spk = 6.0; ukl_ghost = 0.7; ukl_ringw = 0.7; ukl_corew = 1.0;
+    } else if (ukl_lid > 3.5 && ukl_lid < 4.5) {
+      // Natural Sun
+      ukl_pr = 1.0; ukl_pg = 0.90; ukl_pb = 0.65; ukl_spk = 12.0; ukl_ghost = 0.35; ukl_ringw = 0.5; ukl_corew = 1.15;
+    } else if (ukl_lid > 4.5) {
+      // Sci-Fi Blue
+      ukl_pr = 0.30; ukl_pg = 0.65; ukl_pb = 1.0; ukl_spk = 6.0; ukl_ghost = 1.0; ukl_ringw = 1.2; ukl_corew = 1.0;
+    }
+
+    // Color: chromatic colours override the style palette by chroma; neutral colours do not darken.
+    let ukl_cr = clamp(param_r("color"), 0.0, 1.0);
+    let ukl_cg = clamp(param_g("color"), 0.0, 1.0);
+    let ukl_cb2 = clamp(param_b("color"), 0.0, 1.0);
+    let ukl_cmx = max(ukl_cr, max(ukl_cg, ukl_cb2));
+    let ukl_cmn = min(ukl_cr, min(ukl_cg, ukl_cb2));
+    let ukl_cov = clamp((ukl_cmx - ukl_cmn) * 2.5, 0.0, 1.0);
+    let ukl_tr = mix(ukl_pr, ukl_cr, ukl_cov);
+    let ukl_tg = mix(ukl_pg, ukl_cg, ukl_cov);
+    let ukl_tb = mix(ukl_pb, ukl_cb2, ukl_cov);
+    let ukl_sat = clamp(param("saturation"), 0.0, 300.0) / 100.0;
+    let ukl_tlum = 0.2126 * ukl_tr + 0.7152 * ukl_tg + 0.0722 * ukl_tb;
+    let ukl_ftr = clamp(ukl_tlum + (ukl_tr - ukl_tlum) * ukl_sat, 0.0, 1.0);
+    let ukl_ftg = clamp(ukl_tlum + (ukl_tg - ukl_tlum) * ukl_sat, 0.0, 1.0);
+    let ukl_ftb = clamp(ukl_tlum + (ukl_tb - ukl_tlum) * ukl_sat, 0.0, 1.0);
+    let ukl_ghr = clamp(0.45 + 0.55 * ukl_ftr, 0.0, 1.0);
+    let ukl_ghg = clamp(0.25 + 0.55 * ukl_ftg + 0.20 * ukl_ftb, 0.0, 1.0);
+    let ukl_ghb = clamp(0.55 + 0.45 * ukl_ftb, 0.0, 1.0);
+
+    // Underlying transition: Linear Wipe along Path Angle, or Dissolve.
+    let ukl_ang = radians(clamp(param("path_angle"), -360.0, 360.0));
+    let ukl_dirx = cos(ukl_ang);
+    let ukl_diry = sin(ukl_ang);
+    let ukl_px1 = width - 1.0;
+    let ukl_py1 = height - 1.0;
+    let ukl_p10 = ukl_px1 * ukl_dirx;
+    let ukl_p01 = ukl_py1 * ukl_diry;
+    let ukl_p11 = ukl_p10 + ukl_p01;
+    let ukl_pmin = min(0.0, min(ukl_p10, min(ukl_p01, ukl_p11)));
+    let ukl_pmax = max(0.0, max(ukl_p10, max(ukl_p01, ukl_p11)));
+    let ukl_span = max(ukl_pmax - ukl_pmin, 0.0001);
+    let ukl_proj = x * ukl_dirx + y * ukl_diry;
+    let ukl_coord = clamp((ukl_proj - ukl_pmin) / ukl_span, 0.0, 1.0);
+    let ukl_bm = ukl_c;
+    if (!param_enum_is("transition", "Dissolve")) {
+      let ukl_halfpx = max(clamp(param("wipe_feather"), 0.0, 100.0) / 100.0 * 0.25 * ukl_span, 0.5);
+      ukl_bm = smoothstep(-ukl_halfpx, ukl_halfpx, (ukl_c - ukl_coord) * ukl_span);
+    }
+    let ukl_tbr = input_r("to", x, y, 0.0, 0.0);
+    let ukl_tbg = input_g("to", x, y, 0.0, 0.0);
+    let ukl_tbb = input_b("to", x, y, 0.0, 0.0);
+    let ukl_tba = input_a("to", x, y, 0.0, 0.0);
+    let ukl_or = mix(r, ukl_tbr, ukl_bm);
+    let ukl_og = mix(g, ukl_tbg, ukl_bm);
+    let ukl_ob = mix(b, ukl_tbb, ukl_bm);
+    let ukl_oa = mix(a, ukl_tba, ukl_bm);
+
+    // Flare trajectory: automatic along Path Angle, or manual Start/End points (normalized 0..1).
+    let ukl_stx = 0.5 - 0.45 * ukl_dirx;
+    let ukl_sty = 0.5 - 0.45 * ukl_diry;
+    let ukl_enx = 0.5 + 0.45 * ukl_dirx;
+    let ukl_eny = 0.5 + 0.45 * ukl_diry;
+    if (param_bool("manual_path")) {
+      ukl_stx = clamp(param_x("start_point"), 0.0, 1.0);
+      ukl_sty = clamp(param_y("start_point"), 0.0, 1.0);
+      ukl_enx = clamp(param_x("end_point"), 0.0, 1.0);
+      ukl_eny = clamp(param_y("end_point"), 0.0, 1.0);
+    }
+    let ukl_sx = ukl_stx * ukl_px1;
+    let ukl_sy = ukl_sty * ukl_py1;
+    let ukl_ex = ukl_enx * ukl_px1;
+    let ukl_ey = ukl_eny * ukl_py1;
+    let ukl_fx = mix(ukl_sx, ukl_ex, ukl_c);
+    let ukl_fy = mix(ukl_sy, ukl_ey, ukl_c);
+
+    // Flare scale and brightness.
+    let ukl_smin = clamp(param("scale_min"), 0.0, 5.0);
+    let ukl_smax = clamp(param("scale_max"), 0.0, 5.0);
+    let ukl_sc = clamp(mix(ukl_smin, ukl_smax, ukl_c), 0.0, 5.0);
+    let ukl_bmin = clamp(param("brightness_min"), 0.0, 200.0);
+    let ukl_bmax = clamp(param("brightness_max"), 0.0, 200.0);
+    let ukl_braw = mix(ukl_bmin, ukl_bmax, ukl_c);
+    let ukl_env = sin(3.141592653589793 * ukl_c);
+    let ukl_ramp = 1.0 - clamp(param("brightness_ramp"), 0.0, 100.0) / 100.0;
+    let ukl_bamt = (ukl_braw / 100.0) * ukl_env * ukl_ramp * 2.2;
+
+    if (ukl_sc > 0.001 && ukl_bamt > 0.0001) {
+      let ukl_diag = hypot(width, height);
+      let ukl_F = max(ukl_diag * 0.07 * ukl_sc, 0.001);
+      let ukl_pw = 0.25 + clamp(param("path_width"), 0.0, 100.0) / 100.0 * 1.75;
+      let ukl_dx = x - ukl_fx;
+      let ukl_dy = y - ukl_fy;
+      let ukl_dist = hypot(ukl_dx, ukl_dy);
+      let ukl_dn = ukl_dist / ukl_F;
+
+      // Bright core and broad bloom.
+      let ukl_core = exp(-ukl_dn * ukl_dn * 3.0) * ukl_corew;
+      let ukl_bloom = exp(-ukl_dn * 0.95) * 0.55;
+      // Halo ring shaped by Path Width.
+      let ukl_rd = (ukl_dist - ukl_F * 1.35) / max(ukl_F * 0.18 * ukl_pw, 0.8);
+      let ukl_ring = exp(-ukl_rd * ukl_rd) * 0.55 * ukl_ringw;
+      // Aperture streak along the path direction.
+      let ukl_along = ukl_dx * ukl_dirx + ukl_dy * ukl_diry;
+      let ukl_across = -ukl_dx * ukl_diry + ukl_dy * ukl_dirx;
+      let ukl_streak = exp(-abs(ukl_across) / max(ukl_F * 0.075 * ukl_pw, 0.001)) * exp(-abs(ukl_along) / max(ukl_F * 2.8 * ukl_pw, 0.001)) * 0.85;
+      // Starburst spikes.
+      let ukl_theta = atan2(ukl_dy, ukl_dx);
+      let ukl_sp = pow(abs(cos(ukl_theta * ukl_spk * 0.5 + ukl_ang * 0.5 + ukl_c * 2.0)), 14.0) * exp(-ukl_dn * 0.8) * smoothstep(0.0, 0.25, ukl_dn) * 0.65;
+      // Two ghost discs along the flare-to-center axis.
+      let ukl_cx = 0.5 * ukl_px1;
+      let ukl_cy = 0.5 * ukl_py1;
+      let ukl_vx = ukl_cx - ukl_fx;
+      let ukl_vy = ukl_cy - ukl_fy;
+      let ukl_g1x = ukl_fx + ukl_vx * 1.2;
+      let ukl_g1y = ukl_fy + ukl_vy * 1.2;
+      let ukl_g2x = ukl_fx + ukl_vx * 1.7;
+      let ukl_g2y = ukl_fy + ukl_vy * 1.7;
+      let ukl_g1 = (1.0 - smoothstep(0.0, max(ukl_F * 0.32, 1.0), hypot(x - ukl_g1x, y - ukl_g1y))) * 0.28 * ukl_ghost;
+      let ukl_g2 = (1.0 - smoothstep(0.0, max(ukl_F * 0.48, 1.0), hypot(x - ukl_g2x, y - ukl_g2y))) * 0.22 * ukl_ghost;
+
+      let ukl_hot = ukl_bamt * (1.15 * ukl_core + 0.75 * ukl_bloom);
+      let ukl_cool = ukl_bamt * (0.80 * ukl_ring + 0.75 * ukl_streak + 0.60 * ukl_sp);
+      let ukl_flr = clamp(ukl_hot * mix(ukl_ftr, 1.0, 0.55) + ukl_cool * ukl_ftr + ukl_bamt * (ukl_g1 + ukl_g2) * ukl_ghr, 0.0, 1.0);
+      let ukl_flg = clamp(ukl_hot * mix(ukl_ftg, 1.0, 0.55) + ukl_cool * ukl_ftg + ukl_bamt * (ukl_g1 + ukl_g2) * ukl_ghg, 0.0, 1.0);
+      let ukl_flb = clamp(ukl_hot * mix(ukl_ftb, 1.0, 0.55) + ukl_cool * ukl_ftb + ukl_bamt * (ukl_g1 + ukl_g2) * ukl_ghb, 0.0, 1.0);
+
+      // Composite flare over the transition using Blend Mode.
+      let ukl_fa = clamp(max(ukl_flr, max(ukl_flg, ukl_flb)), 0.0, 1.0);
+      if (ukl_fa > 0.0001) {
+        let ukl_ba = clamp(ukl_oa, 0.0, 1.0);
+        let ukl_inva = (ukl_ba > 0.0001) ? (1.0 / ukl_ba) : 0.0;
+        let ukl_bsr = clamp(ukl_or * ukl_inva, 0.0, 1.0);
+        let ukl_bsg = clamp(ukl_og * ukl_inva, 0.0, 1.0);
+        let ukl_bsb = clamp(ukl_ob * ukl_inva, 0.0, 1.0);
+        let ukl_md = param_enum("blend_mode");
+        let ukl_mr = ukl_bl(ukl_bsr, ukl_flr, ukl_md);
+        let ukl_mg = ukl_bl(ukl_bsg, ukl_flg, ukl_md);
+        let ukl_mb = ukl_bl(ukl_bsb, ukl_flb, ukl_md);
+        ukl_or = mix(ukl_or, ukl_mr * ukl_ba, ukl_fa) + (1.0 - ukl_ba) * ukl_flr * ukl_fa;
+        ukl_og = mix(ukl_og, ukl_mg * ukl_ba, ukl_fa) + (1.0 - ukl_ba) * ukl_flg * ukl_fa;
+        ukl_ob = mix(ukl_ob, ukl_mb * ukl_ba, ukl_fa) + (1.0 - ukl_ba) * ukl_flb * ukl_fa;
+        ukl_oa = ukl_ba + ukl_fa * (1.0 - ukl_ba);
+      }
+    }
+
+    // Optional Wireframe Preview: path segment plus start/end/current-flare markers.
+    if (param_bool("wireframe_preview")) {
+      let ukl_wvx = ukl_ex - ukl_sx;
+      let ukl_wvy = ukl_ey - ukl_sy;
+      let ukl_wlen2 = max(ukl_wvx * ukl_wvx + ukl_wvy * ukl_wvy, 0.000001);
+      let ukl_wt = clamp(((x - ukl_sx) * ukl_wvx + (y - ukl_sy) * ukl_wvy) / ukl_wlen2, 0.0, 1.0);
+      let ukl_wldx = x - (ukl_sx + ukl_wt * ukl_wvx);
+      let ukl_wldy = y - (ukl_sy + ukl_wt * ukl_wvy);
+      let ukl_wline = (1.0 - smoothstep(0.5, 1.5, hypot(ukl_wldx, ukl_wldy))) * 0.8;
+      let ukl_wms = 1.0 - smoothstep(4.0, 6.0, hypot(x - ukl_sx, y - ukl_sy));
+      let ukl_wme = 1.0 - smoothstep(4.0, 6.0, hypot(x - ukl_ex, y - ukl_ey));
+      let ukl_wmc = 1.0 - smoothstep(5.0, 7.0, hypot(x - ukl_fx, y - ukl_fy));
+      let ukl_wire = clamp((ukl_wline + ukl_wms + ukl_wme + ukl_wmc) * 0.9, 0.0, 1.0);
+      let ukl_wba = clamp(ukl_oa, 0.0, 1.0);
+      ukl_or = ukl_or * (1.0 - ukl_wire) + ukl_wire;
+      ukl_og = ukl_og * (1.0 - ukl_wire) + 0.86 * ukl_wire;
+      ukl_ob = ukl_ob * (1.0 - ukl_wire) + 0.18 * ukl_wire;
+      ukl_oa = ukl_wba + ukl_wire * (1.0 - ukl_wba);
+    }
+
+    let ukl_fa2 = clamp(ukl_oa, 0.0, 1.0);
+    r = clamp(ukl_or, 0.0, ukl_fa2);
+    g = clamp(ukl_og, 0.0, ukl_fa2);
+    b = clamp(ukl_ob, 0.0, ukl_fa2);
+    a = ukl_fa2;
+  }
+}

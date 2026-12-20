@@ -1,0 +1,514 @@
+// BCC+ Film Roll - NinoCut MainFX (v3, clean-room)
+// Passes: fr_mix (timed dissolve), fr_blur (bounded 5/9-tap cross film blur), fr_glow (primary thresholded glow source), fr_glow2 (secondary glow source).
+// Shader: weave pass reads, bounded 3x3 primary glow (27 reads) + 5-tap secondary glow (15 reads), direct procedural grunge/vignette/grain, flicker, color grade. Exact 0/1 early-outs.
+output rgba8;
+
+fn frs_in(px, py) = (px >= -0.5) && (px < width - 0.5) && (py >= -0.5) && (py < height - 0.5);
+fn frs_luma(cr, cg, cb) = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
+fn frs_seg(px, py, ax, ay, bx, by) = hypot(px - (ax + clamp(((px - ax) * (bx - ax) + (py - ay) * (by - ay)) / max((bx - ax) * (bx - ax) + (by - ay) * (by - ay), 0.0001), 0.0, 1.0) * (bx - ax)), py - (ay + clamp(((px - ax) * (bx - ax) + (py - ay) * (by - ay)) / max((bx - ax) * (bx - ax) + (by - ay) * (by - ay), 0.0001), 0.0, 1.0) * (by - ay)));
+fn frs_blend(b, g, m) = (m < 0.5) ? (b + g * (1.0 - clamp(b, 0.0, 1.0))) : ((m < 1.5) ? (b + g) : ((m < 2.5) ? max(b, g) : mix(b, ((b < 0.5) ? (2.0 * b * clamp(g, 0.0, 1.0)) : (1.0 - 2.0 * (1.0 - clamp(b, 0.0, 1.0)) * (1.0 - clamp(g, 0.0, 1.0)))), clamp(g * 1.5, 0.0, 1.0))));
+
+// Pass 1: timed dissolve mix.
+pass fr_mix : rgba32f {
+  let fra_t = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  if ((fra_t > 0.000001) && (fra_t < 0.999999)) {
+    let fra_dd = max(clamp(param("dissolve_duration"), 0.0, 100.0) / 100.0, 0.0001);
+    let fra_d = clamp(0.5 + (fra_t - 0.5) / fra_dd, 0.0, 1.0);
+    r = mix(sample_r(0.0, 0.0), input_r("to", x, y, 0.0, 0.0), fra_d);
+    g = mix(sample_g(0.0, 0.0), input_g("to", x, y, 0.0, 0.0), fra_d);
+    b = mix(sample_b(0.0, 0.0), input_b("to", x, y, 0.0, 0.0), fra_d);
+    a = mix(sample_a(0.0, 0.0), input_a("to", x, y, 0.0, 0.0), fra_d);
+  } else {
+    r = 0.0; g = 0.0; b = 0.0; a = 0.0;
+  }
+}
+
+// Pass 2: bounded 5/9-tap cross film blur of the dissolve; rx = blur*perp blur, ry = blur.
+pass fr_blur : rgba32f {
+  let frb_t = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  if ((frb_t > 0.000001) && (frb_t < 0.999999)) {
+    let frb_q = param_enum("blur_quality");
+    let frb_w0 = (frb_q < 0.5) ? 1.0 : ((frb_q < 1.5) ? 2.0 : ((frb_q < 2.5) ? 4.0 : 0.30));
+    let frb_w1 = (frb_q < 0.5) ? 1.0 : ((frb_q < 1.5) ? 2.0 : ((frb_q < 2.5) ? 2.0 : 0.13));
+    let frb_w2 = (frb_q < 0.5) ? 0.0 : ((frb_q < 1.5) ? 1.0 : ((frb_q < 2.5) ? 1.0 : 0.045));
+    let frb_inv = 1.0 / max(frb_w0 + 4.0 * frb_w1 + 4.0 * frb_w2, 0.000001);
+    let frb_b = clamp(param("blur"), 0.0, 100.0);
+    let frb_pb = clamp(param("perpendicular_blur"), 0.0, 100.0);
+    let frb_ry = min(0.035 * frb_b * height, 0.12 * height);
+    let frb_rx = min(0.035 * frb_b * (frb_pb / 100.0) * width, 0.12 * width);
+    let frb_trans = param_enum_is("blur_edge_mode", "Transparent");
+    let frb_wrap = param_enum_is("blur_edge_mode", "Reflect") ? 2.0 : 0.0;
+    r = 0.0; g = 0.0; b = 0.0; a = 0.0;
+    for (let frb_k = 0.0; frb_k < 9.0; frb_k += 1.0) {
+      let frb_tx = 0.0;
+      let frb_ty = 0.0;
+      let frb_wt = 0.0;
+      if (frb_k < 0.5) { frb_wt = frb_w0; }
+      else if (frb_k < 1.5) { frb_tx = -1.0; frb_wt = frb_w1; }
+      else if (frb_k < 2.5) { frb_tx = 1.0; frb_wt = frb_w1; }
+      else if (frb_k < 3.5) { frb_tx = -2.0; frb_wt = frb_w2; }
+      else if (frb_k < 4.5) { frb_tx = 2.0; frb_wt = frb_w2; }
+      else if (frb_k < 5.5) { frb_ty = -1.0; frb_wt = frb_w1; }
+      else if (frb_k < 6.5) { frb_ty = 1.0; frb_wt = frb_w1; }
+      else if (frb_k < 7.5) { frb_ty = -2.0; frb_wt = frb_w2; }
+      else { frb_ty = 2.0; frb_wt = frb_w2; }
+      if (frb_wt > 0.0000001) {
+        let frb_ox = frb_tx * frb_rx;
+        let frb_oy = frb_ty * frb_ry;
+        if (!frb_trans || frs_in(x + frb_ox, y + frb_oy)) {
+          let frb_wk = frb_wt * frb_inv;
+          r += frb_wk * pass_r("fr_mix", frb_ox, frb_oy, 0.0, frb_wrap);
+          g += frb_wk * pass_g("fr_mix", frb_ox, frb_oy, 0.0, frb_wrap);
+          b += frb_wk * pass_b("fr_mix", frb_ox, frb_oy, 0.0, frb_wrap);
+          a += frb_wk * pass_a("fr_mix", frb_ox, frb_oy, 0.0, frb_wrap);
+        }
+      }
+    }
+  } else {
+    r = 0.0; g = 0.0; b = 0.0; a = 0.0;
+  }
+}
+
+// Pass 3: primary glow source extracted from fr_blur (desaturation + threshold + color/alpha masks).
+pass fr_glow : rgba32f {
+  let frc_t = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  if ((frc_t > 0.000001) && (frc_t < 0.999999)) {
+    let frc_r = pass_r("fr_blur", 0.0, 0.0, 0.0, 0.0);
+    let frc_g = pass_g("fr_blur", 0.0, 0.0, 0.0, 0.0);
+    let frc_b = pass_b("fr_blur", 0.0, 0.0, 0.0, 0.0);
+    let frc_a = clamp(pass_a("fr_blur", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    let frc_cr = frc_r;
+    let frc_cg = frc_g;
+    let frc_cb = frc_b;
+    if (frc_a > 0.000001) {
+      let frc_ia = 1.0 / frc_a;
+      frc_cr = clamp(frc_r * frc_ia, 0.0, 1.0);
+      frc_cg = clamp(frc_g * frc_ia, 0.0, 1.0);
+      frc_cb = clamp(frc_b * frc_ia, 0.0, 1.0);
+    }
+    let frc_ds = clamp(param("glow_desaturation"), 0.0, 100.0) / 100.0;
+    let frc_lum = frs_luma(frc_cr, frc_cg, frc_cb);
+    let frc_sr = mix(frc_cr, frc_lum, frc_ds);
+    let frc_sg = mix(frc_cg, frc_lum, frc_ds);
+    let frc_sb = mix(frc_cb, frc_lum, frc_ds);
+    let frc_thr = clamp(param("glow_threshold"), 0.0, 100.0) / 100.0;
+    let frc_tr = clamp(frc_thr + param_r("threshold_color"), 0.0, 1.0);
+    let frc_tg = clamp(frc_thr + param_g("threshold_color"), 0.0, 1.0);
+    let frc_tb = clamp(frc_thr + param_b("threshold_color"), 0.0, 1.0);
+    let frc_mr = smoothstep(frc_tr, frc_tr + 0.25, frc_lum);
+    let frc_mg = smoothstep(frc_tg, frc_tg + 0.25, frc_lum);
+    let frc_mb = smoothstep(frc_tb, frc_tb + 0.25, frc_lum);
+    let frc_ar = frc_mr;
+    let frc_ag = frc_mg;
+    let frc_ab = frc_mb;
+    if (param_enum("glow_from_alpha") > 0.5) {
+      let frc_ma = smoothstep(frc_thr, frc_thr + 0.25, frc_a);
+      if (param_enum("glow_from_alpha") < 1.5) {
+        frc_ar = frc_ma; frc_ag = frc_ma; frc_ab = frc_ma;
+      } else {
+        frc_ar = max(frc_mr, frc_ma);
+        frc_ag = max(frc_mg, frc_ma);
+        frc_ab = max(frc_mb, frc_ma);
+      }
+    }
+    r = frc_sr * frc_ar;
+    g = frc_sg * frc_ag;
+    b = frc_sb * frc_ab;
+    a = max(frc_ar, max(frc_ag, frc_ab));
+  } else {
+    r = 0.0; g = 0.0; b = 0.0; a = 0.0;
+  }
+}
+
+// Pass 4: secondary glow source extracted from fr_blur with its own desaturation and threshold.
+pass fr_glow2 : rgba32f {
+  let frd_t = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  if ((frd_t > 0.000001) && (frd_t < 0.999999)) {
+    let frd_r = pass_r("fr_blur", 0.0, 0.0, 0.0, 0.0);
+    let frd_g = pass_g("fr_blur", 0.0, 0.0, 0.0, 0.0);
+    let frd_b = pass_b("fr_blur", 0.0, 0.0, 0.0, 0.0);
+    let frd_a = clamp(pass_a("fr_blur", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    let frd_cr = frd_r;
+    let frd_cg = frd_g;
+    let frd_cb = frd_b;
+    if (frd_a > 0.000001) {
+      let frd_ia = 1.0 / frd_a;
+      frd_cr = clamp(frd_r * frd_ia, 0.0, 1.0);
+      frd_cg = clamp(frd_g * frd_ia, 0.0, 1.0);
+      frd_cb = clamp(frd_b * frd_ia, 0.0, 1.0);
+    }
+    let frd_ds = clamp(param("secondary_desaturation"), 0.0, 100.0) / 100.0;
+    let frd_lum = frs_luma(frd_cr, frd_cg, frd_cb);
+    let frd_sr = mix(frd_cr, frd_lum, frd_ds);
+    let frd_sg = mix(frd_cg, frd_lum, frd_ds);
+    let frd_sb = mix(frd_cb, frd_lum, frd_ds);
+    let frd_thr = clamp(param("secondary_threshold"), 0.0, 100.0) / 100.0;
+    let frd_tr = clamp(frd_thr + param_r("threshold_color"), 0.0, 1.0);
+    let frd_tg = clamp(frd_thr + param_g("threshold_color"), 0.0, 1.0);
+    let frd_tb = clamp(frd_thr + param_b("threshold_color"), 0.0, 1.0);
+    let frd_mr = smoothstep(frd_tr, frd_tr + 0.25, frd_lum);
+    let frd_mg = smoothstep(frd_tg, frd_tg + 0.25, frd_lum);
+    let frd_mb = smoothstep(frd_tb, frd_tb + 0.25, frd_lum);
+    let frd_ar = frd_mr;
+    let frd_ag = frd_mg;
+    let frd_ab = frd_mb;
+    if (param_enum("glow_from_alpha") > 0.5) {
+      let frd_ma = smoothstep(frd_thr, frd_thr + 0.25, frd_a);
+      if (param_enum("glow_from_alpha") < 1.5) {
+        frd_ar = frd_ma; frd_ag = frd_ma; frd_ab = frd_ma;
+      } else {
+        frd_ar = max(frd_mr, frd_ma);
+        frd_ag = max(frd_mg, frd_ma);
+        frd_ab = max(frd_mb, frd_ma);
+      }
+    }
+    r = frd_sr * frd_ar;
+    g = frd_sg * frd_ag;
+    b = frd_sb * frd_ab;
+    a = max(frd_ar, max(frd_ag, frd_ab));
+  } else {
+    r = 0.0; g = 0.0; b = 0.0; a = 0.0;
+  }
+}
+
+shader {
+  let fr_t = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  if (fr_t <= 0.000001) {
+    r = r; g = g; b = b; a = a;
+  } else if (fr_t >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    // Eased progress and midpoint envelope.
+    let fr_u = mix(fr_t, fr_t * fr_t, clamp(param("ease_in"), 0.0, 100.0) / 100.0);
+    let fr_eo = clamp(param("ease_out"), 0.0, 100.0) / 100.0;
+    let fr_em = clamp(param("ease_mid"), 0.0, 100.0) / 100.0;
+    fr_u = mix(fr_u, 1.0 - (1.0 - fr_u) * (1.0 - fr_u), fr_eo);
+    fr_u = mix(fr_u, fr_u * fr_u * (3.0 - 2.0 * fr_u), fr_em);
+    let fr_env = pow(max(4.0 * fr_u * (1.0 - fr_u), 0.0), 1.0 + fr_em);
+
+    // Gate Weave: deterministic drifting offset applied to fr_blur samples.
+    let fr_wx = clamp(param("weave_x"), 0.0, 100.0) / 100.0;
+    let fr_wy = (param_bool("weave_gang") ? clamp(param("weave_x"), 0.0, 100.0) : clamp(param("weave_y"), 0.0, 100.0)) / 100.0;
+    let fr_wspd = clamp(param("weave_speed"), 0.1, 10.0);
+    let fr_wseed = 11.3 + clamp(param("randomize"), 0.0, 100.0) * 0.01;
+    let fr_wph = time * fr_wspd * 1.7;
+    let fr_wdx = (noise1(fr_wph, fr_wseed) - 0.5) * 2.0 * fr_wx * 0.02 * width;
+    let fr_wdy = (noise1(fr_wph + 37.1, fr_wseed + 5.0) - 0.5) * 2.0 * fr_wy * 0.02 * height;
+    let fr_wmode = param_enum("weave_edge_mode");
+    let fr_wwrap = (fr_wmode > 1.5) ? 2.0 : 0.0;
+    let fr_win = (fr_wmode > 0.5) || frs_in(x + fr_wdx, y + fr_wdy);
+    let fr_cr = 0.0;
+    let fr_cg = 0.0;
+    let fr_cb = 0.0;
+    let fr_ca = 0.0;
+    if (fr_win) {
+      fr_cr = clamp(pass_r("fr_blur", fr_wdx, fr_wdy, 0.0, fr_wwrap), 0.0, 1.0);
+      fr_cg = clamp(pass_g("fr_blur", fr_wdx, fr_wdy, 0.0, fr_wwrap), 0.0, 1.0);
+      fr_cb = clamp(pass_b("fr_blur", fr_wdx, fr_wdy, 0.0, fr_wwrap), 0.0, 1.0);
+      fr_ca = clamp(pass_a("fr_blur", fr_wdx, fr_wdy, 0.0, fr_wwrap), 0.0, 1.0);
+    }
+
+    // Primary glow: bounded 3x3 taps (weights 4/2/1 over 16), per-channel radii scaled by the envelope.
+    let fr_grad = clamp(param("glow_radius"), 1.0, 200.0) * fr_env;
+    let fr_rx = clamp(param("glow_radius_x"), 0.1, 4.0);
+    let fr_ry = clamp(param("glow_radius_y"), 0.1, 4.0);
+    let fr_ind = param_bool("rgb_independent");
+    let fr_gxr = fr_grad * fr_rx * (fr_ind ? clamp(param("red_scale"), 0.25, 4.0) : 1.0);
+    let fr_gyr = fr_grad * fr_ry * (fr_ind ? clamp(param("red_scale"), 0.25, 4.0) : 1.0);
+    let fr_gxg = fr_grad * fr_rx * (fr_ind ? clamp(param("green_scale"), 0.25, 4.0) : 1.0);
+    let fr_gyg = fr_grad * fr_ry * (fr_ind ? clamp(param("green_scale"), 0.25, 4.0) : 1.0);
+    let fr_gxb = fr_grad * fr_rx * (fr_ind ? clamp(param("blue_scale"), 0.25, 4.0) : 1.0);
+    let fr_gyb = fr_grad * fr_ry * (fr_ind ? clamp(param("blue_scale"), 0.25, 4.0) : 1.0);
+    let fr_get = param_enum_is("glow_edge_handling", "Transparent");
+    let fr_gwrap = param_enum_is("glow_edge_handling", "Reflect") ? 2.0 : 0.0;
+    let fr_ar = 0.0;
+    let fr_ag = 0.0;
+    let fr_ab = 0.0;
+    for (let fr_i = -1.0; fr_i <= 1.0; fr_i += 1.0) {
+      for (let fr_j = -1.0; fr_j <= 1.0; fr_j += 1.0) {
+        let fr_w = ((fr_i == 0.0) ? 2.0 : 1.0) * ((fr_j == 0.0) ? 2.0 : 1.0) / 16.0;
+        let fr_oxr = fr_j * fr_gxr;
+        let fr_oyr = fr_i * fr_gyr;
+        if (!fr_get || frs_in(x + fr_oxr, y + fr_oyr)) {
+          fr_ar += fr_w * pass_r("fr_glow", fr_oxr, fr_oyr, 0.0, fr_gwrap);
+        }
+        let fr_oxg = fr_j * fr_gxg;
+        let fr_oyg = fr_i * fr_gyg;
+        if (!fr_get || frs_in(x + fr_oxg, y + fr_oyg)) {
+          fr_ag += fr_w * pass_g("fr_glow", fr_oxg, fr_oyg, 0.0, fr_gwrap);
+        }
+        let fr_oxb = fr_j * fr_gxb;
+        let fr_oyb = fr_i * fr_gyb;
+        if (!fr_get || frs_in(x + fr_oxb, y + fr_oyb)) {
+          fr_ab += fr_w * pass_b("fr_glow", fr_oxb, fr_oyb, 0.0, fr_gwrap);
+        }
+      }
+    }
+    let fr_gi = clamp(param("glow_intensity"), 0.0, 400.0) / 100.0 * fr_env;
+    let fr_gr = fr_ar * param_r("glow_color") * fr_gi;
+    let fr_gg = fr_ag * param_g("glow_color") * fr_gi;
+    let fr_gb = fr_ab * param_b("glow_color") * fr_gi;
+    let fr_gmax = max(fr_gr, max(fr_gg, fr_gb));
+    let fr_mat = pass_a("fr_glow", 0.0, 0.0, 0.0, 0.0);
+
+    // Secondary glow: bounded 5-tap cross (weights 2-1-1-1-1 over 6) on fr_glow2.
+    let fr_slink = param_bool("link_secondary");
+    let fr_si = (fr_slink ? clamp(param("glow_intensity"), 0.0, 400.0) : clamp(param("secondary_intensity"), 0.0, 400.0)) / 100.0 * fr_env;
+    let fr_srad = clamp(param("secondary_radius"), 1.0, 400.0) * fr_env;
+    let fr_sdx = fr_srad * clamp(param("secondary_radius_x"), 0.1, 4.0);
+    let fr_sdy = fr_srad * clamp(param("secondary_radius_y"), 0.1, 4.0);
+    let fr_sar = 0.0;
+    let fr_sag = 0.0;
+    let fr_sab = 0.0;
+    for (let fr_k = 0.0; fr_k < 5.0; fr_k += 1.0) {
+      let fr_ktx = 0.0;
+      let fr_kty = 0.0;
+      let fr_kw = 0.16666667;
+      if (fr_k < 0.5) { fr_kw = 0.33333333; }
+      else if (fr_k < 1.5) { fr_ktx = -1.0; }
+      else if (fr_k < 2.5) { fr_ktx = 1.0; }
+      else if (fr_k < 3.5) { fr_kty = -1.0; }
+      else { fr_kty = 1.0; }
+      let fr_sox = fr_ktx * fr_sdx;
+      let fr_soy = fr_kty * fr_sdy;
+      if (!fr_get || frs_in(x + fr_sox, y + fr_soy)) {
+        fr_sar += fr_kw * pass_r("fr_glow2", fr_sox, fr_soy, 0.0, fr_gwrap);
+        fr_sag += fr_kw * pass_g("fr_glow2", fr_sox, fr_soy, 0.0, fr_gwrap);
+        fr_sab += fr_kw * pass_b("fr_glow2", fr_sox, fr_soy, 0.0, fr_gwrap);
+      }
+    }
+    let fr_sr = fr_sar * param_r("secondary_color") * fr_si;
+    let fr_sg = fr_sag * param_g("secondary_color") * fr_si;
+    let fr_sb = fr_sab * param_b("secondary_color") * fr_si;
+    let fr_smax = max(fr_sr, max(fr_sg, fr_sb));
+
+    if (param_enum_is("view", "Glow")) {
+      r = clamp(fr_gr + fr_sr, 0.0, 1.0);
+      g = clamp(fr_gg + fr_sg, 0.0, 1.0);
+      b = clamp(fr_gb + fr_sb, 0.0, 1.0);
+      a = 1.0;
+    } else if (param_enum_is("view", "Threshold")) {
+      let fr_vmt = clamp(fr_mat, 0.0, 1.0);
+      r = fr_vmt; g = fr_vmt; b = fr_vmt; a = 1.0;
+    } else if (param_enum_is("view", "Source")) {
+      r = clamp(fr_cr, 0.0, fr_ca);
+      g = clamp(fr_cg, 0.0, fr_ca);
+      b = clamp(fr_cb, 0.0, fr_ca);
+      a = fr_ca;
+    } else {
+      // Film Grunge (procedural, deterministic): masks build an affine transform Grunge(c) = c * fr_dkA + fr_ltB.
+      let fr_grseed = clamp(param("randomize"), 0.0, 100.0) * 0.37 + 5.7;
+      let fr_dkA = 1.0;
+      let fr_ltB = 0.0;
+
+      // Dirt: jittered spots on a quantized grid.
+      let fr_dcell = max(clamp(param("dirt_size"), 0.5, 20.0) * 0.0035 * min(width, height), 2.0);
+      let fr_dux = x / fr_dcell;
+      let fr_duy = y / fr_dcell;
+      let fr_dcx = floor(fr_dux);
+      let fr_dcy = floor(fr_duy);
+      let fr_dh1 = hash2(fr_dcx + fr_grseed, fr_dcy + fr_grseed * 1.7);
+      let fr_dcmx = 0.5 + 0.3 * (hash2(fr_dcx + 17.0, fr_dcy + fr_grseed) - 0.5);
+      let fr_dcmy = 0.5 + 0.3 * (hash2(fr_dcx + fr_grseed, fr_dcy + 23.0) - 0.5);
+      let fr_dd = hypot(fract(fr_dux) - fr_dcmx, fract(fr_duy) - fr_dcmy);
+      let fr_dm = ((fr_dh1 < clamp(param("dirt_amount"), 0.0, 100.0) / 100.0 * 0.6) ? (smoothstep(0.32, 0.10, fr_dd) * clamp(param("dirt_opacity"), 0.0, 100.0) / 100.0) : 0.0) * fr_env;
+      fr_dkA = fr_dkA * (1.0 - fr_dm);
+      fr_ltB = fr_ltB * (1.0 - fr_dm) + (param_enum_is("dirt_type", "Negative (White)") ? fr_ca * fr_dm : 0.0);
+
+      // Hair: one curved-looking line segment per grid cell.
+      let fr_hcell = max(clamp(param("hair_size"), 0.5, 20.0) * 0.008 * min(width, height), 4.0) * 1.6;
+      let fr_hux = x / fr_hcell;
+      let fr_huy = y / fr_hcell;
+      let fr_hcx = floor(fr_hux);
+      let fr_hcy = floor(fr_huy);
+      let fr_hh1 = hash2(fr_hcx + 3.0 + fr_grseed, fr_hcy + 7.0 + fr_grseed);
+      let fr_hax = 0.2 + 0.6 * hash2(fr_hcx + 11.0, fr_hcy + fr_grseed);
+      let fr_hay = 0.08 + 0.12 * hash2(fr_hcx + fr_grseed, fr_hcy + 13.0);
+      let fr_hbx = 0.2 + 0.6 * hash2(fr_hcx + 19.0, fr_hcy + fr_grseed);
+      let fr_hby = 0.80 + 0.12 * hash2(fr_hcx + fr_grseed, fr_hcy + 29.0);
+      let fr_hds = frs_seg(fract(fr_hux), fract(fr_huy), fr_hax, fr_hay, fr_hbx, fr_hby);
+      let fr_hm = ((fr_hh1 < clamp(param("hair_amount"), 0.0, 100.0) / 100.0 * 0.5) ? (smoothstep(0.05, 0.012, fr_hds) * clamp(param("hair_opacity"), 0.0, 100.0) / 100.0) : 0.0) * fr_env;
+      fr_dkA = fr_dkA * (1.0 - fr_hm);
+      fr_ltB = fr_ltB * (1.0 - fr_hm) + (param_enum_is("hair_type", "Negative (White)") ? fr_ca * fr_hm : 0.0);
+
+      // Scratches: vertical lines with length, variance and noise erosion, re-seeded every second frame.
+      let fr_scw = max(clamp(param("scratches_width"), 0.5, 20.0) * 0.004 * min(width, height), 2.0) * 4.0;
+      let fr_sfb = floor(frame * 0.5);
+      let fr_scol = floor(x / fr_scw);
+      let fr_shh = hash2(fr_scol + fr_grseed, fr_sfb + 3.0);
+      let fr_sctr = (fr_scol + 0.25 + 0.5 * hash2(fr_scol + 5.0, fr_sfb + fr_grseed)) * fr_scw;
+      let fr_shw = max(clamp(param("scratches_width"), 0.5, 20.0) * 0.002 * min(width, height), 0.6) * (0.5 + 0.5 * hash2(fr_scol + fr_sfb, fr_grseed + 9.0));
+      let fr_shx = 1.0 - smoothstep(fr_shw * 0.35, fr_shw, abs(x - fr_sctr));
+      let fr_slen = clamp(param("scratches_length"), 0.0, 100.0) / 100.0;
+      let fr_svar = clamp(param("scratches_variance"), 0.0, 100.0) / 100.0;
+      let fr_sy0 = hash2(fr_scol + 13.0, fr_sfb + fr_grseed) * max(1.0 - fr_slen, 0.0) * height * (1.0 - 0.5 * fr_svar);
+      let fr_sy1 = fr_sy0 + max(fr_slen * height * (1.0 - 0.5 * fr_svar * hash2(fr_scol + 17.0, fr_sfb + 2.0)), 2.0);
+      let fr_svy = smoothstep(fr_sy0, fr_sy0 + 3.0, y) * (1.0 - smoothstep(fr_sy1 - 3.0, fr_sy1, y));
+      let fr_sro = clamp(param("scratches_roughness"), 0.0, 100.0) / 100.0;
+      let fr_srn = noise2(x * 0.35, y * 0.06 + fr_sfb * 3.1, fr_grseed + 4.0);
+      let fr_srg = (fr_sro > 0.0001) ? smoothstep(0.15, 0.15 + 0.5 * fr_sro, fr_srn) : 1.0;
+      let fr_sm = ((fr_shh < clamp(param("scratches_amount"), 0.0, 100.0) / 100.0 * 0.45) ? (fr_shx * fr_svy * fr_srg * clamp(param("scratches_opacity"), 0.0, 100.0) / 100.0) : 0.0) * fr_env;
+      fr_dkA = fr_dkA * (1.0 - fr_sm);
+      fr_ltB = fr_ltB * (1.0 - fr_sm) + (param_enum_is("scratches_type", "Negative (White)") ? fr_ca * fr_sm : 0.0);
+
+      // Stains: low-frequency FBM blotches.
+      let fr_stf = 1.5 / max(clamp(param("stains_size"), 0.5, 20.0), 0.5);
+      let fr_stn = fbm2(x / max(width, 1.0) * fr_stf * 2.0 + fr_grseed * 0.31, y / max(height, 1.0) * fr_stf * 2.0 + fr_grseed * 0.57, fr_grseed + 11.0, 3.0);
+      let fr_sthr = 0.88 - clamp(param("stains_amount"), 0.0, 100.0) / 100.0 * 0.65;
+      let fr_stm = smoothstep(fr_sthr, fr_sthr + 0.22, fr_stn) * clamp(param("stains_opacity"), 0.0, 100.0) / 100.0 * fr_env;
+      fr_dkA = fr_dkA * (1.0 - fr_stm);
+      fr_ltB = fr_ltB * (1.0 - fr_stm) + (param_enum_is("stains_type", "Negative (White)") ? fr_ca * fr_stm : 0.0);
+
+      // Splotches: higher-frequency FBM marks.
+      let fr_spf = 5.0 / max(clamp(param("splotches_size"), 0.5, 20.0), 0.5);
+      let fr_spn = fbm2(x / max(width, 1.0) * fr_spf + fr_grseed * 0.47, y / max(height, 1.0) * fr_spf + fr_grseed * 0.23, fr_grseed + 17.0, 2.0);
+      let fr_spthr = 0.88 - clamp(param("splotches_amount"), 0.0, 100.0) / 100.0 * 0.6;
+      let fr_spm = smoothstep(fr_spthr, fr_spthr + 0.18, fr_spn) * clamp(param("splotches_opacity"), 0.0, 100.0) / 100.0 * fr_env;
+      fr_dkA = fr_dkA * (1.0 - fr_spm);
+      fr_ltB = fr_ltB * (1.0 - fr_spm) + (param_enum_is("splotches_type", "Negative (White)") ? fr_ca * fr_spm : 0.0);
+
+      // Pre/Post Film Grunge: grunge(base) then glow (Post) or glow(base) then grunge (Pre).
+      let fr_pre = param_enum_is("pre_post", "Pre Film Grunge");
+      let fr_xr = fr_pre ? fr_cr : fr_cr * fr_dkA + fr_ltB;
+      let fr_xg = fr_pre ? fr_cg : fr_cg * fr_dkA + fr_ltB;
+      let fr_xb = fr_pre ? fr_cb : fr_cb * fr_dkA + fr_ltB;
+
+      // Glow composite (primary then secondary), apply mode + under-source weights.
+      let fr_un1 = clamp(param("glow_under_source"), 0.0, 100.0) / 100.0;
+      let fr_sun = clamp(param("secondary_under_source"), 0.0, 100.0) / 100.0;
+      let fr_boost = clamp(param("glow_boost_alpha"), 0.0, 100.0) / 100.0;
+      let fr_am = param_enum("glow_apply_mode");
+      let fr_por = frs_blend(fr_xr, fr_gr, fr_am);
+      let fr_pog = frs_blend(fr_xg, fr_gg, fr_am);
+      let fr_pob = frs_blend(fr_xb, fr_gb, fr_am);
+      let fr_pur = fr_xr + fr_gr * (1.0 - fr_ca);
+      let fr_pug = fr_xg + fr_gg * (1.0 - fr_ca);
+      let fr_pub = fr_xb + fr_gb * (1.0 - fr_ca);
+      let fr_ppr = mix(fr_por, fr_pur, fr_un1);
+      let fr_ppg = mix(fr_pog, fr_pug, fr_un1);
+      let fr_ppb = mix(fr_pob, fr_pub, fr_un1);
+      let fr_sor = frs_blend(fr_ppr, fr_sr, fr_am);
+      let fr_sog = frs_blend(fr_ppg, fr_sg, fr_am);
+      let fr_sob = frs_blend(fr_ppb, fr_sb, fr_am);
+      let fr_sur = fr_ppr + fr_sr * (1.0 - fr_ca);
+      let fr_sug = fr_ppg + fr_sg * (1.0 - fr_ca);
+      let fr_sub = fr_ppb + fr_sb * (1.0 - fr_ca);
+      let fr_qr = mix(fr_sor, fr_sur, fr_sun);
+      let fr_qg = mix(fr_sog, fr_sug, fr_sun);
+      let fr_qb = mix(fr_sob, fr_sub, fr_sun);
+      let fr_yr = fr_pre ? (fr_qr * fr_dkA + fr_ltB) : fr_qr;
+      let fr_yg = fr_pre ? (fr_qg * fr_dkA + fr_ltB) : fr_qg;
+      let fr_yb = fr_pre ? (fr_qb * fr_dkA + fr_ltB) : fr_qb;
+      let fr_outa = clamp(fr_ca + (fr_gmax * (fr_boost + (1.0 - fr_boost) * fr_un1) + fr_smax * (fr_boost + (1.0 - fr_boost) * fr_sun)) * (1.0 - clamp(fr_ca, 0.0, 1.0)), 0.0, 1.0);
+
+      // Vignette Group: colored, distorted, rotatable soft vignette weighted by the envelope.
+      let fr_vop = clamp(param("vignette_opacity"), 0.0, 100.0) / 100.0 * fr_env;
+      if (fr_vop > 0.0001) {
+        let fr_vx = (x - param_x("vignette_position") * (width - 1.0)) / max(width, 1.0) * 2.0;
+        let fr_vy = (y - param_y("vignette_position") * (height - 1.0)) / max(height, 1.0) * 2.0;
+        let fr_var = clamp(param("aspect_ratio"), -100.0, 100.0) / 100.0;
+        let fr_vax = fr_vx / (1.0 + 0.6 * fr_var);
+        let fr_vay = fr_vy / (1.0 - 0.6 * fr_var);
+        let fr_vrot = radians(clamp(param("vignette_rotation"), -180.0, 180.0));
+        let fr_vrx = fr_vax * cos(fr_vrot) + fr_vay * sin(fr_vrot);
+        let fr_vry = -fr_vax * sin(fr_vrot) + fr_vay * cos(fr_vrot);
+        let fr_vdist = clamp(param("vignette_distortion"), 0.0, 100.0) / 100.0;
+        let fr_vdsz = clamp(param("distortion_size"), 0.0, 100.0) / 100.0 * 4.0 + 0.5;
+        let fr_vrs = clamp(param("vignette_randomize"), 0.0, 100.0) * 0.13 + 31.0;
+        let fr_vpx = fr_vrx + (fbm2(fr_vrx * fr_vdsz + fr_vrs, fr_vry * fr_vdsz + 3.3, fr_vrs, 2.0) - 0.5) * fr_vdist * 0.8;
+        let fr_vpy = fr_vry + (fbm2(fr_vrx * fr_vdsz + 8.8, fr_vry * fr_vdsz + fr_vrs, fr_vrs + 7.0, 2.0) - 0.5) * fr_vdist * 0.8;
+        let fr_vr = clamp(param("vignette_roundness"), 0.0, 100.0) / 100.0;
+        let fr_vd = mix(max(abs(fr_vpx), abs(fr_vpy)), hypot(fr_vpx, fr_vpy), fr_vr);
+        let fr_vsz = clamp(param("vignette_size"), 0.0, 200.0) / 100.0;
+        let fr_vsf = 0.02 + clamp(param("vignette_softness"), 0.0, 100.0) / 100.0 * 0.9;
+        let fr_vm = smoothstep(max(fr_vsz - fr_vsf * 0.35, 0.0), fr_vsz + fr_vsf, fr_vd) * fr_vop;
+        fr_yr = mix(fr_yr, param_r("vignette_color") * fr_ca, fr_vm);
+        fr_yg = mix(fr_yg, param_g("vignette_color") * fr_ca, fr_vm);
+        fr_yb = mix(fr_yb, param_b("vignette_color") * fr_ca, fr_vm);
+      }
+
+      // Grain Group: deterministic hashed/value-noise grain with luminance response.
+      if (param_bool("grain_enable")) {
+        let fr_gz = max(clamp(param("grain_size"), 1.0, 20.0), 1.0);
+        let fr_gsof = clamp(param("grain_softness"), 0.0, 100.0) / 100.0;
+        let fr_gsh = fr_grseed + floor(frame) * 0.37;
+        let fr_gb1 = mix(hash2(floor(x / fr_gz), floor(y / fr_gz) + fr_gsh), noise2(x / fr_gz * 0.33, y / fr_gz * 0.33, fr_gsh), fr_gsof) - 0.5;
+        let fr_gb2 = mix(hash2(floor(x / fr_gz) + 13.0, floor(y / fr_gz) + fr_gsh + 7.0), noise2(x / fr_gz * 0.33 + 5.1, y / fr_gz * 0.33, fr_gsh + 3.0), fr_gsof) - 0.5;
+        let fr_gb3 = mix(hash2(floor(x / fr_gz) + 29.0, floor(y / fr_gz) + fr_gsh + 11.0), noise2(x / fr_gz * 0.33, y / fr_gz * 0.33 + 9.7, fr_gsh + 6.0), fr_gsof) - 0.5;
+        let fr_gl = (fr_outa > 0.0001) ? clamp((0.2126 * fr_yr + 0.7152 * fr_yg + 0.0722 * fr_yb) / fr_outa, 0.0, 1.0) : 0.5;
+        let fr_gpos = clamp(param("response_position"), 0.0, 100.0) / 100.0;
+        let fr_grange = clamp(param("response_range"), 0.0, 100.0) / 100.0;
+        let fr_gmin = clamp(param("response_minimum"), 0.0, 100.0) / 100.0;
+        let fr_gresp = clamp(fr_gmin + fr_grange * max(1.0 - abs(fr_gl - fr_gpos) * 2.0, 0.0), 0.0, 1.0) * fr_env;
+        let fr_gmono = param_bool("grain_monochrome");
+        let fr_gdr = (fr_gmono ? fr_gb1 : fr_gb1) * 0.45 * clamp(param("red_amount"), 0.0, 100.0) / 100.0 * fr_gresp * fr_outa;
+        let fr_gdg = (fr_gmono ? fr_gb1 : fr_gb2) * 0.45 * clamp(param("green_amount"), 0.0, 100.0) / 100.0 * fr_gresp * fr_outa;
+        let fr_gdb = (fr_gmono ? fr_gb1 : fr_gb3) * 0.45 * clamp(param("blue_amount"), 0.0, 100.0) / 100.0 * fr_gresp * fr_outa;
+        fr_yr = clamp(fr_yr + fr_gdr, 0.0, fr_outa);
+        fr_yg = clamp(fr_yg + fr_gdg, 0.0, fr_outa);
+        fr_yb = clamp(fr_yb + fr_gdb, 0.0, fr_outa);
+      }
+
+      // Flicker Group: deterministic exposure jitter per frame.
+      let fr_fla = clamp(param("flicker_amount"), 0.0, 100.0) / 100.0;
+      if (fr_fla > 0.0001) {
+        let fr_fls = clamp(param("flicker_speed"), 0.1, 20.0);
+        let fr_flv = (noise1(round(frame) * fr_fls * 1.3 + fr_grseed, fr_grseed + 21.0) - 0.5) * 2.0;
+        let fr_flg = 1.0 + fr_flv * fr_fla * 0.35 * fr_env;
+        fr_yr = clamp(fr_yr * fr_flg, 0.0, fr_outa);
+        fr_yg = clamp(fr_yg * fr_flg, 0.0, fr_outa);
+        fr_yb = clamp(fr_yb * fr_flg, 0.0, fr_outa);
+      }
+
+      // Color Correct Group (weighted by the midpoint envelope).
+      let fr_hue = clamp(param("hue"), -180.0, 180.0);
+      let fr_sat = clamp(param("saturation"), 0.0, 400.0) / 100.0;
+      let fr_bri = clamp(param("brightness"), -100.0, 100.0) / 100.0;
+      let fr_con = clamp(param("contrast"), 0.0, 400.0) / 100.0;
+      let fr_gam = clamp(param("gamma"), 0.1, 4.0);
+      let fr_tmp = clamp(param("temperature"), -100.0, 100.0) / 100.0;
+      let fr_cm = clamp(param("cyan_magenta"), -100.0, 100.0) / 100.0;
+      let fr_grr = clamp(param("red"), 0.0, 400.0) / 100.0;
+      let fr_ggr = clamp(param("green"), 0.0, 400.0) / 100.0;
+      let fr_gbr = clamp(param("blue"), 0.0, 400.0) / 100.0;
+      let fr_gok = (abs(fr_hue) > 0.0001) || (abs(fr_sat - 1.0) > 0.0001) || (abs(fr_bri) > 0.0001) || (abs(fr_con - 1.0) > 0.0001) || (abs(fr_gam - 1.0) > 0.0001) || (abs(fr_tmp) > 0.0001) || (abs(fr_cm) > 0.0001) || (abs(fr_grr - 1.0) > 0.0001) || (abs(fr_ggr - 1.0) > 0.0001) || (abs(fr_gbr - 1.0) > 0.0001);
+      if (fr_gok && (fr_outa > 0.000001)) {
+        let fr_ia = 1.0 / fr_outa;
+        let fr_xr2 = clamp(fr_yr * fr_ia, 0.0, 1.0) * fr_grr * (1.0 + 0.20 * fr_tmp) + 0.10 * fr_cm;
+        let fr_xg2 = clamp(fr_yg * fr_ia, 0.0, 1.0) * fr_ggr - 0.10 * fr_cm;
+        let fr_xb2 = clamp(fr_yb * fr_ia, 0.0, 1.0) * fr_gbr * (1.0 - 0.20 * fr_tmp) + 0.10 * fr_cm;
+        let fr_luma = 0.213 * fr_xr2 + 0.715 * fr_xg2 + 0.072 * fr_xb2;
+        fr_xr2 = mix(fr_luma, fr_xr2, fr_sat);
+        fr_xg2 = mix(fr_luma, fr_xg2, fr_sat);
+        fr_xb2 = mix(fr_luma, fr_xb2, fr_sat);
+        if (abs(fr_hue) > 0.0001) {
+          let fr_ha = radians(fr_hue);
+          let fr_hc = cos(fr_ha);
+          let fr_hs = sin(fr_ha);
+          let fr_hr = (0.213 + fr_hc * 0.787 - fr_hs * 0.213) * fr_xr2 + (0.715 - fr_hc * 0.715 - fr_hs * 0.715) * fr_xg2 + (0.072 - fr_hc * 0.072 + fr_hs * 0.928) * fr_xb2;
+          let fr_hg = (0.213 - fr_hc * 0.213 + fr_hs * 0.143) * fr_xr2 + (0.715 + fr_hc * 0.285 + fr_hs * 0.140) * fr_xg2 + (0.072 - fr_hc * 0.072 - fr_hs * 0.283) * fr_xb2;
+          let fr_hb = (0.213 - fr_hc * 0.213 - fr_hs * 0.787) * fr_xr2 + (0.715 - fr_hc * 0.715 + fr_hs * 0.715) * fr_xg2 + (0.072 + fr_hc * 0.928 + fr_hs * 0.072) * fr_xb2;
+          fr_xr2 = fr_hr;
+          fr_xg2 = fr_hg;
+          fr_xb2 = fr_hb;
+        }
+        fr_xr2 = (fr_xr2 + fr_bri - 0.5) * fr_con + 0.5;
+        fr_xg2 = (fr_xg2 + fr_bri - 0.5) * fr_con + 0.5;
+        fr_xb2 = (fr_xb2 + fr_bri - 0.5) * fr_con + 0.5;
+        fr_xr2 = pow(max(fr_xr2, 0.0), 1.0 / fr_gam);
+        fr_xg2 = pow(max(fr_xg2, 0.0), 1.0 / fr_gam);
+        fr_xb2 = pow(max(fr_xb2, 0.0), 1.0 / fr_gam);
+        fr_yr = mix(fr_yr, clamp(fr_xr2, 0.0, 1.0) * fr_outa, fr_env);
+        fr_yg = mix(fr_yg, clamp(fr_xg2, 0.0, 1.0) * fr_outa, fr_env);
+        fr_yb = mix(fr_yb, clamp(fr_xb2, 0.0, 1.0) * fr_outa, fr_env);
+      }
+      a = fr_outa;
+      r = clamp(fr_yr, 0.0, fr_outa);
+      g = clamp(fr_yg, 0.0, fr_outa);
+      b = clamp(fr_yb, 0.0, fr_outa);
+    }
+  }
+}

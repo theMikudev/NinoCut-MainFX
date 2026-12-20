@@ -1,0 +1,266 @@
+// TextureMicro - NinoCut MainFX (v3)
+// Clean-room remake of Boris FX Sapphire 2027 TextureMicro (S_TextureMicro) from public documentation.
+// Fine micro-texture: up to 12 octaves of anisotropic 3D value noise evolving over time (Details, Boil Speed,
+// Shift Start/Speed), Threshold black clamp, five-stop ramp, grade, combine and mask. No sampling loops beyond octaves.
+output rgba8;
+
+fn mi_ramp(a0, a1, a2, a3, a4, tt, f1, f2, f3) =
+  ((f1 < 0.5) && (f2 < 0.5) && (f3 < 0.5)) ? mix(a0, a4, tt) :
+  ((f1 > 0.5) && (f2 < 0.5) && (f3 < 0.5)) ? ((tt < 0.5) ? mix(a0, a1, tt * 2.0) : mix(a1, a4, (tt - 0.5) * 2.0)) :
+  ((f1 < 0.5) && (f2 > 0.5) && (f3 < 0.5)) ? ((tt < 0.5) ? mix(a0, a2, tt * 2.0) : mix(a2, a4, (tt - 0.5) * 2.0)) :
+  ((f1 < 0.5) && (f2 < 0.5) && (f3 > 0.5)) ? ((tt < 0.5) ? mix(a0, a3, tt * 2.0) : mix(a3, a4, (tt - 0.5) * 2.0)) :
+  (f3 < 0.5) ? ((tt < 0.33333334) ? mix(a0, a1, tt * 3.0) : ((tt < 0.6666667) ? mix(a1, a2, (tt - 0.33333334) * 3.0) : mix(a2, a4, (tt - 0.6666667) * 3.0))) :
+  (f2 < 0.5) ? ((tt < 0.33333334) ? mix(a0, a1, tt * 3.0) : ((tt < 0.6666667) ? mix(a1, a3, (tt - 0.33333334) * 3.0) : mix(a3, a4, (tt - 0.6666667) * 3.0))) :
+  (f1 < 0.5) ? ((tt < 0.33333334) ? mix(a0, a2, tt * 3.0) : ((tt < 0.6666667) ? mix(a2, a3, (tt - 0.33333334) * 3.0) : mix(a3, a4, (tt - 0.6666667) * 3.0))) :
+  ((tt < 0.25) ? mix(a0, a1, tt * 4.0) : ((tt < 0.5) ? mix(a1, a2, (tt - 0.25) * 4.0) : ((tt < 0.75) ? mix(a2, a3, (tt - 0.5) * 4.0) : mix(a3, a4, (tt - 0.75) * 4.0))));
+
+// Pass 1-3: optional Mask input -> monochrome matte (Luma of straight RGB, or Alpha), 5-tap separable blur.
+pass mi_mask_prep : rgba32f {
+  let mi_mp = 0.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    let mi_mpa = clamp(input_a("mask", x, y, 0.0, 0.0), 0.0, 1.0);
+    if (param_enum_is("mask_use", "Alpha")) {
+      mi_mp = mi_mpa;
+    } else {
+      let mi_minv = (mi_mpa > 0.00001) ? (1.0 / mi_mpa) : 0.0;
+      let mi_mr = clamp(input_r("mask", x, y, 0.0, 0.0) * mi_minv, 0.0, 1.0);
+      let mi_mg = clamp(input_g("mask", x, y, 0.0, 0.0) * mi_minv, 0.0, 1.0);
+      let mi_mb = clamp(input_b("mask", x, y, 0.0, 0.0) * mi_minv, 0.0, 1.0);
+      mi_mp = clamp(0.2126 * mi_mr + 0.7152 * mi_mg + 0.0722 * mi_mb, 0.0, 1.0);
+    }
+  }
+  r = mi_mp;
+  g = mi_mp;
+  b = mi_mp;
+  a = 1.0;
+}
+
+pass mi_mask_h : rgba32f {
+  let mi_mhs = clamp(param("blur_mask"), 0.0, 100.0);
+  let mi_mha = 0.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    if (mi_mhs < 0.0001) {
+      mi_mha = pass_r("mi_mask_prep", 0.0, 0.0, 1.0, 0.0);
+    } else {
+      let mi_mhw = 0.0;
+      for (let mi_mhi = -2.0; mi_mhi <= 2.0; mi_mhi = mi_mhi + 1.0) {
+        let mi_mhwt = exp(-0.5 * mi_mhi * mi_mhi);
+        mi_mhw = mi_mhw + mi_mhwt;
+        mi_mha = mi_mha + mi_mhwt * pass_r("mi_mask_prep", mi_mhi * mi_mhs, 0.0, 1.0, 0.0);
+      }
+      mi_mha = mi_mha / max(mi_mhw, 0.000001);
+    }
+  }
+  r = clamp(mi_mha, 0.0, 1.0);
+  g = clamp(mi_mha, 0.0, 1.0);
+  b = clamp(mi_mha, 0.0, 1.0);
+  a = 1.0;
+}
+
+pass mi_mask_v : rgba32f {
+  let mi_mvs = clamp(param("blur_mask"), 0.0, 100.0);
+  let mi_mva = 0.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    if (mi_mvs < 0.0001) {
+      mi_mva = pass_r("mi_mask_h", 0.0, 0.0, 1.0, 0.0);
+    } else {
+      let mi_mvw = 0.0;
+      for (let mi_mvi = -2.0; mi_mvi <= 2.0; mi_mvi = mi_mvi + 1.0) {
+        let mi_mvwt = exp(-0.5 * mi_mvi * mi_mvi);
+        mi_mvw = mi_mvw + mi_mvwt;
+        mi_mva = mi_mva + mi_mvwt * pass_r("mi_mask_h", 0.0, mi_mvi * mi_mvs, 1.0, 0.0);
+      }
+      mi_mva = mi_mva / max(mi_mvw, 0.000001);
+    }
+  }
+  r = clamp(mi_mva, 0.0, 1.0);
+  g = clamp(mi_mva, 0.0, 1.0);
+  b = clamp(mi_mva, 0.0, 1.0);
+  a = 1.0;
+}
+
+shader {
+  let mi_sr = r;
+  let mi_sg = g;
+  let mi_sb = b;
+  let mi_sa = clamp(a, 0.0, 1.0);
+  let mi_w = max(width, 1.0);
+  let mi_h = max(height, 1.0);
+  let mi_min = min(mi_w, mi_h);
+  let mi_shiftx = clamp(param_x("shift_start"), -100.0, 100.0) + clamp(param_x("shift_speed"), -64.0, 64.0) * time;
+  let mi_shifty = clamp(param_y("shift_start"), -100.0, 100.0) + clamp(param_y("shift_speed"), -64.0, 64.0) * time;
+  let mi_ux = (x - (mi_w - 1.0) * 0.5) / mi_min + mi_shiftx;
+  let mi_uy = (y - (mi_h - 1.0) * 0.5) / mi_min + mi_shifty;
+
+  // Bounded multi-octave 3D fBm: base frequency clamped so the finest octave keeps ~2 px wavelength.
+  let mi_oct = clamp(floor(param("octaves") + 0.5), 1.0, 12.0);
+  let mi_fmax = 0.5 * mi_min / pow(2.0, mi_oct - 1.0);
+  let mi_fbase = clamp(min(clamp(param("frequency"), 0.01, 100.0), mi_fmax), 0.001, 100.0);
+  let mi_relx = clamp(param("frequency_rel_x"), 0.01, 100.0);
+  let mi_seed = clamp(param("seed"), 0.0, 10000.0) * 53.0 + 3.0;
+  let mi_det = clamp(param("details"), 0.0, 1.0);
+  let mi_boil = clamp(param("boil_speed"), -32.0, 32.0);
+  let mi_tz = mi_boil * time;
+  let mi_pers = 0.5 + 0.3 * mi_det;
+  let mi_den = max(mi_oct - 1.0, 1.0);
+  let mi_acc = 0.0;
+  let mi_amps = 0.0;
+  let mi_amp = 1.0;
+  let mi_frq = mi_fbase;
+  for (let mi_i = 0.0; mi_i < mi_oct; mi_i += 1.0) {
+    let mi_qx = mi_ux * mi_frq * mi_relx;
+    let mi_qy = mi_uy * mi_frq;
+    let mi_qz = mi_tz * (0.25 + 1.15 * mi_det * (mi_i / mi_den)) + mi_i * 5.37;
+    mi_acc = mi_acc + mi_amp * noise3(mi_qx, mi_qy, mi_qz, mi_seed + mi_i * 17.31);
+    mi_amps = mi_amps + mi_amp;
+    mi_amp = mi_amp * mi_pers;
+    mi_frq = mi_frq * 2.0;
+  }
+  let mi_n = clamp((mi_acc / max(mi_amps, 0.0001) - 0.5) * 2.05 + 0.5, 0.0, 1.0);
+
+  // Threshold: clamp values below Threshold to black, then smoothstep-remap the remaining range to 0..1.
+  let mi_thr = clamp(param("threshold"), 0.0, 1.5);
+  let mi_t = 0.0;
+  if (mi_thr < 0.999) {
+    let mi_cut = clamp((mi_n - mi_thr) / max(1.0 - mi_thr, 0.001), 0.0, 1.0);
+    mi_t = mi_cut * mi_cut * (3.0 - 2.0 * mi_cut);
+  }
+
+  // Pre Scale Lights / Pre Offset Darks on the procedural scalar.
+  mi_t = mi_t * clamp(param("pre_scale_lights"), 0.0, 8.0);
+  mi_t = mi_t + clamp(param("pre_offset_darks"), -8.0, 8.0) * (1.0 - clamp(mi_t, 0.0, 1.0));
+  mi_t = clamp(mi_t, 0.0, 1.0);
+
+  // Five-stop colour ramp: Color0 (0) -> Mid Color3 (0.25) -> Mid Color2 (0.5) -> Mid Color1 (0.75) -> Color1 (1).
+  let mi_b1 = clamp(param("brightness1"), 0.0, 8.0);
+  let mi_off0 = clamp(param("offset0"), -8.0, 8.0);
+  let mi_c0r = clamp(param_r("color0") + mi_off0, 0.0, 1.0);
+  let mi_c0g = clamp(param_g("color0") + mi_off0, 0.0, 1.0);
+  let mi_c0b = clamp(param_b("color0") + mi_off0, 0.0, 1.0);
+  let mi_c1r = clamp(param_r("color1") * mi_b1, 0.0, 1.0);
+  let mi_c1g = clamp(param_g("color1") * mi_b1, 0.0, 1.0);
+  let mi_c1b = clamp(param_b("color1") * mi_b1, 0.0, 1.0);
+  let mi_m3r = clamp(param_r("mid_color3"), 0.0, 1.0);
+  let mi_m3g = clamp(param_g("mid_color3"), 0.0, 1.0);
+  let mi_m3b = clamp(param_b("mid_color3"), 0.0, 1.0);
+  let mi_m2r = clamp(param_r("mid_color2"), 0.0, 1.0);
+  let mi_m2g = clamp(param_g("mid_color2"), 0.0, 1.0);
+  let mi_m2b = clamp(param_b("mid_color2"), 0.0, 1.0);
+  let mi_m1r = clamp(param_r("mid_color1"), 0.0, 1.0);
+  let mi_m1g = clamp(param_g("mid_color1"), 0.0, 1.0);
+  let mi_m1b = clamp(param_b("mid_color1"), 0.0, 1.0);
+  let mi_r1 = param_bool("mid_color3_enable") ? 1.0 : 0.0;
+  let mi_r2 = param_bool("mid_color2_enable") ? 1.0 : 0.0;
+  let mi_r3 = param_bool("mid_color1_enable") ? 1.0 : 0.0;
+  let mi_cr = mi_ramp(mi_c0r, mi_m3r, mi_m2r, mi_m1r, mi_c1r, mi_t, mi_r1, mi_r2, mi_r3);
+  let mi_cg = mi_ramp(mi_c0g, mi_m3g, mi_m2g, mi_m1g, mi_c1g, mi_t, mi_r1, mi_r2, mi_r3);
+  let mi_cb = mi_ramp(mi_c0b, mi_m3b, mi_m2b, mi_m1b, mi_c1b, mi_t, mi_r1, mi_r2, mi_r3);
+
+  // Grade: Scale Lights -> Offset Darks -> Hue Shift -> Saturation.
+  let mi_scl = clamp(param("scale_lights"), 0.0, 8.0);
+  mi_cr = mi_cr * mi_scl;
+  mi_cg = mi_cg * mi_scl;
+  mi_cb = mi_cb * mi_scl;
+  let mi_dk = 1.0 - clamp(0.2126 * mi_cr + 0.7152 * mi_cg + 0.0722 * mi_cb, 0.0, 1.0);
+  let mi_od = clamp(param("offset_darks"), -8.0, 2.0) * mi_dk;
+  mi_cr = mi_cr + mi_od;
+  mi_cg = mi_cg + mi_od;
+  mi_cb = mi_cb + mi_od;
+  let mi_hue = clamp(param("hue_shift"), -8.0, 8.0);
+  if (abs(mi_hue) > 0.00001) {
+    let mi_ha = mi_hue * 6.28318530718;
+    let mi_hc = cos(mi_ha);
+    let mi_hs = sin(mi_ha);
+    let mi_hq = 0.57735026919 * mi_hs;
+    let mi_hx = (1.0 + 2.0 * mi_hc) / 3.0;
+    let mi_hb0 = (1.0 - mi_hc) / 3.0;
+    let mi_hm = mi_hb0 - mi_hq;
+    let mi_hp = mi_hb0 + mi_hq;
+    let mi_hr = mi_hx * mi_cr + mi_hm * mi_cg + mi_hp * mi_cb;
+    let mi_hg = mi_hp * mi_cr + mi_hx * mi_cg + mi_hm * mi_cb;
+    let mi_hb = mi_hm * mi_cr + mi_hp * mi_cg + mi_hx * mi_cb;
+    mi_cr = mi_hr;
+    mi_cg = mi_hg;
+    mi_cb = mi_hb;
+  }
+  let mi_sat = clamp(param("saturation"), -2.0, 8.0);
+  let mi_yl = 0.2126 * mi_cr + 0.7152 * mi_cg + 0.0722 * mi_cb;
+  mi_cr = clamp(mi_yl + (mi_cr - mi_yl) * mi_sat, 0.0, 1.0);
+  mi_cg = clamp(mi_yl + (mi_cg - mi_yl) * mi_sat, 0.0, 1.0);
+  mi_cb = clamp(mi_yl + (mi_cb - mi_yl) * mi_sat, 0.0, 1.0);
+
+  // Texture colour already graded (straight, clamped).
+  let mi_tr = clamp(mi_cr, 0.0, 1.0);
+  let mi_tg = clamp(mi_cg, 0.0, 1.0);
+  let mi_tb = clamp(mi_cb, 0.0, 1.0);
+
+  // Background layer: optional background input, else the implicit source.
+  let mi_bgon = input_available("background");
+  let mi_br0 = mi_bgon ? input_r("background", x, y, 0.0, 0.0) : mi_sr;
+  let mi_bg0 = mi_bgon ? input_g("background", x, y, 0.0, 0.0) : mi_sg;
+  let mi_bb0 = mi_bgon ? input_b("background", x, y, 0.0, 0.0) : mi_sb;
+  let mi_ba0 = mi_bgon ? clamp(input_a("background", x, y, 0.0, 0.0), 0.0, 1.0) : mi_sa;
+  let mi_in_all = param_enum_is("input_opacity", "All Opaque");
+  let mi_in_pre = param_enum_is("input_opacity", "As Premult");
+  let mi_bi = (mi_ba0 > 0.00001) ? (1.0 / mi_ba0) : 0.0;
+  let mi_bgr0 = (mi_in_all || mi_in_pre) ? clamp(mi_br0, 0.0, 1.0) : clamp(mi_br0 * mi_bi, 0.0, 1.0);
+  let mi_bgg0 = (mi_in_all || mi_in_pre) ? clamp(mi_bg0, 0.0, 1.0) : clamp(mi_bg0 * mi_bi, 0.0, 1.0);
+  let mi_bgb0 = (mi_in_all || mi_in_pre) ? clamp(mi_bb0, 0.0, 1.0) : clamp(mi_bb0 * mi_bi, 0.0, 1.0);
+  let mi_bgb = clamp(param("bg_brightness"), 0.0, 8.0);
+  let mi_bkr = clamp(mi_bgr0 * mi_bgb, 0.0, 1.0);
+  let mi_bkg = clamp(mi_bgg0 * mi_bgb, 0.0, 1.0);
+  let mi_bkb = clamp(mi_bgb0 * mi_bgb, 0.0, 1.0);
+
+  // Combine texture with Background (straight channels); mode 0 = Texture Only.
+  let mi_cmode = param_enum("combine");
+  let mi_or = mi_tr;
+  let mi_og = mi_tg;
+  let mi_ob = mi_tb;
+  if (mi_cmode == 1.0) {
+    mi_or = mi_tr * mi_bkr;
+    mi_og = mi_tg * mi_bkg;
+    mi_ob = mi_tb * mi_bkb;
+  } else if (mi_cmode == 2.0) {
+    mi_or = mi_tr + mi_bkr;
+    mi_og = mi_tg + mi_bkg;
+    mi_ob = mi_tb + mi_bkb;
+  } else if (mi_cmode == 3.0) {
+    mi_or = mi_tr + mi_bkr - mi_tr * mi_bkr;
+    mi_og = mi_tg + mi_bkg - mi_tg * mi_bkg;
+    mi_ob = mi_tb + mi_bkb - mi_tb * mi_bkb;
+  } else if (mi_cmode == 4.0) {
+    mi_or = abs(mi_tr - mi_bkr);
+    mi_og = abs(mi_tg - mi_bkg);
+    mi_ob = abs(mi_tb - mi_bkb);
+  } else if (mi_cmode == 5.0) {
+    mi_or = (mi_bkr < 0.5) ? (2.0 * mi_bkr * mi_tr) : (1.0 - 2.0 * (1.0 - mi_bkr) * (1.0 - mi_tr));
+    mi_og = (mi_bkg < 0.5) ? (2.0 * mi_bkg * mi_tg) : (1.0 - 2.0 * (1.0 - mi_bkg) * (1.0 - mi_tg));
+    mi_ob = (mi_bkb < 0.5) ? (2.0 * mi_bkb * mi_tb) : (1.0 - 2.0 * (1.0 - mi_bkb) * (1.0 - mi_tb));
+  }
+  mi_or = clamp(mi_or, 0.0, 1.0);
+  mi_og = clamp(mi_og, 0.0, 1.0);
+  mi_ob = clamp(mi_ob, 0.0, 1.0);
+
+  // Output opacity: All Opaque forces alpha 1; Copy From Input copies source alpha.
+  let mi_oa = (param_enum_is("output_opacity", "All Opaque") || mi_in_all) ? 1.0 : mi_sa;
+
+  // Mask blend: white uses the texture result, black keeps the Source clip.
+  let mi_use = param_bool("use_mask") && input_available("mask");
+  if (mi_use) {
+    let mi_sinv = (mi_sa > 0.00001) ? (1.0 / mi_sa) : 0.0;
+    let mi_ssr = (mi_in_all || mi_in_pre) ? clamp(mi_sr, 0.0, 1.0) : clamp(mi_sr * mi_sinv, 0.0, 1.0);
+    let mi_ssg = (mi_in_all || mi_in_pre) ? clamp(mi_sg, 0.0, 1.0) : clamp(mi_sg * mi_sinv, 0.0, 1.0);
+    let mi_ssb = (mi_in_all || mi_in_pre) ? clamp(mi_sb, 0.0, 1.0) : clamp(mi_sb * mi_sinv, 0.0, 1.0);
+    let mi_mv = clamp(pass_r("mi_mask_v", 0.0, 0.0, 1.0, 0.0), 0.0, 1.0);
+    let mi_mf = param_bool("invert_mask") ? (1.0 - mi_mv) : mi_mv;
+    mi_or = mix(mi_ssr, mi_or, mi_mf);
+    mi_og = mix(mi_ssg, mi_og, mi_mf);
+    mi_ob = mix(mi_ssb, mi_ob, mi_mf);
+  }
+
+  // Premultiplied RGBA8 output.
+  r = clamp(mi_or * mi_oa, 0.0, 1.0);
+  g = clamp(mi_og * mi_oa, 0.0, 1.0);
+  b = clamp(mi_ob * mi_oa, 0.0, 1.0);
+  a = clamp(mi_oa, 0.0, 1.0);
+}

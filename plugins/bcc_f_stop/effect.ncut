@@ -1,0 +1,109 @@
+// BCC+ F-Stop - NinoCut MainFX (v3)
+// Clean-room single-pass implementation from public Boris FX Continuum 2027 documentation.
+// Master per-channel exposure plus one selectable tonal band (shadows, midtones or highlights), in stops.
+output rgba8;
+
+// Rec.709 luminance of display-referred straight RGB.
+fn fs_luma(ir, ig, ib) = 0.2126 * ir + 0.7152 * ig + 0.0722 * ib;
+
+// Smooth triangular tonal band: 1 at centre, 0 at +/- halfWidth.
+fn fs_band(iy, icenter, ihalf) = 1.0 - smoothstep(0.0, max(ihalf, 0.0001), abs(iy - icenter));
+
+shader {
+  let fs_sa = clamp(a, 0.0, 1.0);
+  let fs_inv = (fs_sa > 0.000001) ? 1.0 / fs_sa : 0.0;
+  let fs_sr = clamp(r * fs_inv, 0.0, 1.0);
+  let fs_sg = clamp(g * fs_inv, 0.0, 1.0);
+  let fs_sb = clamp(b * fs_inv, 0.0, 1.0);
+
+  // Master Group exposures in stops; Gang uses the mean of the three sliders for all channels.
+  let fs_mr = clamp(param("master_red_exposure"), -8.0, 8.0);
+  let fs_mg = clamp(param("master_green_exposure"), -8.0, 8.0);
+  let fs_mb = clamp(param("master_blue_exposure"), -8.0, 8.0);
+  if (param_bool("master_gang")) {
+    let fs_mavg = (fs_mr + fs_mg + fs_mb) / 3.0;
+    fs_mr = fs_mavg;
+    fs_mg = fs_mavg;
+    fs_mb = fs_mavg;
+  }
+
+  // Channel Groups exposures in stops; Gang uses the mean of the three sliders for all channels.
+  let fs_cr = clamp(param("channel_red_exposure"), -8.0, 8.0);
+  let fs_cg = clamp(param("channel_green_exposure"), -8.0, 8.0);
+  let fs_cb = clamp(param("channel_blue_exposure"), -8.0, 8.0);
+  if (param_bool("channel_gang")) {
+    let fs_cavg = (fs_cr + fs_cg + fs_cb) / 3.0;
+    fs_cr = fs_cavg;
+    fs_cg = fs_cavg;
+    fs_cb = fs_cavg;
+  }
+
+  let fs_mix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  let fs_stops = abs(fs_mr) + abs(fs_mg) + abs(fs_mb) + abs(fs_cr) + abs(fs_cg) + abs(fs_cb);
+
+  // Early-out: Output view with all exposures at 0 (or Mix with Original 100) passes the source straight through.
+  if (!param_enum_is("view", "Output") || ((fs_stops > 0.000001) && (fs_mix < 0.999999))) {
+    // Tonal band selection from display-referred luma.
+    let fs_y = clamp(fs_luma(fs_sr, fs_sg, fs_sb), 0.0, 1.0);
+    let fs_center = 0.5;
+    if (param_enum_is("channel_position", "Shadows")) { fs_center = 0.0; }
+    if (param_enum_is("channel_position", "Highlights")) { fs_center = 1.0; }
+    let fs_half = max(clamp(param("channel_range"), 0.0, 100.0) / 200.0, 0.0001);
+    let fs_w = clamp(fs_band(fs_y, fs_center, fs_half), 0.0, 1.0);
+
+    if (param_enum_is("view", "Shadows")) {
+      r = fs_w * fs_sa;
+      g = fs_w * fs_sa;
+      b = fs_w * fs_sa;
+      a = fs_sa;
+    } else if (param_enum_is("view", "Midtones")) {
+      r = fs_w * fs_sa;
+      g = fs_w * fs_sa;
+      b = fs_w * fs_sa;
+      a = fs_sa;
+    } else if (param_enum_is("view", "Highlights")) {
+      r = fs_w * fs_sa;
+      g = fs_w * fs_sa;
+      b = fs_w * fs_sa;
+      a = fs_sa;
+    } else {
+      // Total channel stop = Master exposure + band weight * Channel exposure.
+      let fs_gr = fs_mr + fs_w * fs_cr;
+      let fs_gg = fs_mg + fs_w * fs_cg;
+      let fs_gb = fs_mb + fs_w * fs_cb;
+
+      // Gamma-corrected input is decoded with gamma 2.2 before exposure; linear input is used as-is.
+      let fs_lin = param_bool("input_is_linear");
+      let fs_wr = fs_sr;
+      let fs_wg = fs_sg;
+      let fs_wb = fs_sb;
+      if (!fs_lin) {
+        fs_wr = pow(fs_sr, 2.2);
+        fs_wg = pow(fs_sg, 2.2);
+        fs_wb = pow(fs_sb, 2.2);
+      }
+
+      fs_wr = fs_wr * exp2(fs_gr);
+      fs_wg = fs_wg * exp2(fs_gg);
+      fs_wb = fs_wb * exp2(fs_gb);
+
+      if (!fs_lin) {
+        fs_wr = pow(clamp(fs_wr, 0.0, 1.0), 1.0 / 2.2);
+        fs_wg = pow(clamp(fs_wg, 0.0, 1.0), 1.0 / 2.2);
+        fs_wb = pow(clamp(fs_wb, 0.0, 1.0), 1.0 / 2.2);
+      }
+      fs_wr = clamp(fs_wr, 0.0, 1.0);
+      fs_wg = clamp(fs_wg, 0.0, 1.0);
+      fs_wb = clamp(fs_wb, 0.0, 1.0);
+
+      // Mix with Original: 0 = filtered, 100 = original straight RGB; re-premultiply by untouched alpha.
+      let fs_or = mix(fs_wr, fs_sr, fs_mix);
+      let fs_og = mix(fs_wg, fs_sg, fs_mix);
+      let fs_ob = mix(fs_wb, fs_sb, fs_mix);
+      r = clamp(fs_or, 0.0, 1.0) * fs_sa;
+      g = clamp(fs_og, 0.0, 1.0) * fs_sa;
+      b = clamp(fs_ob, 0.0, 1.0) * fs_sa;
+      a = fs_sa;
+    }
+  }
+}

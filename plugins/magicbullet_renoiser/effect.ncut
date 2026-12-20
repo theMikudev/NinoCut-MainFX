@@ -1,0 +1,174 @@
+// Magic Bullet Renoiser - NinoCut MainFX clean-room remake (v3)
+// Clean-room cinematic sharpening + grain/texture synthesis from public Maxon Magic Bullet Renoiser
+// control documentation. Single pass: 4-neighbor edge-aware sharpen -> 4-tap value-noise grain with
+// per-channel amount/size, tonal-range weights, Texture detail modulation, log-domain option and
+// monochrome mode. No passes, no extra inputs, alpha preserved.
+output rgba8;
+
+fn rn_luma(rr, gg, bb) = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
+fn rn_enc(vv) = log2(1.0 + 15.0 * clamp(vv, 0.0, 1.0)) / 4.0;
+fn rn_dec(ee) = (exp2(4.0 * ee) - 1.0) / 15.0;
+fn rn_vh(ix, iy, sl, sd, off) = hash3(ix * 0.731 + off + 1.37, iy * 0.911 + sd + off * 0.31, sl * 7.31 + sl * sd * 0.07 + off * 0.13) * 2.0 - 1.0;
+fn rn_vn(px, py, sz, sl, sd, off) =
+  mix(
+    mix(rn_vh(floor(px / sz), floor(py / sz), sl, sd, off), rn_vh(floor(px / sz) + 1.0, floor(py / sz), sl, sd, off), smoothstep(0.0, 1.0, fract(px / sz))),
+    mix(rn_vh(floor(px / sz), floor(py / sz) + 1.0, sl, sd, off), rn_vh(floor(px / sz) + 1.0, floor(py / sz) + 1.0, sl, sd, off), smoothstep(0.0, 1.0, fract(px / sz))),
+    smoothstep(0.0, 1.0, fract(py / sz)));
+
+shader {
+  let rn_sa = clamp(a, 0.0, 1.0);
+  let rn_inv = (rn_sa > 0.00001) ? 1.0 / rn_sa : 0.0;
+  let rn_sr = clamp(r * rn_inv, 0.0, 1.0);
+  let rn_sg = clamp(g * rn_inv, 0.0, 1.0);
+  let rn_sb = clamp(b * rn_inv, 0.0, 1.0);
+  let rn_shp = clamp(param("sharpen"), 0.0, 100.0) / 100.0;
+  let rn_amt = clamp(param("grain_amount"), 0.0, 100.0) / 100.0;
+
+  // Effective grain controls: Grain Preset populates all grain parameters unless Custom.
+  let rn_pe = param_enum("grain_preset");
+  let rn_sz = clamp(param("size"), 0.5, 8.0);
+  let rn_tx = clamp(param("texture"), 0.0, 100.0) / 100.0;
+  let rn_lg = param_bool("log_grain") ? 1.0 : 0.0;
+  let rn_mn = param_bool("monochrome_grain") ? 1.0 : 0.0;
+  let rn_ra = clamp(param("red_amount"), 0.0, 200.0);
+  let rn_ga = clamp(param("green_amount"), 0.0, 200.0);
+  let rn_ba = clamp(param("blue_amount"), 0.0, 200.0);
+  let rn_rs = clamp(param("red_size"), 0.25, 4.0);
+  let rn_gs = clamp(param("green_size"), 0.25, 4.0);
+  let rn_bs = clamp(param("blue_size"), 0.25, 4.0);
+  let rn_hi = clamp(param("highlight"), 0.0, 200.0);
+  let rn_md = clamp(param("midtone"), 0.0, 200.0);
+  let rn_sd3 = clamp(param("shadow"), 0.0, 200.0);
+  if (rn_pe == 1.0) {
+    rn_sz = 1.1; rn_tx = 0.20; rn_lg = 0.0; rn_mn = 0.0;
+    rn_ra = 100.0; rn_ga = 95.0; rn_ba = 85.0; rn_rs = 1.0; rn_gs = 1.0; rn_bs = 1.1; rn_hi = 55.0; rn_md = 115.0; rn_sd3 = 135.0;
+  } else if (rn_pe == 2.0) {
+    rn_sz = 1.6; rn_tx = 0.35; rn_lg = 0.0; rn_mn = 0.0;
+    rn_ra = 100.0; rn_ga = 100.0; rn_ba = 110.0; rn_rs = 1.0; rn_gs = 1.0; rn_bs = 1.15; rn_hi = 50.0; rn_md = 105.0; rn_sd3 = 120.0;
+  } else if (rn_pe == 3.0) {
+    rn_sz = 3.2; rn_tx = 0.55; rn_lg = 0.0; rn_mn = 1.0;
+    rn_ra = 140.0; rn_ga = 140.0; rn_ba = 140.0; rn_rs = 1.3; rn_gs = 1.0; rn_bs = 1.15; rn_hi = 45.0; rn_md = 100.0; rn_sd3 = 130.0;
+  } else if (rn_pe == 4.0) {
+    rn_sz = 0.8; rn_tx = 0.10; rn_lg = 0.0; rn_mn = 0.0;
+    rn_ra = 45.0; rn_ga = 45.0; rn_ba = 50.0; rn_rs = 1.0; rn_gs = 1.0; rn_bs = 1.0; rn_hi = 35.0; rn_md = 80.0; rn_sd3 = 70.0;
+  } else if (rn_pe == 5.0) {
+    rn_sz = 2.4; rn_tx = 0.70; rn_lg = 1.0; rn_mn = 0.0;
+    rn_ra = 150.0; rn_ga = 130.0; rn_ba = 160.0; rn_rs = 1.1; rn_gs = 1.0; rn_bs = 1.25; rn_hi = 85.0; rn_md = 120.0; rn_sd3 = 150.0;
+  }
+
+  let rn_gsum = rn_ra + rn_ga + rn_ba;
+  if ((rn_sa <= 0.00001) || ((rn_shp <= 0.0001) && ((rn_amt <= 0.0001) || (rn_gsum <= 0.0001)))) {
+    // Neutral early-out: no sharpen and no grain, or transparent pixel, returns the source.
+    r = clamp(sample_r(0.0, 0.0), 0.0, 1.0);
+    g = clamp(sample_g(0.0, 0.0), 0.0, 1.0);
+    b = clamp(sample_b(0.0, 0.0), 0.0, 1.0);
+    a = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+  } else {
+    // 1) Sharpen before noise application: 4-neighbor unsharp mask, optional edges-only gating.
+    let rn_ir = rn_sr;
+    let rn_ig = rn_sg;
+    let rn_ib = rn_sb;
+    if (rn_shp > 0.0001) {
+      let rn_la = clamp(sample_a(-1.0, 0.0), 0.0, 1.0);
+      let rn_li = (rn_la > 0.00001) ? 1.0 / rn_la : 0.0;
+      let rn_lr = clamp(sample_r(-1.0, 0.0) * rn_li, 0.0, 1.0);
+      let rn_lg2 = clamp(sample_g(-1.0, 0.0) * rn_li, 0.0, 1.0);
+      let rn_lb = clamp(sample_b(-1.0, 0.0) * rn_li, 0.0, 1.0);
+      let rn_ra2 = clamp(sample_a(1.0, 0.0), 0.0, 1.0);
+      let rn_ri = (rn_ra2 > 0.00001) ? 1.0 / rn_ra2 : 0.0;
+      let rn_rr = clamp(sample_r(1.0, 0.0) * rn_ri, 0.0, 1.0);
+      let rn_rg2 = clamp(sample_g(1.0, 0.0) * rn_ri, 0.0, 1.0);
+      let rn_rb = clamp(sample_b(1.0, 0.0) * rn_ri, 0.0, 1.0);
+      let rn_ua = clamp(sample_a(0.0, -1.0), 0.0, 1.0);
+      let rn_ui = (rn_ua > 0.00001) ? 1.0 / rn_ua : 0.0;
+      let rn_ur = clamp(sample_r(0.0, -1.0) * rn_ui, 0.0, 1.0);
+      let rn_ug = clamp(sample_g(0.0, -1.0) * rn_ui, 0.0, 1.0);
+      let rn_ub = clamp(sample_b(0.0, -1.0) * rn_ui, 0.0, 1.0);
+      let rn_da = clamp(sample_a(0.0, 1.0), 0.0, 1.0);
+      let rn_di = (rn_da > 0.00001) ? 1.0 / rn_da : 0.0;
+      let rn_dr = clamp(sample_r(0.0, 1.0) * rn_di, 0.0, 1.0);
+      let rn_dg2 = clamp(sample_g(0.0, 1.0) * rn_di, 0.0, 1.0);
+      let rn_db = clamp(sample_b(0.0, 1.0) * rn_di, 0.0, 1.0);
+      let rn_avg_r = 0.25 * (rn_lr + rn_rr + rn_ur + rn_dr);
+      let rn_avg_g = 0.25 * (rn_lg2 + rn_rg2 + rn_ug + rn_dg2);
+      let rn_avg_b = 0.25 * (rn_lb + rn_rb + rn_ub + rn_db);
+      let rn_gx = abs(rn_luma(rn_lr, rn_lg2, rn_lb) - rn_luma(rn_rr, rn_rg2, rn_rb));
+      let rn_gy = abs(rn_luma(rn_ur, rn_ug, rn_ub) - rn_luma(rn_dr, rn_dg2, rn_db));
+      let rn_ew = param_bool("sharpen_edges_only") ? smoothstep(0.02, 0.09, max(rn_gx, rn_gy)) : 1.0;
+      let rn_sk = 1.8 * rn_shp * rn_ew;
+      rn_ir = clamp(rn_sr + (rn_sr - rn_avg_r) * rn_sk, 0.0, 1.0);
+      rn_ig = clamp(rn_sg + (rn_sg - rn_avg_g) * rn_sk, 0.0, 1.0);
+      rn_ib = clamp(rn_sb + (rn_sb - rn_avg_b) * rn_sk, 0.0, 1.0);
+    }
+
+    // 2) Grain: tonal-range weights, texture modulation, per-channel lattice noise.
+    let rn_gr = 0.0;
+    let rn_gg = 0.0;
+    let rn_gb = 0.0;
+    if ((rn_amt > 0.0001) && (rn_gsum > 0.0001)) {
+      let rn_l = rn_luma(rn_ir, rn_ig, rn_ib);
+      let rn_wsh = 1.0 - smoothstep(0.0, 0.5, rn_l);
+      let rn_whl = smoothstep(0.5, 1.0, rn_l);
+      let rn_wmd = max(0.0, 1.0 - rn_wsh - rn_whl);
+      let rn_tw = clamp((rn_sd3 / 100.0) * rn_wsh + (rn_md / 100.0) * rn_wmd + (rn_hi / 100.0) * rn_whl, 0.0, 3.0);
+
+      // Texture: local luma detail (source minus 4-neighbor mean) modulates amplitude and bias.
+      let rn_tmod = 1.0;
+      let rn_tbias = 0.0;
+      if (rn_tx > 0.0001) {
+        let rn_tla = clamp(sample_a(-1.0, 0.0), 0.0, 1.0);
+        let rn_tli = (rn_tla > 0.00001) ? 1.0 / rn_tla : 0.0;
+        let rn_tll = rn_luma(clamp(sample_r(-1.0, 0.0) * rn_tli, 0.0, 1.0), clamp(sample_g(-1.0, 0.0) * rn_tli, 0.0, 1.0), clamp(sample_b(-1.0, 0.0) * rn_tli, 0.0, 1.0));
+        let rn_tra = clamp(sample_a(1.0, 0.0), 0.0, 1.0);
+        let rn_tri = (rn_tra > 0.00001) ? 1.0 / rn_tra : 0.0;
+        let rn_trl = rn_luma(clamp(sample_r(1.0, 0.0) * rn_tri, 0.0, 1.0), clamp(sample_g(1.0, 0.0) * rn_tri, 0.0, 1.0), clamp(sample_b(1.0, 0.0) * rn_tri, 0.0, 1.0));
+        let rn_tua = clamp(sample_a(0.0, -1.0), 0.0, 1.0);
+        let rn_tui = (rn_tua > 0.00001) ? 1.0 / rn_tua : 0.0;
+        let rn_tul = rn_luma(clamp(sample_r(0.0, -1.0) * rn_tui, 0.0, 1.0), clamp(sample_g(0.0, -1.0) * rn_tui, 0.0, 1.0), clamp(sample_b(0.0, -1.0) * rn_tui, 0.0, 1.0));
+        let rn_tda = clamp(sample_a(0.0, 1.0), 0.0, 1.0);
+        let rn_tdi = (rn_tda > 0.00001) ? 1.0 / rn_tda : 0.0;
+        let rn_tdl = rn_luma(clamp(sample_r(0.0, 1.0) * rn_tdi, 0.0, 1.0), clamp(sample_g(0.0, 1.0) * rn_tdi, 0.0, 1.0), clamp(sample_b(0.0, 1.0) * rn_tdi, 0.0, 1.0));
+        let rn_dt = clamp((rn_l - 0.25 * (rn_tll + rn_trl + rn_tul + rn_tdl)) * 5.0, -1.0, 1.0);
+        rn_tmod = clamp(mix(1.0, 0.35 + 2.2 * abs(rn_dt), rn_tx), 0.05, 2.5);
+        rn_tbias = -rn_dt * rn_tx * 0.55;
+      }
+      let rn_sl = frame;
+      let rn_sd = 3.17;
+      let rn_lf = (rn_lg > 0.5) ? 0.85 : 1.0;
+      if (rn_mn > 0.5) {
+        let rn_msz = max(0.4, rn_sz * rn_rs);
+        let rn_mv = (rn_vn(x + 0.5 + 17.0, y + 0.5 + 29.0, rn_msz, rn_sl, rn_sd, 1.0) - 0.5) * 2.0 + rn_tbias;
+        let rn_ma = 0.16 * rn_amt * (rn_gsum / 300.0) * rn_tw * rn_tmod * rn_lf * rn_mv;
+        rn_gr = rn_ma;
+        rn_gg = rn_ma;
+        rn_gb = rn_ma;
+      } else {
+        let rn_base = 0.16 * rn_amt * rn_tw * rn_tmod * rn_lf;
+        let rn_szr = max(0.4, rn_sz * rn_rs);
+        let rn_szg = max(0.4, rn_sz * rn_gs);
+        let rn_szb = max(0.4, rn_sz * rn_bs);
+        rn_gr = rn_base * (rn_ra / 100.0) * ((rn_vn(x + 0.5 + 11.0, y + 0.5 + 7.0, rn_szr, rn_sl, rn_sd, 1.0) - 0.5) * 2.0 + rn_tbias);
+        rn_gg = rn_base * (rn_ga / 100.0) * ((rn_vn(x + 0.5 + 23.0, y + 0.5 + 19.0, rn_szg, rn_sl, rn_sd, 2.0) - 0.5) * 2.0 + rn_tbias);
+        rn_gb = rn_base * (rn_ba / 100.0) * ((rn_vn(x + 0.5 + 37.0, y + 0.5 + 31.0, rn_szb, rn_sl, rn_sd, 3.0) - 0.5) * 2.0 + rn_tbias);
+      }
+    }
+
+    // 3) Apply grain in linear or log-encoded domain, clamp, premultiply.
+    let rn_or = rn_ir;
+    let rn_og = rn_ig;
+    let rn_ob = rn_ib;
+    if (rn_lg > 0.5) {
+      rn_or = rn_dec(rn_enc(rn_ir) + rn_gr);
+      rn_og = rn_dec(rn_enc(rn_ig) + rn_gg);
+      rn_ob = rn_dec(rn_enc(rn_ib) + rn_gb);
+    } else {
+      rn_or = rn_ir + rn_gr;
+      rn_og = rn_ig + rn_gg;
+      rn_ob = rn_ib + rn_gb;
+    }
+    r = clamp(clamp(rn_or, 0.0, 1.0) * rn_sa, 0.0, 1.0);
+    g = clamp(clamp(rn_og, 0.0, 1.0) * rn_sa, 0.0, 1.0);
+    b = clamp(clamp(rn_ob, 0.0, 1.0) * rn_sa, 0.0, 1.0);
+    a = rn_sa;
+  }
+}

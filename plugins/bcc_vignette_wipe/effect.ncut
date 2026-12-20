@@ -1,0 +1,232 @@
+// BCC+ Vignette Wipe - NinoCut MainFX (v3, clean-room)
+// Derived from the public Boris FX Continuum 2027 BCC+ Vignette Wipe transition docs:
+// auto/manual animated elliptical vignette wipe with centre, rotation, aspect, image-aspect scaling,
+// softness, up to three bordered bands (Enable All, Animate Thickness, Off/Inside/Outside clip edge),
+// Color Correct group and Ease In/Out. Progress 0..1 with exact 0/1 early-outs. Single pass, nearest taps only.
+output rgba8;
+
+shader {
+  let vw_raw = clamp(param("progress"), 0.0, 1.0);
+  if (param_enum_is("animation", "Auto")) {
+    let vw_tot = duration * fps;
+    vw_raw = (vw_tot > 1.000001) ? clamp(frame / (vw_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+
+  // Exact endpoints: 0 = source, 1 = required input to (before easing/masks/sampling).
+  if (vw_raw <= 0.0) {
+    r = r;
+    g = g;
+    b = b;
+    a = a;
+  } else if (vw_raw >= 1.0) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    let vw_ei = clamp(param("ease_in"), 0.0, 100.0) / 100.0;
+    let vw_eo = clamp(param("ease_out"), 0.0, 100.0) / 100.0;
+    let vw_p = mix(vw_raw, vw_raw * vw_raw, vw_ei);
+    vw_p = mix(vw_p, 1.0 - (1.0 - vw_p) * (1.0 - vw_p), vw_eo);
+
+    // Unpremultiply source and required input to.
+    let vw_sa = clamp(a, 0.0, 1.0);
+    let vw_inva = (vw_sa > 0.000001) ? 1.0 / vw_sa : 0.0;
+    let vw_sr = clamp(r * vw_inva, 0.0, 1.0);
+    let vw_sg = clamp(g * vw_inva, 0.0, 1.0);
+    let vw_sb = clamp(b * vw_inva, 0.0, 1.0);
+    let vw_ta = clamp(input_a("to", x, y, 0.0, 0.0), 0.0, 1.0);
+    let vw_invt = (vw_ta > 0.000001) ? 1.0 / vw_ta : 0.0;
+    let vw_tr = clamp(input_r("to", x, y, 0.0, 0.0) * vw_invt, 0.0, 1.0);
+    let vw_tg = clamp(input_g("to", x, y, 0.0, 0.0) * vw_invt, 0.0, 1.0);
+    let vw_tb = clamp(input_b("to", x, y, 0.0, 0.0) * vw_invt, 0.0, 1.0);
+
+    // Elliptical wipe geometry.
+    let vw_cxn = clamp(param_x("center"), -1.0, 2.0);
+    let vw_cyn = clamp(param_y("center"), -1.0, 2.0);
+    let vw_dx = x + 0.5 - vw_cxn * width;
+    let vw_dy = y + 0.5 - vw_cyn * height;
+    let vw_rot = radians(clamp(param("rotation"), -180.0, 180.0));
+    let vw_cr = cos(vw_rot);
+    let vw_sr2 = sin(vw_rot);
+    let vw_u = vw_dx * vw_cr + vw_dy * vw_sr2;
+    let vw_v = -vw_dx * vw_sr2 + vw_dy * vw_cr;
+    let vw_hw = max(width * 0.5, 0.5);
+    let vw_hh = max(height * 0.5, 0.5);
+    let vw_hm = max(min(width, height) * 0.5, 0.5);
+    let vw_sai = param_bool("scale_aspect_to_image");
+    let vw_nu = vw_sai ? (vw_u / vw_hw) : (vw_u / vw_hm);
+    let vw_nv = vw_sai ? (vw_v / vw_hh) : (vw_v / vw_hm);
+    let vw_asp = clamp(param("aspect"), -100.0, 100.0) / 100.0;
+    let vw_ax = exp2(0.6 * vw_asp);
+    let vw_ay = exp2(-0.6 * vw_asp);
+    let vw_rho = hypot(vw_nu / vw_ax, vw_nv / vw_ay);
+
+    // Farthest frame corner in the same rotated/normalized metric keeps the wipe inside the frame at p = 1.
+    let vw_axpx = max(vw_cxn, 1.0 - vw_cxn) * width;
+    let vw_aypx = max(vw_cyn, 1.0 - vw_cyn) * height;
+    let vw_umax = abs(vw_cr) * vw_axpx + abs(vw_sr2) * vw_aypx;
+    let vw_vmax = abs(vw_sr2) * vw_axpx + abs(vw_cr) * vw_aypx;
+    let vw_mu = vw_sai ? (vw_umax / vw_hw) : (vw_umax / vw_hm);
+    let vw_mv = vw_sai ? (vw_vmax / vw_hh) : (vw_vmax / vw_hm);
+    let vw_rmax = max(hypot(vw_mu / vw_ax, vw_mv / vw_ay), 0.0001);
+    let vw_rn = clamp(vw_rho / vw_rmax, 0.0, 1.0);
+
+    // Direction bias: default reveals right-to-left (right edge leads), Invert Wipe flips to left-to-right.
+    let vw_ux = clamp((x + 0.5) / max(width, 1.0), 0.0, 1.0);
+    let vw_bias = param_bool("invert_wipe") ? (1.0 - vw_ux) : vw_ux;
+    let vw_kc = 0.78 + 0.22 * vw_bias;
+    let vw_c = clamp(vw_rn * vw_kc, 0.0, 1.0);
+
+    let vw_soft = clamp(param("softness"), 0.0, 100.0) / 100.0;
+    let vw_w = 0.010 + 0.40 * vw_soft;
+    let vw_m = smoothstep(vw_c - vw_w, vw_c + vw_w, vw_p);
+
+    // Straight-color composite of source and to by the reveal mask.
+    let vw_br = mix(vw_sr, vw_tr, vw_m);
+    let vw_bg = mix(vw_sg, vw_tg, vw_m);
+    let vw_bb = mix(vw_sb, vw_tb, vw_m);
+    let vw_ba = clamp(mix(vw_sa, vw_ta, vw_m), 0.0, 1.0);
+
+    // Borders Group: up to three colored bands riding the reveal edge in threshold space.
+    if (param_bool("borders_enable_all")) {
+      if (param_bool("b1_on")) {
+        let vb1_thick = clamp(param("b1_thickness"), 0.0, 300.0);
+        let vb1_op = clamp(param("b1_opacity"), 0.0, 100.0) / 100.0;
+        if ((vb1_thick > 0.0001) && (vb1_op > 0.0001)) {
+          let vb1_anim = param_bool("animate_thickness") ? (0.25 + 0.75 * vw_p) : 1.0;
+          let vb1_tc = max(vb1_thick * 0.85 / max(hypot(vw_axpx, vw_aypx), 1.0) * vb1_anim, 0.000001);
+          let vb1_off = clamp(param("b1_offset"), -100.0, 100.0) / 100.0 * 0.18;
+          let vb1_d = vw_c - (vw_p + vb1_off);
+          let vb1_bs = clamp(param("b1_softness"), 0.0, 100.0) / 100.0;
+          let vb1_bd = abs(vb1_d) / vb1_tc;
+          let vb1_in = 0.5 - 0.5 * vb1_bs;
+          let vb1_out = 0.5 + 0.5 * vb1_bs + 0.0001;
+          let vb1_bm = 1.0 - smoothstep(vb1_in, vb1_out, vb1_bd);
+          if (param_enum_is("b1_clip_edge", "Inside")) {
+            vb1_bm = vb1_bm * (1.0 - smoothstep(-0.25 * vb1_tc, 0.0, vb1_d));
+          }
+          if (param_enum_is("b1_clip_edge", "Outside")) {
+            vb1_bm = vb1_bm * smoothstep(0.0, 0.25 * vb1_tc, vb1_d);
+          }
+          let vb1_a = clamp(vb1_bm * vb1_op, 0.0, 1.0);
+          let vb1_colr = clamp(param_r("b1_color"), 0.0, 1.0);
+          let vb1_colg = clamp(param_g("b1_color"), 0.0, 1.0);
+          let vb1_colb = clamp(param_b("b1_color"), 0.0, 1.0);
+          vw_br = mix(vw_br, vb1_colr, vb1_a);
+          vw_bg = mix(vw_bg, vb1_colg, vb1_a);
+          vw_bb = mix(vw_bb, vb1_colb, vb1_a);
+        }
+      }
+      if (param_bool("b2_on")) {
+        let vb2_thick = clamp(param("b2_thickness"), 0.0, 300.0);
+        let vb2_op = clamp(param("b2_opacity"), 0.0, 100.0) / 100.0;
+        if ((vb2_thick > 0.0001) && (vb2_op > 0.0001)) {
+          let vb2_anim = param_bool("animate_thickness") ? (0.25 + 0.75 * vw_p) : 1.0;
+          let vb2_tc = max(vb2_thick * 0.85 / max(hypot(vw_axpx, vw_aypx), 1.0) * vb2_anim, 0.000001);
+          let vb2_off = clamp(param("b2_offset"), -100.0, 100.0) / 100.0 * 0.18;
+          let vb2_d = vw_c - (vw_p + vb2_off);
+          let vb2_bs = clamp(param("b2_softness"), 0.0, 100.0) / 100.0;
+          let vb2_bd = abs(vb2_d) / vb2_tc;
+          let vb2_in = 0.5 - 0.5 * vb2_bs;
+          let vb2_out = 0.5 + 0.5 * vb2_bs + 0.0001;
+          let vb2_bm = 1.0 - smoothstep(vb2_in, vb2_out, vb2_bd);
+          if (param_enum_is("b2_clip_edge", "Inside")) {
+            vb2_bm = vb2_bm * (1.0 - smoothstep(-0.25 * vb2_tc, 0.0, vb2_d));
+          }
+          if (param_enum_is("b2_clip_edge", "Outside")) {
+            vb2_bm = vb2_bm * smoothstep(0.0, 0.25 * vb2_tc, vb2_d);
+          }
+          let vb2_a = clamp(vb2_bm * vb2_op, 0.0, 1.0);
+          let vb2_colr = clamp(param_r("b2_color"), 0.0, 1.0);
+          let vb2_colg = clamp(param_g("b2_color"), 0.0, 1.0);
+          let vb2_colb = clamp(param_b("b2_color"), 0.0, 1.0);
+          vw_br = mix(vw_br, vb2_colr, vb2_a);
+          vw_bg = mix(vw_bg, vb2_colg, vb2_a);
+          vw_bb = mix(vw_bb, vb2_colb, vb2_a);
+        }
+      }
+      if (param_bool("b3_on")) {
+        let vb3_thick = clamp(param("b3_thickness"), 0.0, 300.0);
+        let vb3_op = clamp(param("b3_opacity"), 0.0, 100.0) / 100.0;
+        if ((vb3_thick > 0.0001) && (vb3_op > 0.0001)) {
+          let vb3_anim = param_bool("animate_thickness") ? (0.25 + 0.75 * vw_p) : 1.0;
+          let vb3_tc = max(vb3_thick * 0.85 / max(hypot(vw_axpx, vw_aypx), 1.0) * vb3_anim, 0.000001);
+          let vb3_off = clamp(param("b3_offset"), -100.0, 100.0) / 100.0 * 0.18;
+          let vb3_d = vw_c - (vw_p + vb3_off);
+          let vb3_bs = clamp(param("b3_softness"), 0.0, 100.0) / 100.0;
+          let vb3_bd = abs(vb3_d) / vb3_tc;
+          let vb3_in = 0.5 - 0.5 * vb3_bs;
+          let vb3_out = 0.5 + 0.5 * vb3_bs + 0.0001;
+          let vb3_bm = 1.0 - smoothstep(vb3_in, vb3_out, vb3_bd);
+          if (param_enum_is("b3_clip_edge", "Inside")) {
+            vb3_bm = vb3_bm * (1.0 - smoothstep(-0.25 * vb3_tc, 0.0, vb3_d));
+          }
+          if (param_enum_is("b3_clip_edge", "Outside")) {
+            vb3_bm = vb3_bm * smoothstep(0.0, 0.25 * vb3_tc, vb3_d);
+          }
+          let vb3_a = clamp(vb3_bm * vb3_op, 0.0, 1.0);
+          let vb3_colr = clamp(param_r("b3_color"), 0.0, 1.0);
+          let vb3_colg = clamp(param_g("b3_color"), 0.0, 1.0);
+          let vb3_colb = clamp(param_b("b3_color"), 0.0, 1.0);
+          vw_br = mix(vw_br, vb3_colr, vb3_a);
+          vw_bg = mix(vw_bg, vb3_colg, vb3_a);
+          vw_bb = mix(vw_bb, vb3_colb, vb3_a);
+        }
+      }
+    }
+
+    // Color Correct Group (hue rotation, saturation, temperature/tint, RGB gains, brightness, contrast, gamma).
+    let vwc_hue = radians(clamp(param("hue"), -180.0, 180.0));
+    let vwc_hc = cos(vwc_hue);
+    let vwc_hs = sin(vwc_hue);
+    if (abs(vwc_hs) > 0.0001) {
+      let vwc_hr = vw_br * (0.299 + 0.701 * vwc_hc + 0.168 * vwc_hs) + vw_bg * (0.587 - 0.587 * vwc_hc + 0.330 * vwc_hs) + vw_bb * (0.114 - 0.114 * vwc_hc - 0.497 * vwc_hs);
+      let vwc_hg = vw_br * (0.299 - 0.299 * vwc_hc - 0.328 * vwc_hs) + vw_bg * (0.587 + 0.413 * vwc_hc + 0.035 * vwc_hs) + vw_bb * (0.114 - 0.114 * vwc_hc + 0.292 * vwc_hs);
+      let vwc_hb = vw_br * (0.299 - 0.300 * vwc_hc + 1.250 * vwc_hs) + vw_bg * (0.587 - 0.588 * vwc_hc - 1.050 * vwc_hs) + vw_bb * (0.114 + 0.886 * vwc_hc - 0.203 * vwc_hs);
+      vw_br = clamp(vwc_hr, 0.0, 1.0);
+      vw_bg = clamp(vwc_hg, 0.0, 1.0);
+      vw_bb = clamp(vwc_hb, 0.0, 1.0);
+    }
+    let vwc_sat = 1.0 + clamp(param("saturation"), -100.0, 100.0) / 100.0;
+    let vwc_lum = 0.2126 * vw_br + 0.7152 * vw_bg + 0.0722 * vw_bb;
+    vw_br = clamp(vwc_lum + (vw_br - vwc_lum) * vwc_sat, 0.0, 1.0);
+    vw_bg = clamp(vwc_lum + (vw_bg - vwc_lum) * vwc_sat, 0.0, 1.0);
+    vw_bb = clamp(vwc_lum + (vw_bb - vwc_lum) * vwc_sat, 0.0, 1.0);
+    let vwc_tmp = clamp(param("temperature"), -100.0, 100.0) / 100.0;
+    let vwc_cm = clamp(param("cyan_magenta"), -100.0, 100.0) / 100.0;
+    let vwc_gr = (1.0 + 0.30 * vwc_tmp) * (1.0 + 0.25 * vwc_cm) * (1.0 + clamp(param("red"), -100.0, 100.0) / 100.0);
+    let vwc_gg = (1.0 - 0.25 * vwc_cm) * (1.0 + clamp(param("green"), -100.0, 100.0) / 100.0);
+    let vwc_gb = (1.0 - 0.30 * vwc_tmp) * (1.0 + clamp(param("blue"), -100.0, 100.0) / 100.0);
+    vw_br = clamp(vw_br * vwc_gr, 0.0, 1.0);
+    vw_bg = clamp(vw_bg * vwc_gg, 0.0, 1.0);
+    vw_bb = clamp(vw_bb * vwc_gb, 0.0, 1.0);
+    let vwc_br = clamp(param("brightness"), -100.0, 100.0) / 100.0;
+    let vwc_co = clamp(param("contrast"), -100.0, 100.0) / 100.0;
+    let vwc_ga = clamp(param("gamma"), -100.0, 100.0) / 100.0;
+    vw_br = clamp(vw_br + 0.5 * vwc_br, 0.0, 1.0);
+    vw_bg = clamp(vw_bg + 0.5 * vwc_br, 0.0, 1.0);
+    vw_bb = clamp(vw_bb + 0.5 * vwc_br, 0.0, 1.0);
+    vw_br = clamp(0.5 + (vw_br - 0.5) * (1.0 + vwc_co), 0.0, 1.0);
+    vw_bg = clamp(0.5 + (vw_bg - 0.5) * (1.0 + vwc_co), 0.0, 1.0);
+    vw_bb = clamp(0.5 + (vw_bb - 0.5) * (1.0 + vwc_co), 0.0, 1.0);
+    if (abs(vwc_ga) > 0.0001) {
+      let vwc_ge = exp2(-vwc_ga);
+      vw_br = clamp(pow(max(vw_br, 0.000001), vwc_ge), 0.0, 1.0);
+      vw_bg = clamp(pow(max(vw_bg, 0.000001), vwc_ge), 0.0, 1.0);
+      vw_bb = clamp(pow(max(vw_bb, 0.000001), vwc_ge), 0.0, 1.0);
+    }
+
+    // Mix with Original: 0 = full transition, 100 = original source.
+    let vw_mx = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+    let vw_fr = clamp(mix(vw_br, vw_sr, vw_mx), 0.0, 1.0);
+    let vw_fg = clamp(mix(vw_bg, vw_sg, vw_mx), 0.0, 1.0);
+    let vw_fb = clamp(mix(vw_bb, vw_sb, vw_mx), 0.0, 1.0);
+    let vw_fa = clamp(mix(vw_ba, vw_sa, vw_mx), 0.0, 1.0);
+
+    r = vw_fr * vw_fa;
+    g = vw_fg * vw_fa;
+    b = vw_fb * vw_fa;
+    a = vw_fa;
+  }
+}

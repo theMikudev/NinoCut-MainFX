@@ -1,0 +1,192 @@
+// SparklesColor - NinoCut MainFX (v3)
+// Clean-room remake of Boris FX Sapphire 2027 SparklesColor (S_SparklesColor) from public documentation.
+// Glint sparkles on a jittered, shifted grid: 3x3 hashed cells, per-cell twinkle, four analytic star rays
+// (horizontal, vertical, two diagonals) plus a round core, per-channel ray lengths, optional Matte and Background.
+output rgba8;
+
+fn sp_hf(h, n) = clamp(abs(mod(h * 6.0 + n, 6.0) - 3.0) - 1.0, 0.0, 1.0);
+
+shader {
+  let w = max(width, 1.0);
+  let h = max(height, 1.0);
+  let mdim = min(w, h);
+  let freq = clamp(param("frequency"), 0.01, 100.0);
+  let dens = clamp(param("density"), 0.0, 1.0);
+  let seed = clamp(param("seed"), 0.0, 10000.0) * 53.0 + 3.0;
+  let bright = clamp(param("brightness"), 0.0, 8.0);
+  let colr = clamp(param_r("color"), 0.0, 8.0);
+  let colg = clamp(param_g("color"), 0.0, 8.0);
+  let colb = clamp(param_b("color"), 0.0, 8.0);
+  let bx = clamp(param("brightness_x"), 0.0, 8.0);
+  let by = clamp(param("brightness_y"), 0.0, 8.0);
+  let bd1 = clamp(param("brightness_diag1"), 0.0, 8.0);
+  let bd2 = clamp(param("brightness_diag2"), 0.0, 8.0);
+  let sz = clamp(param("size"), 0.0, 8.0);
+  let szx = sz * clamp(param("size_x"), 0.0, 8.0);
+  let szy = sz * clamp(param("size_y"), 0.0, 8.0);
+  let sd1 = sz * clamp(param("size_diag1"), 0.0, 8.0);
+  let sd2 = sz * clamp(param("size_diag2"), 0.0, 8.0);
+  let s_red = clamp(param("size_red"), 0.0, 8.0);
+  let s_grn = clamp(param("size_green"), 0.0, 8.0);
+  let s_blu = clamp(param("size_blue"), 0.0, 8.0);
+  if (param_bool("swap_diagonals")) {
+    let sw1 = sd1;
+    sd1 = sd2;
+    sd2 = sw1;
+    let sw2 = bd1;
+    bd1 = bd2;
+    bd2 = sw2;
+  }
+
+  let shx = clamp(param_x("shift_start"), -100.0, 100.0) + clamp(param_x("shift_speed"), -100.0, 100.0) * time;
+  let shy = clamp(param_y("shift_start"), -100.0, 100.0) + clamp(param_y("shift_speed"), -100.0, 100.0) * time;
+  let cell = mdim / freq;
+  let gx = (x - (w - 1.0) * 0.5) / cell + shx * freq;
+  let gy = (y - (h - 1.0) * 0.5) / cell + shy * freq;
+  let ox = (w - 1.0) * 0.5 - shx * mdim;
+  let oy = (h - 1.0) * 0.5 - shy * mdim;
+
+  let blen = cell * 0.9 * 1.15;
+  let lenX = blen * szx;
+  let lenY = blen * szy;
+  let lenD1 = blen * sd1;
+  let lenD2 = blen * sd2;
+  let perp = max(0.55, cell * 0.022);
+  let rc = max(0.9, cell * 0.045 * (0.6 + 0.4 * sz));
+  let reach = max(max(lenX, max(lenY, max(lenD1, lenD2))) * 0.76, 0.0) + rc * 2.5 + perp * 2.0 + 2.0;
+
+  let spdx = clamp(param_x("sparkle_speed"), -100.0, 100.0);
+  let spdy = clamp(param_y("sparkle_speed"), -100.0, 100.0);
+  let twon = (abs(spdx) + abs(spdy)) > 0.00001;
+  let smooth = param_bool("smooth_anim");
+  let matte_on = input_available("matte");
+  let matte_alpha = param_enum_is("matte_use", "Alpha");
+  let invmat = param_bool("invert_matte");
+  let cellx = floor(gx);
+  let celly = floor(gy);
+  let spr = 0.0;
+  let spg = 0.0;
+  let spb = 0.0;
+
+  for (let jy = -1.0; jy <= 1.0; jy += 1.0) {
+    for (let jx = -1.0; jx <= 1.0; jx += 1.0) {
+      let cix = cellx + jx;
+      let ciy = celly + jy;
+      let he = hash2(cix * 1.371 + seed, ciy * 0.913 + seed * 0.53 + 1.7);
+      if (he <= dens) {
+        let hx = hash2(cix * 0.613 + 7.1, ciy * 1.271 + seed + 3.3);
+        let hy = hash2(cix * 1.719 + seed * 0.7 + 5.2, ciy * 0.443 + 9.1);
+        let ht = hash2(cix * 2.113 + 2.9, ciy * 0.731 + seed * 1.3 + 6.6);
+        let hb = hash2(cix * 0.457 + seed + 11.3, ciy * 1.993 + 4.8);
+        let fx = 0.2 + 0.6 * hx;
+        let fy = 0.2 + 0.6 * hy;
+        let dx = (gx - (cix + fx)) * cell;
+        let dy = (gy - (ciy + fy)) * cell;
+        if ((abs(dx) < reach) && (abs(dy) < reach)) {
+          let d2 = dx * dx + dy * dy;
+          let twk = 1.0;
+          if (twon) {
+            let rate = spdx * (0.5 + hb) + spdy * (ht - 0.5);
+            let phs = 6.2831853 * (time * rate + ht + spdy * (gx * 0.05 + gy * 0.03));
+            let tw = 0.5 + 0.5 * cos(phs);
+            twk = smooth ? (0.35 + 0.65 * tw) : (tw * tw * (3.0 - 2.0 * tw));
+            twk = max(twk, 0.0);
+          }
+          let mt_r = 1.0;
+          let mt_g = 1.0;
+          let mt_b = 1.0;
+          if (matte_on) {
+            let mxx = ox + (cix + fx) * cell;
+            let myy = oy + (ciy + fy) * cell;
+            if (matte_alpha) {
+              let mv = clamp(input_a("matte", mxx, myy, 1.0, 0.0), 0.0, 1.0);
+              mt_r = mv;
+              mt_g = mv;
+              mt_b = mv;
+            } else {
+              mt_r = clamp(input_r("matte", mxx, myy, 1.0, 0.0), 0.0, 1.0);
+              mt_g = clamp(input_g("matte", mxx, myy, 1.0, 0.0), 0.0, 1.0);
+              mt_b = clamp(input_b("matte", mxx, myy, 1.0, 0.0), 0.0, 1.0);
+            }
+            if (invmat) {
+              mt_r = 1.0 - mt_r;
+              mt_g = 1.0 - mt_g;
+              mt_b = 1.0 - mt_b;
+            }
+          }
+          let tr_ = colr;
+          let tg_ = colg;
+          let tb_ = colb;
+          let cvar = clamp(param("color_variation"), 0.0, 8.0);
+          let kc = clamp(cvar, 0.0, 1.0);
+          let cr_h = (1.0 - kc) + kc * sp_hf(ht, 0.0);
+          let cg_h = (1.0 - kc) + kc * sp_hf(ht, 4.0);
+          let cb_h = (1.0 - kc) + kc * sp_hf(ht, 2.0);
+          tr_ = colr * cr_h;
+          tg_ = colg * cg_h;
+          tb_ = colb * cb_h;
+          if (cvar > 1.0) {
+            let sb_ = clamp(cvar, 1.0, 4.0);
+            let lc_ = 0.299 * tr_ + 0.587 * tg_ + 0.114 * tb_;
+            tr_ = lc_ + (tr_ - lc_) * sb_;
+            tg_ = lc_ + (tg_ - lc_) * sb_;
+            tb_ = lc_ + (tb_ - lc_) * sb_;
+          }
+          let amp_r = twk * bright * tr_ * mt_r;
+          let amp_g = twk * bright * tg_ * mt_g;
+          let amp_b = twk * bright * tb_ * mt_b;
+          let core = 1.6 * exp(-d2 / max(rc * rc * 2.0, 0.0001));
+          let isq = 1.0 / max(perp, 0.01);
+          let wx_ = bx * exp(-abs(dy) * isq);
+          let wy_ = by * exp(-abs(dx) * isq);
+          let adx = abs(dx);
+          let ady = abs(dy);
+          let u1 = abs((dx + dy) * 0.70710678);
+          let v1 = abs((dy - dx) * 0.70710678);
+          let u2 = abs((dx - dy) * 0.70710678);
+          let v2 = abs((dy + dx) * 0.70710678);
+          let wd1 = bd1 * exp(-v1 * isq);
+          let wd2 = bd2 * exp(-v2 * isq);
+          let qx = max(lenX, 0.0);
+          let qy = max(lenY, 0.0);
+          let q1 = max(lenD1, 0.0);
+          let q2 = max(lenD2, 0.0);
+          let p_r = core + wx_ * exp(-adx / max(qx * s_red, 0.02)) + wy_ * exp(-ady / max(qy * s_red, 0.02)) + wd1 * exp(-u1 / max(q1 * s_red, 0.02)) + wd2 * exp(-u2 / max(q2 * s_red, 0.02));
+          let p_g = core + wx_ * exp(-adx / max(qx * s_grn, 0.02)) + wy_ * exp(-ady / max(qy * s_grn, 0.02)) + wd1 * exp(-u1 / max(q1 * s_grn, 0.02)) + wd2 * exp(-u2 / max(q2 * s_grn, 0.02));
+          let p_b = core + wx_ * exp(-adx / max(qx * s_blu, 0.02)) + wy_ * exp(-ady / max(qy * s_blu, 0.02)) + wd1 * exp(-u1 / max(q1 * s_blu, 0.02)) + wd2 * exp(-u2 / max(q2 * s_blu, 0.02));
+          spr = spr + amp_r * p_r;
+          spg = spg + amp_g * p_g;
+          spb = spb + amp_b * p_b;
+        }
+      }
+    }
+  }
+
+  // Background: optional background input, else the implicit source.
+  let bgon = input_available("background");
+  let br0 = bgon ? input_r("background", x, y, 0.0, 0.0) : r;
+  let bg0 = bgon ? input_g("background", x, y, 0.0, 0.0) : g;
+  let bb0 = bgon ? input_b("background", x, y, 0.0, 0.0) : b;
+  let bai = bgon ? clamp(input_a("background", x, y, 0.0, 0.0), 0.0, 1.0) : clamp(a, 0.0, 1.0);
+  let in_all = param_enum_is("opacity", "All Opaque");
+  let in_pre = param_enum_is("opacity", "As Premult");
+  let bi = (bai > 0.00001) ? (1.0 / bai) : 0.0;
+  let bsr = (in_all || in_pre) ? clamp(br0, 0.0, 1.0) : clamp(br0 * bi, 0.0, 1.0);
+  let bsg = (in_all || in_pre) ? clamp(bg0, 0.0, 1.0) : clamp(bg0 * bi, 0.0, 1.0);
+  let bsb = (in_all || in_pre) ? clamp(bb0, 0.0, 1.0) : clamp(bb0 * bi, 0.0, 1.0);
+  let bgb = clamp(param("bg_brightness"), 0.0, 8.0);
+  let glr = clamp(spr, 0.0, 8.0);
+  let glg = clamp(spg, 0.0, 8.0);
+  let glb = clamp(spb, 0.0, 8.0);
+  let orr = clamp(bsr * bgb + glr, 0.0, 1.0);
+  let org = clamp(bsg * bgb + glg, 0.0, 1.0);
+  let orb = clamp(bsb * bgb + glb, 0.0, 1.0);
+  let maxg = max(glr, max(glg, glb));
+  let aff = clamp(param("affect_alpha"), 0.0, 4.0);
+  let ba = in_all ? 1.0 : bai;
+  let oa = clamp(ba + maxg * aff, 0.0, 1.0);
+  r = clamp(orr * oa, 0.0, 1.0);
+  g = clamp(org * oa, 0.0, 1.0);
+  b = clamp(orb * oa, 0.0, 1.0);
+  a = clamp(oa, 0.0, 1.0);
+}

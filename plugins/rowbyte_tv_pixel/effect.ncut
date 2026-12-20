@@ -1,0 +1,76 @@
+// Rowbyte TV Pixel - NinoCut MainFX (v3)
+// Clean-room RGB subpixel/LCD pixelation built from public Rowbyte TV Pixel controls.
+// One nearest cell-center sample (4 channel taps); R/G/B stripe subpixels with matrix gaps.
+output rgba8;
+
+shader {
+  let tv_pw = clamp(param("pixel_width"), 2.0, 64.0);
+  let tv_ph = clamp(param("pixel_height"), 2.0, 64.0);
+  let tv_gap = clamp(param("subpixel_gap"), 0.0, 50.0) * 0.01;
+  let tv_gain = clamp(param("subpixel_gain"), 0.0, 300.0) * 0.01;
+  let tv_fill = param_bool("fill_background");
+  let tv_blend = clamp(param("blend_original"), 0.0, 100.0) * 0.01;
+
+  // Pixel cell and its three vertical R/G/B subpixel stripes.
+  let tv_ix = floor(x / tv_pw);
+  let tv_iy = floor(y / tv_ph);
+  let tv_lx = x - tv_ix * tv_pw;
+  let tv_ly = y - tv_iy * tv_ph;
+  let tv_sw = tv_pw / 3.0;
+  let tv_col = clamp(floor(tv_lx / tv_sw), 0.0, 2.0);
+  let tv_ux = tv_lx - tv_col * tv_sw;
+  let tv_gapx = tv_sw * tv_gap * 0.5;
+  let tv_gapy = tv_ph * tv_gap * 0.5;
+
+  // Subpixel coverage: soft 0.75 px edges, dark matrix gaps on all sides.
+  let tv_cx0 = clamp((tv_ux - tv_gapx) / 0.75 + 0.5, 0.0, 1.0);
+  let tv_cx1 = clamp(((tv_sw - tv_gapx) - tv_ux) / 0.75 + 0.5, 0.0, 1.0);
+  let tv_cy0 = clamp((tv_ly - tv_gapy) / 0.75 + 0.5, 0.0, 1.0);
+  let tv_cy1 = clamp(((tv_ph - tv_gapy) - tv_ly) / 0.75 + 0.5, 0.0, 1.0);
+  let tv_cov = tv_cx0 * tv_cx1 * tv_cy0 * tv_cy1;
+
+  // Cell color: nearest source sample at the pixel center.
+  let tv_sx = clamp((tv_ix + 0.5) * tv_pw - 0.5, 0.0, max(width - 1.0, 0.0));
+  let tv_sy = clamp((tv_iy + 0.5) * tv_ph - 0.5, 0.0, max(height - 1.0, 0.0));
+  let tv_cr = clamp(input_r("source", tv_sx, tv_sy, 0.0, 0.0), 0.0, 1.0);
+  let tv_cg = clamp(input_g("source", tv_sx, tv_sy, 0.0, 0.0), 0.0, 1.0);
+  let tv_cb = clamp(input_b("source", tv_sx, tv_sy, 0.0, 0.0), 0.0, 1.0);
+  let tv_ca = clamp(input_a("source", tv_sx, tv_sy, 0.0, 0.0), 0.0, 1.0);
+
+  // Only the matching stripe lights up: left = Red, middle = Green, right = Blue.
+  let tv_sr = 0.0;
+  let tv_sg = 0.0;
+  let tv_sb = 0.0;
+  if (tv_col < 0.5) {
+    tv_sr = min(tv_cr * tv_gain, tv_ca);
+  } else {
+    if (tv_col < 1.5) {
+      tv_sg = min(tv_cg * tv_gain, tv_ca);
+    } else {
+      tv_sb = min(tv_cb * tv_gain, tv_ca);
+    }
+  }
+  let tv_ar = tv_sr * tv_cov;
+  let tv_ag = tv_sg * tv_cov;
+  let tv_ab = tv_sb * tv_cov;
+  let tv_aa = tv_ca * tv_cov;
+
+  // Matrix gaps: transparent by default, optional BG fill.
+  if (tv_fill) {
+    let tv_ga = 1.0 - tv_cov;
+    let tv_ba = clamp(param_a("bg_color"), 0.0, 1.0);
+    tv_ar += clamp(param_r("bg_color"), 0.0, 1.0) * tv_ba * tv_ga;
+    tv_ag += clamp(param_g("bg_color"), 0.0, 1.0) * tv_ba * tv_ga;
+    tv_ab += clamp(param_b("bg_color"), 0.0, 1.0) * tv_ba * tv_ga;
+    tv_aa += tv_ba * tv_ga;
+  }
+  tv_ar = clamp(tv_ar, 0.0, tv_aa);
+  tv_ag = clamp(tv_ag, 0.0, tv_aa);
+  tv_ab = clamp(tv_ab, 0.0, tv_aa);
+  let tv_oa = clamp(tv_aa, 0.0, 1.0);
+
+  r = clamp(mix(tv_ar, clamp(r, 0.0, 1.0), tv_blend), 0.0, 1.0);
+  g = clamp(mix(tv_ag, clamp(g, 0.0, 1.0), tv_blend), 0.0, 1.0);
+  b = clamp(mix(tv_ab, clamp(b, 0.0, 1.0), tv_blend), 0.0, 1.0);
+  a = clamp(mix(tv_oa, clamp(a, 0.0, 1.0), tv_blend), 0.0, 1.0);
+}

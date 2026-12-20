@@ -1,0 +1,155 @@
+// BCC+ Swish Pan - NinoCut MainFX (v3, clean-room)
+// Single shader: eased horizontal swish pan between source (outgoing, exits left) and required to (incoming, enters from right).
+// Bounded 9-tap quality-dependent horizontal + perpendicular blur, edge modes, and Color Correct.
+// Exact 0/1 completion early-outs; all sampling nearest (filter 0).
+output rgba8;
+
+fn sp_in(px, py) = (px >= -0.5) && (px < width - 0.5) && (py >= -0.5) && (py < height - 0.5);
+// Edge mode enum: 0 Transparent, 1 Repeat (clamp), 2 Reflect (mirror).
+fn sp_wrap(m) = (m < 1.5) ? 0.0 : ((m < 2.5) ? 2.0 : 0.0);
+// Blur Quality weights for 5-tap center + inner pair + outer pair (sum = 1).
+fn sp_k0(q) = (q < 0.5) ? 0.2 : ((q < 1.5) ? 0.333334 : ((q < 2.5) ? 0.30 : 0.402619));
+fn sp_k1(q) = (q < 0.5) ? 0.2 : ((q < 1.5) ? 0.222222 : ((q < 2.5) ? 0.25 : 0.244203));
+fn sp_k2(q) = (q < 0.5) ? 0.2 : ((q < 1.5) ? 0.111111 : ((q < 2.5) ? 0.10 : 0.054487));
+
+shader {
+  let sp_t = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  if (sp_t <= 0.000001) {
+    r = r; g = g; b = b; a = a;
+  } else if (sp_t >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    // Animation Tuning: quadratic ease-in / ease-out blends.
+    let sp_ei = clamp(param("ease_in"), 0.0, 100.0) / 100.0;
+    let sp_eo = clamp(param("ease_out"), 0.0, 100.0) / 100.0;
+    let sp_u = mix(sp_t, sp_t * sp_t, sp_ei);
+    sp_u = mix(sp_u, 1.0 - (1.0 - sp_u) * (1.0 - sp_u), sp_eo);
+    let sp_env = max(sin(3.14159265358979 * sp_u), 0.0);
+
+    // Blur parameters.
+    let sp_q = param_enum("blur_quality");
+    let sp_c0 = sp_k0(sp_q);
+    let sp_c1 = sp_k1(sp_q);
+    let sp_c2 = sp_k2(sp_q);
+    let sp_b = clamp(param("blur"), 0.0, 100.0);
+    let sp_pb = clamp(param("perpendicular_blur"), 0.0, 100.0);
+    let sp_sx = min(0.0008 * sp_b * sp_env * width, 0.12 * width);
+    let sp_sy = min(0.0005 * sp_pb * sp_env * height, 0.08 * height);
+    let sp_hx = sp_sx > 0.0001;
+    let sp_hy = sp_sy > 0.0001;
+    let sp_pv = ((sp_sx + sp_sy) > 0.0001) ? clamp(sp_sy / (sp_sx + sp_sy), 0.0, 1.0) : 0.0;
+    let sp_w0 = ((sp_sx + sp_sy) > 0.0001) ? sp_c0 : 1.0;
+    let sp_mode = param_enum("edge_mode");
+    let sp_trans = sp_mode < 0.5;
+    let sp_wrap = sp_wrap(sp_mode);
+
+    // Pan geometry: outgoing base moves +u*width (sample moves right -> clip exits left);
+    // incoming base moves -(1-u)*width (sample moves left -> clip enters from right).
+    let sp_ab = x + sp_u * width;
+    let sp_bb = x - (1.0 - sp_u) * width;
+
+    let sp_ar = 0.0; let sp_ag = 0.0; let sp_abv = 0.0; let sp_aa = 0.0;
+    let sp_br = 0.0; let sp_bg = 0.0; let sp_bbv = 0.0; let sp_ba = 0.0;
+    for (let sp_k = 0.0; sp_k < 9.0; sp_k += 1.0) {
+      let sp_dx = 0.0;
+      let sp_dy = 0.0;
+      let sp_w = 0.0;
+      if (sp_k < 0.5) {
+        sp_w = sp_w0;
+      } else if (sp_k < 1.5) {
+        if (sp_hx) { sp_dx = -sp_sx; sp_w = (1.0 - sp_pv) * sp_c1; }
+      } else if (sp_k < 2.5) {
+        if (sp_hx) { sp_dx = sp_sx; sp_w = (1.0 - sp_pv) * sp_c1; }
+      } else if (sp_k < 3.5) {
+        if (sp_hx) { sp_dx = -2.0 * sp_sx; sp_w = (1.0 - sp_pv) * sp_c2; }
+      } else if (sp_k < 4.5) {
+        if (sp_hx) { sp_dx = 2.0 * sp_sx; sp_w = (1.0 - sp_pv) * sp_c2; }
+      } else if (sp_k < 5.5) {
+        if (sp_hy) { sp_dy = -sp_sy; sp_w = sp_pv * sp_c1; }
+      } else if (sp_k < 6.5) {
+        if (sp_hy) { sp_dy = sp_sy; sp_w = sp_pv * sp_c1; }
+      } else if (sp_k < 7.5) {
+        if (sp_hy) { sp_dy = -2.0 * sp_sy; sp_w = sp_pv * sp_c2; }
+      } else {
+        if (sp_hy) { sp_dy = 2.0 * sp_sy; sp_w = sp_pv * sp_c2; }
+      }
+      if (sp_w > 0.0000001) {
+        let sp_pax = sp_ab + sp_dx;
+        let sp_pay = y + sp_dy;
+        if (!sp_trans || sp_in(sp_pax, sp_pay)) {
+          sp_ar += sp_w * input_r("source", sp_pax, sp_pay, 0.0, sp_wrap);
+          sp_ag += sp_w * input_g("source", sp_pax, sp_pay, 0.0, sp_wrap);
+          sp_abv += sp_w * input_b("source", sp_pax, sp_pay, 0.0, sp_wrap);
+          sp_aa += sp_w * input_a("source", sp_pax, sp_pay, 0.0, sp_wrap);
+        }
+        let sp_pbx = sp_bb + sp_dx;
+        let sp_pby = y + sp_dy;
+        if (!sp_trans || sp_in(sp_pbx, sp_pby)) {
+          sp_br += sp_w * input_r("to", sp_pbx, sp_pby, 0.0, sp_wrap);
+          sp_bg += sp_w * input_g("to", sp_pbx, sp_pby, 0.0, sp_wrap);
+          sp_bbv += sp_w * input_b("to", sp_pbx, sp_pby, 0.0, sp_wrap);
+          sp_ba += sp_w * input_a("to", sp_pbx, sp_pby, 0.0, sp_wrap);
+        }
+      }
+    }
+
+    // Geometric pan ownership across the moving seam (1 px anti-aliased handoff).
+    let sp_seam = (1.0 - sp_u) * width;
+    let sp_wb = smoothstep(sp_seam - 0.5, sp_seam + 0.5, x);
+    let sp_or = clamp(mix(sp_ar, sp_br, sp_wb), 0.0, 1.0);
+    let sp_og = clamp(mix(sp_ag, sp_bg, sp_wb), 0.0, 1.0);
+    let sp_ob = clamp(mix(sp_abv, sp_bbv, sp_wb), 0.0, 1.0);
+    let sp_oa = clamp(mix(sp_aa, sp_ba, sp_wb), 0.0, 1.0);
+
+    // Color Correct Group on the active transition (un-premultiply -> grade -> re-premultiply).
+    let sp_hue = clamp(param("hue"), -180.0, 180.0);
+    let sp_sat = clamp(param("saturation"), 0.0, 400.0) / 100.0;
+    let sp_bri = clamp(param("brightness"), -100.0, 100.0) / 100.0;
+    let sp_con = clamp(param("contrast"), 0.0, 400.0) / 100.0;
+    let sp_gam = max(clamp(param("gamma"), 0.1, 4.0), 0.1);
+    let sp_tmp = clamp(param("temperature"), -100.0, 100.0) / 100.0;
+    let sp_cm = clamp(param("cyan_magenta"), -100.0, 100.0) / 100.0;
+    let sp_gr = clamp(param("red"), 0.0, 400.0) / 100.0;
+    let sp_gg = clamp(param("green"), 0.0, 400.0) / 100.0;
+    let sp_gb = clamp(param("blue"), 0.0, 400.0) / 100.0;
+    let sp_grade = (abs(sp_hue) > 0.0001) || (abs(sp_sat - 1.0) > 0.0001) || (abs(sp_bri) > 0.0001) || (abs(sp_con - 1.0) > 0.0001) || (abs(sp_gam - 1.0) > 0.0001) || (abs(sp_tmp) > 0.0001) || (abs(sp_cm) > 0.0001) || (abs(sp_gr - 1.0) > 0.0001) || (abs(sp_gg - 1.0) > 0.0001) || (abs(sp_gb - 1.0) > 0.0001);
+    if (sp_grade && (sp_oa > 0.000001)) {
+      let sp_ia = 1.0 / sp_oa;
+      let sp_cr = clamp(sp_or * sp_ia, 0.0, 1.0);
+      let sp_cg = clamp(sp_og * sp_ia, 0.0, 1.0);
+      let sp_cb = clamp(sp_ob * sp_ia, 0.0, 1.0);
+      let sp_xr = sp_cr * sp_gr * (1.0 + 0.20 * sp_tmp) + 0.10 * sp_cm;
+      let sp_xg = sp_cg * sp_gg - 0.10 * sp_cm;
+      let sp_xb = sp_cb * sp_gb * (1.0 - 0.20 * sp_tmp) + 0.10 * sp_cm;
+      let sp_ly = 0.2126 * sp_xr + 0.7152 * sp_xg + 0.0722 * sp_xb;
+      sp_xr = mix(sp_ly, sp_xr, sp_sat);
+      sp_xg = mix(sp_ly, sp_xg, sp_sat);
+      sp_xb = mix(sp_ly, sp_xb, sp_sat);
+      if (abs(sp_hue) > 0.0001) {
+        let sp_ha = radians(sp_hue);
+        let sp_hc = cos(sp_ha);
+        let sp_hs = sin(sp_ha);
+        let sp_hr = (0.213 + sp_hc * 0.787 - sp_hs * 0.213) * sp_xr + (0.715 - sp_hc * 0.715 - sp_hs * 0.715) * sp_xg + (0.072 - sp_hc * 0.072 + sp_hs * 0.928) * sp_xb;
+        let sp_hg = (0.213 - sp_hc * 0.213 + sp_hs * 0.143) * sp_xr + (0.715 + sp_hc * 0.285 + sp_hs * 0.140) * sp_xg + (0.072 - sp_hc * 0.072 - sp_hs * 0.283) * sp_xb;
+        let sp_hb = (0.213 - sp_hc * 0.213 - sp_hs * 0.787) * sp_xr + (0.715 - sp_hc * 0.715 + sp_hs * 0.715) * sp_xg + (0.072 + sp_hc * 0.928 + sp_hs * 0.072) * sp_xb;
+        sp_xr = sp_hr; sp_xg = sp_hg; sp_xb = sp_hb;
+      }
+      sp_xr = (sp_xr + sp_bri - 0.5) * sp_con + 0.5;
+      sp_xg = (sp_xg + sp_bri - 0.5) * sp_con + 0.5;
+      sp_xb = (sp_xb + sp_bri - 0.5) * sp_con + 0.5;
+      sp_xr = pow(max(sp_xr, 0.0), 1.0 / sp_gam);
+      sp_xg = pow(max(sp_xg, 0.0), 1.0 / sp_gam);
+      sp_xb = pow(max(sp_xb, 0.0), 1.0 / sp_gam);
+      sp_or = clamp(sp_xr, 0.0, 1.0) * sp_oa;
+      sp_og = clamp(sp_xg, 0.0, 1.0) * sp_oa;
+      sp_ob = clamp(sp_xb, 0.0, 1.0) * sp_oa;
+    }
+    a = clamp(sp_oa, 0.0, 1.0);
+    r = clamp(sp_or, 0.0, a);
+    g = clamp(sp_og, 0.0, a);
+    b = clamp(sp_ob, 0.0, a);
+  }
+}

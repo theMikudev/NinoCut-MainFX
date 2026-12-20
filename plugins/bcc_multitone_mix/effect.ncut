@@ -1,0 +1,132 @@
+// BCC MultiTone Mix - NinoCut MainFX (v3)
+// Clean-room single-pass implementation from public Boris FX Continuum 2027 documentation.
+// Builds a color map from one source channel and maps it through up to five active color stops.
+output rgba8;
+
+// Rec.709 luminance of straight RGB.
+fn mt_luma(ir, ig, ib) = 0.2126 * ir + 0.7152 * ig + 0.0722 * ib;
+
+shader {
+  let mt_sa = clamp(a, 0.0, 1.0);
+  let mt_mix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+
+  // Early-out: transparent pixels and Mix with Original 100 leave the source untouched.
+  if ((mt_sa > 0.000001) && (mt_mix < 0.999999)) {
+    let mt_inv = 1.0 / mt_sa;
+    let mt_sr = clamp(r * mt_inv, 0.0, 1.0);
+    let mt_sg = clamp(g * mt_inv, 0.0, 1.0);
+    let mt_sb = clamp(b * mt_inv, 0.0, 1.0);
+
+    // Optional source layers: sample straight RGB at the current pixel (missing layer reads as black).
+    let mt_l1a = clamp(input_a("layer1", x, y, 0.0, 0.0), 0.0, 1.0);
+    let mt_l1inv = (mt_l1a > 0.000001) ? 1.0 / mt_l1a : 0.0;
+    let mt_l1r = clamp(input_r("layer1", x, y, 0.0, 0.0) * mt_l1inv, 0.0, 1.0);
+    let mt_l1g = clamp(input_g("layer1", x, y, 0.0, 0.0) * mt_l1inv, 0.0, 1.0);
+    let mt_l1b = clamp(input_b("layer1", x, y, 0.0, 0.0) * mt_l1inv, 0.0, 1.0);
+
+    let mt_l2a = clamp(input_a("layer2", x, y, 0.0, 0.0), 0.0, 1.0);
+    let mt_l2inv = (mt_l2a > 0.000001) ? 1.0 / mt_l2a : 0.0;
+    let mt_l2r = clamp(input_r("layer2", x, y, 0.0, 0.0) * mt_l2inv, 0.0, 1.0);
+    let mt_l2g = clamp(input_g("layer2", x, y, 0.0, 0.0) * mt_l2inv, 0.0, 1.0);
+    let mt_l2b = clamp(input_b("layer2", x, y, 0.0, 0.0) * mt_l2inv, 0.0, 1.0);
+
+    // Input Channel: Luma or RGB, plus inverse variants.
+    let mt_raw = mt_luma(mt_sr, mt_sg, mt_sb);
+    if (param_enum_is("input_channel", "Red") || param_enum_is("input_channel", "Red Inverse")) { mt_raw = mt_sr; }
+    if (param_enum_is("input_channel", "Green") || param_enum_is("input_channel", "Green Inverse")) { mt_raw = mt_sg; }
+    if (param_enum_is("input_channel", "Blue") || param_enum_is("input_channel", "Blue Inverse")) { mt_raw = mt_sb; }
+    let mt_v = clamp(mt_raw, 0.0, 1.0);
+    if (param_enum_is("input_channel", "Luma Inverse") || param_enum_is("input_channel", "Red Inverse") || param_enum_is("input_channel", "Green Inverse") || param_enum_is("input_channel", "Blue Inverse")) {
+      mt_v = 1.0 - mt_v;
+    }
+
+    // Intermediate level positions in 0..1, clamped to a non-decreasing order (Source 1 <= Midpoint <= Source 3).
+    let mt_l1 = clamp(param("source1_level"), 0.0, 255.0) / 255.0;
+    let mt_l2 = clamp(param("midpoint_level"), mt_l1 * 255.0, 255.0) / 255.0;
+    let mt_l3 = clamp(param("source3_level"), mt_l2 * 255.0, 255.0) / 255.0;
+
+    // Resolve the five stop colors from Color, Layer 1 or Layer 2.
+    let mt_bkr = clamp(param_r("black_color"), 0.0, 1.0);
+    let mt_bkg = clamp(param_g("black_color"), 0.0, 1.0);
+    let mt_bkb = clamp(param_b("black_color"), 0.0, 1.0);
+    if (param_enum_is("black_source", "Layer 1")) { mt_bkr = mt_l1r; mt_bkg = mt_l1g; mt_bkb = mt_l1b; }
+    else if (param_enum_is("black_source", "Layer 2")) { mt_bkr = mt_l2r; mt_bkg = mt_l2g; mt_bkb = mt_l2b; }
+
+    let mt_wr = clamp(param_r("white_color"), 0.0, 1.0);
+    let mt_wg = clamp(param_g("white_color"), 0.0, 1.0);
+    let mt_wb = clamp(param_b("white_color"), 0.0, 1.0);
+    if (param_enum_is("white_source", "Layer 1")) { mt_wr = mt_l1r; mt_wg = mt_l1g; mt_wb = mt_l1b; }
+    else if (param_enum_is("white_source", "Layer 2")) { mt_wr = mt_l2r; mt_wg = mt_l2g; mt_wb = mt_l2b; }
+
+    let mt_s1on = !param_enum_is("source1_source", "Off");
+    let mt_s1r = clamp(param_r("color1"), 0.0, 1.0);
+    let mt_s1g = clamp(param_g("color1"), 0.0, 1.0);
+    let mt_s1b = clamp(param_b("color1"), 0.0, 1.0);
+    if (param_enum_is("source1_source", "Layer 1")) { mt_s1r = mt_l1r; mt_s1g = mt_l1g; mt_s1b = mt_l1b; }
+    else if (param_enum_is("source1_source", "Layer 2")) { mt_s1r = mt_l2r; mt_s1g = mt_l2g; mt_s1b = mt_l2b; }
+
+    let mt_s2on = !param_enum_is("midpoint_source", "Off");
+    let mt_s2r = clamp(param_r("midpoint_color"), 0.0, 1.0);
+    let mt_s2g = clamp(param_g("midpoint_color"), 0.0, 1.0);
+    let mt_s2b = clamp(param_b("midpoint_color"), 0.0, 1.0);
+    if (param_enum_is("midpoint_source", "Layer 1")) { mt_s2r = mt_l1r; mt_s2g = mt_l1g; mt_s2b = mt_l1b; }
+    else if (param_enum_is("midpoint_source", "Layer 2")) { mt_s2r = mt_l2r; mt_s2g = mt_l2g; mt_s2b = mt_l2b; }
+
+    let mt_s3on = !param_enum_is("source3_source", "Off");
+    let mt_s3r = clamp(param_r("color3"), 0.0, 1.0);
+    let mt_s3g = clamp(param_g("color3"), 0.0, 1.0);
+    let mt_s3b = clamp(param_b("color3"), 0.0, 1.0);
+    if (param_enum_is("source3_source", "Layer 1")) { mt_s3r = mt_l1r; mt_s3g = mt_l1g; mt_s3b = mt_l1b; }
+    else if (param_enum_is("source3_source", "Layer 2")) { mt_s3r = mt_l2r; mt_s3g = mt_l2g; mt_s3b = mt_l2b; }
+
+    // Bracket mt_v between the nearest active stop below/equal (forward scan) and above (reverse scan).
+    let mt_lop = 0.0;
+    let mt_lor = mt_bkr;
+    let mt_log = mt_bkg;
+    let mt_lob = mt_bkb;
+    if (mt_s1on && mt_l1 <= mt_v + 0.0000001) { mt_lop = mt_l1; mt_lor = mt_s1r; mt_log = mt_s1g; mt_lob = mt_s1b; }
+    if (mt_s2on && mt_l2 <= mt_v + 0.0000001) { mt_lop = mt_l2; mt_lor = mt_s2r; mt_log = mt_s2g; mt_lob = mt_s2b; }
+    if (mt_s3on && mt_l3 <= mt_v + 0.0000001) { mt_lop = mt_l3; mt_lor = mt_s3r; mt_log = mt_s3g; mt_lob = mt_s3b; }
+
+    let mt_hip = 1.0;
+    let mt_hir = mt_wr;
+    let mt_hig = mt_wg;
+    let mt_hib = mt_wb;
+    if (mt_s3on && mt_l3 > mt_v + 0.0000001) { mt_hip = mt_l3; mt_hir = mt_s3r; mt_hig = mt_s3g; mt_hib = mt_s3b; }
+    if (mt_s2on && mt_l2 > mt_v + 0.0000001) { mt_hip = mt_l2; mt_hir = mt_s2r; mt_hig = mt_s2g; mt_hib = mt_s2b; }
+    if (mt_s1on && mt_l1 > mt_v + 0.0000001) { mt_hip = mt_l1; mt_hir = mt_s1r; mt_hig = mt_s1g; mt_hib = mt_s1b; }
+
+    let mt_t = clamp((mt_v - mt_lop) / max(mt_hip - mt_lop, 0.0000001), 0.0, 1.0);
+    let mt_rr = clamp(mix(mt_lor, mt_hir, mt_t), 0.0, 1.0);
+    let mt_rg = clamp(mix(mt_log, mt_hig, mt_t), 0.0, 1.0);
+    let mt_rb = clamp(mix(mt_lob, mt_hib, mt_t), 0.0, 1.0);
+
+    // Output Channels: RGB combinations or absolute Difference; unprocessed channels keep the source.
+    let mt_or = mt_sr;
+    let mt_og = mt_sg;
+    let mt_ob = mt_sb;
+    if (param_enum_is("output_channels", "RGB") || param_enum_is("output_channels", "Red") || param_enum_is("output_channels", "Red and Green") || param_enum_is("output_channels", "Red and Blue")) {
+      mt_or = mt_rr;
+    }
+    if (param_enum_is("output_channels", "RGB") || param_enum_is("output_channels", "Green") || param_enum_is("output_channels", "Red and Green") || param_enum_is("output_channels", "Green and Blue")) {
+      mt_og = mt_rg;
+    }
+    if (param_enum_is("output_channels", "RGB") || param_enum_is("output_channels", "Blue") || param_enum_is("output_channels", "Red and Blue") || param_enum_is("output_channels", "Green and Blue")) {
+      mt_ob = mt_rb;
+    }
+    if (param_enum_is("output_channels", "Difference")) {
+      mt_or = abs(mt_rr - mt_sr);
+      mt_og = abs(mt_rg - mt_sg);
+      mt_ob = abs(mt_rb - mt_sb);
+    }
+
+    // Mix with Original: 0 = full ramp result, 100 = source; re-premultiply by untouched alpha.
+    let mt_fr = clamp(mix(clamp(mt_or, 0.0, 1.0), mt_sr, mt_mix), 0.0, 1.0);
+    let mt_fg = clamp(mix(clamp(mt_og, 0.0, 1.0), mt_sg, mt_mix), 0.0, 1.0);
+    let mt_fb = clamp(mix(clamp(mt_ob, 0.0, 1.0), mt_sb, mt_mix), 0.0, 1.0);
+    r = mt_fr * mt_sa;
+    g = mt_fg * mt_sa;
+    b = mt_fb * mt_sa;
+    a = mt_sa;
+  }
+}

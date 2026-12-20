@@ -1,0 +1,225 @@
+// CSU Mappit - NinoCut MainFX (v3, clean-room)
+// Places/animated a user layer on a spherical (equirectangular) map between angular
+// Start and End Points in Solo (single patch at Travel), Tile (repeated between
+// points, Travel shifts one period) or Stretch (arc-length span anchored at Travel).
+// Nearest sampling: 1 tap normally, 5-tap cross pre-filter when Spherical Filtering
+// is on and the layer is minified.
+// Early-outs: zero opacity, missing layer, degenerate endpoints, outside patch/Slab.
+output rgba8;
+
+shader {
+  let mp_comp = param_bool("composite_with_original");
+  let mp_op = clamp(param("opacity"), 0.0, 100.0) * 0.01;
+  let mp_src_r = clamp(r, 0.0, 1.0);
+  let mp_src_g = clamp(g, 0.0, 1.0);
+  let mp_src_b = clamp(b, 0.0, 1.0);
+  let mp_src_a = clamp(a, 0.0, 1.0);
+
+  // Defaults: source passthrough (composite on) or transparent black (off).
+  let mp_or = mp_comp ? mp_src_r : 0.0;
+  let mp_og = mp_comp ? mp_src_g : 0.0;
+  let mp_ob = mp_comp ? mp_src_b : 0.0;
+  let mp_oa = mp_comp ? mp_src_a : 0.0;
+
+  if ((mp_op > 0.0001) && input_available("layer")) {
+    let mp_lw = input_width("layer");
+    let mp_lh = input_height("layer");
+    if ((mp_lw >= 1.0) && (mp_lh >= 1.0)) {
+      let mp_aspect = mp_lw / mp_lh;
+      let mp_size = clamp(param("size"), 1.0, 120.0);
+      let mp_half = mp_size * 0.5;
+      let mp_trav = clamp(param("travel"), -100.0, 200.0) * 0.01;
+      let mp_solo = param_enum_is("layer_placement", "Solo");
+      let mp_tile = param_enum_is("layer_placement", "Tile");
+      let mp_spf = param_bool("spherical_filtering");
+
+      // Endpoints -> unit sphere vectors S and E.
+      let mp_slon = radians(param_x("start_point"));
+      let mp_slat = radians(clamp(param_y("start_point"), -90.0, 90.0));
+      let mp_elon = radians(param_x("end_point"));
+      let mp_elat = radians(clamp(param_y("end_point"), -90.0, 90.0));
+      let mp_sx = cos(mp_slat) * cos(mp_slon);
+      let mp_sy = sin(mp_slat);
+      let mp_sz = cos(mp_slat) * sin(mp_slon);
+      let mp_ex = cos(mp_elat) * cos(mp_elon);
+      let mp_ey = sin(mp_elat);
+      let mp_ez = cos(mp_elat) * sin(mp_elon);
+
+      // Great-circle normal N = normalize(S x E); tangent e2 = N x S toward E.
+      let mp_cx = mp_sy * mp_ez - mp_sz * mp_ey;
+      let mp_cy = mp_sz * mp_ex - mp_sx * mp_ez;
+      let mp_cz = mp_sx * mp_ey - mp_sy * mp_ex;
+      let mp_chord = sqrt(mp_cx * mp_cx + mp_cy * mp_cy + mp_cz * mp_cz);
+      if (mp_chord > 0.00001) {
+        let mp_nnx = mp_cx / mp_chord;
+        let mp_nny = mp_cy / mp_chord;
+        let mp_nnz = mp_cz / mp_chord;
+        let mp_sdot = clamp(mp_sx * mp_ex + mp_sy * mp_ey + mp_sz * mp_ez, -1.0, 1.0);
+        let mp_om = atan2(mp_chord, mp_sdot);
+        let mp_tot = degrees(mp_om);
+        let mp_e2x = mp_nny * mp_sz - mp_nnz * mp_sy;
+        let mp_e2y = mp_nnz * mp_sx - mp_nnx * mp_sz;
+        let mp_e2z = mp_nnx * mp_sy - mp_nny * mp_sx;
+
+        // Equirectangular pixel centre -> sphere vector P.
+        let mp_lon = radians(((x + 0.5) / max(width, 1.0) * 2.0 - 1.0) * 180.0);
+        let mp_lat = radians((0.5 - (y + 0.5) / max(height, 1.0)) * 90.0);
+        let mp_px3 = cos(mp_lat) * cos(mp_lon);
+        let mp_py3 = sin(mp_lat);
+        let mp_pz3 = cos(mp_lat) * sin(mp_lon);
+
+        let mp_tx = 0.0;
+        let mp_ty = 0.0;
+        let mp_hit = (1.0 > 2.0);
+
+        if (mp_solo) {
+          // Solo: one patch centred at T = slerp(S, E, travel), local east/north tangent frame.
+          let mp_ang = mp_trav * mp_om;
+          let mp_ct = cos(mp_ang);
+          let mp_st = sin(mp_ang);
+          let mp_tvx = mp_ct * mp_sx + mp_st * mp_e2x;
+          let mp_tvy = mp_ct * mp_sy + mp_st * mp_e2y;
+          let mp_tvz = mp_ct * mp_sz + mp_st * mp_e2z;
+          // East tangent e = normalize((-Tz, 0, Tx)); fallback (1,0,0) at the poles.
+          let mp_erx = -mp_tvz;
+          let mp_erz = mp_tvx;
+          let mp_elen = hypot(mp_erx, mp_erz);
+          let mp_eex = 1.0;
+          let mp_eez = 0.0;
+          if (mp_elen > 0.00001) {
+            mp_eex = mp_erx / mp_elen;
+            mp_eez = mp_erz / mp_elen;
+          }
+          // North tangent n = e x T.
+          let mp_nnx2 = -mp_eez * mp_tvy;
+          let mp_nny2 = mp_eez * mp_tvx - mp_eex * mp_tvz;
+          let mp_nnz2 = mp_eex * mp_tvy;
+          let mp_pdt = mp_px3 * mp_tvx + mp_py3 * mp_tvy + mp_pz3 * mp_tvz;
+          if (mp_pdt > 0.0001) {
+            let mp_pe = mp_px3 * mp_eex + mp_pz3 * mp_eez;
+            let mp_pn = mp_px3 * mp_nnx2 + mp_py3 * mp_nny2 + mp_pz3 * mp_nnz2;
+            let mp_u = degrees(atan2(mp_pe, mp_pdt));
+            let mp_v = degrees(atan2(mp_pn, mp_pdt));
+            let mp_wdeg = mp_size * mp_aspect;
+            // Early-out: outside the angular rectangle around T.
+            if ((abs(mp_u) <= 0.5 * mp_wdeg) && (abs(mp_v) <= mp_half)) {
+              mp_tx = mp_u / mp_wdeg + 0.5;
+              mp_ty = 0.5 - mp_v / mp_size;
+              mp_hit = (1.0 > 0.0);
+            }
+          }
+        } else {
+          // Tile / Stretch: great-circle angular coordinates relative to S -> E.
+          let mp_pdn = mp_px3 * mp_nnx + mp_py3 * mp_nny + mp_pz3 * mp_nnz;
+          // Early-out: perpendicular angular distance beyond half the layer height.
+          if (abs(mp_pdn) <= sin(radians(mp_half))) {
+            let mp_beta = degrees(asin(clamp(mp_pdn, -1.0, 1.0)));
+            let mp_ps = mp_px3 * mp_sx + mp_py3 * mp_sy + mp_pz3 * mp_sz;
+            let mp_pe2 = mp_px3 * mp_e2x + mp_py3 * mp_e2y + mp_pz3 * mp_e2z;
+            let mp_alpha = degrees(atan2(mp_pe2, mp_ps));
+            if (mp_tile) {
+              // Tile: repeats of the layer between Start and End (cut off at both points),
+              // Travel shifts the pattern by Travel/100 of one repetition toward End.
+              if ((mp_alpha >= 0.0) && (mp_alpha <= mp_tot)) {
+                let mp_twd = mp_size * mp_aspect;
+                mp_tx = fract(mp_alpha / mp_twd - mp_trav);
+                mp_ty = 0.5 - mp_beta / mp_size;
+                mp_hit = (1.0 > 0.0);
+              }
+            } else {
+              // Stretch: layer spans the full arc length Omega anchored at Travel*Omega.
+              // Travel 0 stretches exactly from Start to End; beyond 100 slides past End.
+              let mp_s0 = mp_trav * mp_tot;
+              let mp_xf = (mp_alpha - mp_s0) / mp_tot;
+              if ((mp_xf >= 0.0) && (mp_xf <= 1.0)) {
+                mp_tx = mp_xf;
+                mp_ty = 0.5 - mp_beta / mp_size;
+                mp_hit = (1.0 > 0.0);
+              }
+            }
+          }
+        }
+
+        if (mp_hit) {
+          // Layer texture coordinates -> continuous layer pixel coordinates.
+          let mp_tpx = mp_tx * mp_lw - 0.5;
+          let mp_tpy = mp_ty * mp_lh - 0.5;
+          // Tile repeats the whole layer image, so wrap = repeat; Solo/Stretch clamp.
+          let mp_wrap = mp_tile ? 1.0 : 0.0;
+
+          // Footprint of one map pixel in layer texels (for Spherical Filtering).
+          let mp_latdeg = (0.5 - (y + 0.5) / max(height, 1.0)) * 180.0;
+          let mp_lonstep = (360.0 / max(width, 1.0)) * max(cos(radians(mp_latdeg)), 0.001);
+          let mp_latstep = 180.0 / max(height, 1.0);
+          let mp_ldeg = (mp_solo || mp_tile) ? (mp_size * mp_aspect) : mp_tot;
+          let mp_fx = mp_lonstep * mp_lw / max(mp_ldeg, 0.0001);
+          let mp_fy = mp_latstep * mp_lh / mp_size;
+          let mp_fp = max(mp_fx, mp_fy);
+
+          let mp_ssr = 0.0;
+          let mp_ssg = 0.0;
+          let mp_ssb = 0.0;
+          let mp_ssa = 0.0;
+          if (mp_spf && (mp_fp > 0.75)) {
+            // Compact 5-tap cross pre-filter near the poles or when minified.
+            let mp_rr = clamp(mp_fp * 0.5, 0.5, 3.0);
+            let mp_c0r = input_r("layer", mp_tpx, mp_tpy, 0.0, mp_wrap);
+            let mp_c0g = input_g("layer", mp_tpx, mp_tpy, 0.0, mp_wrap);
+            let mp_c0b = input_b("layer", mp_tpx, mp_tpy, 0.0, mp_wrap);
+            let mp_c0a = input_a("layer", mp_tpx, mp_tpy, 0.0, mp_wrap);
+            let mp_lr2 = input_r("layer", mp_tpx - mp_rr, mp_tpy, 0.0, mp_wrap);
+            let mp_lg2 = input_g("layer", mp_tpx - mp_rr, mp_tpy, 0.0, mp_wrap);
+            let mp_lb2 = input_b("layer", mp_tpx - mp_rr, mp_tpy, 0.0, mp_wrap);
+            let mp_la2 = input_a("layer", mp_tpx - mp_rr, mp_tpy, 0.0, mp_wrap);
+            let mp_rr2 = input_r("layer", mp_tpx + mp_rr, mp_tpy, 0.0, mp_wrap);
+            let mp_rg2 = input_g("layer", mp_tpx + mp_rr, mp_tpy, 0.0, mp_wrap);
+            let mp_rb2 = input_b("layer", mp_tpx + mp_rr, mp_tpy, 0.0, mp_wrap);
+            let mp_ra2 = input_a("layer", mp_tpx + mp_rr, mp_tpy, 0.0, mp_wrap);
+            let mp_ur = input_r("layer", mp_tpx, mp_tpy - mp_rr, 0.0, mp_wrap);
+            let mp_ug = input_g("layer", mp_tpx, mp_tpy - mp_rr, 0.0, mp_wrap);
+            let mp_ub = input_b("layer", mp_tpx, mp_tpy - mp_rr, 0.0, mp_wrap);
+            let mp_ua = input_a("layer", mp_tpx, mp_tpy - mp_rr, 0.0, mp_wrap);
+            let mp_dr = input_r("layer", mp_tpx, mp_tpy + mp_rr, 0.0, mp_wrap);
+            let mp_dg = input_g("layer", mp_tpx, mp_tpy + mp_rr, 0.0, mp_wrap);
+            let mp_db = input_b("layer", mp_tpx, mp_tpy + mp_rr, 0.0, mp_wrap);
+            let mp_da = input_a("layer", mp_tpx, mp_tpy + mp_rr, 0.0, mp_wrap);
+            mp_ssr = 0.36 * mp_c0r + 0.16 * (mp_lr2 + mp_rr2 + mp_ur + mp_dr);
+            mp_ssg = 0.36 * mp_c0g + 0.16 * (mp_lg2 + mp_rg2 + mp_ug + mp_dg);
+            mp_ssb = 0.36 * mp_c0b + 0.16 * (mp_lb2 + mp_rb2 + mp_ub + mp_db);
+            mp_ssa = 0.36 * mp_c0a + 0.16 * (mp_la2 + mp_ra2 + mp_ua + mp_da);
+          } else {
+            // Single nearest tap.
+            mp_ssr = input_r("layer", mp_tpx, mp_tpy, 0.0, mp_wrap);
+            mp_ssg = input_g("layer", mp_tpx, mp_tpy, 0.0, mp_wrap);
+            mp_ssb = input_b("layer", mp_tpx, mp_tpy, 0.0, mp_wrap);
+            mp_ssa = input_a("layer", mp_tpx, mp_tpy, 0.0, mp_wrap);
+          }
+
+          let mp_la = clamp(mp_ssa, 0.0, 1.0) * mp_op;
+          if (mp_la > 0.0001) {
+            let mp_lr = mp_ssr * mp_op;
+            let mp_lg = mp_ssg * mp_op;
+            let mp_lb = mp_ssb * mp_op;
+            if (mp_comp) {
+              let mp_ik = 1.0 - mp_la;
+              mp_or = clamp(mp_lr + mp_src_r * mp_ik, 0.0, 1.0);
+              mp_og = clamp(mp_lg + mp_src_g * mp_ik, 0.0, 1.0);
+              mp_ob = clamp(mp_lb + mp_src_b * mp_ik, 0.0, 1.0);
+              mp_oa = clamp(mp_la + mp_src_a * mp_ik, 0.0, 1.0);
+            } else {
+              mp_or = clamp(mp_lr, 0.0, 1.0);
+              mp_og = clamp(mp_lg, 0.0, 1.0);
+              mp_ob = clamp(mp_lb, 0.0, 1.0);
+              mp_oa = clamp(mp_la, 0.0, 1.0);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  r = clamp(mp_or, 0.0, 1.0);
+  g = clamp(mp_og, 0.0, 1.0);
+  b = clamp(mp_ob, 0.0, 1.0);
+  a = clamp(mp_oa, 0.0, 1.0);
+}

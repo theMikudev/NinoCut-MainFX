@@ -1,0 +1,255 @@
+// BCC+ Noise Map Studio - NinoCut MainFX (v3)
+// Clean-room 3D procedural noise generator from public Boris FX Continuum 2027 control docs.
+// Passes: 3D noise field -> optional 5-tap unsharp -> adjust/terrace/gradient/HSL/blend.
+output rgba8;
+
+fn nms_blend(md, bb, ss) =
+  (md < 0.5) ? ss :
+  ((md < 1.5) ? clamp(bb + ss, 0.0, 1.0) :
+  ((md < 2.5) ? (1.0 - (1.0 - bb) * (1.0 - ss)) :
+  ((md < 3.5) ? (bb * ss) :
+  ((md < 4.5) ? ((bb < 0.5) ? (2.0 * bb * ss) : (1.0 - 2.0 * (1.0 - bb) * (1.0 - ss))) :
+  ((md < 5.5) ? min(bb, ss) :
+  ((md < 6.5) ? max(bb, ss) :
+  ((md < 7.5) ? ((ss < 0.5) ? (bb - (1.0 - 2.0 * ss) * bb * (1.0 - bb)) : (bb + (2.0 * ss - 1.0) * (sqrt(max(bb, 0.0)) - bb))) :
+  ((md < 8.5) ? ((ss < 0.5) ? (2.0 * bb * ss) : (1.0 - 2.0 * (1.0 - bb) * (1.0 - ss))) :
+  abs(bb - ss)))))))));
+
+// 3D value-noise fbm with configurable frequency step (fs) and per-octave gain (g), octaves capped 1..8.
+fn nms_fbm(x, y, z, sd, octs, fs, g) =
+  clamp((
+    noise3(x, y, z, sd)
+    + ((octs > 1.5) ? (g * noise3(x * fs, y * fs, z * fs, sd + 17.0)) : 0.0)
+    + ((octs > 2.5) ? (g * g * noise3(x * fs * fs, y * fs * fs, z * fs * fs, sd + 34.0)) : 0.0)
+    + ((octs > 3.5) ? (g * g * g * noise3(x * fs * fs * fs, y * fs * fs * fs, z * fs * fs * fs, sd + 51.0)) : 0.0)
+    + ((octs > 4.5) ? (g * g * g * g * noise3(x * fs * fs * fs * fs, y * fs * fs * fs * fs, z * fs * fs * fs * fs, sd + 68.0)) : 0.0)
+    + ((octs > 5.5) ? (g * g * g * g * g * noise3(x * fs * fs * fs * fs * fs, y * fs * fs * fs * fs * fs, z * fs * fs * fs * fs * fs, sd + 85.0)) : 0.0)
+    + ((octs > 6.5) ? (g * g * g * g * g * g * noise3(x * fs * fs * fs * fs * fs * fs, y * fs * fs * fs * fs * fs * fs, z * fs * fs * fs * fs * fs * fs, sd + 102.0)) : 0.0)
+    + ((octs > 7.5) ? (g * g * g * g * g * g * g * noise3(x * fs * fs * fs * fs * fs * fs * fs, y * fs * fs * fs * fs * fs * fs * fs, z * fs * fs * fs * fs * fs * fs * fs, sd + 119.0)) : 0.0)
+  ) / (
+    1.0
+    + ((octs > 1.5) ? g : 0.0)
+    + ((octs > 2.5) ? (g * g) : 0.0)
+    + ((octs > 3.5) ? (g * g * g) : 0.0)
+    + ((octs > 4.5) ? (g * g * g * g) : 0.0)
+    + ((octs > 5.5) ? (g * g * g * g * g) : 0.0)
+    + ((octs > 6.5) ? (g * g * g * g * g * g) : 0.0)
+    + ((octs > 7.5) ? (g * g * g * g * g * g * g) : 0.0)
+  ), 0.0, 1.0);
+
+pass nms_noise_pass : rgba32f {
+  if (param("mix_with_original") >= 99.999) {
+    // Early-out: Mix with Original = 100% needs no noise evaluation.
+    r = 0.5;
+    g = 0.0;
+    b = 0.0;
+    a = 1.0;
+  } else {
+    let nnp_w = max(width, 1.0);
+    let nnp_h = max(height, 1.0);
+    let nnp_nx = ((x + 0.5) / nnp_w - 0.5) * (nnp_w / nnp_h);
+    let nnp_ny = (y + 0.5) / nnp_h - 0.5;
+
+    // Swirl: twist coordinates around the frame center, decaying with radial distance.
+    let nnp_sd = clamp(param("swirl"), -360.0, 360.0);
+    let nnp_sx = nnp_nx;
+    let nnp_sy = nnp_ny;
+    if (abs(nnp_sd) > 0.00001) {
+      let nnp_dep = clamp(param("swirl_depth"), 0.0, 100.0) / 100.0;
+      let nnp_rr = nnp_nx * nnp_nx + nnp_ny * nnp_ny;
+      let nnp_sw = radians(nnp_sd) * (0.25 + 0.75 * nnp_dep) * exp(-nnp_rr * (1.5 + 1.5 * nnp_dep));
+      let nnp_cs = cos(nnp_sw);
+      let nnp_sn = sin(nnp_sw);
+      nnp_sx = nnp_nx * nnp_cs - nnp_ny * nnp_sn;
+      nnp_sy = nnp_nx * nnp_sn + nnp_ny * nnp_cs;
+    }
+
+    let nnp_size = 0.5 + clamp(param("pattern_size"), 1.0, 100.0) / 100.0 * 10.5;
+    let nnp_morph = clamp(param("morph_amount"), 0.0, 100.0) / 100.0;
+    let nnp_auto = (param_enum("animation_mode") < 0.5);
+    let nnp_circx = 0.0;
+    let nnp_circy = 0.0;
+    let nnp_driftx = 0.0;
+    let nnp_drifty = 0.0;
+    let nnp_z = 2.7;
+    if (nnp_auto) {
+      // Loop (Auto): closed circular path in 3D noise coordinates; one revolution per Loop Duration.
+      let nnp_loop = max(clamp(param("loop_duration"), 0.1, 60.0), 0.1);
+      let nnp_phase = fract(time / nnp_loop);
+      let nnp_rad = 0.5 + 2.5 * nnp_morph;
+      let nnp_ang = nnp_phase * 6.2831853;
+      nnp_circx = cos(nnp_ang) * nnp_rad;
+      nnp_circy = sin(nnp_ang) * nnp_rad;
+      nnp_driftx = clamp(param("auto_drift_x"), -5.0, 5.0) * time;
+      nnp_drifty = clamp(param("auto_drift_y"), -5.0, 5.0) * time;
+      nnp_z = 2.7;
+    } else {
+      // Manual (Keyframe): Z evolution from the Evolution parameter, scaled by Morph Amount.
+      nnp_z = clamp(param("evolution"), -50.0, 50.0) * (0.25 + 1.75 * nnp_morph) + 2.7;
+    }
+    let nnp_px = (nnp_sx + nnp_circx + clamp(param("offset_x_tiles"), -20.0, 20.0) + nnp_driftx) * nnp_size + 11.3;
+    let nnp_py = (nnp_sy + nnp_circy + clamp(param("offset_y_tiles"), -20.0, 20.0) + nnp_drifty) * nnp_size + 5.7;
+    let nnp_seed = mod(clamp(param("seed"), 0.0, 99999.0), 97.0) * 0.73;
+    let nnp_z0 = nnp_z + nnp_seed * 2.2 + 0.37;
+    let nnp_octs = clamp(round(param("octaves")), 1.0, 8.0);
+    let nnp_fs = clamp(param("frequency_step"), 1.0, 3.0);
+    let nnp_ds = clamp(param("detail_strength"), 0.0, 100.0) / 100.0;
+    let nnp_gain = 0.2 + 0.65 * nnp_ds;
+    let nnp_type = param_enum("type");
+    let nnp_style = param_enum("texture_style");
+    let nnp_v = 0.5;
+
+    // ---- Noise Type ----
+    if (nnp_type < 0.5) {
+      // Cloudy: smooth fractal clouds.
+      nnp_v = nms_fbm(nnp_px + 1.3, nnp_py + 2.1, nnp_z0, 3.0 + nnp_seed, nnp_octs, nnp_fs, nnp_gain);
+    } else if (nnp_type < 1.5) {
+      // Bubbly: rounded billow regions from |2*noise - 1|.
+      let nnp_b = nms_fbm(nnp_px + 4.7, nnp_py + 1.9, nnp_z0, 13.0 + nnp_seed, nnp_octs, nnp_fs, nnp_gain);
+      nnp_v = clamp(pow(abs(2.0 * nnp_b - 1.0) * 1.8, 0.85), 0.0, 1.0);
+    } else if (nnp_type < 2.5) {
+      // Eroded Terrain: domain-warped fbm blended with ridged detail.
+      let nnp_wp = nms_fbm(nnp_px * 0.6 + 7.1, nnp_py * 0.6 + 3.3, nnp_z0 + 0.3, 31.0 + nnp_seed, min(nnp_octs, 3.0), nnp_fs, nnp_gain);
+      let nnp_e = nms_fbm(nnp_px + 0.9 * (nnp_wp - 0.5) + 1.1, nnp_py + 0.9 * (nnp_wp - 0.5) + 5.3, nnp_z0 + 1.7, 5.0 + nnp_seed, nnp_octs, nnp_fs, nnp_gain);
+      nnp_v = clamp(0.55 * nnp_e + 0.55 * (1.0 - abs(2.0 * nnp_e - 1.0)) - 0.12, 0.0, 1.0);
+    } else {
+      // Sharp Ridges: ridged fractal filaments.
+      let nnp_s = nms_fbm(nnp_px + 9.1, nnp_py + 4.3, nnp_z0 + 0.9, 43.0 + nnp_seed, nnp_octs, nnp_fs, nnp_gain);
+      nnp_v = clamp(pow(clamp(1.0 - abs(2.0 * nnp_s - 1.0), 0.0, 1.0), 1.8) * 1.25, 0.0, 1.0);
+    }
+
+    // Terrain Offset: shift tonal threshold/elevation.
+    let nnp_toff = clamp(param("terrain_offset"), -100.0, 100.0) / 100.0 * 0.45;
+    nnp_v = clamp(nnp_v + nnp_toff, 0.0, 1.0);
+
+    // ---- Texture Style ----
+    if (nnp_style > 0.5 && nnp_style < 1.5) {
+      // Blocky: quantize into contour-like angular tonal regions.
+      nnp_v = clamp(floor(nnp_v * 6.0 + 0.5) / 6.0, 0.0, 1.0);
+    } else if (nnp_style > 1.5 && nnp_style < 2.5) {
+      // Organic Cells: Worley F1 cellular regions blended with the base noise.
+      let nnp_cw = worley2(nnp_px * 1.3 + 3.1 + sin(nnp_z0) * 2.5, nnp_py * 1.3 + 7.7 + cos(nnp_z0) * 2.5, 59.0 + nnp_seed);
+      let nnp_cell = 1.0 - smoothstep(0.0, 0.62, nnp_cw);
+      nnp_v = clamp(mix(nnp_v, nnp_cell, 0.62) + 0.15 * (nnp_cell - 0.5), 0.0, 1.0);
+    } else if (nnp_style > 2.5) {
+      // Cracks: narrow branching fissures at the mid-level contour of a second fractal field.
+      let nnp_crk = nms_fbm(nnp_px * 1.25 + 11.5, nnp_py * 1.25 + 3.7, nnp_z0 + 0.6, 71.0 + nnp_seed, min(nnp_octs, 3.0), nnp_fs, nnp_gain);
+      let nnp_line = 1.0 - smoothstep(0.0, 0.10, abs(2.0 * nnp_crk - 1.0));
+      nnp_v = clamp(nnp_v * (1.0 - 0.82 * nnp_line) + 0.05 * nnp_line, 0.0, 1.0);
+    }
+
+    r = nnp_v;
+    g = 0.0;
+    b = 0.0;
+    a = 1.0;
+  }
+}
+
+pass nms_sharp_pass : rgba32f {
+  let nsp_n0 = pass_r("nms_noise_pass", 0.0, 0.0, 0.0, 0.0);
+  let nsp_amt = clamp(param("sharpen_amount"), 0.0, 500.0) / 100.0;
+  let nsp_rad = clamp(param("sharpen_radius"), 0.0, 20.0);
+  if (param_bool("sharpen_enabled") && nsp_amt > 0.000001 && nsp_rad > 0.05) {
+    // 5-tap cross unsharp mask on the generated noise field.
+    let nsp_l = pass_r("nms_noise_pass", -nsp_rad, 0.0, 1.0, 0.0);
+    let nsp_r = pass_r("nms_noise_pass", nsp_rad, 0.0, 1.0, 0.0);
+    let nsp_u = pass_r("nms_noise_pass", 0.0, -nsp_rad, 1.0, 0.0);
+    let nsp_d = pass_r("nms_noise_pass", 0.0, nsp_rad, 1.0, 0.0);
+    let nsp_avg = 0.25 * (nsp_l + nsp_r + nsp_u + nsp_d);
+    r = clamp(nsp_n0 + (nsp_amt * 0.35) * (nsp_n0 - nsp_avg), 0.0, 1.0);
+  } else {
+    r = clamp(nsp_n0, 0.0, 1.0);
+  }
+  g = 0.0;
+  b = 0.0;
+  a = 1.0;
+}
+
+shader {
+  let nf_sa = clamp(a, 0.0, 1.0);
+  let nf_mix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+
+  if (nf_mix >= 0.999999) {
+    // Neutral early-out: Mix with Original = 100% returns the source.
+    r = clamp(r, 0.0, 1.0);
+    g = clamp(g, 0.0, 1.0);
+    b = clamp(b, 0.0, 1.0);
+    a = nf_sa;
+  } else {
+    let nf_v0 = clamp(pass_r("nms_sharp_pass", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    let nf_v = nf_v0;
+
+    // ---- Terrace Steps / Smoothness ----
+    let nf_steps = clamp(round(param("terrace_steps")), 0.0, 24.0);
+    if (nf_steps >= 1.0) {
+      let nf_scaled = nf_v0 * nf_steps;
+      let nf_base = floor(nf_scaled);
+      let nf_frac = nf_scaled - nf_base;
+      let nf_tsm = clamp(param("terrace_smoothness"), 0.0, 100.0) / 100.0;
+      let nf_tf = 0.0;
+      if (nf_tsm <= 0.0001) {
+        nf_tf = (nf_frac >= 0.5) ? 1.0 : 0.0;
+      } else {
+        nf_tf = smoothstep(0.5 - 0.5 * nf_tsm, 0.5 + 0.5 * nf_tsm, nf_frac);
+      }
+      nf_v = clamp((nf_base + nf_tf) / nf_steps, 0.0, 1.0);
+    }
+
+    // ---- Adjust: Field, Input Black/White, Invert, Bias, Gain, Gamma, Output Black/White ----
+    let nf_field = clamp(param("field"), 0.0, 200.0) / 100.0;
+    nf_v = clamp(0.5 + (nf_v - 0.5) * nf_field, 0.0, 1.0);
+    let nf_ib = clamp(param("input_black"), 0.0, 1.0);
+    let nf_iw = clamp(param("input_white"), 0.0, 1.0);
+    nf_v = clamp((nf_v - nf_ib) / max(nf_iw - nf_ib, 0.001), 0.0, 1.0);
+    if (param_bool("invert")) {
+      nf_v = 1.0 - nf_v;
+    }
+    let nf_bias = clamp(param("bias"), -100.0, 100.0) / 100.0;
+    nf_v = clamp(nf_v + nf_bias * 0.5 * sin(3.14159265 * nf_v), 0.0, 1.0);
+    let nf_gain = 1.0 + clamp(param("gain"), -100.0, 100.0) / 100.0;
+    nf_v = clamp(0.5 + (nf_v - 0.5) * nf_gain, 0.0, 1.0);
+    let nf_gamma = clamp(param("gamma"), 0.1, 4.0);
+    nf_v = clamp(pow(clamp(nf_v, 0.0, 1.0), 1.0 / nf_gamma), 0.0, 1.0);
+    let nf_ob = clamp(param("output_black"), 0.0, 1.0);
+    let nf_ow = clamp(param("output_white"), 0.0, 1.0);
+    nf_v = clamp(nf_ob + nf_v * (nf_ow - nf_ob), 0.0, 1.0);
+
+    // ---- Color: gradient lookup + YIQ hue rotation, saturation scaling and lightness blend ----
+    let nf_gr0 = clamp(gradient_r("gradient", nf_v), 0.0, 1.0);
+    let nf_gg0 = clamp(gradient_g("gradient", nf_v), 0.0, 1.0);
+    let nf_gb0 = clamp(gradient_b("gradient", nf_v), 0.0, 1.0);
+    let nf_hue = radians(clamp(param("gradient_hue"), -180.0, 180.0));
+    let nf_hc = cos(nf_hue);
+    let nf_hs = sin(nf_hue);
+    let nf_sat = clamp(param("gradient_saturation"), 0.0, 200.0) / 100.0;
+    let nf_yy = 0.299 * nf_gr0 + 0.587 * nf_gg0 + 0.114 * nf_gb0;
+    let nf_ii = (0.596 * nf_gr0 - 0.274 * nf_gg0 - 0.322 * nf_gb0) * nf_sat;
+    let nf_qq = (0.211 * nf_gr0 - 0.523 * nf_gg0 + 0.312 * nf_gb0) * nf_sat;
+    let nf_ii2 = nf_ii * nf_hc - nf_qq * nf_hs;
+    let nf_qq2 = nf_ii * nf_hs + nf_qq * nf_hc;
+    let nf_cr0 = nf_yy + 0.956 * nf_ii2 + 0.621 * nf_qq2;
+    let nf_cg0 = nf_yy - 0.272 * nf_ii2 - 0.647 * nf_qq2;
+    let nf_cb0 = nf_yy - 1.106 * nf_ii2 + 1.703 * nf_qq2;
+    let nf_light = clamp(param("gradient_lightness"), -100.0, 100.0) / 100.0;
+    let nf_cr = clamp((nf_light >= 0.0) ? (nf_cr0 + (1.0 - nf_cr0) * nf_light) : (nf_cr0 * (1.0 + nf_light)), 0.0, 1.0);
+    let nf_cg = clamp((nf_light >= 0.0) ? (nf_cg0 + (1.0 - nf_cg0) * nf_light) : (nf_cg0 * (1.0 + nf_light)), 0.0, 1.0);
+    let nf_cb = clamp((nf_light >= 0.0) ? (nf_cb0 + (1.0 - nf_cb0) * nf_light) : (nf_cb0 * (1.0 + nf_light)), 0.0, 1.0);
+
+    // ---- Blend colorized noise with source using Apply Mode and Mix with Original ----
+    let nf_inv = (nf_sa > 0.000001) ? 1.0 / nf_sa : 0.0;
+    let nf_sr = clamp(r * nf_inv, 0.0, 1.0);
+    let nf_sg = clamp(g * nf_inv, 0.0, 1.0);
+    let nf_sb = clamp(b * nf_inv, 0.0, 1.0);
+    let nf_mode = param_enum("mode");
+    let nf_ar = nms_blend(nf_mode, nf_sr, nf_cr);
+    let nf_ag = nms_blend(nf_mode, nf_sg, nf_cg);
+    let nf_ab = nms_blend(nf_mode, nf_sb, nf_cb);
+    let nf_outr = clamp(mix(nf_ar, nf_sr, nf_mix), 0.0, 1.0);
+    let nf_outg = clamp(mix(nf_ag, nf_sg, nf_mix), 0.0, 1.0);
+    let nf_outb = clamp(mix(nf_ab, nf_sb, nf_mix), 0.0, 1.0);
+    r = nf_outr * nf_sa;
+    g = nf_outg * nf_sa;
+    b = nf_outb * nf_sa;
+    a = nf_sa;
+  }
+}

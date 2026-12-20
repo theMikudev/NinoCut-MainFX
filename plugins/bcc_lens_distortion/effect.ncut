@@ -1,0 +1,75 @@
+// BCC+ Lens Distortion - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 documentation (BCC Lens).
+// Single nearest inverse-mapped RGBA tap per pixel; identity (no distortion/squeeze/curvature) leaves source untouched.
+output rgba8;
+
+fn ld_clamp(v, size) = min(max(v, 0.0), size - 1.0);
+fn ld_mirror(v, size) =
+  (size <= 1.0) ? 0.0 : ((mod(v, 2.0 * (size - 1.0)) <= (size - 1.0)) ? mod(v, 2.0 * (size - 1.0)) : (2.0 * (size - 1.0) - mod(v, 2.0 * (size - 1.0))));
+
+shader {
+  let ld_dist = clamp(param("distortion"), -100.0, 100.0);
+  let ld_sq = clamp(param("anamorphic_squeeze"), -100.0, 100.0) * 0.01;
+  let ld_kx = clamp(param("curvature_x"), -100.0, 100.0) * 0.004;
+  let ld_ky = clamp(param("curvature_y"), -100.0, 100.0) * 0.004;
+  let ld_active = (abs(ld_dist) + abs(ld_sq) + abs(ld_kx) + abs(ld_ky)) > 0.000001;
+
+  if (ld_active) {
+    let ld_rad = max(0.5 * hypot(width, height), 0.0001);
+    let ld_cx = clamp(param_x("center"), -1.0, 2.0) * width;
+    let ld_cy = clamp(param_y("center"), -1.0, 2.0) * height;
+    let ld_ux = (x - ld_cx) / ld_rad;
+    let ld_uy = (y - ld_cy) / ld_rad;
+
+    // Anamorphic squeeze: horizontal desqueeze factor a = 1 + squeeze (clamped >= 0.25).
+    // Positive values widen the image horizontally and weigh the radial field elliptically.
+    let ld_a = max(1.0 + ld_sq, 0.25);
+    let ld_sx = ld_ux / ld_a;
+    let ld_sy = ld_uy;
+    let ld_r2 = ld_sx * ld_sx + ld_sy * ld_sy;
+
+    // Distortion: r_src = r_out * (1 + distortion*0.005*r^2), clamped >= 0.12.
+    // Negative values sample closer to centre (pull corners outward, corrects barrel);
+    // positive values sample further out (pull corners inward, corrects pincushion).
+    let ld_f = max(1.0 + ld_dist * 0.005 * ld_r2, 0.12);
+
+    // Curvature X/Y: non-radial per-axis odd-quadratic bends (k*u*|u|, k*v*|v|).
+    let ld_tx = ld_sx * ld_f + ld_kx * ld_sx * abs(ld_sx);
+    let ld_ty = ld_sy * ld_f + ld_ky * ld_sy * abs(ld_sy);
+    let ld_px = ld_cx + ld_tx * ld_rad;
+    let ld_py = ld_cy + ld_ty * ld_rad;
+
+    let ld_qx = ld_px;
+    let ld_qy = ld_py;
+    let ld_skip = 0.0 > 1.0;
+    if ((ld_px < -0.0005) || (ld_px > width - 1.0 + 0.0005) || (ld_py < -0.0005) || (ld_py > height - 1.0 + 0.0005)) {
+      if (param_enum_is("edge_mode", "Transparent")) {
+        ld_skip = 0.0 < 1.0;
+      } else if (param_enum_is("edge_mode", "Repeat")) {
+        ld_qx = ld_clamp(ld_px, width);
+        ld_qy = ld_clamp(ld_py, height);
+      } else if (param_enum_is("edge_mode", "Reflect")) {
+        ld_qx = ld_mirror(ld_px, width);
+        ld_qy = ld_mirror(ld_py, height);
+      } else {
+        ld_qx = mod(ld_px, width);
+        ld_qy = mod(ld_py, height);
+      }
+    } else {
+      ld_qx = ld_clamp(ld_px, width);
+      ld_qy = ld_clamp(ld_py, height);
+    }
+
+    if (ld_skip) {
+      r = 0.0;
+      g = 0.0;
+      b = 0.0;
+      a = 0.0;
+    } else {
+      r = clamp(input_r("source", ld_qx, ld_qy, 0.0, 0.0), 0.0, 1.0);
+      g = clamp(input_g("source", ld_qx, ld_qy, 0.0, 0.0), 0.0, 1.0);
+      b = clamp(input_b("source", ld_qx, ld_qy, 0.0, 0.0), 0.0, 1.0);
+      a = clamp(input_a("source", ld_qx, ld_qy, 0.0, 0.0), 0.0, 1.0);
+    }
+  }
+}

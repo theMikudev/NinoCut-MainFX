@@ -1,0 +1,215 @@
+// Caustics - NinoCut MainFX (v3)
+// Clean-room remake of Boris FX Sapphire 2027 Caustics (S_Caustics) from public documentation.
+// Procedural filament network: bounded domain warp -> summed ray layers -> ridged zero-crossing filaments;
+// optional Bumps height map gradient steers the ray domain. Optional mask blur + background combine.
+output rgba8;
+
+pass ca_mask_prep : rgba32f {
+  let mp = 0.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    let ma = clamp(input_a("mask", x, y, 0.0, 0.0), 0.0, 1.0);
+    if (param_enum_is("mask_use", "Alpha")) {
+      mp = ma;
+    } else {
+      let minv = (ma > 0.00001) ? (1.0 / ma) : 0.0;
+      let mr = clamp(input_r("mask", x, y, 0.0, 0.0) * minv, 0.0, 1.0);
+      let mg = clamp(input_g("mask", x, y, 0.0, 0.0) * minv, 0.0, 1.0);
+      let mb = clamp(input_b("mask", x, y, 0.0, 0.0) * minv, 0.0, 1.0);
+      mp = clamp(0.2126 * mr + 0.7152 * mg + 0.0722 * mb, 0.0, 1.0);
+    }
+  }
+  r = mp;
+  g = mp;
+  b = mp;
+  a = 1.0;
+}
+
+pass ca_mask_h : rgba32f {
+  let ms = clamp(param("blur_mask"), 0.0, 100.0);
+  let ma = 0.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    if (ms < 0.0001) {
+      ma = pass_r("ca_mask_prep", 0.0, 0.0, 1.0, 0.0);
+    } else {
+      let ws = 0.0;
+      for (let k = -2.0; k <= 2.0; k = k + 1.0) {
+        let wt = exp(-0.5 * k * k);
+        ws = ws + wt;
+        ma = ma + wt * pass_r("ca_mask_prep", k * ms, 0.0, 1.0, 0.0);
+      }
+      ma = ma / max(ws, 0.000001);
+    }
+  }
+  r = clamp(ma, 0.0, 1.0);
+  g = clamp(ma, 0.0, 1.0);
+  b = clamp(ma, 0.0, 1.0);
+  a = 1.0;
+}
+
+pass ca_mask_v : rgba32f {
+  let ms = clamp(param("blur_mask"), 0.0, 100.0);
+  let ma = 0.0;
+  if (param_bool("use_mask") && input_available("mask")) {
+    if (ms < 0.0001) {
+      ma = pass_r("ca_mask_h", 0.0, 0.0, 1.0, 0.0);
+    } else {
+      let ws = 0.0;
+      for (let k = -2.0; k <= 2.0; k = k + 1.0) {
+        let wt = exp(-0.5 * k * k);
+        ws = ws + wt;
+        ma = ma + wt * pass_r("ca_mask_h", 0.0, k * ms, 1.0, 0.0);
+      }
+      ma = ma / max(ws, 0.000001);
+    }
+  }
+  r = clamp(ma, 0.0, 1.0);
+  g = clamp(ma, 0.0, 1.0);
+  b = clamp(ma, 0.0, 1.0);
+  a = 1.0;
+}
+
+shader {
+  let cw = max(width, 1.0);
+  let ch = max(height, 1.0);
+  let cmin = min(cw, ch);
+  let cu = (x - (cw - 1.0) * 0.5) / cmin;
+  let cv = (y - (ch - 1.0) * 0.5) / cmin;
+
+  let freq = clamp(param("frequency"), 0.1, 20.0);
+  let comp = clamp(param("complexity"), 0.0, 5.0);
+  let focus = clamp(param("ray_focus"), 0.0, 50.0);
+  let dens = clamp(floor(param("ray_density") + 0.5), 1.0, 5.0);
+  let rblur = clamp(param("ray_blur"), 0.0, 0.2);
+  let spd = clamp(param("speed"), 0.0, 10.0);
+  let seed = clamp(param("seed"), 0.0, 10000.0) * 37.0 + 7.0;
+  let shx = clamp(param_x("shift"), -100.0, 100.0);
+  let shy = clamp(param_y("shift"), -100.0, 100.0);
+  let px = cu + shx + time * spd * 0.07;
+  let py = cv + shy - time * spd * 0.05;
+
+  // Bounded domain warp: two value-noise taps moving with Speed.
+  let wn1 = noise2(px * freq * 0.6 + time * spd * 0.13, py * freq * 0.6 - time * spd * 0.09, seed);
+  let wn2 = noise2(px * freq * 0.6 + 5.3 - time * spd * 0.08, py * freq * 0.6 + 3.1 + time * spd * 0.11, seed + 19.0);
+  let wamp = 0.9 / max(freq, 0.2);
+  let wx = px + (wn1 - 0.5) * wamp;
+  let wy = py + (wn2 - 0.5) * wamp;
+
+  // Optional Bumps height map: 5 bilinear taps, gradient bends the ray domain.
+  if (input_available("bumps")) {
+    let bmp = clamp(param("blur_bump_image"), 0.0, 1.0);
+    let bo = 1.0 + bmp * 24.0;
+    let hl = 0.2126 * input_r("bumps", x - bo, y, 1.0, 0.0) + 0.7152 * input_g("bumps", x - bo, y, 1.0, 0.0) + 0.0722 * input_b("bumps", x - bo, y, 1.0, 0.0);
+    let hr = 0.2126 * input_r("bumps", x + bo, y, 1.0, 0.0) + 0.7152 * input_g("bumps", x + bo, y, 1.0, 0.0) + 0.0722 * input_b("bumps", x + bo, y, 1.0, 0.0);
+    let hu = 0.2126 * input_r("bumps", x, y - bo, 1.0, 0.0) + 0.7152 * input_g("bumps", x, y - bo, 1.0, 0.0) + 0.0722 * input_b("bumps", x, y - bo, 1.0, 0.0);
+    let hd = 0.2126 * input_r("bumps", x, y + bo, 1.0, 0.0) + 0.7152 * input_g("bumps", x, y + bo, 1.0, 0.0) + 0.0722 * input_b("bumps", x, y + bo, 1.0, 0.0);
+    let bs = 0.7 + focus * 0.05;
+    wx = wx + (hr - hl) * bs;
+    wy = wy + (hd - hu) * bs;
+  }
+
+  // Ray layers: Ray Density controls the number of summed warped wave layers.
+  let net = 0.0;
+  let wsum = 0.0;
+  let amp = 1.0;
+  let fr = freq * (0.55 + 0.08 * comp);
+  for (let i = 0.0; i < dens; i = i + 1.0) {
+    let ang = 0.62 + i * 1.13 + comp * 0.17;
+    let ca = cos(ang);
+    let sa = sin(ang);
+    let ux = (wx * ca + wy * sa) * fr;
+    let uy = (wy * ca - wx * sa) * fr * (0.78 + 0.06 * comp);
+    let ph = 6.2831853 * (ux + time * spd * 0.11 * (1.0 + 0.2 * i) + i * 0.37) + (wn1 - 0.5) * 2.6;
+    let q = sin(ph) * cos(6.2831853 * (uy * (1.0 + 0.23 * comp) - time * spd * 0.07 + i * 0.53) + (wn2 - 0.5) * 2.6);
+    net = net + amp * q;
+    wsum = wsum + amp;
+    amp = amp * 0.58;
+    fr = fr * (1.32 + 0.14 * comp);
+  }
+  let fv = net / max(wsum, 0.0001);
+
+  // Caustic filaments: ridged zero crossings of the wave field, sharpened by Ray Focus and softened by Ray Blur.
+  let sharp = (0.9 + focus * 0.42) * clamp(1.0 - rblur * 4.5, 0.08, 1.0);
+  let r1 = pow(clamp(1.0 - abs(fv) * 1.15, 0.0, 1.0), sharp);
+  let r2 = pow(clamp(1.0 - abs(fv) * 2.6, 0.0, 1.0), sharp * 1.6 + 2.0);
+  let cval = clamp(r1 + 0.55 * r2, 0.0, 1.0);
+
+  // Colour ramp between Color0 (+Offset0) and Color1 * Brightness1.
+  let off0 = clamp(param("offset0"), -4.0, 4.0);
+  let bri1 = clamp(param("brightness1"), 0.0, 8.0);
+  let lo_r = clamp(param_r("color0") + off0, 0.0, 1.0);
+  let lo_g = clamp(param_g("color0") + off0, 0.0, 1.0);
+  let lo_b = clamp(param_b("color0") + off0, 0.0, 1.0);
+  let hi_r = clamp(param_r("color1") * bri1, 0.0, 1.0);
+  let hi_g = clamp(param_g("color1") * bri1, 0.0, 1.0);
+  let hi_b = clamp(param_b("color1") * bri1, 0.0, 1.0);
+  let tr = clamp(mix(lo_r, hi_r, cval), 0.0, 1.0);
+  let tg = clamp(mix(lo_g, hi_g, cval), 0.0, 1.0);
+  let tb = clamp(mix(lo_b, hi_b, cval), 0.0, 1.0);
+
+  // Background: optional background input, else the implicit source.
+  let bgon = input_available("background");
+  let br0 = bgon ? input_r("background", x, y, 0.0, 0.0) : r;
+  let bg0 = bgon ? input_g("background", x, y, 0.0, 0.0) : g;
+  let bb0 = bgon ? input_b("background", x, y, 0.0, 0.0) : b;
+  let ba0 = bgon ? clamp(input_a("background", x, y, 0.0, 0.0), 0.0, 1.0) : clamp(a, 0.0, 1.0);
+  let sa = clamp(a, 0.0, 1.0);
+  let in_all = param_enum_is("input_opacity", "All Opaque");
+  let in_pre = param_enum_is("input_opacity", "As Premult");
+  let bi = (ba0 > 0.00001) ? (1.0 / ba0) : 0.0;
+  let bgr0 = (in_all || in_pre) ? clamp(br0, 0.0, 1.0) : clamp(br0 * bi, 0.0, 1.0);
+  let bgg0 = (in_all || in_pre) ? clamp(bg0, 0.0, 1.0) : clamp(bg0 * bi, 0.0, 1.0);
+  let bgb0 = (in_all || in_pre) ? clamp(bb0, 0.0, 1.0) : clamp(bb0 * bi, 0.0, 1.0);
+  let bgb = clamp(param("bg_brightness"), 0.0, 8.0);
+  let bkr = clamp(bgr0 * bgb, 0.0, 1.0);
+  let bkg = clamp(bgg0 * bgb, 0.0, 1.0);
+  let bkb = clamp(bgb0 * bgb, 0.0, 1.0);
+
+  // Combine texture with background (straight channels).
+  let cmode = param_enum("bg_combine");
+  let or_ = tr;
+  let og_ = tg;
+  let ob_ = tb;
+  if (cmode == 1.0) {
+    or_ = tr * bkr;
+    og_ = tg * bkg;
+    ob_ = tb * bkb;
+  } else if (cmode == 2.0) {
+    or_ = tr + bkr;
+    og_ = tg + bkg;
+    ob_ = tb + bkb;
+  } else if (cmode == 3.0) {
+    or_ = tr + bkr - tr * bkr;
+    og_ = tg + bkg - tg * bkg;
+    ob_ = tb + bkb - tb * bkb;
+  } else if (cmode == 4.0) {
+    or_ = abs(tr - bkr);
+    og_ = abs(tg - bkg);
+    ob_ = abs(tb - bkb);
+  } else if (cmode == 5.0) {
+    or_ = (bkr < 0.5) ? (2.0 * bkr * tr) : (1.0 - 2.0 * (1.0 - bkr) * (1.0 - tr));
+    og_ = (bkg < 0.5) ? (2.0 * bkg * tg) : (1.0 - 2.0 * (1.0 - bkg) * (1.0 - tg));
+    ob_ = (bkb < 0.5) ? (2.0 * bkb * tb) : (1.0 - 2.0 * (1.0 - bkb) * (1.0 - tb));
+  }
+  or_ = clamp(or_, 0.0, 1.0);
+  og_ = clamp(og_, 0.0, 1.0);
+  ob_ = clamp(ob_, 0.0, 1.0);
+
+  let oa = (param_enum_is("output_opacity", "All Opaque") || in_all) ? 1.0 : sa;
+
+  if (param_bool("use_mask") && input_available("mask")) {
+    let sinv = (sa > 0.00001) ? (1.0 / sa) : 0.0;
+    let ssr = (in_all || in_pre) ? clamp(r, 0.0, 1.0) : clamp(r * sinv, 0.0, 1.0);
+    let ssg = (in_all || in_pre) ? clamp(g, 0.0, 1.0) : clamp(g * sinv, 0.0, 1.0);
+    let ssb = (in_all || in_pre) ? clamp(b, 0.0, 1.0) : clamp(b * sinv, 0.0, 1.0);
+    let mv = clamp(pass_r("ca_mask_v", 0.0, 0.0, 1.0, 0.0), 0.0, 1.0);
+    let mf = param_bool("invert_mask") ? (1.0 - mv) : mv;
+    or_ = mix(ssr, or_, mf);
+    og_ = mix(ssg, og_, mf);
+    ob_ = mix(ssb, ob_, mf);
+  }
+
+  r = clamp(or_ * oa, 0.0, 1.0);
+  g = clamp(og_ * oa, 0.0, 1.0);
+  b = clamp(ob_ * oa, 0.0, 1.0);
+  a = clamp(oa, 0.0, 1.0);
+}

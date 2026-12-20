@@ -1,0 +1,418 @@
+// Universe Array Gun - NinoCut MainFX (v3)
+// Clean-room implementation from public Maxon/Red Giant Universe documentation of the controls.
+// Procedural motion-graphics array: cell grid, connecting line grid with subdivisions, shape grid
+// with four selectable shape slots and 10 color schemes, rectangular effector, random/oscillate/
+// wiggle animation, large single overlay shape, background, blend mode and mix with original.
+// Single direct shader; no loops or extra inputs.
+output rgba8;
+
+fn ag_hue(pr, pg, pb) =
+  (max(pr, max(pg, pb)) - min(pr, min(pg, pb)) < 0.00001) ? 0.0 :
+  ((max(pr, max(pg, pb)) == pr) ? mod((pg - pb) / (max(pr, max(pg, pb)) - min(pr, min(pg, pb))), 6.0) / 6.0 :
+  ((max(pr, max(pg, pb)) == pg) ? (((pb - pr) / (max(pr, max(pg, pb)) - min(pr, min(pg, pb)))) + 2.0) / 6.0 :
+  (((pr - pg) / (max(pr, max(pg, pb)) - min(pr, min(pg, pb)))) + 4.0) / 6.0));
+fn ag_sat(pr, pg, pb) = (max(pr, max(pg, pb)) - min(pr, min(pg, pb))) / max(max(pr, max(pg, pb)), 0.00001);
+fn ag_val(pr, pg, pb) = max(pr, max(pg, pb));
+
+fn ag_hsv_r(hh, ss, vv) = vv * mix(1.0, clamp(abs(fract(hh) * 6.0 - 3.0) - 1.0, 0.0, 1.0), ss);
+fn ag_hsv_g(hh, ss, vv) = vv * mix(1.0, clamp(abs(fract(hh + 0.6666667) * 6.0 - 3.0) - 1.0, 0.0, 1.0), ss);
+fn ag_hsv_b(hh, ss, vv) = vv * mix(1.0, clamp(abs(fract(hh + 0.3333333) * 6.0 - 3.0) - 1.0, 0.0, 1.0), ss);
+
+// Normalized signed distance: 0 Rectangle, 1 Circle, 2 Triangle, 3 Diamond, 4 Ring, 5 Star, 6 Plus, 7 Hexagon.
+fn ag_sdf(kind, px, py) =
+  (kind < 0.5) ? (max(abs(px), abs(py)) - 0.86) :
+  (kind < 1.5) ? (hypot(px, py) - 0.96) :
+  (kind < 2.5) ? (max(py - 0.80, max(2.0 * px - py - 1.0, -2.0 * px - py - 1.0)) * 0.45) :
+  (kind < 3.5) ? ((abs(px) + abs(py) - 0.95) * 0.72) :
+  (kind < 4.5) ? (abs(hypot(px, py) - 0.70) - 0.22) :
+  (kind < 5.5) ? ((hypot(px, py) - (0.60 + 0.36 * cos(5.0 * (atan2(py, px) + 1.5707963)))) * 0.55) :
+  (kind < 6.5) ? min(max(abs(px) - 0.95, abs(py) - 0.30), max(abs(px) - 0.30, abs(py) - 0.95)) :
+  max(abs(py) * 0.95 - 0.85, abs(px) * 0.866 + abs(py) * 0.5 - 0.85);
+
+fn ag_blend(pa, pb, pm) =
+  (pm < 0.5) ? pb :
+  (pm < 1.5) ? (pa * pb) :
+  (pm < 2.5) ? (pa + pb - pa * pb) :
+  (pm < 3.5) ? min(1.0, pa + pb) :
+  (pm < 4.5) ? ((pa < 0.5) ? 2.0 * pa * pb : 1.0 - 2.0 * (1.0 - pa) * (1.0 - pb)) :
+  ((1.0 - 2.0 * pb) * pa * pa + 2.0 * pb * pa);
+
+shader {
+  let ag_w = max(width, 1.0);
+  let ag_h = max(height, 1.0);
+  let ag_seed = param("random_seed");
+  let ag_rot = radians(clamp(param("grid_angle"), -180.0, 180.0));
+  let ag_crot = cos(ag_rot);
+  let ag_srot = sin(ag_rot);
+  let ag_ax = clamp(param_x("grid_position"), -1.0, 2.0) * ag_w;
+  let ag_ay = clamp(param_y("grid_position"), -1.0, 2.0) * ag_h;
+  let ag_aw = clamp(param("array_width"), 16.0, 8192.0) * 0.5 * clamp(param("grid_scale_x"), 1.0, 1000.0) * 0.01;
+  let ag_ah = clamp(param("array_height"), 16.0, 8192.0) * 0.5 * clamp(param("grid_scale_y"), 1.0, 1000.0) * 0.01;
+  let ag_cols = clamp(param("columns"), 1.0, 128.0);
+  let ag_rows = clamp(param("rows"), 1.0, 128.0);
+  let ag_cw = ag_aw * 2.0 / ag_cols;
+  let ag_ch = ag_ah * 2.0 / ag_rows;
+  let ag_relx = (x + 0.5) - ag_ax;
+  let ag_rely = (y + 0.5) - ag_ay;
+  let ag_gx = ag_relx * ag_crot + ag_rely * ag_srot;
+  let ag_gy = -ag_relx * ag_srot + ag_rely * ag_crot;
+  let ag_u = ag_gx / max(ag_aw, 0.001);
+  let ag_v = ag_gy / max(ag_ah, 0.001);
+  let ag_su = (ag_u + 1.0) * 0.5 * ag_cols;
+  let ag_sv = (ag_v + 1.0) * 0.5 * ag_rows;
+  let ag_inarr = (abs(ag_u) <= 1.0) && (abs(ag_v) <= 1.0);
+
+  // Layer accumulator starts with the background color at Background Opacity.
+  let ag_bga = clamp(param("background_opacity"), 0.0, 100.0) * 0.01;
+  let ag_ar = clamp(param_r("background_color"), 0.0, 1.0) * ag_bga;
+  let ag_ag = clamp(param_g("background_color"), 0.0, 1.0) * ag_bga;
+  let ag_ab = clamp(param_b("background_color"), 0.0, 1.0) * ag_bga;
+  let ag_aa = ag_bga;
+
+  // Color A / B palette base values.
+  let ag_car = clamp(param_r("color_a"), 0.0, 1.0);
+  let ag_cag = clamp(param_g("color_a"), 0.0, 1.0);
+  let ag_cab = clamp(param_b("color_a"), 0.0, 1.0);
+  let ag_cbr = clamp(param_r("color_b"), 0.0, 1.0);
+  let ag_cbg = clamp(param_g("color_b"), 0.0, 1.0);
+  let ag_cbb = clamp(param_b("color_b"), 0.0, 1.0);
+  let ag_ha = ag_hue(ag_car, ag_cag, ag_cab);
+  let ag_sa = ag_sat(ag_car, ag_cag, ag_cab);
+  let ag_hoff = clamp(param("hue_offset"), -180.0, 180.0) / 360.0;
+  let ag_l1 = clamp(param("lightness_1"), 0.0, 100.0) * 0.01;
+  let ag_l2 = clamp(param("lightness_2"), 0.0, 100.0) * 0.01;
+  let ag_scheme = param_enum("color_scheme");
+  let ag_f1r = clamp(param_r("shape_fill_color_1"), 0.0, 1.0);
+  let ag_f1g = clamp(param_g("shape_fill_color_1"), 0.0, 1.0);
+  let ag_f1b = clamp(param_b("shape_fill_color_1"), 0.0, 1.0);
+  let ag_f2r = clamp(param_r("shape_fill_color_2"), 0.0, 1.0);
+  let ag_f2g = clamp(param_g("shape_fill_color_2"), 0.0, 1.0);
+  let ag_f2b = clamp(param_b("shape_fill_color_2"), 0.0, 1.0);
+  let ag_f3r = clamp(param_r("shape_fill_color_3"), 0.0, 1.0);
+  let ag_f3g = clamp(param_g("shape_fill_color_3"), 0.0, 1.0);
+  let ag_f3b = clamp(param_b("shape_fill_color_3"), 0.0, 1.0);
+  let ag_f4r = clamp(param_r("shape_fill_color_4"), 0.0, 1.0);
+  let ag_f4g = clamp(param_g("shape_fill_color_4"), 0.0, 1.0);
+  let ag_f4b = clamp(param_b("shape_fill_color_4"), 0.0, 1.0);
+
+  // --- Single shape metrics (also used to matte the shape grid when requested) ---
+  let ag_sop = clamp(param("single_opacity"), 0.0, 100.0) * 0.01;
+  let ag_srx = (x + 0.5) - clamp(param_x("single_position"), -1.0, 2.0) * ag_w;
+  let ag_sry = (y + 0.5) - clamp(param_y("single_position"), -1.0, 2.0) * ag_h;
+  let ag_sang = radians(-clamp(param("single_rotate"), -180.0, 180.0));
+  let ag_sqx = ag_srx * cos(ag_sang) - ag_sry * sin(ag_sang);
+  let ag_sqy = ag_srx * sin(ag_sang) + ag_sry * cos(ag_sang);
+  let ag_srad = max(min(ag_w, ag_h) * 0.5 * clamp(param("single_size"), 1.0, 200.0) * 0.01, 0.5);
+  let ag_sasp = clamp(param("single_aspect"), 0.05, 20.0);
+  let ag_skind = param_enum("single_shape_type");
+  let ag_ssd = ag_sdf(ag_skind, ag_sqx / (ag_srad * ag_sasp), ag_sqy / ag_srad) * ag_srad;
+  let ag_sfill = clamp(0.5 - ag_ssd, 0.0, 1.0);
+  let ag_ssw = clamp(param("single_stroke_width"), 0.0, 2000.0);
+  let ag_sstroke = clamp(ag_ssw * 0.5 - abs(ag_ssd) + 0.5, 0.0, 1.0);
+  let ag_scov_total = max(param_bool("single_fill") ? ag_sfill : 0.0, (param_bool("single_stroke") && ag_ssw > 0.001) ? ag_sstroke : 0.0) * ag_sop;
+  let ag_matte = (param_bool("draw_single_shape") && param_bool("matte_shape_grid")) ? clamp(1.0 - ag_scov_total, 0.0, 1.0) : 1.0;
+
+  if (ag_inarr) {
+    // ================= Cell Grid =================
+    if (param_bool("draw_cell_grid")) {
+      let c_i = floor(ag_su);
+      let c_j = floor(ag_sv);
+      let c_hash = hash2(c_i * 1.91 + ag_seed * 0.37, c_j * 2.57 - ag_seed * 0.53);
+      if (c_hash * 100.0 <= clamp(param("cell_count"), 0.0, 100.0)) {
+        let c_radbase = param_bool("match_grid_size") ? (min(ag_cw, ag_ch) * 0.40) : (clamp(param("cell_size"), 2.0, 2000.0) * 0.5);
+        let c_h2 = hash2(c_i * 4.31 + ag_seed * 1.31, c_j * 5.77 + ag_seed * 0.71);
+        let c_rad = max(c_radbase * clamp(1.0 + (c_h2 - 0.5) * 2.0 * clamp(param("cell_scale_random"), 0.0, 100.0) * 0.01, 0.1, 3.0), 0.25);
+        let c_rot = radians(-(clamp(param("cell_rotation"), -180.0, 180.0) + (c_h2 - 0.5) * 2.0 * clamp(param("cell_rotation_random"), 0.0, 180.0)));
+        let c_lx = ag_gx - (c_i + 0.5 + clamp(param_x("cell_offset"), -2.0, 2.0)) * ag_cw;
+        let c_ly = ag_gy - (c_j + 0.5 + clamp(param_y("cell_offset"), -2.0, 2.0)) * ag_ch;
+        let c_rx = c_lx * cos(c_rot) - c_ly * sin(c_rot);
+        let c_ry = c_lx * sin(c_rot) + c_ly * cos(c_rot);
+        let c_asp = clamp(param("cell_aspect"), 0.05, 20.0);
+        let c_sel = param_enum("cell_shape");
+        let c_kind = c_sel < 0.5 ? 0.0 : (c_sel < 1.5 ? 1.0 : (c_sel < 2.5 ? 3.0 : (c_sel < 3.5 ? 2.0 : 7.0)));
+        let c_cov = clamp(0.5 - ag_sdf(c_kind, c_rx / (c_rad * c_asp), c_ry / c_rad) * c_rad, 0.0, 1.0);
+        if (c_cov > 0.001) {
+          let c_op = clamp(param("cell_opacity"), 0.0, 100.0) * 0.01 * (1.0 - clamp(param("cell_opacity_random"), 0.0, 100.0) * 0.01 * hash2(c_i * 7.33 + ag_seed, c_j * 9.17 - ag_seed));
+          let c_cr = param_bool("cell_use_shape_colors") ? mix(ag_car, ag_cbr, c_h2) : clamp(param_r("cell_fill_color"), 0.0, 1.0);
+          let c_cg = param_bool("cell_use_shape_colors") ? mix(ag_cag, ag_cbg, c_h2) : clamp(param_g("cell_fill_color"), 0.0, 1.0);
+          let c_cb = param_bool("cell_use_shape_colors") ? mix(ag_cab, ag_cbb, c_h2) : clamp(param_b("cell_fill_color"), 0.0, 1.0);
+          let c_a = clamp(c_cov * c_op, 0.0, 1.0);
+          let c_inv = 1.0 - c_a;
+          ag_ar = c_cr * c_a + ag_ar * c_inv;
+          ag_ag = c_cg * c_a + ag_ag * c_inv;
+          ag_ab = c_cb * c_a + ag_ab * c_inv;
+          ag_aa = c_a + ag_aa * c_inv;
+        }
+      }
+    }
+
+    // ================= Line Grid =================
+    if (param_bool("draw_grid")) {
+      let g_op = clamp(param("grid_opacity"), 0.0, 100.0) * 0.01;
+      if (g_op > 0.0001) {
+        let g_sw = clamp(param("grid_stroke_width"), 0.0, 200.0) * 0.5;
+        let g_du = abs(fract(ag_su + 0.5) - 0.5) * ag_cw;
+        let g_dv = abs(fract(ag_sv + 0.5) - 0.5) * ag_ch;
+        let g_d = (param_enum("grid_style") < 0.5) ? min(g_du, g_dv) : g_dv;
+        let g_cov = clamp(g_sw - g_d + 0.5, 0.0, 1.0);
+        if (g_cov > 0.001 && g_sw > 0.001) {
+          let g_cr = clamp(param_r("grid_color"), 0.0, 1.0);
+          let g_cg = clamp(param_g("grid_color"), 0.0, 1.0);
+          let g_cb = clamp(param_b("grid_color"), 0.0, 1.0);
+          let g_a = clamp(g_cov * g_op, 0.0, 1.0);
+          let g_inv = 1.0 - g_a;
+          ag_ar = g_cr * g_a + ag_ar * g_inv;
+          ag_ag = g_cg * g_a + ag_ag * g_inv;
+          ag_ab = g_cb * g_a + ag_ab * g_inv;
+          ag_aa = g_a + ag_aa * g_inv;
+        }
+        if (param_bool("grid_subdivide")) {
+          let gsx = max(param("grid_subdivide_x"), 1.0);
+          let gsy = max(param("grid_subdivide_y"), 1.0);
+          let gsdu = abs(fract(ag_su * gsx + 0.5) - 0.5) * (ag_cw / gsx);
+          let gsdv = abs(fract(ag_sv * gsy + 0.5) - 0.5) * (ag_ch / gsy);
+          let gssw = clamp(param("grid_sub_stroke_width"), 0.0, 200.0) * 0.5;
+          let gscov = clamp(gssw - min(gsdu, gsdv) + 0.5, 0.0, 1.0);
+          if (gscov > 0.001 && gssw > 0.001) {
+            let gs_cr = clamp(param_r("grid_sub_color"), 0.0, 1.0);
+            let gs_cg = clamp(param_g("grid_sub_color"), 0.0, 1.0);
+            let gs_cb = clamp(param_b("grid_sub_color"), 0.0, 1.0);
+            let gs_a = clamp(gscov * g_op, 0.0, 1.0);
+            let gs_inv = 1.0 - gs_a;
+            ag_ar = gs_cr * gs_a + ag_ar * gs_inv;
+            ag_ag = gs_cg * gs_a + ag_ag * gs_inv;
+            ag_ab = gs_cb * gs_a + ag_ab * gs_inv;
+            ag_aa = gs_a + ag_aa * gs_inv;
+          }
+        }
+      }
+    }
+
+    // ================= Shape Grid =================
+    if (param_bool("draw_shape_grid")) {
+      let sg_stag = param_bool("stagger");
+      let sg_row = floor(ag_sv);
+      let sg_shift = (sg_stag && mod(sg_row, 2.0) >= 0.5) ? 0.5 : 0.0;
+      let sg_su = ag_su + sg_shift;
+      let sg_i = floor(sg_su + 0.5);
+      let sg_j = floor(ag_sv + 0.5);
+      let sg_hash = hash2(sg_i * 1.37 + ag_seed * 0.73, sg_j * 2.11 - ag_seed * 0.41);
+      if (sg_hash * 100.0 <= clamp(param("shape_count"), 0.0, 100.0)) {
+        let sg_h2 = hash2(sg_i * 3.17 + ag_seed * 1.11, sg_j * 7.31 + ag_seed * 0.31);
+        let sg_h3 = hash2(sg_i * 8.29 - ag_seed * 0.57, sg_j * 4.73 + ag_seed * 1.23);
+        let sg_h4 = hash2(sg_i * 6.41 + ag_seed * 0.91, sg_j * 9.53 - ag_seed * 0.77);
+        let sg_fx = fract(sg_su + 0.5) - 0.5;
+        let sg_fy = fract(ag_sv + 0.5) - 0.5;
+        let sg_pr = clamp(param("shape_position_random"), 0.0, 100.0) * 0.01;
+        let sg_gcx = (sg_i - sg_shift - ag_cols * 0.5 + sg_fx + (sg_h2 - 0.5) * sg_pr) * ag_cw;
+        let sg_gcy = (sg_j - ag_rows * 0.5 + sg_fy + (sg_h3 - 0.5) * sg_pr) * ag_ch;
+
+        // --- Effector ---
+        let sg_effn = 0.0;
+        if (param_bool("effector_enable")) {
+          let sg_ox = (sg_i - sg_shift - ag_cols * 0.5) * ag_cw;
+          let sg_oy = (sg_j - ag_rows * 0.5) * ag_ch;
+          let sg_wx = ag_ax + sg_ox * ag_crot - sg_oy * ag_srot;
+          let sg_wy = ag_ay + sg_ox * ag_srot + sg_oy * ag_crot;
+          let sg_ecx = clamp(param_x("effector_center"), -1.0, 2.0) * ag_w;
+          let sg_ecy = clamp(param_y("effector_center"), -1.0, 2.0) * ag_h;
+          let sg_eww = clamp(param("effector_width"), 0.0, 400.0) * 0.01 * ag_w * 0.5;
+          let sg_ehh = clamp(param("effector_height"), 0.0, 400.0) * 0.01 * ag_h * 0.5;
+          if (abs(sg_wx - sg_ecx) <= sg_eww && abs(sg_wy - sg_ecy) <= sg_ehh) {
+            sg_effn = mix(clamp(param("effector_min"), -100.0, 100.0), clamp(param("effector_max"), -100.0, 100.0), sg_hash) * 0.01;
+          }
+        }
+
+        // --- Animation value [-1, 1] ---
+        let sg_anim = 0.0;
+        let sg_beh = param_enum("animation_behavior");
+        if (sg_beh > 0.5) {
+          let sg_spd = clamp(param("animation_speed"), -20.0, 20.0);
+          let sg_tm = time * sg_spd;
+          let sg_grp = param_enum("animation_grouping");
+          let sg_ph = 0.0;
+          if (sg_grp > 0.5 && sg_grp < 1.5) { sg_ph = sg_j * 0.71; }
+          else if (sg_grp > 1.5 && sg_grp < 2.5) { sg_ph = sg_i * 0.71; }
+          else if (sg_grp > 2.5 && sg_grp < 3.5) { sg_ph = mod(sg_i + sg_j, 2.0) * 3.14159265; }
+          else if (sg_grp > 3.5) { sg_ph = sg_hash * 6.2831853; }
+          if (sg_beh < 1.5) {
+            let sg_step = floor(sg_tm * 2.0 + sg_ph * 1.3 + sg_hash * 3.0);
+            sg_anim = hash2(sg_i * 7.13 + sg_step * 3.17 + ag_seed, sg_j * 5.31 - sg_step * 2.41) * 2.0 - 1.0;
+          } else if (sg_beh < 2.5) {
+            sg_anim = sin(sg_tm * 6.2831853 + sg_ph);
+          } else {
+            sg_anim = 0.65 * sin(sg_tm * 6.2831853 + sg_ph) + 0.35 * sin(sg_tm * 17.06 + sg_ph * 1.7);
+          }
+        }
+        let sg_asize = 1.0;
+        if (param_bool("animate_size")) { sg_asize = 1.0 + sg_anim * clamp(param("animate_size_amount"), 0.0, 200.0) * 0.01; }
+        let sg_arot = 0.0;
+        if (param_bool("animate_rotation")) { sg_arot = sg_anim * clamp(param("animate_rotation_amount"), -360.0, 360.0); }
+        let sg_adx = 0.0;
+        if (param_bool("animate_position_x")) { sg_adx = sg_anim * clamp(param("animate_position_x_amount"), -100.0, 100.0) * 0.01 * ag_cw; }
+        let sg_ady = 0.0;
+        if (param_bool("animate_position_y")) { sg_ady = sg_anim * clamp(param("animate_position_y_amount"), -100.0, 100.0) * 0.01 * ag_ch; }
+        let sg_aop = 1.0;
+        if (param_bool("animate_opacity")) { sg_aop = 1.0 - (0.5 - 0.5 * sg_anim) * (1.0 - clamp(param("animate_opacity_amount"), 0.0, 100.0) * 0.01); }
+
+        // --- Shape size, position, rotation incl. random / effector / animation ---
+        let sg_scale = clamp(param("shape_scale"), 10.0, 500.0) * 0.01;
+        let sg_rad = min(ag_cw, ag_ch) * 0.34 * sg_scale;
+        sg_rad *= clamp(1.0 + (sg_h2 - 0.5) * 2.0 * clamp(param("shape_scale_random"), 0.0, 100.0) * 0.01, 0.1, 3.0);
+        if (sg_effn != 0.0 && param_bool("effect_size")) { sg_rad *= clamp(1.0 + sg_effn * clamp(param("effect_size_amount"), 0.0, 200.0) * 0.01, 0.05, 3.0); }
+        sg_rad = max(sg_rad * sg_asize, 0.25);
+        let sg_rotdeg = clamp(param("shape_rotate"), -180.0, 180.0) + (sg_h3 - 0.5) * 2.0 * clamp(param("shape_rotation_random"), 0.0, 180.0) + sg_arot;
+        if (sg_effn != 0.0 && param_bool("effect_rotation")) { sg_rotdeg += sg_effn * clamp(param("effect_rotation_amount"), -360.0, 360.0); }
+        let sg_rot = radians(-sg_rotdeg);
+        let sg_cpx = sg_gcx + sg_adx;
+        let sg_cpy = sg_gcy + sg_ady;
+        if (sg_effn != 0.0 && param_bool("effect_position_x")) { sg_cpx += sg_effn * clamp(param("effect_position_x_amount"), -100.0, 100.0) * 0.01 * ag_cw; }
+        if (sg_effn != 0.0 && param_bool("effect_position_y")) { sg_cpy += sg_effn * clamp(param("effect_position_y_amount"), -100.0, 100.0) * 0.01 * ag_ch; }
+        let sg_ddx = ag_gx - sg_cpx;
+        let sg_ddy = ag_gy - sg_cpy;
+        let sg_qrx = sg_ddx * cos(sg_rot) - sg_ddy * sin(sg_rot);
+        let sg_qry = sg_ddx * sin(sg_rot) + sg_ddy * cos(sg_rot);
+        let sg_asp = clamp(param("shape_aspect"), 0.05, 20.0);
+
+        // --- Shape slot type ---
+        let sg_sel = floor(clamp(sg_h4 * 4.0, 0.0, 3.999));
+        let sg_kind = param_enum("shape_type_1");
+        if (sg_sel > 0.5 && sg_sel < 1.5) { sg_kind = param_enum("shape_type_2"); }
+        else if (sg_sel > 1.5 && sg_sel < 2.5) { sg_kind = param_enum("shape_type_3"); }
+        else if (sg_sel > 2.5) { sg_kind = param_enum("shape_type_4"); }
+        let sg_sd = ag_sdf(sg_kind, sg_qrx / (sg_rad * sg_asp), sg_qry / sg_rad) * sg_rad;
+
+        // --- Shape color from Color Scheme ---
+        let sg_chash = hash2(sg_i * 5.91 + ag_seed * 1.73, sg_j * 6.37 - ag_seed * 0.97);
+        let sg_cr = ag_car;
+        let sg_cg = ag_cag;
+        let sg_cb = ag_cab;
+        if (ag_scheme < 1.5) {
+          if (ag_scheme > 0.5 && sg_chash > 0.5) {
+            sg_cr = ag_cbr;
+            sg_cg = ag_cbg;
+            sg_cb = ag_cbb;
+          }
+        } else if (ag_scheme < 2.5) {
+          sg_cr = mix(ag_car, ag_cbr, sg_chash);
+          sg_cg = mix(ag_cag, ag_cbg, sg_chash);
+          sg_cb = mix(ag_cab, ag_cbb, sg_chash);
+        } else if (ag_scheme < 8.5) {
+          let sg_hh = ag_ha + ag_hoff;
+          let sg_ss = clamp(max(ag_sa, 0.65), 0.0, 1.0);
+          let sg_vv = clamp(mix(ag_l1, ag_l2, sg_chash), 0.0, 1.0);
+          if (ag_scheme < 3.5) {
+            sg_hh += 0.0;
+          } else if (ag_scheme < 4.5) {
+            sg_hh += (sg_chash - 0.5) * 0.1666667;
+          } else if (ag_scheme < 5.5) {
+            sg_hh += floor(sg_chash * 3.0) / 3.0;
+          } else if (ag_scheme < 6.5) {
+            sg_hh += (sg_chash > 0.5) ? 0.5 : 0.0;
+          } else if (ag_scheme < 7.5) {
+            sg_hh += (sg_chash < 0.3333333) ? 0.0 : ((sg_chash < 0.6666667) ? 0.4166667 : 0.5833333);
+          } else {
+            sg_hh += floor(sg_chash * 4.0) * 0.25;
+          }
+          sg_hh = fract(sg_hh);
+          sg_cr = ag_hsv_r(sg_hh, sg_ss, sg_vv);
+          sg_cg = ag_hsv_g(sg_hh, sg_ss, sg_vv);
+          sg_cb = ag_hsv_b(sg_hh, sg_ss, sg_vv);
+        } else {
+          let sg_slot = floor(clamp(sg_chash * 4.0, 0.0, 3.999));
+          if (sg_slot < 0.5) { sg_cr = ag_f1r; sg_cg = ag_f1g; sg_cb = ag_f1b; }
+          else if (sg_slot < 1.5) { sg_cr = ag_f2r; sg_cg = ag_f2g; sg_cb = ag_f2b; }
+          else if (sg_slot < 2.5) { sg_cr = ag_f3r; sg_cg = ag_f3g; sg_cb = ag_f3b; }
+          else { sg_cr = ag_f4r; sg_cg = ag_f4g; sg_cb = ag_f4b; }
+        }
+
+        // --- Shape opacity ---
+        let sg_op = clamp(param("shape_opacity"), 0.0, 100.0) * 0.01;
+        sg_op *= 1.0 - clamp(param("shape_opacity_random"), 0.0, 100.0) * 0.01 * hash2(sg_i * 2.99 + ag_seed, sg_j * 3.47 - ag_seed);
+        sg_op *= sg_aop;
+        if (sg_effn != 0.0 && param_bool("effect_opacity")) { sg_op *= clamp(1.0 + sg_effn * clamp(param("effect_opacity_amount"), 0.0, 100.0) * 0.01, 0.0, 2.0); }
+        sg_op = clamp(sg_op, 0.0, 1.0) * ag_matte;
+
+        // --- Fill and stroke compositing ---
+        if (param_bool("shape_fill") && sg_op > 0.0001) {
+          let sg_fcov = clamp(0.5 - sg_sd, 0.0, 1.0) * sg_op;
+          if (sg_fcov > 0.0001) {
+            let sg_finv = 1.0 - sg_fcov;
+            ag_ar = sg_cr * sg_fcov + ag_ar * sg_finv;
+            ag_ag = sg_cg * sg_fcov + ag_ag * sg_finv;
+            ag_ab = sg_cb * sg_fcov + ag_ab * sg_finv;
+            ag_aa = sg_fcov + ag_aa * sg_finv;
+          }
+        }
+        if (param_bool("shape_stroke") && sg_op > 0.0001) {
+          let sg_sw = clamp(param("shape_stroke_width"), 0.0, 200.0);
+          if (sg_sw > 0.001) {
+            let sg_scov = clamp(sg_sw * 0.5 - abs(sg_sd) + 0.5, 0.0, 1.0) * sg_op;
+            if (sg_scov > 0.0001) {
+              let sg_ur = param_bool("stroke_uses_color_scheme") ? sg_cr : clamp(param_r("shape_stroke_color"), 0.0, 1.0);
+              let sg_ug = param_bool("stroke_uses_color_scheme") ? sg_cg : clamp(param_g("shape_stroke_color"), 0.0, 1.0);
+              let sg_ub = param_bool("stroke_uses_color_scheme") ? sg_cb : clamp(param_b("shape_stroke_color"), 0.0, 1.0);
+              let sg_sinv = 1.0 - sg_scov;
+              ag_ar = sg_ur * sg_scov + ag_ar * sg_sinv;
+              ag_ag = sg_ug * sg_scov + ag_ag * sg_sinv;
+              ag_ab = sg_ub * sg_scov + ag_ab * sg_sinv;
+              ag_aa = sg_scov + ag_aa * sg_sinv;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // ================= Single Shape (overlays the array) =================
+  if (param_bool("draw_single_shape") && ag_sop > 0.0001) {
+    if (param_bool("single_fill") && ag_sfill > 0.0001) {
+      let so_f = clamp(ag_sfill * ag_sop, 0.0, 1.0);
+      let so_fr = clamp(param_r("single_fill_color"), 0.0, 1.0);
+      let so_fg = clamp(param_g("single_fill_color"), 0.0, 1.0);
+      let so_fb = clamp(param_b("single_fill_color"), 0.0, 1.0);
+      let so_finv = 1.0 - so_f;
+      ag_ar = so_fr * so_f + ag_ar * so_finv;
+      ag_ag = so_fg * so_f + ag_ag * so_finv;
+      ag_ab = so_fb * so_f + ag_ab * so_finv;
+      ag_aa = so_f + ag_aa * so_finv;
+    }
+    if (param_bool("single_stroke") && ag_ssw > 0.001 && ag_sstroke > 0.0001) {
+      let so_s = clamp(ag_sstroke * ag_sop, 0.0, 1.0);
+      let so_sr = clamp(param_r("single_stroke_color"), 0.0, 1.0);
+      let so_sg = clamp(param_g("single_stroke_color"), 0.0, 1.0);
+      let so_sb = clamp(param_b("single_stroke_color"), 0.0, 1.0);
+      let so_sinv = 1.0 - so_s;
+      ag_ar = so_sr * so_s + ag_ar * so_sinv;
+      ag_ag = so_sg * so_s + ag_ag * so_sinv;
+      ag_ab = so_sb * so_s + ag_ab * so_sinv;
+      ag_aa = so_s + ag_aa * so_sinv;
+    }
+  }
+
+  // ================= Blend layer with original source =================
+  let bg_la = clamp(ag_aa, 0.0, 1.0);
+  let bg_sa = clamp(a, 0.0, 1.0);
+  let bg_linv = (bg_la > 0.00001) ? (1.0 / bg_la) : 0.0;
+  let bg_sinv = (bg_sa > 0.00001) ? (1.0 / bg_sa) : 0.0;
+  let bg_lr = clamp(ag_ar * bg_linv, 0.0, 1.0);
+  let bg_lg = clamp(ag_ag * bg_linv, 0.0, 1.0);
+  let bg_lb = clamp(ag_ab * bg_linv, 0.0, 1.0);
+  let bg_sr = clamp(r * bg_sinv, 0.0, 1.0);
+  let bg_sg = clamp(g * bg_sinv, 0.0, 1.0);
+  let bg_sb = clamp(b * bg_sinv, 0.0, 1.0);
+  let bg_bm = param_enum("blend_mode");
+  let bg_br = ag_blend(bg_sr, bg_lr, bg_bm);
+  let bg_bg = ag_blend(bg_sg, bg_lg, bg_bm);
+  let bg_bb = ag_blend(bg_sb, bg_lb, bg_bm);
+  let bg_lkeep = 1.0 - bg_la;
+  let bg_cr = bg_br * bg_la + r * bg_lkeep;
+  let bg_cg = bg_bg * bg_la + g * bg_lkeep;
+  let bg_cb = bg_bb * bg_la + b * bg_lkeep;
+  let bg_ca = bg_la + bg_sa * bg_lkeep;
+  let bg_m = clamp(param("blend_with_original"), 0.0, 100.0) * 0.01;
+  r = clamp(mix(r, bg_cr, bg_m), 0.0, 1.0);
+  g = clamp(mix(g, bg_cg, bg_m), 0.0, 1.0);
+  b = clamp(mix(b, bg_cb, bg_m), 0.0, 1.0);
+  a = clamp(mix(bg_sa, bg_ca, bg_m), 0.0, 1.0);
+}

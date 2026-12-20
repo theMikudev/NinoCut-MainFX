@@ -1,0 +1,267 @@
+// BCC+ Waves - NinoCut MainFX (v3, clean-room)
+// Derived from the public Boris FX Continuum 2027 BCC+ Waves (BCC Warp) control docs:
+// up to three independent travelling waves (height, perpendicular height, width, speed, direction, phase),
+// shared Waveform stage (shape, spectrum hybrid, wave distortion, intensity, peak, decay), Global scalars,
+// Lights Group, Chromatic Separation Group, edge/point pinning, Edge Mode, Mix with Original and diagnostic grid views.
+// Single pass, bilinear resampling, flat fuel profile, deterministic frame-time animation.
+output rgba8;
+
+// Waveform profiles selected by enum index 0..4 (Sine, Triangle, Square, Sawtooth, Half Sine).
+fn wv_raw(ph, sh) =
+  (sh < 0.5) ? sin(ph) :
+  (sh < 1.5) ? (0.6366197723675814 * asin(clamp(sin(ph), -1.0, 1.0))) :
+  (sh < 2.5) ? ((mod(ph, 6.283185307179586) < 3.141592653589793) ? 1.0 : -1.0) :
+  (sh < 3.5) ? (2.0 * fract(ph * 0.15915494309189535) - 1.0) :
+  ((sin(ph) >= 0.0) ? sin(ph) : 0.0);
+
+fn bw_lblend(b, l, md) =
+  (md < 0.5) ? ((b < 0.5) ? (2.0 * b * l) : (1.0 - 2.0 * (1.0 - b) * (1.0 - l))) :
+  (md < 1.5) ? min(1.0, b + l) :
+  (md < 2.5) ? (b + l - b * l) :
+  (md < 3.5) ? ((l < 0.5) ? (b - (1.0 - 2.0 * l) * b * (1.0 - b)) : (b + (2.0 * l - 1.0) * (max(0.0, b * 12.0 - 3.0) - b))) :
+  (b * l);
+
+shader {
+  let bw_mix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  if (bw_mix >= 0.9999) {
+    r = r;
+    g = g;
+    b = b;
+    a = a;
+  } else {
+    // Original source, straight (unpremultiplied) for Mix with Original.
+    let bw_sa0 = clamp(a, 0.0, 1.0);
+    let bw_inv0 = (bw_sa0 > 0.000001) ? 1.0 / bw_sa0 : 0.0;
+    let bw_sr0 = clamp(r * bw_inv0, 0.0, 1.0);
+    let bw_sg0 = clamp(g * bw_inv0, 0.0, 1.0);
+    let bw_sb0 = clamp(b * bw_inv0, 0.0, 1.0);
+
+    let bw_em = param_enum("edge_mode");
+    let bw_wr = (bw_em > 2.5) ? 1.0 : ((bw_em > 1.5) ? 2.0 : 0.0);
+
+    // Global Group + Waveform scalars and the three wave groups (summed displacement in pixels).
+    let bw_shape = param_enum("wave_shape");
+    let bw_hyb = clamp(param("spectrum_hybrid"), 0.0, 100.0) / 100.0 * clamp(param("spectrum_blend_strength"), 0.0, 100.0) / 100.0;
+    let bw_dist = clamp(param("wave_distortion"), 0.0, 100.0) / 100.0;
+    let bw_ws = clamp(param("global_width"), 10.0, 400.0) / 100.0;
+    let bw_ss = clamp(param("global_speed"), 0.0, 400.0) / 100.0;
+    let bw_dir = radians(clamp(param("global_direction"), -360.0, 360.0));
+    let bw_ph = radians(clamp(param("global_phase"), -3600.0, 3600.0));
+    let bw_amp = param_enum_is("intensity", "Low") ? 0.6 : (param_enum_is("intensity", "Super") ? 1.5 : 1.0);
+    let bw_peak = clamp(param("peak_point"), -100.0, 100.0) / 100.0 * 3.141592653589793;
+    let bw_decay = clamp(param("decay_distance"), 0.0, 100.0) / 100.0 * clamp(param("decay_ratio"), 0.0, 100.0) / 100.0;
+    let bw_hs = clamp(param("global_height"), 0.0, 400.0) / 100.0;
+    let bw_ps = clamp(param("global_perp_height"), 0.0, 400.0) / 100.0;
+    let bw_att = 1.0;
+    let bwp_ew = max(clamp(param("edge_pin_width"), 0.0, 2000.0), 0.0001);
+    let bwp_ei = param_enum("edge_pin");
+    if (bwp_ei > 0.5) {
+      if (bwp_ei < 1.5) { bw_att = bw_att * smoothstep(0.0, bwp_ew, x) * smoothstep(0.0, bwp_ew, width - 1.0 - x) * smoothstep(0.0, bwp_ew, y) * smoothstep(0.0, bwp_ew, height - 1.0 - y); }
+      if ((bwp_ei > 1.5) && (bwp_ei < 2.5)) { bw_att = bw_att * smoothstep(0.0, bwp_ew, x); }
+      if ((bwp_ei > 2.5) && (bwp_ei < 3.5)) { bw_att = bw_att * smoothstep(0.0, bwp_ew, width - 1.0 - x); }
+      if ((bwp_ei > 3.5) && (bwp_ei < 4.5)) { bw_att = bw_att * smoothstep(0.0, bwp_ew, y); }
+      if ((bwp_ei > 4.5) && (bwp_ei < 5.5)) { bw_att = bw_att * smoothstep(0.0, bwp_ew, height - 1.0 - y); }
+      if (bwp_ei > 5.5) { bw_att = bw_att * smoothstep(0.0, bwp_ew, hypot(x + 0.5 - width * 0.5, y + 0.5 - height * 0.5)); }
+    }
+    let bwp_s1 = clamp(param("pin1_strength"), 0.0, 100.0) / 100.0;
+    if (bwp_s1 > 0.0001) {
+      let bwp_xp1 = param_x("pin1_position") * width;
+      let bwp_yp1 = param_y("pin1_position") * height;
+      let bwp_rp1 = max(clamp(param("pin1_range"), 0.0, 200.0) / 100.0 * max(min(width, height), 1.0), 1.0);
+      let bwp_cp1 = bwp_rp1 * clamp(param("pin1_center"), 0.0, 100.0) / 100.0;
+      let bwp_dp1 = hypot(x + 0.5 - bwp_xp1, y + 0.5 - bwp_yp1);
+      let bwp_fp1 = 1.0 - smoothstep(bwp_cp1, bwp_rp1, bwp_dp1);
+      bw_att = bw_att * (1.0 - bwp_s1 * bwp_fp1);
+    }
+    let bwp_s2 = clamp(param("pin2_strength"), 0.0, 100.0) / 100.0;
+    if (bwp_s2 > 0.0001) {
+      let bwp_xp2 = param_x("pin2_position") * width;
+      let bwp_yp2 = param_y("pin2_position") * height;
+      let bwp_rp2 = max(clamp(param("pin2_range"), 0.0, 200.0) / 100.0 * max(min(width, height), 1.0), 1.0);
+      let bwp_cp2 = bwp_rp2 * clamp(param("pin2_center"), 0.0, 100.0) / 100.0;
+      let bwp_dp2 = hypot(x + 0.5 - bwp_xp2, y + 0.5 - bwp_yp2);
+      let bwp_fp2 = 1.0 - smoothstep(bwp_cp2, bwp_rp2, bwp_dp2);
+      bw_att = bw_att * (1.0 - bwp_s2 * bwp_fp2);
+    }
+    let bw_ddx = 0.0;
+    let bw_ddy = 0.0;
+    let bw_axx = 1.0;
+    let bw_axy = 0.0;
+    if (param_bool("w1_enable")) {
+      let bww1_ang = radians(clamp(param("w1_direction"), -360.0, 360.0) + bw_dir);
+      let bww1_tx = cos(bww1_ang);
+      let bww1_ty = sin(bww1_ang);
+      let bww1_s = (x - width * 0.5) * bww1_tx + (y - height * 0.5) * bww1_ty;
+      let bww1_ph = 6.283185307179586 * (bww1_s / max(clamp(param("w1_width"), 4.0, 4096.0) * bw_ws, 1.0) - clamp(param("w1_speed"), -20.0, 20.0) * bw_ss * time) + radians(clamp(param("w1_phase"), -3600.0, 3600.0) + bw_ph) + bw_peak + (noise1(bww1_s / max(clamp(param("w1_width"), 4.0, 4096.0) * bw_ws, 1.0) * 0.85 + 3.7, 29.0) - 0.5) * 3.141592653589793 * bw_dist;
+      let bww1_wd = (wv_raw(bww1_ph, bw_shape) + bw_hyb * (wv_raw(3.0 * bww1_ph + 0.7, bw_shape) - wv_raw(bww1_ph, bw_shape)) - ((bw_shape > 4.5) ? 0.3183098861837907 : 0.0)) * (1.0 - bw_decay * fract(bww1_ph * 0.15915494309189535)) * bw_att;
+      bw_ddx = bw_ddx + (bww1_tx * (clamp(param("w1_height"), -400.0, 400.0) * bw_hs * bw_amp) - bww1_ty * (clamp(param("w1_perp_height"), -400.0, 400.0) * bw_ps * bw_amp)) * bww1_wd;
+      bw_ddy = bw_ddy + (bww1_ty * (clamp(param("w1_height"), -400.0, 400.0) * bw_hs * bw_amp) + bww1_tx * (clamp(param("w1_perp_height"), -400.0, 400.0) * bw_ps * bw_amp)) * bww1_wd;
+      bw_axx = bww1_tx;
+      bw_axy = bww1_ty;
+    }
+    if (param_bool("w2_enable")) {
+      let bww2_ang = radians(clamp(param("w2_direction"), -360.0, 360.0) + bw_dir);
+      let bww2_tx = cos(bww2_ang);
+      let bww2_ty = sin(bww2_ang);
+      let bww2_s = (x - width * 0.5) * bww2_tx + (y - height * 0.5) * bww2_ty;
+      let bww2_ph = 6.283185307179586 * (bww2_s / max(clamp(param("w2_width"), 4.0, 4096.0) * bw_ws, 1.0) - clamp(param("w2_speed"), -20.0, 20.0) * bw_ss * time) + radians(clamp(param("w2_phase"), -3600.0, 3600.0) + bw_ph) + bw_peak + (noise1(bww2_s / max(clamp(param("w2_width"), 4.0, 4096.0) * bw_ws, 1.0) * 0.85 + 7.4, 36.0) - 0.5) * 3.141592653589793 * bw_dist;
+      let bww2_wd = (wv_raw(bww2_ph, bw_shape) + bw_hyb * (wv_raw(3.0 * bww2_ph + 0.7, bw_shape) - wv_raw(bww2_ph, bw_shape)) - ((bw_shape > 4.5) ? 0.3183098861837907 : 0.0)) * (1.0 - bw_decay * fract(bww2_ph * 0.15915494309189535)) * bw_att;
+      bw_ddx = bw_ddx + (bww2_tx * (clamp(param("w2_height"), -400.0, 400.0) * bw_hs * bw_amp) - bww2_ty * (clamp(param("w2_perp_height"), -400.0, 400.0) * bw_ps * bw_amp)) * bww2_wd;
+      bw_ddy = bw_ddy + (bww2_ty * (clamp(param("w2_height"), -400.0, 400.0) * bw_hs * bw_amp) + bww2_tx * (clamp(param("w2_perp_height"), -400.0, 400.0) * bw_ps * bw_amp)) * bww2_wd;
+      bw_axx = bww2_tx;
+      bw_axy = bww2_ty;
+    }
+    if (param_bool("w3_enable")) {
+      let bww3_ang = radians(clamp(param("w3_direction"), -360.0, 360.0) + bw_dir);
+      let bww3_tx = cos(bww3_ang);
+      let bww3_ty = sin(bww3_ang);
+      let bww3_s = (x - width * 0.5) * bww3_tx + (y - height * 0.5) * bww3_ty;
+      let bww3_ph = 6.283185307179586 * (bww3_s / max(clamp(param("w3_width"), 4.0, 4096.0) * bw_ws, 1.0) - clamp(param("w3_speed"), -20.0, 20.0) * bw_ss * time) + radians(clamp(param("w3_phase"), -3600.0, 3600.0) + bw_ph) + bw_peak + (noise1(bww3_s / max(clamp(param("w3_width"), 4.0, 4096.0) * bw_ws, 1.0) * 0.85 + 11.1, 43.0) - 0.5) * 3.141592653589793 * bw_dist;
+      let bww3_wd = (wv_raw(bww3_ph, bw_shape) + bw_hyb * (wv_raw(3.0 * bww3_ph + 0.7, bw_shape) - wv_raw(bww3_ph, bw_shape)) - ((bw_shape > 4.5) ? 0.3183098861837907 : 0.0)) * (1.0 - bw_decay * fract(bww3_ph * 0.15915494309189535)) * bw_att;
+      bw_ddx = bw_ddx + (bww3_tx * (clamp(param("w3_height"), -400.0, 400.0) * bw_hs * bw_amp) - bww3_ty * (clamp(param("w3_perp_height"), -400.0, 400.0) * bw_ps * bw_amp)) * bww3_wd;
+      bw_ddy = bw_ddy + (bww3_ty * (clamp(param("w3_height"), -400.0, 400.0) * bw_hs * bw_amp) + bww3_tx * (clamp(param("w3_perp_height"), -400.0, 400.0) * bw_ps * bw_amp)) * bww3_wd;
+      bw_axx = bww3_tx;
+      bw_axy = bww3_ty;
+    }
+    let bw_qx = x + bw_ddx;
+    let bw_qy = y + bw_ddy;
+
+    // Chromatic Separation Group: dispersion axis follows displacement (or last travel axis), spectral sampling.
+    let bwc_spread = clamp(param("spread"), 0.0, 100.0) / 100.0 * 0.06 * max(min(width, height), 1.0);
+    let bw_mag = hypot(bw_ddx, bw_ddy);
+    let bw_ax = (bw_mag > 0.0005) ? (bw_ddx / bw_mag) : bw_axx;
+    let bw_ay = (bw_mag > 0.0005) ? (bw_ddy / bw_mag) : bw_axy;
+    let bwc_ax = bw_ax;
+    let bwc_ay = bw_ay;
+    let bwc_bias = clamp(param("bias"), -100.0, 100.0) / 100.0;
+    let bwc_sb = clamp(param("spectral_blend"), 0.0, 100.0) / 100.0;
+    let bwc_n = clamp(floor(param("samples") + 0.5), 2.0, 8.0);
+    let bwc_ar = clamp(param("red_amount"), 0.0, 200.0) / 100.0;
+    let bwc_ag = clamp(param("green_amount"), 0.0, 200.0) / 100.0;
+    let bwc_ab = clamp(param("blue_amount"), 0.0, 200.0) / 100.0;
+    let bwc_aa = clamp(param("alpha_amount"), 0.0, 200.0) / 100.0;
+
+    let bs_ms = ((bw_em > 0.5) || ((bw_qx >= 0.0) && (bw_qx <= width - 1.0) && (bw_qy >= 0.0) && (bw_qy <= height - 1.0))) ? 1.0 : 0.0;
+    let bs_or = input_r("source", bw_qx, bw_qy, 1.0, bw_wr) * bs_ms;
+    let bs_og = input_g("source", bw_qx, bw_qy, 1.0, bw_wr) * bs_ms;
+    let bs_ob = input_b("source", bw_qx, bw_qy, 1.0, bw_wr) * bs_ms;
+    let bs_oa = input_a("source", bw_qx, bw_qy, 1.0, bw_wr) * bs_ms;
+    if ((1.0 > 0.0) && (bwc_spread > 0.0001)) {
+      let bs_tR = (1.0 + bwc_bias) * bwc_ar;
+      let bs_tG = (0.3 + bwc_bias) * bwc_ag;
+      let bs_tB = (-1.0 + bwc_bias) * bwc_ab;
+      let bs_tA = (0.5 + bwc_bias) * bwc_aa;
+      let bs_dR_x = bw_qx + bwc_ax * bwc_spread * bs_tR;
+      let bs_dR_y = bw_qy + bwc_ay * bwc_spread * bs_tR;
+      let bs_dR_m = ((bw_em > 0.5) || ((bs_dR_x >= 0.0) && (bs_dR_x <= width - 1.0) && (bs_dR_y >= 0.0) && (bs_dR_y <= height - 1.0))) ? 1.0 : 0.0;
+      let bs_dR_a = input_a("source", bs_dR_x, bs_dR_y, 1.0, bw_wr) * bs_dR_m;
+      let bs_dR_s = (bs_dR_a > 0.000001) ? clamp(input_r("source", bs_dR_x, bs_dR_y, 1.0, bw_wr) * bs_dR_m / bs_dR_a, 0.0, 1.0) : 0.0;
+      let bs_dG_x = bw_qx + bwc_ax * bwc_spread * bs_tG;
+      let bs_dG_y = bw_qy + bwc_ay * bwc_spread * bs_tG;
+      let bs_dG_m = ((bw_em > 0.5) || ((bs_dG_x >= 0.0) && (bs_dG_x <= width - 1.0) && (bs_dG_y >= 0.0) && (bs_dG_y <= height - 1.0))) ? 1.0 : 0.0;
+      let bs_dG_a = input_a("source", bs_dG_x, bs_dG_y, 1.0, bw_wr) * bs_dG_m;
+      let bs_dG_s = (bs_dG_a > 0.000001) ? clamp(input_g("source", bs_dG_x, bs_dG_y, 1.0, bw_wr) * bs_dG_m / bs_dG_a, 0.0, 1.0) : 0.0;
+      let bs_dB_x = bw_qx + bwc_ax * bwc_spread * bs_tB;
+      let bs_dB_y = bw_qy + bwc_ay * bwc_spread * bs_tB;
+      let bs_dB_m = ((bw_em > 0.5) || ((bs_dB_x >= 0.0) && (bs_dB_x <= width - 1.0) && (bs_dB_y >= 0.0) && (bs_dB_y <= height - 1.0))) ? 1.0 : 0.0;
+      let bs_dB_a = input_a("source", bs_dB_x, bs_dB_y, 1.0, bw_wr) * bs_dB_m;
+      let bs_dB_s = (bs_dB_a > 0.000001) ? clamp(input_b("source", bs_dB_x, bs_dB_y, 1.0, bw_wr) * bs_dB_m / bs_dB_a, 0.0, 1.0) : 0.0;
+      let bs_dA_x = bw_qx + bwc_ax * bwc_spread * bs_tA;
+      let bs_dA_y = bw_qy + bwc_ay * bwc_spread * bs_tA;
+      let bs_dA_m = ((bw_em > 0.5) || ((bs_dA_x >= 0.0) && (bs_dA_x <= width - 1.0) && (bs_dA_y >= 0.0) && (bs_dA_y <= height - 1.0))) ? 1.0 : 0.0;
+      let bs_dar = bs_dR_s;
+      let bs_dag = bs_dG_s;
+      let bs_dab = bs_dB_s;
+      let bs_daa = input_a("source", bs_dA_x, bs_dA_y, 1.0, bw_wr) * bs_dA_m;
+      if (bwc_sb > 0.0001) {
+        let bs_hw = 0.30 + 1.10 * bwc_sb;
+        let bs_sr = 0.0; let bs_sg = 0.0; let bs_sb = 0.0; let bs_sa = 0.0;
+        let bs_wr = 0.0; let bs_wg = 0.0; let bs_wb = 0.0; let bs_wa = 0.0;
+        for (let bs_k = 0.0; bs_k < bwc_n; bs_k += 1.0) {
+          let bs_tt = -1.2 + 2.4 * bs_k / max(bwc_n - 1.0, 1.0) + bwc_bias;
+          let bs_xx = bw_qx + bwc_ax * bwc_spread * bs_tt;
+          let bs_yy = bw_qy + bwc_ay * bwc_spread * bs_tt;
+          let bs_mm = ((bw_em > 0.5) || ((bs_xx >= 0.0) && (bs_xx <= width - 1.0) && (bs_yy >= 0.0) && (bs_yy <= height - 1.0))) ? 1.0 : 0.0;
+          let bs_aa = input_a("source", bs_xx, bs_yy, 1.0, bw_wr) * bs_mm;
+          let bs_ia = (bs_aa > 0.000001) ? 1.0 / bs_aa : 0.0;
+          let bs_rr = clamp(input_r("source", bs_xx, bs_yy, 1.0, bw_wr) * bs_mm * bs_ia, 0.0, 1.0);
+          let bs_rg = clamp(input_g("source", bs_xx, bs_yy, 1.0, bw_wr) * bs_mm * bs_ia, 0.0, 1.0);
+          let bs_rb = clamp(input_b("source", bs_xx, bs_yy, 1.0, bw_wr) * bs_mm * bs_ia, 0.0, 1.0);
+          let bs_w1 = max(0.0, 1.0 - abs(bs_tt - bs_tR) / bs_hw);
+          let bs_w2 = max(0.0, 1.0 - abs(bs_tt - bs_tG) / bs_hw);
+          let bs_w3 = max(0.0, 1.0 - abs(bs_tt - bs_tB) / bs_hw);
+          let bs_w4 = max(0.0, 1.0 - abs(bs_tt - bs_tA) / bs_hw);
+          bs_sr += bs_rr * bs_w1; bs_wr += bs_w1;
+          bs_sg += bs_rg * bs_w2; bs_wg += bs_w2;
+          bs_sb += bs_rb * bs_w3; bs_wb += bs_w3;
+          bs_sa += bs_aa * bs_w4; bs_wa += bs_w4;
+        }
+        let bs_pr = (bs_wr > 0.000001) ? clamp(bs_sr / bs_wr, 0.0, 1.0) : bs_dar;
+        let bs_pg = (bs_wg > 0.000001) ? clamp(bs_sg / bs_wg, 0.0, 1.0) : bs_dag;
+        let bs_pb = (bs_wb > 0.000001) ? clamp(bs_sb / bs_wb, 0.0, 1.0) : bs_dab;
+        let bs_pa = (bs_wa > 0.000001) ? clamp(bs_sa / bs_wa, 0.0, 1.0) : bs_daa;
+        bs_dar = mix(bs_dar, bs_pr, bwc_sb);
+        bs_dag = mix(bs_dag, bs_pg, bwc_sb);
+        bs_dab = mix(bs_dab, bs_pb, bwc_sb);
+        bs_daa = mix(bs_daa, bs_pa, bwc_sb);
+      }
+      bs_or = bs_dar * bs_daa;
+      bs_og = bs_dag * bs_daa;
+      bs_ob = bs_dab * bs_daa;
+      bs_oa = bs_daa;
+    }
+
+    let bw_la = clamp(bs_oa, 0.0, 1.0);
+    let bw_ia = (bw_la > 0.000001) ? 1.0 / bw_la : 0.0;
+    let bw_resr = clamp(bs_or * bw_ia, 0.0, 1.0);
+    let bw_resg = clamp(bs_og * bw_ia, 0.0, 1.0);
+    let bw_resb = clamp(bs_ob * bw_ia, 0.0, 1.0);
+
+    // Lights Group: relief shading from displacement projected on a fixed upper-left light direction.
+    let bw_ll = clamp(param("light_level"), 0.0, 100.0) / 100.0;
+    if (bw_ll > 0.0001) {
+      let bw_rel = bw_ddx * (-0.6) + bw_ddy * (-0.8);
+      let bw_focus = clamp(param("light_focus"), 0.0, 100.0) / 100.0;
+      let bw_shade = clamp(0.5 + (0.35 + 2.5 * bw_focus) * bw_rel / 48.0, 0.0, 1.0);
+      let bw_lwid = 0.08 + 0.92 * clamp(param("light_width"), 0.0, 100.0) / 100.0;
+      let bw_band = smoothstep(0.5 - 0.5 * bw_lwid, 0.5 + 0.5 * bw_lwid, bw_shade);
+      let bw_amb = clamp(param("ambient_light"), 0.0, 100.0) / 100.0;
+      let bw_lm = bw_amb + (1.0 - bw_amb) * bw_band;
+      let bw_lr = clamp(param_r("light_color"), 0.0, 1.0) * bw_lm;
+      let bw_lg = clamp(param_g("light_color"), 0.0, 1.0) * bw_lm;
+      let bw_lb = clamp(param_b("light_color"), 0.0, 1.0) * bw_lm;
+      let bw_lmode = param_enum("light_blend_mode");
+      bw_resr = clamp(mix(bw_resr, bw_lblend(bw_resr, bw_lr, bw_lmode), bw_ll), 0.0, 1.0);
+      bw_resg = clamp(mix(bw_resg, bw_lblend(bw_resg, bw_lg, bw_lmode), bw_ll), 0.0, 1.0);
+      bw_resb = clamp(mix(bw_resb, bw_lblend(bw_resb, bw_lb, bw_lmode), bw_ll), 0.0, 1.0);
+    }
+
+    // Diagnostic views: 48 px reference grid in displaced (sample) coordinate space.
+    let bw_view = param_enum("view");
+    if (bw_view > 0.5) {
+      let bw_gx = abs(fract(bw_qx / 48.0 + 0.5) - 0.5) * 48.0;
+      let bw_gy = abs(fract(bw_qy / 48.0 + 0.5) - 0.5) * 48.0;
+      let bw_line = max(1.0 - smoothstep(0.5, 1.5, bw_gx), 1.0 - smoothstep(0.5, 1.5, bw_gy));
+      if (bw_view < 1.5) {
+        let bw_gv = clamp(0.07 + 0.93 * bw_line, 0.0, 1.0);
+        bw_resr = bw_gv;
+        bw_resg = bw_gv;
+        bw_resb = bw_gv;
+      } else {
+        bw_resr = mix(bw_resr, 1.0, bw_line * 0.85);
+        bw_resg = mix(bw_resg, 1.0, bw_line * 0.85);
+        bw_resb = mix(bw_resb, 1.0, bw_line * 0.85);
+      }
+    }
+
+    // Mix with Original and premultiply by the blended alpha.
+    let bw_fa = clamp(mix(bw_la, bw_sa0, bw_mix), 0.0, 1.0);
+    let bw_fr = clamp(mix(bw_resr, bw_sr0, bw_mix), 0.0, 1.0);
+    let bw_fg = clamp(mix(bw_resg, bw_sg0, bw_mix), 0.0, 1.0);
+    let bw_fb = clamp(mix(bw_resb, bw_sb0, bw_mix), 0.0, 1.0);
+    r = bw_fr * bw_fa;
+    g = bw_fg * bw_fa;
+    b = bw_fb * bw_fa;
+    a = bw_fa;
+  }
+}

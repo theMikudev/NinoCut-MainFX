@@ -1,0 +1,190 @@
+// Light Wrap Fantastic - NinoCut MainFX (v3, clean-room)
+// Digital Anarchy Light Wrap Fantastic approximation from the public manual controls.
+// Edge kernel: center foreground alpha + 4 nearest alpha probes at +/-Size px (4 taps).
+// Color kernel: center + 4 nearest cross arms (5 taps) on the optional background input;
+//   radius = max(Size*0.25, Background Blur*0.5), weights 0.4 center + 0.15 per arm.
+// Shader: edge weight (alpha * (1 - min probe alpha)) * mask factor; background wrap color
+//   * Brightness; blend over foreground straight RGB (6 modes); Composite keeps source alpha,
+//   Wrap outputs opaque backdrop/wrap mix. Early-outs: Size < 0.5, mask 0, edge weight 0,
+//   no background (solid color), blur radius < 0.5 (center-only background tap).
+output rgba8;
+
+fn lwf_lum(r, g, b) = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+
+shader {
+  let lwf_mode_wrap = param_enum_is("render_mode", "Wrap");
+  let lwf_sa = clamp(a, 0.0, 1.0);
+  let lwf_pr = clamp(r, 0.0, 1.0);
+  let lwf_pg = clamp(g, 0.0, 1.0);
+  let lwf_pb = clamp(b, 0.0, 1.0);
+
+  // Defaults: Composite neutral = source; Wrap neutral = opaque backdrop.
+  let lwf_or = lwf_pr;
+  let lwf_og = lwf_pg;
+  let lwf_ob = lwf_pb;
+  let lwf_oa = lwf_sa;
+  let lwf_bcr = clamp(param_r("background_color"), 0.0, 1.0);
+  let lwf_bcg = clamp(param_g("background_color"), 0.0, 1.0);
+  let lwf_bcb = clamp(param_b("background_color"), 0.0, 1.0);
+  let lwf_bdr = 0.0;
+  let lwf_bdg = 0.0;
+  let lwf_bdb = 0.0;
+  if (lwf_mode_wrap) {
+    if (param_enum_is("wrap_backdrop", "Background Color")) {
+      lwf_bdr = lwf_bcr;
+      lwf_bdg = lwf_bcg;
+      lwf_bdb = lwf_bcb;
+    }
+    lwf_or = lwf_bdr;
+    lwf_og = lwf_bdg;
+    lwf_ob = lwf_bdb;
+    lwf_oa = 1.0;
+  }
+
+  let lwf_size = clamp(param("size"), 0.0, 48.0);
+  let lwf_wt = 0.0;
+
+  // Mask factor (0..1) can early-out the whole wrap before any edge probe.
+  let lwf_mf = 1.0;
+  if (param_enum_is("mask_style", "Gradient")) {
+    let lwf_span = max(clamp(param("gradient_width"), 1.0, 200.0) * 0.01 * max(width, height) * 0.5, 0.5);
+    let lwf_gx = (x + 0.5) - param_x("gradient_center") * width;
+    let lwf_gy = (y + 0.5) - param_y("gradient_center") * height;
+    let lwf_ang = radians(clamp(param("gradient_angle"), -180.0, 180.0));
+    let lwf_proj = lwf_gx * cos(lwf_ang) + lwf_gy * sin(lwf_ang);
+    lwf_mf = clamp(1.0 - smoothstep(0.0, lwf_span, abs(lwf_proj)), 0.0, 1.0);
+  } else if (param_enum_is("mask_style", "Layer") && input_available("mask")) {
+    if (param_enum_is("mask_channel", "Alpha")) {
+      lwf_mf = clamp(input_a("mask", x, y, 0.0, 0.0), 0.0, 1.0);
+    } else {
+      let lwf_ml = lwf_lum(input_r("mask", x, y, 0.0, 0.0), input_g("mask", x, y, 0.0, 0.0), input_b("mask", x, y, 0.0, 0.0));
+      lwf_mf = clamp(lwf_ml, 0.0, 1.0);
+    }
+  }
+
+  // Edge kernel: 4 nearest alpha probes at +/-Size around the pixel.
+  if ((lwf_size >= 0.5) && (lwf_mf > 0.0001) && (lwf_sa > 0.0001)) {
+    let lwf_m = min(sample_a(-lwf_size, 0.0), sample_a(lwf_size, 0.0));
+    lwf_m = min(lwf_m, min(sample_a(0.0, -lwf_size), sample_a(0.0, lwf_size)));
+    lwf_wt = clamp(lwf_sa * (1.0 - lwf_m) * lwf_mf, 0.0, 1.0);
+  }
+
+  if (lwf_wt > 0.0001) {
+    // Wrap color: solid Background Color, or gathered from the optional background input.
+    let lwf_wr = lwf_bcr;
+    let lwf_wg = lwf_bcg;
+    let lwf_wb = lwf_bcb;
+    if (input_available("background")) {
+      let lwf_scale = param_bool("scale_background");
+      let lwf_bw = input_width("background");
+      let lwf_bh = input_height("background");
+      let lwf_fx = (lwf_scale && (lwf_bw > 0.0)) ? (lwf_bw / max(width, 1.0)) : 1.0;
+      let lwf_fy = (lwf_scale && (lwf_bh > 0.0)) ? (lwf_bh / max(height, 1.0)) : 1.0;
+      let lwf_bx = lwf_scale ? ((x + 0.5) * lwf_fx - 0.5) : x;
+      let lwf_by = lwf_scale ? ((y + 0.5) * lwf_fy - 0.5) : y;
+      let lwf_rad = max(lwf_size * 0.25, clamp(param("background_blur"), 0.0, 32.0) * 0.5);
+      let lwf_gr = 0.0;
+      let lwf_gg = 0.0;
+      let lwf_gb = 0.0;
+      let lwf_ga = 0.0;
+      if (lwf_rad >= 0.5) {
+        // 5-tap nearest cross kernel on the background layer.
+        let lwf_ox = lwf_rad * lwf_fx;
+        let lwf_oy = lwf_rad * lwf_fy;
+        lwf_gr = 0.4 * input_r("background", lwf_bx, lwf_by, 0.0, 0.0) + 0.15 * (input_r("background", lwf_bx - lwf_ox, lwf_by, 0.0, 0.0) + input_r("background", lwf_bx + lwf_ox, lwf_by, 0.0, 0.0) + input_r("background", lwf_bx, lwf_by - lwf_oy, 0.0, 0.0) + input_r("background", lwf_bx, lwf_by + lwf_oy, 0.0, 0.0));
+        lwf_gg = 0.4 * input_g("background", lwf_bx, lwf_by, 0.0, 0.0) + 0.15 * (input_g("background", lwf_bx - lwf_ox, lwf_by, 0.0, 0.0) + input_g("background", lwf_bx + lwf_ox, lwf_by, 0.0, 0.0) + input_g("background", lwf_bx, lwf_by - lwf_oy, 0.0, 0.0) + input_g("background", lwf_bx, lwf_by + lwf_oy, 0.0, 0.0));
+        lwf_gb = 0.4 * input_b("background", lwf_bx, lwf_by, 0.0, 0.0) + 0.15 * (input_b("background", lwf_bx - lwf_ox, lwf_by, 0.0, 0.0) + input_b("background", lwf_bx + lwf_ox, lwf_by, 0.0, 0.0) + input_b("background", lwf_bx, lwf_by - lwf_oy, 0.0, 0.0) + input_b("background", lwf_bx, lwf_by + lwf_oy, 0.0, 0.0));
+        lwf_ga = 0.4 * input_a("background", lwf_bx, lwf_by, 0.0, 0.0) + 0.15 * (input_a("background", lwf_bx - lwf_ox, lwf_by, 0.0, 0.0) + input_a("background", lwf_bx + lwf_ox, lwf_by, 0.0, 0.0) + input_a("background", lwf_bx, lwf_by - lwf_oy, 0.0, 0.0) + input_a("background", lwf_bx, lwf_by + lwf_oy, 0.0, 0.0));
+      } else {
+        // Sharp background: center tap only.
+        lwf_gr = input_r("background", lwf_bx, lwf_by, 0.0, 0.0);
+        lwf_gg = input_g("background", lwf_bx, lwf_by, 0.0, 0.0);
+        lwf_gb = input_b("background", lwf_bx, lwf_by, 0.0, 0.0);
+        lwf_ga = input_a("background", lwf_bx, lwf_by, 0.0, 0.0);
+      }
+      lwf_ga = clamp(lwf_ga, 0.0, 1.0);
+      if (lwf_ga > 0.0001) {
+        let lwf_gi = 1.0 / lwf_ga;
+        lwf_wr = clamp(lwf_gr * lwf_gi, 0.0, 1.0);
+        lwf_wg = clamp(lwf_gg * lwf_gi, 0.0, 1.0);
+        lwf_wb = clamp(lwf_gb * lwf_gi, 0.0, 1.0);
+      }
+    }
+
+    // Brightness scales the wrap color.
+    let lwf_brt = clamp(param("brightness"), 0.0, 300.0) * 0.01;
+    lwf_wr = clamp(lwf_wr * lwf_brt, 0.0, 1.0);
+    lwf_wg = clamp(lwf_wg * lwf_brt, 0.0, 1.0);
+    lwf_wb = clamp(lwf_wb * lwf_brt, 0.0, 1.0);
+
+    if (lwf_mode_wrap) {
+      // Wrap render: opaque backdrop crossfaded to the wrap color by edge weight.
+      lwf_or = clamp(mix(lwf_bdr, lwf_wr, lwf_wt), 0.0, 1.0);
+      lwf_og = clamp(mix(lwf_bdg, lwf_wg, lwf_wt), 0.0, 1.0);
+      lwf_ob = clamp(mix(lwf_bdb, lwf_wb, lwf_wt), 0.0, 1.0);
+      lwf_oa = 1.0;
+    } else {
+      // Composite render: blend wrap over straight foreground RGB.
+      let lwf_inv = 1.0 / lwf_sa;
+      let lwf_fr = clamp(lwf_pr * lwf_inv, 0.0, 1.0);
+      let lwf_fg = clamp(lwf_pg * lwf_inv, 0.0, 1.0);
+      let lwf_fb = clamp(lwf_pb * lwf_inv, 0.0, 1.0);
+      let lwf_bm = param("blend_mode");
+      let lwf_br = lwf_fr;
+      let lwf_bg = lwf_fg;
+      let lwf_bb = lwf_fb;
+      if (lwf_bm < 0.5) {
+        // Soft Light
+        lwf_br = (1.0 - 2.0 * lwf_wr) * lwf_fr * lwf_fr + 2.0 * lwf_wr * lwf_fr;
+        lwf_bg = (1.0 - 2.0 * lwf_wg) * lwf_fg * lwf_fg + 2.0 * lwf_wg * lwf_fg;
+        lwf_bb = (1.0 - 2.0 * lwf_wb) * lwf_fb * lwf_fb + 2.0 * lwf_wb * lwf_fb;
+      } else if (lwf_bm < 1.5) {
+        // Overlay with foreground as base
+        lwf_br = (lwf_fr < 0.5) ? (2.0 * lwf_fr * lwf_wr) : (1.0 - 2.0 * (1.0 - lwf_fr) * (1.0 - lwf_wr));
+        lwf_bg = (lwf_fg < 0.5) ? (2.0 * lwf_fg * lwf_wg) : (1.0 - 2.0 * (1.0 - lwf_fg) * (1.0 - lwf_wg));
+        lwf_bb = (lwf_fb < 0.5) ? (2.0 * lwf_fb * lwf_wb) : (1.0 - 2.0 * (1.0 - lwf_fb) * (1.0 - lwf_wb));
+      } else if (lwf_bm < 2.5) {
+        // Add
+        lwf_br = lwf_fr + lwf_wr;
+        lwf_bg = lwf_fg + lwf_wg;
+        lwf_bb = lwf_fb + lwf_wb;
+      } else if (lwf_bm < 3.5) {
+        // Multiply
+        lwf_br = lwf_fr * lwf_wr;
+        lwf_bg = lwf_fg * lwf_wg;
+        lwf_bb = lwf_fb * lwf_wb;
+      } else if (lwf_bm < 4.5) {
+        // Screen
+        lwf_br = 1.0 - (1.0 - lwf_fr) * (1.0 - lwf_wr);
+        lwf_bg = 1.0 - (1.0 - lwf_fg) * (1.0 - lwf_wg);
+        lwf_bb = 1.0 - (1.0 - lwf_fb) * (1.0 - lwf_wb);
+      } else {
+        // Color: SetLum(wrap, Lum(foreground)) with ClipColor.
+        let lwf_fl = lwf_lum(lwf_fr, lwf_fg, lwf_fb);
+        let lwf_wl = lwf_lum(lwf_wr, lwf_wg, lwf_wb);
+        let lwf_cr0 = lwf_wr + (lwf_fl - lwf_wl);
+        let lwf_cg0 = lwf_wg + (lwf_fl - lwf_wl);
+        let lwf_cb0 = lwf_wb + (lwf_fl - lwf_wl);
+        let lwf_n0 = min(lwf_cr0, min(lwf_cg0, lwf_cb0));
+        let lwf_x0 = max(lwf_cr0, max(lwf_cg0, lwf_cb0));
+        // ClipColor step 1: lift negative channels back toward luminance.
+        let lwf_cr1 = (lwf_n0 < 0.0) ? (lwf_fl + ((lwf_cr0 - lwf_fl) * lwf_fl) / max(lwf_fl - lwf_n0, 0.00001)) : lwf_cr0;
+        let lwf_cg1 = (lwf_n0 < 0.0) ? (lwf_fl + ((lwf_cg0 - lwf_fl) * lwf_fl) / max(lwf_fl - lwf_n0, 0.00001)) : lwf_cg0;
+        let lwf_cb1 = (lwf_n0 < 0.0) ? (lwf_fl + ((lwf_cb0 - lwf_fl) * lwf_fl) / max(lwf_fl - lwf_n0, 0.00001)) : lwf_cb0;
+        // ClipColor step 2: compress channels above 1 back toward luminance.
+        lwf_br = (lwf_x0 > 1.0) ? (lwf_fl + ((lwf_cr1 - lwf_fl) * (1.0 - lwf_fl)) / max(lwf_x0 - lwf_fl, 0.00001)) : lwf_cr1;
+        lwf_bg = (lwf_x0 > 1.0) ? (lwf_fl + ((lwf_cg1 - lwf_fl) * (1.0 - lwf_fl)) / max(lwf_x0 - lwf_fl, 0.00001)) : lwf_cg1;
+        lwf_bb = (lwf_x0 > 1.0) ? (lwf_fl + ((lwf_cb1 - lwf_fl) * (1.0 - lwf_fl)) / max(lwf_x0 - lwf_fl, 0.00001)) : lwf_cb1;
+      }
+      lwf_or = clamp(mix(lwf_fr, lwf_br, lwf_wt), 0.0, 1.0) * lwf_sa;
+      lwf_og = clamp(mix(lwf_fg, lwf_bg, lwf_wt), 0.0, 1.0) * lwf_sa;
+      lwf_ob = clamp(mix(lwf_fb, lwf_bb, lwf_wt), 0.0, 1.0) * lwf_sa;
+      lwf_oa = lwf_sa;
+    }
+  }
+
+  r = lwf_or;
+  g = lwf_og;
+  b = lwf_ob;
+  a = lwf_oa;
+}

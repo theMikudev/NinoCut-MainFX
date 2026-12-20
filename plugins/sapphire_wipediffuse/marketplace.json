@@ -1,0 +1,404 @@
+{
+  "schema": "ninocut.plugin/v3",
+  "id": "com.themikudev.mainfx.sapphire_wipediffuse",
+  "name": "WipeDiffuse",
+  "type": "effect",
+  "description": "Clean-room remake of Sapphire WipeDiffuse: two-input transition using a directional pixel-diffusion process inside the transition area (Edge Width, Angle, Diffuse Amount, Wrap X/Y, Crop Top/Bottom/Left/Right), nearest sampling, exact 0/1 early-outs.",
+  "author": "theMikudev",
+  "license": "MIT",
+  "skills": [
+    "SKILL.md"
+  ],
+  "effect": {
+    "name": "WipeDiffuse",
+    "description": "Wipes between the foreground source and the required Background input to using a pixel-diffusion process inside the transition area. A wipe front travels across the frame along Angle over normalized projection 0..1; square diffusion blocks (size = max(1, Diffuse Amount*width/80) pixels) are ordered by front position plus deterministic per-block jitter spread over Edge Width, and blocks switch from source to to as Progress rises 0..1. Blocks within half Edge Width of the wipe front are pixel-diffused (nearest-sampled at a jittered block point), giving a resolution-dependent pixelated mosaic band that sweeps across the frame. Wrap X and Wrap Y (No/Tile/Reflect) and Crop Top/Bottom/Left/Right control how samples outside the cropped input region are filled. No border/glow/opacity controls (Sapphire WipeDiffuse documents none).",
+    "params": [
+      {
+        "name": "progress",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 1,
+        "label": "Progress (Wipe Percent)",
+        "group": "Transition",
+        "unit": "normalized",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Wipe ratio 0..1 (Sapphire's documented Wipe Percent range is 0..1). Wipe Off to Bg: 0 shows source, 1 shows to. Ignored when Auto Trans is on."
+      },
+      {
+        "name": "transition_dir",
+        "type": "enum",
+        "default": "Wipe Off to Bg",
+        "options": [
+          "Wipe Off to Bg",
+          "Wipe On from Bg"
+        ],
+        "label": "Transition Dir",
+        "group": "Transition",
+        "animatable": false,
+        "description": "Wipe Off to Bg: transition from foreground/source to background/to. Wipe On from Bg: reverse direction."
+      },
+      {
+        "name": "auto_trans",
+        "type": "bool",
+        "default": false,
+        "label": "Auto Trans",
+        "group": "Transition",
+        "animatable": false,
+        "description": "Off: drive the wipe with Progress. On: compute progress from frame/(duration_frames-1) across the rendered sequence (Sapphire YES-NO popup documented default No)."
+      },
+      {
+        "name": "edge_width",
+        "type": "float",
+        "default": 1.4,
+        "min": 0.0138,
+        "max": 4,
+        "label": "Edge Width",
+        "group": "Wipe",
+        "unit": "x span",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Width of the transition area: each diffusion block switches when its per-block order (linear front position plus jitter spread across +/-0.5*Edge Width, clamped 0..1) is reached, and blocks within +/-0.5*Edge Width of the wipe front are pixel-diffused (docs default 1.4, range 0.0138 or greater; NinoCut cap 4). Small values approach a narrow pixelated front."
+      },
+      {
+        "name": "angle",
+        "type": "float",
+        "default": 0,
+        "min": -360,
+        "max": 360,
+        "label": "Angle",
+        "group": "Wipe",
+        "unit": "degrees",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Angle of the wipe direction in degrees from the right: 0 sweeps left to right, 90 top to bottom (docs default 0, range any; NinoCut -360..360)."
+      },
+      {
+        "name": "diffuse_amount",
+        "type": "float",
+        "default": 0.4,
+        "min": 0,
+        "max": 4,
+        "label": "Diffuse Amount",
+        "group": "Wipe",
+        "unit": "x",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Magnitude of the pixel diffusion: sets the diffusion block size (cell = max(1, Diffuse Amount*width/80) pixels) and the in-block sample jitter (docs default 0.4, range 0 or greater; NinoCut cap 4). 0 collapses blocks to single pixels (no pixelation)."
+      },
+      {
+        "name": "wrap_x",
+        "type": "enum",
+        "default": "Reflect",
+        "options": [
+          "No",
+          "Tile",
+          "Reflect"
+        ],
+        "label": "Wrap X",
+        "group": "Wrap",
+        "animatable": false,
+        "description": "Horizontal method for accessing outside the cropped source region (docs Wrap X & Y popup default [Reflect Reflect]). No: transparent black beyond the borders; Tile: repeats a copy; Reflect: repeats a mirrored copy."
+      },
+      {
+        "name": "wrap_y",
+        "type": "enum",
+        "default": "Reflect",
+        "options": [
+          "No",
+          "Tile",
+          "Reflect"
+        ],
+        "label": "Wrap Y",
+        "group": "Wrap",
+        "animatable": false,
+        "description": "Vertical method for accessing outside the cropped source region (docs Wrap X & Y popup default [Reflect Reflect]). No: transparent black beyond the borders; Tile: repeats a copy; Reflect: repeats a mirrored copy."
+      },
+      {
+        "name": "crop_top",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 0.45,
+        "label": "Crop Top",
+        "group": "Crop",
+        "unit": "frame fraction",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Removes this fraction of the frame height from the top of the processed input region (docs Crop Input Parameters, default 0, range 0 or greater; NinoCut unit: fraction of frame height, cap 0.45). Exposed borders follow Wrap X/Y."
+      },
+      {
+        "name": "crop_bottom",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 0.45,
+        "label": "Crop Bottom",
+        "group": "Crop",
+        "unit": "frame fraction",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Removes this fraction of the frame height from the bottom of the processed input region (docs default 0, range 0 or greater; NinoCut unit: fraction of frame height, cap 0.45). Exposed borders follow Wrap X/Y."
+      },
+      {
+        "name": "crop_left",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 0.45,
+        "label": "Crop Left",
+        "group": "Crop",
+        "unit": "frame fraction",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Removes this fraction of the frame width from the left of the processed input region (docs default 0, range 0 or greater; NinoCut unit: fraction of frame width, cap 0.45). Exposed borders follow Wrap X/Y."
+      },
+      {
+        "name": "crop_right",
+        "type": "float",
+        "default": 0,
+        "min": 0,
+        "max": 0.45,
+        "label": "Crop Right",
+        "group": "Crop",
+        "unit": "frame fraction",
+        "ui": "slider",
+        "animatable": true,
+        "description": "Removes this fraction of the frame width from the right of the processed input region (docs default 0, range 0 or greater; NinoCut unit: fraction of frame width, cap 0.45). Exposed borders follow Wrap X/Y."
+      }
+    ],
+    "output": {
+      "formats": [
+        "rgba8"
+      ],
+      "dimensions": "same"
+    },
+    "inputs": [
+      {
+        "name": "to",
+        "role": "image",
+        "required": true,
+        "description": "Second/background clip (--effect-input to=<image>). It is pixel-diffused together with the source inside the transition area and missing inputs render as transparent black."
+      }
+    ],
+    "presets": [
+      {
+        "name": "start",
+        "description": "0%: source only.",
+        "params": {
+          "progress": 0,
+          "transition_dir": "Wipe Off to Bg",
+          "auto_trans": false,
+          "edge_width": 1.4,
+          "angle": 0,
+          "diffuse_amount": 0.4,
+          "wrap_x": "Reflect",
+          "wrap_y": "Reflect",
+          "crop_top": 0,
+          "crop_bottom": 0,
+          "crop_left": 0,
+          "crop_right": 0
+        }
+      },
+      {
+        "name": "soft_front_quarter",
+        "description": "25% with a narrow noisy pixel-diffusion front (Edge Width 0.3).",
+        "params": {
+          "progress": 0.25,
+          "transition_dir": "Wipe Off to Bg",
+          "auto_trans": false,
+          "edge_width": 0.3,
+          "angle": 0,
+          "diffuse_amount": 0.4,
+          "wrap_x": "Reflect",
+          "wrap_y": "Reflect",
+          "crop_top": 0,
+          "crop_bottom": 0,
+          "crop_left": 0,
+          "crop_right": 0
+        }
+      },
+      {
+        "name": "diffuse_half",
+        "description": "50% at default Edge Width 1.4 and Diffuse Amount 0.4.",
+        "params": {
+          "progress": 0.5,
+          "transition_dir": "Wipe Off to Bg",
+          "auto_trans": false,
+          "edge_width": 1.4,
+          "angle": 0,
+          "diffuse_amount": 0.4,
+          "wrap_x": "Reflect",
+          "wrap_y": "Reflect",
+          "crop_top": 0,
+          "crop_bottom": 0,
+          "crop_left": 0,
+          "crop_right": 0
+        }
+      },
+      {
+        "name": "diagonal_half",
+        "description": "50% diagonal wipe at 45 degrees with medium blocks.",
+        "params": {
+          "progress": 0.5,
+          "transition_dir": "Wipe Off to Bg",
+          "auto_trans": false,
+          "edge_width": 0.8,
+          "angle": 45,
+          "diffuse_amount": 0.6,
+          "wrap_x": "Reflect",
+          "wrap_y": "Reflect",
+          "crop_top": 0,
+          "crop_bottom": 0,
+          "crop_left": 0,
+          "crop_right": 0
+        }
+      },
+      {
+        "name": "heavy_diffuse",
+        "description": "55% with large diffusion blocks (Diffuse Amount 1.5) and a tight front.",
+        "params": {
+          "progress": 0.55,
+          "transition_dir": "Wipe Off to Bg",
+          "auto_trans": false,
+          "edge_width": 0.6,
+          "angle": 0,
+          "diffuse_amount": 1.5,
+          "wrap_x": "Reflect",
+          "wrap_y": "Reflect",
+          "crop_top": 0,
+          "crop_bottom": 0,
+          "crop_left": 0,
+          "crop_right": 0
+        }
+      },
+      {
+        "name": "fine_diffuse",
+        "description": "40% with fine blocks (Diffuse Amount 0.12).",
+        "params": {
+          "progress": 0.4,
+          "transition_dir": "Wipe Off to Bg",
+          "auto_trans": false,
+          "edge_width": 0.4,
+          "angle": 0,
+          "diffuse_amount": 0.12,
+          "wrap_x": "Reflect",
+          "wrap_y": "Reflect",
+          "crop_top": 0,
+          "crop_bottom": 0,
+          "crop_left": 0,
+          "crop_right": 0
+        }
+      },
+      {
+        "name": "crisp_quarter",
+        "description": "35% at -20 degrees with tiny blocks and a narrow front.",
+        "params": {
+          "progress": 0.35,
+          "transition_dir": "Wipe Off to Bg",
+          "auto_trans": false,
+          "edge_width": 0.1,
+          "angle": -20,
+          "diffuse_amount": 0.05,
+          "wrap_x": "Reflect",
+          "wrap_y": "Reflect",
+          "crop_top": 0,
+          "crop_bottom": 0,
+          "crop_left": 0,
+          "crop_right": 0
+        }
+      },
+      {
+        "name": "crop_tile",
+        "description": "50% with 15% left/right and 10% top crops filled by tiled copies of the cropped region.",
+        "params": {
+          "progress": 0.5,
+          "transition_dir": "Wipe Off to Bg",
+          "auto_trans": false,
+          "edge_width": 1,
+          "angle": 0,
+          "diffuse_amount": 0.8,
+          "wrap_x": "Tile",
+          "wrap_y": "Tile",
+          "crop_top": 0.1,
+          "crop_bottom": 0,
+          "crop_left": 0.15,
+          "crop_right": 0.15
+        }
+      },
+      {
+        "name": "crop_reflect_no",
+        "description": "50% with crops all around: horizontal Reflect, vertical No (transparent borders).",
+        "params": {
+          "progress": 0.5,
+          "transition_dir": "Wipe Off to Bg",
+          "auto_trans": false,
+          "edge_width": 1,
+          "angle": 0,
+          "diffuse_amount": 0.8,
+          "wrap_x": "Reflect",
+          "wrap_y": "No",
+          "crop_top": 0.08,
+          "crop_bottom": 0.08,
+          "crop_left": 0.12,
+          "crop_right": 0.12
+        }
+      },
+      {
+        "name": "reverse",
+        "description": "Reverse direction at 25% progress (effective 75%).",
+        "params": {
+          "progress": 0.25,
+          "transition_dir": "Wipe On from Bg",
+          "auto_trans": false,
+          "edge_width": 0.5,
+          "angle": 0,
+          "diffuse_amount": 0.4,
+          "wrap_x": "Reflect",
+          "wrap_y": "Reflect",
+          "crop_top": 0,
+          "crop_bottom": 0,
+          "crop_left": 0,
+          "crop_right": 0
+        }
+      },
+      {
+        "name": "three_quarter",
+        "description": "75% with a medium diffusion front.",
+        "params": {
+          "progress": 0.75,
+          "transition_dir": "Wipe Off to Bg",
+          "auto_trans": false,
+          "edge_width": 0.8,
+          "angle": 0,
+          "diffuse_amount": 0.5,
+          "wrap_x": "Reflect",
+          "wrap_y": "Reflect",
+          "crop_top": 0,
+          "crop_bottom": 0,
+          "crop_left": 0,
+          "crop_right": 0
+        }
+      },
+      {
+        "name": "full",
+        "description": "100%: to only.",
+        "params": {
+          "progress": 1,
+          "transition_dir": "Wipe Off to Bg",
+          "auto_trans": false,
+          "edge_width": 1.4,
+          "angle": 0,
+          "diffuse_amount": 0.4,
+          "wrap_x": "Reflect",
+          "wrap_y": "Reflect",
+          "crop_top": 0,
+          "crop_bottom": 0,
+          "crop_left": 0,
+          "crop_right": 0
+        }
+      }
+    ]
+  }
+}

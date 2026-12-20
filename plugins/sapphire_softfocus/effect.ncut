@@ -1,0 +1,124 @@
+// SoftFocus - NinoCut MainFX (v3)
+// Clean-room remake of Boris FX Sapphire 2027 "SoftFocus" (S_SoftFocus) from public docs.
+// Fuel-aware single shader: fixed 9-tap Gaussian-ring blur (center 0.25, 4 axial 0.125,
+// 4 diagonal 0.0625), nearest clamp sampling, optional mask-weighted taps + mask mix.
+output rgba8;
+
+fn sf_dirx(k) = ((k == 1.0) || (k == 5.0) || (k == 8.0)) ? 1.0 : (((k == 2.0) || (k == 6.0) || (k == 7.0)) ? -1.0 : 0.0);
+fn sf_diry(k) = ((k == 3.0) || (k == 5.0) || (k == 6.0)) ? 1.0 : (((k == 4.0) || (k == 7.0) || (k == 8.0)) ? -1.0 : 0.0);
+
+shader {
+  let sf_allop = param_enum_is("opacity", "All Opaque");
+  let sf_pre = param_enum_is("opacity", "As Premult");
+  let sf_hask = input_available("mask");
+  let sf_usea = param_enum("mask_use") > 0.5;
+  let sf_inv = param_bool("invert_mask");
+  let sf_mw = clamp(param("soft_width"), 0.0, 2.0);
+  let sf_relx = clamp(param_x("width_rel"), 0.0, 8.0);
+  let sf_rely = clamp(param_y("width_rel"), 0.0, 8.0);
+  let sf_minwh = max(min(width, height), 1.0);
+  let sf_rx = sf_mw * 0.5 * sf_minwh * sf_relx;
+  let sf_ry = sf_mw * 0.5 * sf_minwh * sf_rely;
+  let sf_maxx = max(width - 1.0, 0.0);
+  let sf_maxy = max(height - 1.0, 0.0);
+
+  // Source reference at the pixel.
+  let sf_a0 = clamp(a, 0.0, 1.0);
+  let sf_i0 = sf_pre ? 1.0 : ((sf_a0 > 0.00001) ? (1.0 / sf_a0) : 0.0);
+  let sf_cr0 = clamp(r * sf_i0, 0.0, 1.0);
+  let sf_cg0 = clamp(g * sf_i0, 0.0, 1.0);
+  let sf_cb0 = clamp(b * sf_i0, 0.0, 1.0);
+  let sf_m0 = 1.0;
+  if (sf_hask) {
+    if (sf_usea) {
+      sf_m0 = clamp(input_a("mask", x, y, 0.0, 0.0), 0.0, 1.0);
+    } else {
+      sf_m0 = clamp(0.2126 * input_r("mask", x, y, 0.0, 0.0) + 0.7152 * input_g("mask", x, y, 0.0, 0.0) + 0.0722 * input_b("mask", x, y, 0.0, 0.0), 0.0, 1.0);
+    }
+    if (sf_inv) { sf_m0 = 1.0 - sf_m0; }
+  }
+
+  let sf_sr = 0.0;
+  let sf_sg = 0.0;
+  let sf_sb = 0.0;
+  let sf_sa = 0.0;
+  let sf_sw = 0.0;
+  for (let sf_k = 0.0; sf_k <= 8.0; sf_k += 1.0) {
+    let sf_w = (sf_k < 0.5) ? 0.25 : ((sf_k < 4.5) ? 0.125 : 0.0625);
+    let sf_sc = (sf_k < 0.5) ? 0.0 : ((sf_k < 4.5) ? 1.0 : 0.70710678);
+    let sf_qx = clamp(x + sf_dirx(sf_k) * sf_sc * sf_rx, 0.0, sf_maxx);
+    let sf_qy = clamp(y + sf_diry(sf_k) * sf_sc * sf_ry, 0.0, sf_maxy);
+    let sf_ta = clamp(input_a("source", sf_qx, sf_qy, 0.0, 0.0), 0.0, 1.0);
+    let sf_ti = sf_pre ? 1.0 : ((sf_ta > 0.00001) ? (1.0 / sf_ta) : 0.0);
+    let sf_tr = clamp(input_r("source", sf_qx, sf_qy, 0.0, 0.0) * sf_ti, 0.0, 1.0);
+    let sf_tg = clamp(input_g("source", sf_qx, sf_qy, 0.0, 0.0) * sf_ti, 0.0, 1.0);
+    let sf_tb = clamp(input_b("source", sf_qx, sf_qy, 0.0, 0.0) * sf_ti, 0.0, 1.0);
+    let sf_mv = 1.0;
+    if (sf_hask) {
+      if (sf_usea) {
+        sf_mv = clamp(input_a("mask", sf_qx, sf_qy, 0.0, 0.0), 0.0, 1.0);
+      } else {
+        sf_mv = clamp(0.2126 * input_r("mask", sf_qx, sf_qy, 0.0, 0.0) + 0.7152 * input_g("mask", sf_qx, sf_qy, 0.0, 0.0) + 0.0722 * input_b("mask", sf_qx, sf_qy, 0.0, 0.0), 0.0, 1.0);
+      }
+      if (sf_inv) { sf_mv = 1.0 - sf_mv; }
+    }
+    let sf_wm = sf_w * sf_mv;
+    sf_sr += sf_wm * sf_tr;
+    sf_sg += sf_wm * sf_tg;
+    sf_sb += sf_wm * sf_tb;
+    sf_sa += sf_wm * sf_ta;
+    sf_sw += sf_wm;
+  }
+  let sf_invw = (sf_sw > 0.00001) ? (1.0 / sf_sw) : 0.0;
+  let sf_br = sf_sr * sf_invw;
+  let sf_bg = sf_sg * sf_invw;
+  let sf_bb = sf_sb * sf_invw;
+  let sf_ba = sf_sa * sf_invw;
+
+  // Mix With Blurred: 0 = 50/50 blend with the original, 1 = blurred only.
+  let sf_mb = clamp(0.5 + 0.5 * clamp(param("mix_with_blurred"), 0.0, 1.0), 0.0, 1.0);
+  let sf_ms = clamp(param("mix_with_source"), 0.0, 1.0);
+  let sf_fr = mix(sf_cr0, sf_br, sf_mb);
+  let sf_fg = mix(sf_cg0, sf_bg, sf_mb);
+  let sf_fb = mix(sf_cb0, sf_bb, sf_mb);
+  sf_fr = mix(sf_fr, sf_cr0, sf_ms);
+  sf_fg = mix(sf_fg, sf_cg0, sf_ms);
+  sf_fb = mix(sf_fb, sf_cb0, sf_ms);
+  let sf_fa = mix(sf_a0, sf_ba, sf_mb);
+  sf_fa = mix(sf_fa, sf_a0, sf_ms);
+
+  let sf_bri = clamp(param("brightness"), 0.0, 4.0);
+  let sf_od = clamp(param("offset_darks"), -8.0, 2.0);
+  sf_fr = clamp(sf_fr * sf_bri, 0.0, 4.0);
+  sf_fg = clamp(sf_fg * sf_bri, 0.0, 4.0);
+  sf_fb = clamp(sf_fb * sf_bri, 0.0, 4.0);
+  sf_fr = clamp(sf_fr + sf_od * max(1.0 - sf_fr, 0.0), 0.0, 1.0);
+  sf_fg = clamp(sf_fg + sf_od * max(1.0 - sf_fg, 0.0), 0.0, 1.0);
+  sf_fb = clamp(sf_fb + sf_od * max(1.0 - sf_fb, 0.0), 0.0, 1.0);
+
+  if (sf_hask) {
+    sf_fr = mix(sf_cr0, sf_fr, sf_m0);
+    sf_fg = mix(sf_cg0, sf_fg, sf_m0);
+    sf_fb = mix(sf_cb0, sf_fb, sf_m0);
+    if (sf_pre) { sf_fa = mix(sf_a0, sf_fa, sf_m0); }
+  }
+
+  if (sf_allop) {
+    r = clamp(sf_fr, 0.0, 1.0);
+    g = clamp(sf_fg, 0.0, 1.0);
+    b = clamp(sf_fb, 0.0, 1.0);
+    a = 1.0;
+  } else { if (sf_pre) {
+    let sf_oa = clamp(sf_fa, 0.0, 1.0);
+    r = clamp(sf_fr, 0.0, sf_oa);
+    g = clamp(sf_fg, 0.0, sf_oa);
+    b = clamp(sf_fb, 0.0, sf_oa);
+    a = sf_oa;
+  } else {
+    let sf_oa2 = clamp(sf_a0, 0.0, 1.0);
+    r = clamp(sf_fr, 0.0, 1.0) * sf_oa2;
+    g = clamp(sf_fg, 0.0, 1.0) * sf_oa2;
+    b = clamp(sf_fb, 0.0, 1.0) * sf_oa2;
+    a = sf_oa2;
+  } }
+}

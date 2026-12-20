@@ -1,0 +1,184 @@
+// Universe Fractal Background - NinoCut MainFX (v3)
+// Clean-room implementation from public Maxon/Red Giant Universe documentation of the controls.
+// Procedural looping fractal generator with six fractal types, three-color map, directional blur,
+// Text Area stage and blend over the original layer. Opaque RGBA8 unless Cutout reveals the source.
+output rgba8;
+
+fn fb_blend(b, s, m) =
+  m < 0.5 ? s :
+  m < 1.5 ? b * s :
+  m < 2.5 ? b + s - b * s :
+  m < 3.5 ? ((b < 0.5) ? (2.0 * b * s) : (1.0 - 2.0 * (1.0 - b) * (1.0 - s))) :
+  m < 4.5 ? ((s < 0.5) ? (b - (1.0 - 2.0 * s) * b * (1.0 - b)) : (b + (2.0 * s - 1.0) * (sqrt(b) - b))) :
+  m < 5.5 ? min(1.0, b + s) :
+  m < 6.5 ? min(b, s) :
+  max(b, s);
+
+fn fb_field(nx, ny, typ, oct, sd) =
+  typ < 0.5 ? (1.0 - abs(2.0 * fbm2(nx, ny, sd, oct) - 1.0)) :
+  typ < 1.5 ? pow(1.0 - abs(2.0 * fbm2(nx * 1.21, ny * 1.21, sd + 3.0, oct) - 1.0), 2.0) :
+  typ < 2.5 ? fbm2(nx, ny, sd, oct) :
+  typ < 3.5 ? clamp((1.0 - clamp(worley2(nx * 2.6 + 3.1, ny * 2.6 + 5.7, sd + 7.0) * 1.35, 0.0, 1.0)) * 0.72 + fbm2(nx, ny, sd + 11.0, oct) * 0.28, 0.0, 1.0) :
+  typ < 4.5 ? fbm2(nx + 1.6 * (fbm2(nx + 4.1, ny + 1.7, sd + 13.0, 3.0) - 0.5), ny + 1.6 * (fbm2(nx + 8.3, ny + 2.9, sd + 17.0, 3.0) - 0.5), sd + 19.0, oct) :
+  clamp(0.5 + 0.5 * sin(nx * 3.2 + fbm2(nx + 3.3, ny + 1.1, sd + 23.0, 3.0) * 3.6) * cos(ny * 2.7 + fbm2(nx + 7.7, ny + 9.2, sd + 29.0, 3.0) * 3.2), 0.0, 1.0);
+
+fn fb_n(px, py, w, h, cr, sr, asp, sc, phx, phy, typ, oct) =
+  fb_field((((px - w * 0.5) / max(h, 1.0)) * cr - ((py - h * 0.5) / max(h, 1.0)) * sr) * asp * sc + phx,
+           (((px - w * 0.5) / max(h, 1.0)) * sr + ((py - h * 0.5) / max(h, 1.0)) * cr) * sc + phy,
+           typ, oct, 11.0);
+
+shader {
+  // --- Noise lookup transform ---
+  let fb_ang = radians(clamp(param("angle"), -180.0, 180.0) + clamp(param("rotations"), -360.0, 360.0));
+  let fb_cr = cos(fb_ang);
+  let fb_sr = sin(fb_ang);
+  let fb_asp = clamp(param("aspect"), 0.05, 10.0);
+  let fb_sc = clamp(param("scale"), 1.0, 500.0) / 100.0;
+  let fb_ph = 6.283185307 * frame * clamp(param("animation_speed"), 0.0, 10.0) / max(param("loop_duration"), 1.0);
+  let fb_phx = cos(fb_ph) * 0.55 + clamp(param("scroll_x"), -100.0, 100.0) * 0.01;
+  let fb_phy = sin(fb_ph) * 0.55 + clamp(param("scroll_y"), -100.0, 100.0) * 0.01;
+  let fb_typ = param_enum("fractal_type");
+  let fb_oct = clamp(param_int("complexity"), 1.0, 8.0);
+  let fb_w = max(width, 1.0);
+  let fb_h = max(height, 1.0);
+
+  let fb_nc = clamp(fb_n(x, y, fb_w, fb_h, fb_cr, fb_sr, fb_asp, fb_sc, fb_phx, fb_phy, fb_typ, fb_oct), 0.0, 1.0);
+  let fb_bh = clamp(param("blur_horizontal"), 0.0, 50.0) * fb_h / 1080.0;
+  let fb_bv = clamp(param("blur_vertical"), 0.0, 50.0) * fb_h / 1080.0;
+  let fb_nv = fb_nc;
+  if (fb_bh > 0.0001 || fb_bv > 0.0001) {
+    let fb_sum = fb_nc;
+    let fb_ws = 1.0;
+    if (fb_bh > 0.0001) {
+      fb_sum += 0.5 * fb_n(x - fb_bh, y, fb_w, fb_h, fb_cr, fb_sr, fb_asp, fb_sc, fb_phx, fb_phy, fb_typ, fb_oct);
+      fb_sum += 0.5 * fb_n(x + fb_bh, y, fb_w, fb_h, fb_cr, fb_sr, fb_asp, fb_sc, fb_phx, fb_phy, fb_typ, fb_oct);
+      fb_ws += 1.0;
+    }
+    if (fb_bv > 0.0001) {
+      fb_sum += 0.5 * fb_n(x, y - fb_bv, fb_w, fb_h, fb_cr, fb_sr, fb_asp, fb_sc, fb_phx, fb_phy, fb_typ, fb_oct);
+      fb_sum += 0.5 * fb_n(x, y + fb_bv, fb_w, fb_h, fb_cr, fb_sr, fb_asp, fb_sc, fb_phx, fb_phy, fb_typ, fb_oct);
+      fb_ws += 1.0;
+    }
+    fb_nv = fb_sum / fb_ws;
+  }
+
+  // --- Appearance ---
+  let fb_n0 = param_bool("invert") ? 1.0 - fb_nv : fb_nv;
+  let fb_con = clamp(param("contrast"), 0.0, 8.0);
+  let fb_n1 = clamp((fb_n0 - 0.5) * fb_con + 0.5, 0.0, 1.0);
+  let fb_bri = clamp(param("brightness"), -100.0, 100.0) / 100.0;
+  let fb_t = clamp(fb_n1 + fb_bri * 0.5 * fb_n1, 0.0, 1.0);
+
+  // --- Three-color map: dark -> mid -> light ---
+  let fb_dr = clamp(param_r("color_dark"), 0.0, 1.0);
+  let fb_dg = clamp(param_g("color_dark"), 0.0, 1.0);
+  let fb_db = clamp(param_b("color_dark"), 0.0, 1.0);
+  let fb_mr = clamp(param_r("color_mid"), 0.0, 1.0);
+  let fb_mg = clamp(param_g("color_mid"), 0.0, 1.0);
+  let fb_mb = clamp(param_b("color_mid"), 0.0, 1.0);
+  let fb_lr0 = clamp(param_r("color_light"), 0.0, 1.0);
+  let fb_lg0 = clamp(param_g("color_light"), 0.0, 1.0);
+  let fb_lb0 = clamp(param_b("color_light"), 0.0, 1.0);
+  let fb_cr0 = 0.0;
+  let fb_cg0 = 0.0;
+  let fb_cb0 = 0.0;
+  if (fb_t < 0.5) {
+    let fb_k = fb_t * 2.0;
+    fb_cr0 = mix(fb_dr, fb_mr, fb_k);
+    fb_cg0 = mix(fb_dg, fb_mg, fb_k);
+    fb_cb0 = mix(fb_db, fb_mb, fb_k);
+  } else {
+    let fb_k2 = (fb_t - 0.5) * 2.0;
+    fb_cr0 = mix(fb_mr, fb_lr0, fb_k2);
+    fb_cg0 = mix(fb_mg, fb_lg0, fb_k2);
+    fb_cb0 = mix(fb_mb, fb_lb0, fb_k2);
+  }
+
+  // --- Text Area stage ---
+  let fb_ta = !param_enum_is("text_area_preset", "None");
+  let fb_la = 1.0;
+  let fb_str = fb_cr0;
+  let fb_stg = fb_cg0;
+  let fb_stb = fb_cb0;
+  if (fb_ta) {
+    let fb_ax = clamp(param_x("point_a"), -1.0, 2.0);
+    let fb_ay = clamp(param_y("point_a"), -1.0, 2.0);
+    let fb_bx = clamp(param_x("point_b"), -1.0, 2.0);
+    let fb_by = clamp(param_y("point_b"), -1.0, 2.0);
+    let fb_hw = max(abs(fb_ax - fb_bx) * 0.5, 0.01);
+    let fb_hh = clamp(param("height"), 1.0, 100.0) / 200.0;
+    let fb_cx = (fb_ax + fb_bx) * 0.5 + clamp(param("horizontal_offset"), -100.0, 100.0) / 100.0;
+    let fb_cy = (fb_ay + fb_by) * 0.5 + clamp(param("vertical_offset"), -100.0, 100.0) / 100.0;
+    if (param_enum_is("text_area_preset", "Lower Third")) {
+      fb_cy += 0.28;
+      fb_hh = min(fb_hh, 0.17);
+    }
+    let fb_u = (x + 0.5) / fb_w;
+    let fb_v = (y + 0.5) / fb_h;
+    let fb_dxm = (fb_u - fb_cx) / fb_hw;
+    let fb_dym = (fb_v - fb_cy) / fb_hh;
+    let fb_ftr = clamp(param("feather"), 0.0, 100.0) / 100.0;
+    let fb_fw = 0.02;
+    let fb_ell = (param_enum_is("text_area_preset", "Soft Fuzz") || param_enum_is("shape", "Elliptical")) ? 1.0 : 0.0;
+    if (param_enum_is("text_area_preset", "Hard Backdrop")) {
+      fb_fw = 0.004 + 0.06 * fb_ftr;
+      fb_ell = 0.0;
+    }
+    if (param_enum_is("text_area_preset", "Soft Fuzz")) {
+      fb_fw = 0.08 + 1.1 * fb_ftr;
+      fb_ell = 1.0;
+    }
+    if (param_enum_is("text_area_preset", "Lower Third")) {
+      fb_fw = 0.004 + 0.35 * fb_ftr;
+      fb_ell = 0.0;
+    }
+    let fb_met = (fb_ell > 0.5) ? hypot(fb_dxm, fb_dym) : max(abs(fb_dxm), abs(fb_dym));
+    let fb_msk = 1.0 - smoothstep(1.0, 1.0 + fb_fw, fb_met);
+    if (param_bool("mask_invert")) {
+      fb_msk = 1.0 - fb_msk;
+    }
+    let fb_op = clamp(param("opacity"), 0.0, 100.0) / 100.0;
+    let fb_veil = param_enum_is("text_area_preset", "Soft Fuzz") ? fb_op * 0.6 : fb_op;
+    let fb_colr = clamp(param_r("color"), 0.0, 1.0);
+    let fb_colg = clamp(param_g("color"), 0.0, 1.0);
+    let fb_colb = clamp(param_b("color"), 0.0, 1.0);
+    let fb_outr = mix(fb_cr0, fb_colr, fb_veil);
+    let fb_outg = mix(fb_cg0, fb_colg, fb_veil);
+    let fb_outb = mix(fb_cb0, fb_colb, fb_veil);
+    fb_str = mix(fb_outr, fb_cr0, fb_msk);
+    fb_stg = mix(fb_outg, fb_cg0, fb_msk);
+    fb_stb = mix(fb_outb, fb_cb0, fb_msk);
+    fb_la = param_bool("cutout") ? fb_msk : 1.0;
+  }
+  fb_la = clamp(fb_la, 0.0, 1.0);
+
+  // --- Composite layer over the original source ---
+  let fb_spr = clamp(r, 0.0, 1.0);
+  let fb_spg = clamp(g, 0.0, 1.0);
+  let fb_spb = clamp(b, 0.0, 1.0);
+  let fb_spa = clamp(a, 0.0, 1.0);
+  let fb_sinv = (fb_spa > 0.00001) ? 1.0 / fb_spa : 0.0;
+  let fb_ur = clamp(fb_spr * fb_sinv, 0.0, 1.0);
+  let fb_ug = clamp(fb_spg * fb_sinv, 0.0, 1.0);
+  let fb_ub = clamp(fb_spb * fb_sinv, 0.0, 1.0);
+  let fb_bm = param_enum("blend_mode");
+  let fb_br = fb_blend(fb_ur, fb_str, fb_bm);
+  let fb_bg = fb_blend(fb_ug, fb_stg, fb_bm);
+  let fb_bb = fb_blend(fb_ub, fb_stb, fb_bm);
+  let fb_por = fb_str * fb_la;
+  let fb_pog = fb_stg * fb_la;
+  let fb_pob = fb_stb * fb_la;
+  let fb_cor = fb_por * (1.0 - fb_spa) + fb_spr * (1.0 - fb_la) + fb_la * fb_spa * fb_br;
+  let fb_cog = fb_pog * (1.0 - fb_spa) + fb_spg * (1.0 - fb_la) + fb_la * fb_spa * fb_bg;
+  let fb_cob = fb_pob * (1.0 - fb_spa) + fb_spb * (1.0 - fb_la) + fb_la * fb_spa * fb_bb;
+  let fb_coa = fb_la + fb_spa * (1.0 - fb_la);
+  let fb_mix = clamp(param("blend_with_original"), 0.0, 100.0) / 100.0;
+  let fb_or = mix(fb_cor, fb_spr, fb_mix);
+  let fb_og = mix(fb_cog, fb_spg, fb_mix);
+  let fb_ob = mix(fb_cob, fb_spb, fb_mix);
+  let fb_oa = clamp(mix(fb_coa, fb_spa, fb_mix), 0.0, 1.0);
+  r = clamp(min(fb_or, fb_oa), 0.0, 1.0);
+  g = clamp(min(fb_og, fb_oa), 0.0, 1.0);
+  b = clamp(min(fb_ob, fb_oa), 0.0, 1.0);
+  a = fb_oa;
+}

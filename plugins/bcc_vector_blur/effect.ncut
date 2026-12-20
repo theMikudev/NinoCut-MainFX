@@ -1,0 +1,264 @@
+// BCC+ Vector Blur - NinoCut MainFX (v3, clean-room)
+// Vendor reference: Boris FX Continuum 2027, BCC Blur category.
+// Single shader: up to 5 nearest map probes build a vector field; 9 nearest source taps
+// sample along the vector with filter 0. Early-outs avoid probing/taps on neutral settings.
+output rgba8;
+
+// Clean-room 12-mode blend: base = source, top = filtered.
+fn vb_blend(base, top, mode) =
+  (mode < 0.5) ? top :
+  ((mode < 1.5) ? base + top :
+  ((mode < 2.5) ? 1.0 - (1.0 - base) * (1.0 - top) :
+  ((mode < 3.5) ? base * top :
+  ((mode < 4.5) ? ((base < 0.5) ? 2.0 * base * top : 1.0 - 2.0 * (1.0 - base) * (1.0 - top)) :
+  ((mode < 5.5) ? min(base, top) :
+  ((mode < 6.5) ? max(base, top) :
+  ((mode < 7.5) ? abs(base - top) :
+  ((mode < 8.5) ? (1.0 - 2.0 * top) * base * base + 2.0 * top * base :
+  ((mode < 9.5) ? ((top < 0.5) ? 2.0 * base * top : 1.0 - 2.0 * (1.0 - base) * (1.0 - top)) :
+  ((mode < 10.5) ? base / max(1.0 - top, 0.0001) :
+  max(0.0, 1.0 - (1.0 - base) / max(top, 0.0001))))))))))));
+
+shader {
+  let vb_src_r = clamp(r, 0.0, 1.0);
+  let vb_src_g = clamp(g, 0.0, 1.0);
+  let vb_src_b = clamp(b, 0.0, 1.0);
+  let vb_src_a = clamp(a, 0.0, 1.0);
+
+  let vb_view = param_enum("view");
+  let vb_is_output = vb_view < 0.5;
+  let vb_blen = clamp(param("blur_length"), 0.0, 100.0);
+  let vb_mixp = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+
+  if (vb_is_output && ((vb_blen <= 0.001) || (vb_mixp >= 0.99999))) {
+    // Zero-probe, zero-tap passthrough.
+    r = vb_src_r;
+    g = vb_src_g;
+    b = vb_src_b;
+    a = vb_src_a;
+  } else {
+    // ---- Scalar map probe setup ----
+    let vb_hasmap = input_available("vector_map");
+    let vb_mapx = vb_hasmap ? (input_width("vector_map") / max(width, 1.0)) : 1.0;
+    let vb_mapy = vb_hasmap ? (input_height("vector_map") / max(height, 1.0)) : 1.0;
+    let vb_ch = param_enum("base_map_on");
+    let vb_isgrad = param_enum_is("vector_type", "Gradient");
+    let vb_soft = clamp(param("map_softness"), 0.0, 20.0);
+    let vb_off = vb_isgrad ? (1.0 + vb_soft) : (1.0 + 0.5 * vb_soft);
+    let vb_needs = vb_isgrad || (vb_soft > 0.001);
+    let vb_ns = vb_needs ? 5.0 : 1.0;
+    let vb_m0 = 0.0;
+    let vb_ml = 0.0;
+    let vb_mr = 0.0;
+    let vb_mu = 0.0;
+    let vb_md = 0.0;
+
+    for (let vb_i = 0.0; vb_i < vb_ns; vb_i += 1.0) {
+      let vb_ox = 0.0;
+      let vb_oy = 0.0;
+      if (vb_i > 0.5) {
+        if (vb_i < 1.5) { vb_ox = -vb_off; }
+        else if (vb_i < 2.5) { vb_ox = vb_off; }
+        else if (vb_i < 3.5) { vb_oy = -vb_off; }
+        else { vb_oy = vb_off; }
+      }
+      let vb_qx = x + vb_ox;
+      let vb_qy = y + vb_oy;
+      let vb_rr = 0.0;
+      let vb_gg = 0.0;
+      let vb_bb = 0.0;
+      let vb_aa = 0.0;
+      if (vb_hasmap) {
+        vb_rr = input_r("vector_map", vb_qx * vb_mapx, vb_qy * vb_mapy, 0.0, 0.0);
+        vb_gg = input_g("vector_map", vb_qx * vb_mapx, vb_qy * vb_mapy, 0.0, 0.0);
+        vb_bb = input_b("vector_map", vb_qx * vb_mapx, vb_qy * vb_mapy, 0.0, 0.0);
+        vb_aa = input_a("vector_map", vb_qx * vb_mapx, vb_qy * vb_mapy, 0.0, 0.0);
+      } else {
+        vb_rr = input_r("source", vb_qx, vb_qy, 0.0, 0.0);
+        vb_gg = input_g("source", vb_qx, vb_qy, 0.0, 0.0);
+        vb_bb = input_b("source", vb_qx, vb_qy, 0.0, 0.0);
+        vb_aa = input_a("source", vb_qx, vb_qy, 0.0, 0.0);
+      }
+      let vb_mx3 = max(vb_rr, max(vb_gg, vb_bb));
+      let vb_mn3 = min(vb_rr, min(vb_gg, vb_bb));
+      let vb_d3 = vb_mx3 - vb_mn3;
+      let vb_val = 0.0;
+      if (vb_ch < 0.5) {
+        vb_val = vb_rr;
+      } else if (vb_ch < 1.5) {
+        vb_val = vb_gg;
+      } else if (vb_ch < 2.5) {
+        vb_val = vb_bb;
+      } else if (vb_ch < 3.5) {
+        vb_val = vb_aa;
+      } else if (vb_ch < 4.5) {
+        vb_val = 0.2126 * vb_rr + 0.7152 * vb_gg + 0.0722 * vb_bb;
+      } else if (vb_ch < 5.5) {
+        // Hue 0..1
+        if (vb_d3 < 0.00001) {
+          vb_val = 0.0;
+        } else if (vb_mx3 == vb_rr) {
+          vb_val = mod(((vb_gg - vb_bb) / vb_d3) / 6.0, 1.0);
+        } else if (vb_mx3 == vb_gg) {
+          vb_val = ((vb_bb - vb_rr) / vb_d3 + 2.0) / 6.0;
+        } else {
+          vb_val = ((vb_rr - vb_gg) / vb_d3 + 4.0) / 6.0;
+        }
+      } else {
+        // Saturation 0..1
+        vb_val = vb_d3 / max(vb_mx3, 0.0001);
+      }
+      vb_val = clamp(vb_val, 0.0, 1.0);
+      if (vb_i < 0.5) { vb_m0 = vb_val; }
+      else if (vb_i < 1.5) { vb_ml = vb_val; }
+      else if (vb_i < 2.5) { vb_mr = vb_val; }
+      else if (vb_i < 3.5) { vb_mu = vb_val; }
+      else { vb_md = vb_val; }
+    }
+
+    // ---- Vector field ----
+    let vb_cycles = clamp(param("cycles"), 0.125, 8.0);
+    let vb_angoff = radians(clamp(param("angular_offset"), -180.0, 180.0));
+    let vb_bias = clamp(param("bias"), -1.0, 1.0);
+    let vb_fall = clamp(param("falloff"), 0.0, 1.0);
+    let vb_flat = clamp(param("gradient_flattening"), 0.0, 1.0);
+    let vb_peak = 0.5 * (1.0 + vb_bias);
+    let vb_den = max(max(vb_peak, 1.0 - vb_peak), 0.001);
+    let vb_theta = 0.0;
+    let vb_magbase = 1.0;
+    let vb_mval = vb_m0;
+
+    if (vb_isgrad) {
+      // Central differences with probe stride vb_off; wider stride = softer map.
+      let vb_gx = (vb_mr - vb_ml) / (2.0 * max(vb_off, 0.001));
+      let vb_gy = (vb_md - vb_mu) / (2.0 * max(vb_off, 0.001));
+      let vb_gm = hypot(vb_gx, vb_gy);
+      let vb_geff = vb_gm / (1.0 + 8.0 * vb_flat * vb_gm);
+      vb_magbase = clamp(8.0 * vb_geff, 0.0, 1.0);
+      vb_theta = atan2(vb_gy, vb_gx) * vb_cycles + vb_angoff;
+    } else {
+      // Value: softened 5-tap map average when Map Softness > 0, else center value.
+      if (vb_soft > 0.001) {
+        vb_mval = (vb_m0 + vb_ml + vb_mr + vb_mu + vb_md) * 0.2;
+      }
+      vb_theta = vb_angoff + 6.28318530718 * vb_cycles * vb_mval;
+    }
+
+    // Bias peak + falloff attenuation shared by both types.
+    let vb_dist = abs(vb_mval - vb_peak) / vb_den;
+    let vb_atten = clamp(1.0 - vb_fall * vb_dist, 0.0, 1.0);
+    let vb_strength = clamp(vb_magbase * vb_atten, 0.0, 1.0);
+    let vb_len = vb_blen * vb_strength;
+
+    if (vb_view > 1.5) {
+      // Vectors view: RGB direction wheel scaled by strength, opaque.
+      let vb_wr = 0.5 + 0.5 * cos(vb_theta);
+      let vb_wg = 0.5 + 0.5 * cos(vb_theta - 2.09439510239);
+      let vb_wb = 0.5 + 0.5 * cos(vb_theta + 2.09439510239);
+      r = clamp(vb_wr * vb_strength, 0.0, 1.0);
+      g = clamp(vb_wg * vb_strength, 0.0, 1.0);
+      b = clamp(vb_wb * vb_strength, 0.0, 1.0);
+      a = 1.0;
+    } else if (vb_view > 0.5) {
+      // Processed Map view: generated vector strength fraction on opaque gray.
+      r = vb_strength;
+      g = vb_strength;
+      b = vb_strength;
+      a = 1.0;
+    } else if (vb_len <= 0.001) {
+      // Zero-length vector: neutral passthrough.
+      r = vb_src_r;
+      g = vb_src_g;
+      b = vb_src_b;
+      a = vb_src_a;
+    } else {
+      // ---- 9 nearest source taps along the vector: u in -0.5 .. +0.5 ----
+      let vb_vecx = cos(vb_theta) * vb_len;
+      let vb_vecy = sin(vb_theta) * vb_len;
+      let vb_em = param_enum("edge_mode");
+      let vb_istrans = vb_em < 0.5;
+      let vb_isignore = vb_em > 3.5;
+      let vb_always = (vb_em > 0.5) && (vb_em < 3.5);
+      let vb_wrap = 0.0;
+      if (vb_em > 2.5 && vb_em < 3.5) { vb_wrap = 1.0; }
+      if (vb_em > 1.5 && vb_em < 2.5) { vb_wrap = 2.0; }
+
+      let vb_prism = param_bool("prism_enable");
+      let vb_s_r = clamp(param_r("short_color"), 0.0, 1.0);
+      let vb_s_g = clamp(param_g("short_color"), 0.0, 1.0);
+      let vb_s_b = clamp(param_b("short_color"), 0.0, 1.0);
+      let vb_m_r = clamp(param_r("mid_color"), 0.0, 1.0);
+      let vb_m_g = clamp(param_g("mid_color"), 0.0, 1.0);
+      let vb_m_b = clamp(param_b("mid_color"), 0.0, 1.0);
+      let vb_l_r = clamp(param_r("long_color"), 0.0, 1.0);
+      let vb_l_g = clamp(param_g("long_color"), 0.0, 1.0);
+      let vb_l_b = clamp(param_b("long_color"), 0.0, 1.0);
+
+      let vb_acc_r = 0.0;
+      let vb_acc_g = 0.0;
+      let vb_acc_b = 0.0;
+      let vb_acc_a = 0.0;
+      let vb_denom = 0.0;
+      for (let vb_k = 0.0; vb_k <= 8.0; vb_k += 1.0) {
+        let vb_u = (vb_k / 8.0) - 0.5;
+        let vb_qx = x + vb_vecx * vb_u;
+        let vb_qy = y + vb_vecy * vb_u;
+        let vb_inside = (vb_qx >= 0.0) && (vb_qx <= width - 1.0) && (vb_qy >= 0.0) && (vb_qy <= height - 1.0);
+        let vb_inc = vb_always || vb_inside;
+        if (vb_inc) {
+          let vb_tr = input_r("source", vb_qx, vb_qy, 0.0, vb_wrap);
+          let vb_tg = input_g("source", vb_qx, vb_qy, 0.0, vb_wrap);
+          let vb_tb = input_b("source", vb_qx, vb_qy, 0.0, vb_wrap);
+          let vb_ta = input_a("source", vb_qx, vb_qy, 0.0, vb_wrap);
+          let vb_trc = 1.0;
+          let vb_tgc = 1.0;
+          let vb_tbc = 1.0;
+          if (vb_prism) {
+            let vb_dp = abs(vb_u) * 2.0;
+            let vb_sw = clamp(1.0 - 2.0 * vb_dp, 0.0, 1.0);
+            let vb_lw = clamp(2.0 * vb_dp - 1.0, 0.0, 1.0);
+            let vb_mw = clamp(1.0 - vb_sw - vb_lw, 0.0, 1.0);
+            vb_trc = vb_s_r * vb_sw + vb_m_r * vb_mw + vb_l_r * vb_lw;
+            vb_tgc = vb_s_g * vb_sw + vb_m_g * vb_mw + vb_l_g * vb_lw;
+            vb_tbc = vb_s_b * vb_sw + vb_m_b * vb_mw + vb_l_b * vb_lw;
+          }
+          vb_acc_r += vb_tr * vb_trc;
+          vb_acc_g += vb_tg * vb_tgc;
+          vb_acc_b += vb_tb * vb_tbc;
+          vb_acc_a += vb_ta;
+        }
+        if (vb_inc || vb_istrans) {
+          vb_denom += 1.0;
+        }
+      }
+
+      let vb_inv = 1.0 / max(vb_denom, 0.000001);
+      let vb_fr = vb_acc_r * vb_inv;
+      let vb_fg = vb_acc_g * vb_inv;
+      let vb_fb = vb_acc_b * vb_inv;
+      let vb_fa = clamp(vb_acc_a * vb_inv, 0.0, 1.0);
+
+      // ---- Blend Mode / Blend Mix (RGB only; alpha from filtered) ----
+      let vb_bmode = param_enum("blend_mode");
+      let vb_bmix = clamp(param("blend_mix"), 0.0, 100.0) / 100.0;
+      let vb_cr = vb_fr;
+      let vb_cg = vb_fg;
+      let vb_cb = vb_fb;
+      if ((vb_bmode > 0.5) && (vb_bmix > 0.0001)) {
+        let vb_br = clamp(vb_blend(vb_src_r, vb_fr, vb_bmode), 0.0, 1.0);
+        let vb_bg = clamp(vb_blend(vb_src_g, vb_fg, vb_bmode), 0.0, 1.0);
+        let vb_bb = clamp(vb_blend(vb_src_b, vb_fb, vb_bmode), 0.0, 1.0);
+        vb_cr = mix(vb_fr, vb_br, vb_bmix);
+        vb_cg = mix(vb_fg, vb_bg, vb_bmix);
+        vb_cb = mix(vb_fb, vb_bb, vb_bmix);
+      }
+
+      // ---- Mix with Original ----
+      let vb_out_a = clamp(mix(vb_fa, vb_src_a, vb_mixp), 0.0, 1.0);
+      r = clamp(mix(vb_cr, vb_src_r, vb_mixp), 0.0, vb_out_a);
+      g = clamp(mix(vb_cg, vb_src_g, vb_mixp), 0.0, vb_out_a);
+      b = clamp(mix(vb_cb, vb_src_b, vb_mixp), 0.0, vb_out_a);
+      a = vb_out_a;
+    }
+  }
+}

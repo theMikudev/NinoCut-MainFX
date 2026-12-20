@@ -1,0 +1,106 @@
+// VC Twitch - NinoCut MainFX (v3)
+// Clean-room implementation of the documented Video Copilot Twitch concept:
+// "synchronizes random operators to create stylistic video effects", with six
+// operators. Video Copilot does not publish operator names, controls or
+// formulas, so the six operators below (RGB split, slice shift, zoom punch,
+// roll, invert flash, static noise) and the shared seeded trigger clock are
+// clean-room choices. Time is derived from the frame index, so output is fully
+// deterministic and needs no persistent state.
+output rgba8;
+
+shader {
+  let tw_rate = clamp(param("rate"), 0.1, 30.0);
+  let tw_hold = clamp(param("hold"), 0.05, 1.0);
+  let tw_amt = clamp(param("amount"), 0.0, 100.0) / 100.0;
+  let tw_seed = param("seed");
+  let tw_tt = time * tw_rate;
+  let tw_k = floor(tw_tt);
+  let tw_ph = tw_tt - tw_k;
+
+  // Early-out: outside a trigger pulse or with zero operator chance, copy the source untouched.
+  if (tw_ph >= tw_hold || tw_amt <= 0.000001) {
+    r = clamp(r, 0.0, 1.0);
+    g = clamp(g, 0.0, 1.0);
+    b = clamp(b, 0.0, 1.0);
+    a = clamp(a, 0.0, 1.0);
+  } else {
+    // Shared interval index tw_k gates every operator, so they switch together.
+    let tw_g1 = param_bool("op_rgb_split") && (hash2(tw_k + 11.0, tw_seed + 101.0) < tw_amt);
+    let tw_g2 = param_bool("op_slice_shift") && (hash2(tw_k + 23.0, tw_seed + 137.0) < tw_amt);
+    let tw_g3 = param_bool("op_zoom_punch") && (hash2(tw_k + 37.0, tw_seed + 173.0) < tw_amt);
+    let tw_g4 = param_bool("op_roll") && (hash2(tw_k + 41.0, tw_seed + 199.0) < tw_amt);
+    let tw_g5 = param_bool("op_invert_flash") && (hash2(tw_k + 59.0, tw_seed + 223.0) < tw_amt);
+    let tw_g6 = param_bool("op_static_noise") && (hash2(tw_k + 73.0, tw_seed + 257.0) < tw_amt);
+
+    let tw_r1 = hash2(tw_k + 83.0, tw_seed + 311.0);
+    let tw_r2 = hash2(tw_k + 97.0, tw_seed + 347.0);
+    let tw_r3 = hash2(tw_k + 103.0, tw_seed + 379.0);
+    let tw_r4 = hash2(tw_k + 113.0, tw_seed + 401.0);
+    let tw_r5 = hash2(tw_k + 127.0, tw_seed + 433.0);
+    let tw_r6 = hash2(tw_k + 139.0, tw_seed + 467.0);
+
+    // Coordinate operators: roll -> slice shift -> zoom punch.
+    let tw_px = x;
+    let tw_py = y;
+    if (tw_g4) {
+      let tw_rollpx = clamp(param("roll"), 0.0, 100.0) / 100.0;
+      let tw_ra = (tw_r4 * 2.0 - 1.0) * tw_rollpx * width;
+      let tw_rb = (hash2(tw_k + 157.0, tw_seed + 541.0) * 2.0 - 1.0) * tw_rollpx * height;
+      tw_px += tw_ra;
+      tw_py += tw_rb;
+    }
+    if (tw_g2) {
+      let tw_ns = clamp(param("slices"), 2.0, 24.0);
+      let tw_band = min(floor(clamp(y / max(height, 1.0), 0.0, 0.999999) * tw_ns), tw_ns - 1.0);
+      let tw_rnd = hash2(tw_band * 7.0 + tw_k * 31.0 + 3.0, tw_seed + 53.0 + tw_band * 11.0);
+      let tw_sl = clamp(param("slice_shift"), 0.0, 100.0) / 100.0;
+      tw_px += (tw_rnd * 2.0 - 1.0) * tw_sl * width * 0.5;
+    }
+    if (tw_g3) {
+      let tw_zoom = 1.0 + (clamp(param("zoom_punch"), 0.0, 50.0) / 100.0) * (0.35 + 0.65 * tw_r3);
+      let tw_cx = width * 0.5;
+      let tw_cy = height * 0.5;
+      tw_px = tw_cx + (tw_px - tw_cx) / tw_zoom;
+      tw_py = tw_cy + (tw_py - tw_cy) / tw_zoom;
+    }
+
+    // Base sample (bilinear, repeat wrap) shared by all colour operators.
+    let tw_or = input_r("source", tw_px, tw_py, 1.0, 1.0);
+    let tw_og = input_g("source", tw_px, tw_py, 1.0, 1.0);
+    let tw_ob = input_b("source", tw_px, tw_py, 1.0, 1.0);
+    let tw_oa = input_a("source", tw_px, tw_py, 1.0, 1.0);
+
+    // RGB split: red and blue sampled apart along a random per-trigger angle.
+    if (tw_g1) {
+      let tw_sep = clamp(param("rgb_split"), 0.0, 200.0) * (0.35 + 0.65 * tw_r1);
+      let tw_tha = hash2(tw_k + 149.0, tw_seed + 503.0) * 6.283185307179586;
+      let tw_sdx = cos(tw_tha) * tw_sep;
+      let tw_sdy = sin(tw_tha) * tw_sep;
+      tw_or = input_r("source", tw_px + tw_sdx, tw_py + tw_sdy, 1.0, 1.0);
+      tw_ob = input_b("source", tw_px - tw_sdx, tw_py - tw_sdy, 1.0, 1.0);
+    }
+
+    // Invert flash: premultiplied inversion of straight RGB is (alpha - rgb).
+    if (tw_g5) {
+      let tw_inv = (clamp(param("invert_flash"), 0.0, 100.0) / 100.0) * (0.35 + 0.65 * tw_r5);
+      tw_or = mix(tw_or, tw_oa - tw_or, tw_inv);
+      tw_og = mix(tw_og, tw_oa - tw_og, tw_inv);
+      tw_ob = mix(tw_ob, tw_oa - tw_ob, tw_inv);
+    }
+
+    // Static noise: per-pixel deterministic monochrome hash grain, premultiplied by alpha.
+    if (tw_g6) {
+      let tw_namt = (clamp(param("static_noise"), 0.0, 100.0) / 100.0) * (0.3 + 0.7 * tw_r6);
+      let tw_n = hash2(x + tw_k * 17.0 + 1.0, y + tw_k * 29.0 + tw_seed * 0.01);
+      let tw_grain = tw_n * tw_oa;
+      tw_or = mix(tw_or, tw_grain, tw_namt);
+      tw_og = mix(tw_og, tw_grain, tw_namt);
+      tw_ob = mix(tw_ob, tw_grain, tw_namt);
+    }
+
+    r = clamp(tw_or, 0.0, 1.0);
+    g = clamp(tw_og, 0.0, 1.0);
+    b = clamp(tw_ob, 0.0, 1.0);
+    a = clamp(tw_oa, 0.0, 1.0);
+  }
+}

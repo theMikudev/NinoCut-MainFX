@@ -1,0 +1,271 @@
+// BCC Fast Lens Blur - NinoCut MainFX (v3, clean-room)
+// Vendor reference: Boris FX Continuum 2027, BCC Blur category.
+// Compact single-shader iris bokeh: 1 center + 8 fixed-direction nearest taps,
+// optional 5-tap depth-map probe (only when z_mode != Off), early identity passthrough.
+output rgba8;
+
+// Regular polygon radial factor in [cos(pi/sides), 1]; safe for Circle (sides 0).
+fn flb_poly(ang, sides) =
+  (sides < 2.5) ? 1.0 :
+  cos(3.14159265359 / sides) / max(cos(mod(ang, 6.28318530718 / sides) - 3.14159265359 / sides), 0.05);
+
+// Iris radial factor: positive curvature rounds toward a circle, negative sharpens corners.
+fn flb_iris(ang, sides, curve) =
+  (sides < 2.5) ? 1.0 :
+  ((curve >= 0.0) ? mix(flb_poly(ang, sides), 1.0, clamp(curve, 0.0, 1.0))
+                  : flb_poly(ang, sides) * max(0.2, 1.0 + clamp(curve, -1.0, 0.0) * 0.45 * cos(sides * ang)));
+
+fn flb_tap_ang(k) = (k - 1.0) * 0.78539816339;
+
+fn flb_cosd(k) =
+  (k < 1.5) ? 1.0 : ((k < 2.5) ? 0.70710678 : ((k < 3.5) ? 0.0 : ((k < 4.5) ? -0.70710678 :
+  ((k < 5.5) ? -1.0 : ((k < 6.5) ? -0.70710678 : ((k < 7.5) ? 0.0 : 0.70710678))))));
+
+fn flb_sind(k) =
+  (k < 1.5) ? 0.0 : ((k < 2.5) ? 0.70710678 : ((k < 3.5) ? 1.0 : ((k < 4.5) ? 0.70710678 :
+  ((k < 5.5) ? 0.0 : ((k < 6.5) ? -0.70710678 : ((k < 7.5) ? -1.0 : -0.70710678))))));
+
+shader {
+  let fl_is_preview = param_bool("view_iris");
+  let fl_q = param_enum("quality");
+  let fl_sides = (param_enum("iris_shape") < 0.5) ? 0.0 : (param_enum("iris_shape") + 2.0);
+  let fl_curve = clamp(param("iris_curvature"), -100.0, 100.0) / 100.0;
+  let fl_rot = radians(clamp(param("iris_rotation"), -180.0, 180.0));
+  let fl_rc = cos(fl_rot);
+  let fl_rs = sin(fl_rot);
+  let fl_sx = clamp(param("scale_x"), 0.1, 4.0);
+  let fl_sy = clamp(param("scale_y"), 0.1, 4.0);
+  let fl_iscale = clamp(param("iris_scale"), 0.0, 100.0);
+  let fl_bok = clamp(param("bokeh"), -100.0, 100.0) / 100.0;
+  let fl_shd = clamp(param("bokeh_shading"), 0.0, 100.0) / 100.0;
+
+  if (fl_is_preview) {
+    // Centered interactive iris preview on black (1 sample-free shape evaluation).
+    let fl_pvr = max(max(fl_iscale, 4.0), 4.0);
+    let fl_pvx = (x + 0.5 - width * 0.5) / (fl_pvr * fl_sx);
+    let fl_pvy = (y + 0.5 - height * 0.5) / (fl_pvr * fl_sy);
+    let fl_pr = hypot(fl_pvx, fl_pvy);
+    let fl_pa = atan2(fl_pvy, fl_pvx) - fl_rot;
+    let fl_pir = flb_iris(fl_pa, fl_sides, fl_curve);
+    let fl_pedge = (fl_q < 0.5) ? 0.07 : ((fl_q < 1.5) ? 0.035 : 0.015);
+    let fl_pmask = clamp((fl_pir - fl_pr) / fl_pedge + 0.5, 0.0, 1.0);
+    let fl_prad = clamp(fl_pr / max(fl_pir, 0.01), 0.0, 1.0);
+    let fl_pshade = 1.0 - fl_shd * 0.65 * (1.0 - fl_prad) + fl_bok * 0.25 * (1.0 - fl_prad);
+    let fl_pv = clamp(fl_pmask * max(fl_pshade, 0.0), 0.0, 1.0);
+    r = fl_pv;
+    g = fl_pv;
+    b = fl_pv;
+    a = 1.0;
+  } else {
+    let fl_zmode = param_enum("z_mode");
+    let fl_use_z = fl_zmode > 0.5;
+    let fl_defscale = 1.0;
+    let fl_view_done = fl_zmode > 5.0;
+
+    if (fl_use_z) {
+      // ---- Depth probe: 1 read when smoothness = 0, 5-tap cross when smoothing is enabled ----
+      let fl_hasmap = input_available("z_map");
+      let fl_zmx = fl_hasmap ? (input_width("z_map") / max(width, 1.0)) : 1.0;
+      let fl_zmy = fl_hasmap ? (input_height("z_map") / max(height, 1.0)) : 1.0;
+      let fl_zch = param_enum("z_channel");
+      let fl_zsm = clamp(param("z_smoothness"), 0.0, 100.0) / 100.0;
+      let fl_zstep = 1.0 + 6.0 * fl_zsm;
+      let fl_zns = (fl_zsm > 0.001) ? 5.0 : 1.0;
+      let fl_zsum = 0.0;
+      let fl_zwsum = 0.0;
+      for (let fl_zi = 0.0; fl_zi < fl_zns; fl_zi += 1.0) {
+        let fl_zox = 0.0;
+        let fl_zoy = 0.0;
+        if (fl_zi > 0.5) {
+          if (fl_zi < 1.5) { fl_zox = fl_zstep; }
+          else if (fl_zi < 2.5) { fl_zox = -fl_zstep; }
+          else if (fl_zi < 3.5) { fl_zoy = fl_zstep; }
+          else { fl_zoy = -fl_zstep; }
+        }
+        let fl_zpx = x + fl_zox;
+        let fl_zpy = y + fl_zoy;
+        let fl_zr = 0.0;
+        let fl_zg = 0.0;
+        let fl_zb = 0.0;
+        let fl_za = 0.0;
+        if (fl_hasmap) {
+          fl_zr = input_r("z_map", fl_zpx * fl_zmx, fl_zpy * fl_zmy, 0.0, 0.0);
+          fl_zg = input_g("z_map", fl_zpx * fl_zmx, fl_zpy * fl_zmy, 0.0, 0.0);
+          fl_zb = input_b("z_map", fl_zpx * fl_zmx, fl_zpy * fl_zmy, 0.0, 0.0);
+          fl_za = input_a("z_map", fl_zpx * fl_zmx, fl_zpy * fl_zmy, 0.0, 0.0);
+        } else {
+          fl_zr = input_r("source", fl_zpx, fl_zpy, 0.0, 0.0);
+          fl_zg = input_g("source", fl_zpx, fl_zpy, 0.0, 0.0);
+          fl_zb = input_b("source", fl_zpx, fl_zpy, 0.0, 0.0);
+          fl_za = input_a("source", fl_zpx, fl_zpy, 0.0, 0.0);
+        }
+        let fl_zv = 0.0;
+        if (fl_zch < 0.5) { fl_zv = 0.2126 * fl_zr + 0.7152 * fl_zg + 0.0722 * fl_zb; }
+        else if (fl_zch < 1.5) { fl_zv = fl_za; }
+        else if (fl_zch < 2.5) { fl_zv = fl_zr; }
+        else if (fl_zch < 3.5) { fl_zv = fl_zg; }
+        else { fl_zv = fl_zb; }
+        fl_zsum += fl_zv;
+        fl_zwsum += 1.0;
+      }
+      let fl_zval = clamp(fl_zsum / fl_zwsum, 0.0, 1.0);
+      if (param_bool("z_invert")) { fl_zval = 1.0 - fl_zval; }
+      fl_zval = pow(max(fl_zval, 0.0), clamp(param("z_gamma"), 0.1, 4.0));
+
+      let fl_focal = clamp(param("focal_point"), 0.0, 1.0);
+      let fl_dof = clamp(param("depth_of_field"), 0.0, 1.0);
+      let fl_zmaxd = max(max(fl_focal, 1.0 - fl_focal), 0.001);
+      let fl_band = fl_dof * fl_zmaxd;
+      let fl_dist = abs(fl_zval - fl_focal);
+      let fl_wlin = clamp((fl_dist - fl_band) / max(fl_zmaxd - fl_band, 0.001), 0.0, 1.0);
+      let fl_focusw = smoothstep(0.0, 1.0, fl_wlin);
+      let fl_side = (fl_zval < fl_focal) ? clamp(param("near_scale"), 0.0, 2.0) : clamp(param("far_scale"), 0.0, 2.0);
+      fl_defscale = fl_focusw * (1.0 + fl_side);
+
+      if (fl_zmode > 3.5) {
+        // Mask Defocused Pixels: ruby red overlay on out-of-focus areas.
+        let fl_rmw = clamp(fl_focusw * 0.65, 0.0, 1.0);
+        r = clamp(mix(sample_r(0.0, 0.0), 1.0, fl_rmw), 0.0, 1.0);
+        g = clamp(mix(sample_g(0.0, 0.0), 0.1, fl_rmw), 0.0, 1.0);
+        b = clamp(mix(sample_b(0.0, 0.0), 0.2, fl_rmw), 0.0, 1.0);
+        a = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+        fl_view_done = fl_zmode > 1.5;
+      } else if (fl_zmode > 2.5) {
+        // View Z Map: processed depth value on opaque gray.
+        r = fl_zval;
+        g = fl_zval;
+        b = fl_zval;
+        a = 1.0;
+        fl_view_done = fl_zmode > 1.5;
+      } else if (fl_zmode > 1.5) {
+        // View Focus Map: white = in focus, black = defocused.
+        let fl_fmv = clamp(1.0 - fl_focusw, 0.0, 1.0);
+        r = fl_fmv;
+        g = fl_fmv;
+        b = fl_fmv;
+        a = 1.0;
+        fl_view_done = fl_zmode > 1.5;
+      }
+    }
+
+    if (!fl_view_done) {
+      let fl_rad = fl_iscale * fl_defscale;
+      let fl_mixp = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+      if ((fl_rad < 0.25) || (fl_mixp >= 0.99999)) {
+        // Zero-tap passthrough: tiny/zero iris radius or fully mixed back to source.
+        r = sample_r(0.0, 0.0);
+        g = sample_g(0.0, 0.0);
+        b = sample_b(0.0, 0.0);
+        a = sample_a(0.0, 0.0);
+      } else {
+        // ---- Kernel weights: center + 8 fixed perimeter directions ----
+        let fl_qc = (fl_q < 0.5) ? 1.0 : ((fl_q < 1.5) ? 0.55 : 0.2);
+        let fl_wc = clamp(0.2 + 0.25 * fl_bok - 0.18 * fl_shd, 0.0, 0.55) * fl_qc;
+        let fl_wp = (1.0 - fl_wc) / 8.0;
+        let fl_rx = fl_rad * fl_sx;
+        let fl_ry = fl_rad * fl_sy;
+
+        // Hoisted highlight / noise / alpha parameters.
+        let fl_hboost = clamp(param("highlight_boost"), 0.0, 400.0) / 100.0;
+        let fl_hthr = clamp(param("highlight_threshold"), 0.0, 100.0) / 100.0;
+        let fl_hsoft = max(clamp(param("boost_soften"), 0.0, 100.0) / 100.0 * 0.25, 0.0001);
+        let fl_supthr = clamp(param("suppress_threshold"), 0.0, 100.0) / 100.0;
+        let fl_hgam = clamp(param("gamma"), 0.1, 4.0);
+        let fl_bmode = param_enum("boost_mode");
+        let fl_namt = clamp(param("noise_intensity"), 0.0, 100.0) / 100.0;
+        let fl_nscale = clamp(param("noise_scale"), 1.0, 20.0);
+        let fl_nstretch = clamp(param("noise_stretch"), 0.25, 4.0);
+        let fl_nseed = clamp(param("noise_seed"), 0.0, 100.0);
+        let fl_nval = 0.5;
+        if (fl_namt > 0.0001) {
+          fl_nval = noise2((x + 0.5) / max(width, 1.0) * fl_nscale * fl_nstretch,
+                           (y + 0.5) / max(height, 1.0) * fl_nscale, fl_nseed);
+        }
+        let fl_nmod = 1.0 + fl_namt * 1.5 * (fl_nval - 0.5);
+        let fl_balpha = param_bool("blur_alpha");
+
+        let fl_acc_r = 0.0;
+        let fl_acc_g = 0.0;
+        let fl_acc_b = 0.0;
+        let fl_acc_a = 0.0;
+        for (let fl_k = 0.0; fl_k < 9.0; fl_k += 1.0) {
+          let fl_wk = (fl_k < 0.5) ? fl_wc : fl_wp;
+          if (fl_wk > 0.000001) {
+            let fl_ox = 0.0;
+            let fl_oy = 0.0;
+            if (fl_k > 0.5) {
+              let fl_la = flb_tap_ang(fl_k);
+              let fl_sh = flb_iris(fl_la, fl_sides, fl_curve);
+              let fl_ca = flb_cosd(fl_k);
+              let fl_sa = flb_sind(fl_k);
+              fl_ox = (fl_ca * fl_rc - fl_sa * fl_rs) * fl_sh * fl_rx;
+              fl_oy = (fl_ca * fl_rs + fl_sa * fl_rc) * fl_sh * fl_ry;
+            }
+            let fl_qx = x + fl_ox;
+            let fl_qy = y + fl_oy;
+            let fl_tr = input_r("source", fl_qx, fl_qy, 0.0, 0.0);
+            let fl_tg = input_g("source", fl_qx, fl_qy, 0.0, 0.0);
+            let fl_tb = input_b("source", fl_qx, fl_qy, 0.0, 0.0);
+            let fl_ta = input_a("source", fl_qx, fl_qy, 0.0, 0.0);
+
+            let fl_luma = 0.2126 * fl_tr + 0.7152 * fl_tg + 0.0722 * fl_tb;
+            if (fl_supthr > 0.0001) {
+              let fl_sup = 1.0 - smoothstep(0.0, fl_supthr, fl_luma);
+              let fl_damp = 1.0 - 0.35 * fl_sup;
+              fl_tr = fl_tr * fl_damp;
+              fl_tg = fl_tg * fl_damp;
+              fl_tb = fl_tb * fl_damp;
+            }
+            if (fl_hboost > 0.0001) {
+              let fl_ov = smoothstep(fl_hthr - fl_hsoft, fl_hthr + fl_hsoft, fl_luma);
+              let fl_op = pow(max(fl_ov, 0.0), fl_hgam);
+              let fl_kk = fl_hboost * fl_op * fl_nmod;
+              if (fl_bmode > 2.5) {
+                // Luma: luminance-weighted gain.
+                let fl_gain = 1.0 + fl_kk * fl_luma;
+                fl_tr = fl_tr * fl_gain;
+                fl_tg = fl_tg * fl_gain;
+                fl_tb = fl_tb * fl_gain;
+              } else if (fl_bmode > 1.5) {
+                // Luma Boost to White: desaturating lift toward white.
+                let fl_mw = clamp(fl_kk, 0.0, 0.98);
+                fl_tr = mix(fl_tr, 1.0, fl_mw);
+                fl_tg = mix(fl_tg, 1.0, fl_mw);
+                fl_tb = mix(fl_tb, 1.0, fl_mw);
+              } else if (fl_bmode > 0.5) {
+                // RGB Glow: brighten and expand saturation around luma.
+                fl_tr = fl_tr + fl_kk * (1.15 * fl_tr + 0.35 * (fl_tr - fl_luma));
+                fl_tg = fl_tg + fl_kk * (1.15 * fl_tg + 0.35 * (fl_tg - fl_luma));
+                fl_tb = fl_tb + fl_kk * (1.15 * fl_tb + 0.35 * (fl_tb - fl_luma));
+              } else {
+                // RGB Max: per-channel gain.
+                let fl_gain2 = 1.0 + fl_kk;
+                fl_tr = fl_tr * fl_gain2;
+                fl_tg = fl_tg * fl_gain2;
+                fl_tb = fl_tb * fl_gain2;
+              }
+            }
+            fl_acc_r += fl_wk * fl_tr;
+            fl_acc_g += fl_wk * fl_tg;
+            fl_acc_b += fl_wk * fl_tb;
+            fl_acc_a += fl_wk * fl_ta;
+          }
+        }
+
+        let fl_src_r = sample_r(0.0, 0.0);
+        let fl_src_g = sample_g(0.0, 0.0);
+        let fl_src_b = sample_b(0.0, 0.0);
+        let fl_src_a = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+        let fl_out_a = fl_balpha ? clamp(fl_acc_a, 0.0, 1.0) : fl_src_a;
+        let fl_fin_a = clamp(mix(fl_out_a, fl_src_a, fl_mixp), 0.0, 1.0);
+        let fl_fin_r = mix(fl_acc_r, fl_src_r, fl_mixp);
+        let fl_fin_g = mix(fl_acc_g, fl_src_g, fl_mixp);
+        let fl_fin_b = mix(fl_acc_b, fl_src_b, fl_mixp);
+        r = clamp(fl_fin_r, 0.0, fl_fin_a);
+        g = clamp(fl_fin_g, 0.0, fl_fin_a);
+        b = clamp(fl_fin_b, 0.0, fl_fin_a);
+        a = fl_fin_a;
+      }
+    }
+  }
+}

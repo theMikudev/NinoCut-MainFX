@@ -1,0 +1,155 @@
+// HalfToneRings - NinoCut MainFX (v3)
+// Clean-room remake of Boris FX Sapphire 2027 HalfToneRings (S_HalfToneRings) from public docs.
+// 2 passes total: optional mask matte + final ring screen. One shader-local ring evaluation per
+// pixel on a rotated repeating tile; optional Smooth Source uses a bounded 5-tap cross Gaussian.
+output rgba8;
+
+fn hr_luma(cr, cg, cb) = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
+
+// Ring band coverage: eff is the band half-width in ring cycles (0 vanish, 1 solid),
+// tri is the triangle-wave distance to the nearest ring centre in [0, 1].
+fn hr_ring(tri, eff, aa) =
+  (eff <= 0.0005) ? 0.0 :
+  ((eff >= 0.9995) ? 1.0 :
+    (1.0 - smoothstep(eff - aa, eff + aa, tri)));
+
+// Optional mask input -> monochrome matte (1 when disabled or missing).
+pass hr_mask : rgba32f {
+  let hrm_m = 1.0;
+  if (param_bool("use_mask")) {
+    if (input_available("mask")) {
+      let hrm_sig = clamp(param("blur_mask"), 0.0, 100.0);
+      let hrm_off = (hrm_sig >= 0.0001) ? hrm_sig : 0.0;
+      let hrm_acc = 0.0;
+      for (let hrm_k = 0.0; hrm_k < 5.0; hrm_k += 1.0) {
+        let hrm_ox = 0.0;
+        let hrm_oy = 0.0;
+        let hrm_w = 0.4;
+        if (hrm_k == 1.0) { hrm_ox = hrm_off; hrm_w = 0.15; }
+        if (hrm_k == 2.0) { hrm_ox = -hrm_off; hrm_w = 0.15; }
+        if (hrm_k == 3.0) { hrm_oy = hrm_off; hrm_w = 0.15; }
+        if (hrm_k == 4.0) { hrm_oy = -hrm_off; hrm_w = 0.15; }
+        let hrm_v = 0.0;
+        if (param_enum_is("mask_use", "Alpha")) {
+          hrm_v = clamp(input_a("mask", x + hrm_ox, y + hrm_oy, 1.0, 0.0), 0.0, 1.0);
+        } else {
+          let hrm_ma = clamp(input_a("mask", x + hrm_ox, y + hrm_oy, 1.0, 0.0), 0.0, 1.0);
+          let hrm_mi = (hrm_ma > 0.00001) ? (1.0 / hrm_ma) : 0.0;
+          let hrm_mr = clamp(input_r("mask", x + hrm_ox, y + hrm_oy, 1.0, 0.0) * hrm_mi, 0.0, 1.0);
+          let hrm_mg = clamp(input_g("mask", x + hrm_ox, y + hrm_oy, 1.0, 0.0) * hrm_mi, 0.0, 1.0);
+          let hrm_mb = clamp(input_b("mask", x + hrm_ox, y + hrm_oy, 1.0, 0.0) * hrm_mi, 0.0, 1.0);
+          hrm_v = hr_luma(hrm_mr, hrm_mg, hrm_mb);
+        }
+        hrm_acc += hrm_w * hrm_v;
+      }
+      hrm_m = hrm_acc;
+    }
+  }
+  if (param_bool("invert_mask")) { hrm_m = 1.0 - hrm_m; }
+  let hrm_o = clamp(hrm_m, 0.0, 1.0);
+  r = hrm_o;
+  g = hrm_o;
+  b = hrm_o;
+  a = 1.0;
+}
+
+shader {
+  let hr_all = param_enum_is("opacity", "All Opaque");
+  let hr_pre = param_enum_is("opacity", "As Premult");
+  let hr_sa = clamp(a, 0.0, 1.0);
+  let hr_si = (hr_sa > 0.00001) ? (1.0 / hr_sa) : 0.0;
+  let hr_ir = clamp(r, 0.0, 1.0);
+  let hr_ig = clamp(g, 0.0, 1.0);
+  let hr_ib = clamp(b, 0.0, 1.0);
+  let hr_sr0 = (hr_all || hr_pre) ? hr_ir : clamp(r * hr_si, 0.0, 1.0);
+  let hr_sg0 = (hr_all || hr_pre) ? hr_ig : clamp(g * hr_si, 0.0, 1.0);
+  let hr_sb0 = (hr_all || hr_pre) ? hr_ib : clamp(b * hr_si, 0.0, 1.0);
+
+  // Smooth Source: bounded 5-tap cross Gaussian, sigma = value * 0.5 * min(w,h) px.
+  let hr_ssig = clamp(param("smooth_source"), 0.0, 100.0) * 0.5 * min(width, height);
+  let hr_smr = hr_sr0;
+  let hr_smg = hr_sg0;
+  let hr_smb = hr_sb0;
+  if (hr_ssig > 0.0005) {
+    let hr_off = hr_ssig;
+    let hr_ar = 0.0;
+    let hr_ag = 0.0;
+    let hr_ab = 0.0;
+    for (let hr_k = 0.0; hr_k < 5.0; hr_k += 1.0) {
+      let hr_ox = 0.0;
+      let hr_oy = 0.0;
+      let hr_w = 0.4;
+      if (hr_k == 1.0) { hr_ox = hr_off; hr_w = 0.15; }
+      if (hr_k == 2.0) { hr_ox = -hr_off; hr_w = 0.15; }
+      if (hr_k == 3.0) { hr_oy = hr_off; hr_w = 0.15; }
+      if (hr_k == 4.0) { hr_oy = -hr_off; hr_w = 0.15; }
+      let hr_tr = input_r("source", x + hr_ox, y + hr_oy, 1.0, 0.0);
+      let hr_tg = input_g("source", x + hr_ox, y + hr_oy, 1.0, 0.0);
+      let hr_tb = input_b("source", x + hr_ox, y + hr_oy, 1.0, 0.0);
+      let hr_ta = clamp(input_a("source", x + hr_ox, y + hr_oy, 1.0, 0.0), 0.0, 1.0);
+      let hr_ti = (hr_ta > 0.00001) ? (1.0 / hr_ta) : 0.0;
+      let hr_nr = (hr_all || hr_pre) ? clamp(hr_tr, 0.0, 1.0) : clamp(hr_tr * hr_ti, 0.0, 1.0);
+      let hr_ng = (hr_all || hr_pre) ? clamp(hr_tg, 0.0, 1.0) : clamp(hr_tg * hr_ti, 0.0, 1.0);
+      let hr_nb = (hr_all || hr_pre) ? clamp(hr_tb, 0.0, 1.0) : clamp(hr_tb * hr_ti, 0.0, 1.0);
+      hr_ar += hr_w * hr_nr;
+      hr_ag += hr_w * hr_ng;
+      hr_ab += hr_w * hr_nb;
+    }
+    hr_smr = clamp(hr_ar, 0.0, 1.0);
+    hr_smg = clamp(hr_ag, 0.0, 1.0);
+    hr_smb = clamp(hr_ab, 0.0, 1.0);
+  }
+
+  // Source luminance -> ring band thickness. Lighten always lightens the result.
+  let hr_l = clamp(hr_luma(hr_smr, hr_smg, hr_smb), 0.0, 1.0);
+  let hr_black = param_enum_is("center", "Black");
+  let hr_lig = clamp(param("rings_lighten"), -2.0, 2.0);
+  let hr_eff = clamp((hr_black ? (1.0 - hr_l - hr_lig) : (hr_l + hr_lig)), 0.0, 1.0);
+  let hr_sh = clamp(param("rings_sharpness"), -1.0, 100.0);
+  let hr_aa = 0.015 + 0.30 / (1.0 + 2.5 * max(hr_sh, 0.0)) + 0.30 * max(-hr_sh, 0.0);
+
+  // Rotated, aspect-scaled repeating tile holding Ring Number concentric rings.
+  let hr_freq = max(param("rings_frequency"), 0.01);
+  let hr_ang = radians(param("rings_angle"));
+  let hr_rw = max(param("rings_rel_width"), 0.01);
+  let hr_pitch = max(min(width, height) / hr_freq, 1.0);
+  let hr_cw = hr_pitch * hr_rw;
+  let hr_ch = hr_pitch;
+  let hr_px = x + 0.5 - 0.5 * width + param_x("rings_shift") * width;
+  let hr_py = y + 0.5 - 0.5 * height + param_y("rings_shift") * height;
+  let hr_sin = sin(hr_ang);
+  let hr_cos = cos(hr_ang);
+  let hr_u = (hr_px * hr_cos + hr_py * hr_sin) / hr_cw;
+  let hr_v = (hr_py * hr_cos - hr_px * hr_sin) / hr_ch;
+  let hr_fu = fract(hr_u) - 0.5;
+  let hr_fv = fract(hr_v) - 0.5;
+  let hr_rho = hypot(hr_fu, hr_fv) * 1.41421356;
+  let hr_n = clamp(round(param("ring_number")), 1.0, 32.0);
+  let hr_phase = clamp(param("ring_phase"), -100.0, 100.0);
+  let hr_q = hr_rho * hr_n + hr_phase;
+  let hr_tri = abs(fract(hr_q) - 0.5) * 2.0;
+  let hr_m = hr_ring(hr_tri, hr_eff, hr_aa);
+
+  // Duotone mapping: Black mode = Color0 rings on Color1 paper; White mode = Color1 rings on Color0.
+  let hr_c1r = clamp(param_r("color1"), 0.0, 1.0);
+  let hr_c1g = clamp(param_g("color1"), 0.0, 1.0);
+  let hr_c1b = clamp(param_b("color1"), 0.0, 1.0);
+  let hr_c0r = clamp(param_r("color0"), 0.0, 1.0);
+  let hr_c0g = clamp(param_g("color0"), 0.0, 1.0);
+  let hr_c0b = clamp(param_b("color0"), 0.0, 1.0);
+  let hr_rr = hr_black ? mix(hr_c1r, hr_c0r, hr_m) : mix(hr_c0r, hr_c1r, hr_m);
+  let hr_rg = hr_black ? mix(hr_c1g, hr_c0g, hr_m) : mix(hr_c0g, hr_c1g, hr_m);
+  let hr_rb = hr_black ? mix(hr_c1b, hr_c0b, hr_m) : mix(hr_c0b, hr_c1b, hr_m);
+
+  // Optional matte blend: white = ring pattern, black = original source.
+  let hr_mv = clamp(pass_r("hr_mask", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+  let hr_fr = clamp(mix(hr_sr0, hr_rr, hr_mv), 0.0, 1.0);
+  let hr_fg = clamp(mix(hr_sg0, hr_rg, hr_mv), 0.0, 1.0);
+  let hr_fb = clamp(mix(hr_sb0, hr_rb, hr_mv), 0.0, 1.0);
+
+  let hr_outa = hr_all ? 1.0 : hr_sa;
+  r = clamp(hr_fr * hr_outa, 0.0, 1.0);
+  g = clamp(hr_fg * hr_outa, 0.0, 1.0);
+  b = clamp(hr_fb * hr_outa, 0.0, 1.0);
+  a = clamp(hr_outa, 0.0, 1.0);
+}

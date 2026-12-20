@@ -1,0 +1,306 @@
+// BCC+ Grade - NinoCut MainFX (v3)
+// Clean-room implementation of the documented BCC+ Grade controls (BCC Color & Tone).
+// Master + Shadows/Midtones/Highlights groups, flash, tonal mask views, mix and optional matte.
+output rgba8;
+
+fn gr_luma(ir, ig, ib) = 0.2126 * ir + 0.7152 * ig + 0.0722 * ib;
+
+shader {
+  let gg_a = clamp(a, 0.0, 1.0);
+  let gg_inv = (gg_a > 0.000001) ? 1.0 / gg_a : 0.0;
+  let gg_sr = clamp(r * gg_inv, 0.0, 1.0);
+  let gg_sg = clamp(g * gg_inv, 0.0, 1.0);
+  let gg_sb = clamp(b * gg_inv, 0.0, 1.0);
+  // Tonal weights are always derived from source Rec.709 luma so Master changes do not move the masks.
+  let gg_l = clamp(gr_luma(gg_sr, gg_sg, gg_sb), 0.0, 1.0);
+
+  // ---------- Tonal weights ----------
+  let gs_posu = clamp(param("shadows_position"), 0.0, 100.0) / 100.0;
+  let gs_rngu = clamp(param("shadows_range"), 0.0, 100.0) / 100.0;
+  let gs_w = 1.0;
+  if (gs_posu >= 0.9999) {
+    gs_w = 1.0;
+  } else if (gs_rngu <= 0.0001) {
+    gs_w = (gg_l <= gs_posu) ? 1.0 : 0.0;
+  } else {
+    gs_w = 1.0 - smoothstep(gs_posu, min(gs_posu + gs_rngu, 1.0), gg_l);
+  }
+  let gt_posu = clamp(param("midtones_position"), 0.0, 100.0) / 100.0;
+  let gt_rngu = clamp(param("midtones_range"), 0.0, 100.0) / 100.0;
+  let gt_w = 1.0;
+  if (gt_rngu <= 0.0001) {
+    gt_w = (abs(gg_l - gt_posu) <= 0.0001) ? 1.0 : 0.0;
+  } else {
+    gt_w = 1.0 - smoothstep(0.0, gt_rngu, abs(gg_l - gt_posu));
+  }
+  let gh_posu = clamp(param("highlights_position"), 0.0, 100.0) / 100.0;
+  let gh_rngu = clamp(param("highlights_range"), 0.0, 100.0) / 100.0;
+  let gh_w = 1.0;
+  if (gh_posu <= 0.0001) {
+    gh_w = 1.0;
+  } else if (gh_rngu <= 0.0001) {
+    gh_w = (gg_l >= gh_posu) ? 1.0 : 0.0;
+  } else {
+    gh_w = smoothstep(max(gh_posu - gh_rngu, 0.0), gh_posu, gg_l);
+  }
+
+  // ---------- Master Group ----------
+  let gm_hue = clamp(param("master_hue"), -180.0, 180.0);
+  let gm_sat = clamp(param("master_saturation"), -100.0, 100.0) / 100.0;
+  let gm_bri = clamp(param("master_brightness"), -100.0, 100.0) / 100.0;
+  let gm_con = clamp(param("master_contrast"), -100.0, 100.0) / 100.0;
+  let gm_gam = clamp(param("master_gamma"), -100.0, 100.0) / 100.0;
+  let gm_tmp = clamp(param("master_temperature"), -100.0, 100.0) / 100.0;
+  let gm_cm = clamp(param("master_cyan_magenta"), -100.0, 100.0) / 100.0;
+  let gm_red = clamp(param("master_red"), -100.0, 100.0) / 100.0;
+  let gm_grn = clamp(param("master_green"), -100.0, 100.0) / 100.0;
+  let gm_blu = clamp(param("master_blue"), -100.0, 100.0) / 100.0;
+  let gm_fa = clamp(param("flash_amount"), 0.0, 100.0) / 100.0;
+  let gm_idle = (abs(gm_hue) + abs(gm_sat) + abs(gm_bri) + abs(gm_con) + abs(gm_gam) + abs(gm_tmp) + abs(gm_cm) + abs(gm_red) + abs(gm_grn) + abs(gm_blu) + gm_fa) <= 0.000001;
+
+  let g_r = gg_sr;
+  let g_g = gg_sg;
+  let g_b = gg_sb;
+
+  // Master early-out: all neutral and no flash leaves the source untouched.
+  if (!gm_idle) {
+    let gm_ang = radians(gm_hue);
+    let gm_ca = 1.0;
+    let gm_sa = 0.0;
+    if (abs(gm_hue) > 0.00001) {
+      gm_ca = cos(gm_ang);
+      gm_sa = sin(gm_ang);
+    }
+    // Hue rotation in YIQ, then saturation, temperature, cyan/magenta, RGB, brightness, contrast and gamma.
+    let gm_y = 0.299 * gg_sr + 0.587 * gg_sg + 0.114 * gg_sb;
+    let gm_i = 0.596 * gg_sr - 0.274 * gg_sg - 0.322 * gg_sb;
+    let gm_q = 0.211 * gg_sr - 0.523 * gg_sg + 0.312 * gg_sb;
+    let gm_i2 = gm_i * gm_ca - gm_q * gm_sa;
+    let gm_q2 = gm_i * gm_sa + gm_q * gm_ca;
+    let gm_r0 = gm_y + 0.956 * gm_i2 + 0.621 * gm_q2;
+    let gm_g0 = gm_y - 0.272 * gm_i2 - 0.647 * gm_q2;
+    let gm_b0 = gm_y - 1.106 * gm_i2 + 1.703 * gm_q2;
+    let gm_l = gr_luma(gm_r0, gm_g0, gm_b0);
+    let gm_sf = max(1.0 + gm_sat, 0.0);
+    let gm_r1 = gm_l + (gm_r0 - gm_l) * gm_sf;
+    let gm_g1 = gm_l + (gm_g0 - gm_l) * gm_sf;
+    let gm_b1 = gm_l + (gm_b0 - gm_l) * gm_sf;
+    gm_r1 = gm_r1 * (1.0 - 0.15 * gm_tmp);
+    gm_g1 = gm_g1 * (1.0 - 0.02 * gm_tmp);
+    gm_b1 = gm_b1 * (1.0 + 0.15 * gm_tmp);
+    gm_r1 = gm_r1 + 0.15 * gm_cm + 0.5 * gm_red + 0.5 * gm_bri;
+    gm_g1 = gm_g1 - 0.15 * gm_cm + 0.5 * gm_grn + 0.5 * gm_bri;
+    gm_b1 = gm_b1 + 0.15 * gm_cm + 0.5 * gm_blu + 0.5 * gm_bri;
+    let gm_cf = max(1.0 + gm_con, 0.0);
+    gm_r1 = (gm_r1 - 0.5) * gm_cf + 0.5;
+    gm_g1 = (gm_g1 - 0.5) * gm_cf + 0.5;
+    gm_b1 = (gm_b1 - 0.5) * gm_cf + 0.5;
+    let gm_ge = exp2(-gm_gam);
+    let gm_r = pow(clamp(gm_r1, 0.0, 1.0), gm_ge);
+    let gm_g = pow(clamp(gm_g1, 0.0, 1.0), gm_ge);
+    let gm_b = pow(clamp(gm_b1, 0.0, 1.0), gm_ge);
+    // Flash Amount blends toward Flash Color to lower contrast with a color filter.
+    g_r = clamp(mix(gm_r, param_r("flash_color"), gm_fa), 0.0, 1.0);
+    g_g = clamp(mix(gm_g, param_g("flash_color"), gm_fa), 0.0, 1.0);
+    g_b = clamp(mix(gm_b, param_b("flash_color"), gm_fa), 0.0, 1.0);
+  }
+
+  // ---------- Shadows Group ----------
+  let gs_hue = clamp(param("shadows_hue"), -180.0, 180.0);
+  let gs_sat = clamp(param("shadows_saturation"), -100.0, 100.0) / 100.0;
+  let gs_bri = clamp(param("shadows_brightness"), -100.0, 100.0) / 100.0;
+  let gs_con = clamp(param("shadows_contrast"), -100.0, 100.0) / 100.0;
+  let gs_gam = clamp(param("shadows_gamma"), -100.0, 100.0) / 100.0;
+  let gs_tmp = clamp(param("shadows_temperature"), -100.0, 100.0) / 100.0;
+  let gs_cm = clamp(param("shadows_cyan_magenta"), -100.0, 100.0) / 100.0;
+  let gs_red = clamp(param("shadows_red"), -100.0, 100.0) / 100.0;
+  let gs_grn = clamp(param("shadows_green"), -100.0, 100.0) / 100.0;
+  let gs_blu = clamp(param("shadows_blue"), -100.0, 100.0) / 100.0;
+  let gs_idle = (abs(gs_hue) + abs(gs_sat) + abs(gs_bri) + abs(gs_con) + abs(gs_gam) + abs(gs_tmp) + abs(gs_cm) + abs(gs_red) + abs(gs_grn) + abs(gs_blu)) <= 0.000001;
+  if (!gs_idle && gs_w > 0.000001) {
+    let gs_ang = radians(gs_hue);
+    let gs_ca = 1.0;
+    let gs_sa = 0.0;
+    if (abs(gs_hue) > 0.00001) {
+      gs_ca = cos(gs_ang);
+      gs_sa = sin(gs_ang);
+    }
+    // Hue rotation in YIQ, then saturation, temperature, cyan/magenta, RGB, brightness, contrast and gamma.
+    let gs_y = 0.299 * g_r + 0.587 * g_g + 0.114 * g_b;
+    let gs_i = 0.596 * g_r - 0.274 * g_g - 0.322 * g_b;
+    let gs_q = 0.211 * g_r - 0.523 * g_g + 0.312 * g_b;
+    let gs_i2 = gs_i * gs_ca - gs_q * gs_sa;
+    let gs_q2 = gs_i * gs_sa + gs_q * gs_ca;
+    let gs_r0 = gs_y + 0.956 * gs_i2 + 0.621 * gs_q2;
+    let gs_g0 = gs_y - 0.272 * gs_i2 - 0.647 * gs_q2;
+    let gs_b0 = gs_y - 1.106 * gs_i2 + 1.703 * gs_q2;
+    let gs_l = gr_luma(gs_r0, gs_g0, gs_b0);
+    let gs_sf = max(1.0 + gs_sat, 0.0);
+    let gs_r1 = gs_l + (gs_r0 - gs_l) * gs_sf;
+    let gs_g1 = gs_l + (gs_g0 - gs_l) * gs_sf;
+    let gs_b1 = gs_l + (gs_b0 - gs_l) * gs_sf;
+    gs_r1 = gs_r1 * (1.0 - 0.15 * gs_tmp);
+    gs_g1 = gs_g1 * (1.0 - 0.02 * gs_tmp);
+    gs_b1 = gs_b1 * (1.0 + 0.15 * gs_tmp);
+    gs_r1 = gs_r1 + 0.15 * gs_cm + 0.5 * gs_red + 0.5 * gs_bri;
+    gs_g1 = gs_g1 - 0.15 * gs_cm + 0.5 * gs_grn + 0.5 * gs_bri;
+    gs_b1 = gs_b1 + 0.15 * gs_cm + 0.5 * gs_blu + 0.5 * gs_bri;
+    let gs_cf = max(1.0 + gs_con, 0.0);
+    gs_r1 = (gs_r1 - 0.5) * gs_cf + 0.5;
+    gs_g1 = (gs_g1 - 0.5) * gs_cf + 0.5;
+    gs_b1 = (gs_b1 - 0.5) * gs_cf + 0.5;
+    let gs_ge = exp2(-gs_gam);
+    let gs_cr = pow(clamp(gs_r1, 0.0, 1.0), gs_ge);
+    let gs_cg = pow(clamp(gs_g1, 0.0, 1.0), gs_ge);
+    let gs_cb = pow(clamp(gs_b1, 0.0, 1.0), gs_ge);
+    g_r = clamp(mix(g_r, gs_cr, gs_w), 0.0, 1.0);
+    g_g = clamp(mix(g_g, gs_cg, gs_w), 0.0, 1.0);
+    g_b = clamp(mix(g_b, gs_cb, gs_w), 0.0, 1.0);
+  }
+
+  // ---------- Midtones Group ----------
+  let gt_hue = clamp(param("midtones_hue"), -180.0, 180.0);
+  let gt_sat = clamp(param("midtones_saturation"), -100.0, 100.0) / 100.0;
+  let gt_bri = clamp(param("midtones_brightness"), -100.0, 100.0) / 100.0;
+  let gt_con = clamp(param("midtones_contrast"), -100.0, 100.0) / 100.0;
+  let gt_gam = clamp(param("midtones_gamma"), -100.0, 100.0) / 100.0;
+  let gt_tmp = clamp(param("midtones_temperature"), -100.0, 100.0) / 100.0;
+  let gt_cm = clamp(param("midtones_cyan_magenta"), -100.0, 100.0) / 100.0;
+  let gt_red = clamp(param("midtones_red"), -100.0, 100.0) / 100.0;
+  let gt_grn = clamp(param("midtones_green"), -100.0, 100.0) / 100.0;
+  let gt_blu = clamp(param("midtones_blue"), -100.0, 100.0) / 100.0;
+  let gt_idle = (abs(gt_hue) + abs(gt_sat) + abs(gt_bri) + abs(gt_con) + abs(gt_gam) + abs(gt_tmp) + abs(gt_cm) + abs(gt_red) + abs(gt_grn) + abs(gt_blu)) <= 0.000001;
+  if (!gt_idle && gt_w > 0.000001) {
+    let gt_ang = radians(gt_hue);
+    let gt_ca = 1.0;
+    let gt_sa = 0.0;
+    if (abs(gt_hue) > 0.00001) {
+      gt_ca = cos(gt_ang);
+      gt_sa = sin(gt_ang);
+    }
+    // Hue rotation in YIQ, then saturation, temperature, cyan/magenta, RGB, brightness, contrast and gamma.
+    let gt_y = 0.299 * g_r + 0.587 * g_g + 0.114 * g_b;
+    let gt_i = 0.596 * g_r - 0.274 * g_g - 0.322 * g_b;
+    let gt_q = 0.211 * g_r - 0.523 * g_g + 0.312 * g_b;
+    let gt_i2 = gt_i * gt_ca - gt_q * gt_sa;
+    let gt_q2 = gt_i * gt_sa + gt_q * gt_ca;
+    let gt_r0 = gt_y + 0.956 * gt_i2 + 0.621 * gt_q2;
+    let gt_g0 = gt_y - 0.272 * gt_i2 - 0.647 * gt_q2;
+    let gt_b0 = gt_y - 1.106 * gt_i2 + 1.703 * gt_q2;
+    let gt_l = gr_luma(gt_r0, gt_g0, gt_b0);
+    let gt_sf = max(1.0 + gt_sat, 0.0);
+    let gt_r1 = gt_l + (gt_r0 - gt_l) * gt_sf;
+    let gt_g1 = gt_l + (gt_g0 - gt_l) * gt_sf;
+    let gt_b1 = gt_l + (gt_b0 - gt_l) * gt_sf;
+    gt_r1 = gt_r1 * (1.0 - 0.15 * gt_tmp);
+    gt_g1 = gt_g1 * (1.0 - 0.02 * gt_tmp);
+    gt_b1 = gt_b1 * (1.0 + 0.15 * gt_tmp);
+    gt_r1 = gt_r1 + 0.15 * gt_cm + 0.5 * gt_red + 0.5 * gt_bri;
+    gt_g1 = gt_g1 - 0.15 * gt_cm + 0.5 * gt_grn + 0.5 * gt_bri;
+    gt_b1 = gt_b1 + 0.15 * gt_cm + 0.5 * gt_blu + 0.5 * gt_bri;
+    let gt_cf = max(1.0 + gt_con, 0.0);
+    gt_r1 = (gt_r1 - 0.5) * gt_cf + 0.5;
+    gt_g1 = (gt_g1 - 0.5) * gt_cf + 0.5;
+    gt_b1 = (gt_b1 - 0.5) * gt_cf + 0.5;
+    let gt_ge = exp2(-gt_gam);
+    let gt_cr = pow(clamp(gt_r1, 0.0, 1.0), gt_ge);
+    let gt_cg = pow(clamp(gt_g1, 0.0, 1.0), gt_ge);
+    let gt_cb = pow(clamp(gt_b1, 0.0, 1.0), gt_ge);
+    g_r = clamp(mix(g_r, gt_cr, gt_w), 0.0, 1.0);
+    g_g = clamp(mix(g_g, gt_cg, gt_w), 0.0, 1.0);
+    g_b = clamp(mix(g_b, gt_cb, gt_w), 0.0, 1.0);
+  }
+
+  // ---------- Highlights Group ----------
+  let gh_hue = clamp(param("highlights_hue"), -180.0, 180.0);
+  let gh_sat = clamp(param("highlights_saturation"), -100.0, 100.0) / 100.0;
+  let gh_bri = clamp(param("highlights_brightness"), -100.0, 100.0) / 100.0;
+  let gh_con = clamp(param("highlights_contrast"), -100.0, 100.0) / 100.0;
+  let gh_gam = clamp(param("highlights_gamma"), -100.0, 100.0) / 100.0;
+  let gh_tmp = clamp(param("highlights_temperature"), -100.0, 100.0) / 100.0;
+  let gh_cm = clamp(param("highlights_cyan_magenta"), -100.0, 100.0) / 100.0;
+  let gh_red = clamp(param("highlights_red"), -100.0, 100.0) / 100.0;
+  let gh_grn = clamp(param("highlights_green"), -100.0, 100.0) / 100.0;
+  let gh_blu = clamp(param("highlights_blue"), -100.0, 100.0) / 100.0;
+  let gh_idle = (abs(gh_hue) + abs(gh_sat) + abs(gh_bri) + abs(gh_con) + abs(gh_gam) + abs(gh_tmp) + abs(gh_cm) + abs(gh_red) + abs(gh_grn) + abs(gh_blu)) <= 0.000001;
+  if (!gh_idle && gh_w > 0.000001) {
+    let gh_ang = radians(gh_hue);
+    let gh_ca = 1.0;
+    let gh_sa = 0.0;
+    if (abs(gh_hue) > 0.00001) {
+      gh_ca = cos(gh_ang);
+      gh_sa = sin(gh_ang);
+    }
+    // Hue rotation in YIQ, then saturation, temperature, cyan/magenta, RGB, brightness, contrast and gamma.
+    let gh_y = 0.299 * g_r + 0.587 * g_g + 0.114 * g_b;
+    let gh_i = 0.596 * g_r - 0.274 * g_g - 0.322 * g_b;
+    let gh_q = 0.211 * g_r - 0.523 * g_g + 0.312 * g_b;
+    let gh_i2 = gh_i * gh_ca - gh_q * gh_sa;
+    let gh_q2 = gh_i * gh_sa + gh_q * gh_ca;
+    let gh_r0 = gh_y + 0.956 * gh_i2 + 0.621 * gh_q2;
+    let gh_g0 = gh_y - 0.272 * gh_i2 - 0.647 * gh_q2;
+    let gh_b0 = gh_y - 1.106 * gh_i2 + 1.703 * gh_q2;
+    let gh_l = gr_luma(gh_r0, gh_g0, gh_b0);
+    let gh_sf = max(1.0 + gh_sat, 0.0);
+    let gh_r1 = gh_l + (gh_r0 - gh_l) * gh_sf;
+    let gh_g1 = gh_l + (gh_g0 - gh_l) * gh_sf;
+    let gh_b1 = gh_l + (gh_b0 - gh_l) * gh_sf;
+    gh_r1 = gh_r1 * (1.0 - 0.15 * gh_tmp);
+    gh_g1 = gh_g1 * (1.0 - 0.02 * gh_tmp);
+    gh_b1 = gh_b1 * (1.0 + 0.15 * gh_tmp);
+    gh_r1 = gh_r1 + 0.15 * gh_cm + 0.5 * gh_red + 0.5 * gh_bri;
+    gh_g1 = gh_g1 - 0.15 * gh_cm + 0.5 * gh_grn + 0.5 * gh_bri;
+    gh_b1 = gh_b1 + 0.15 * gh_cm + 0.5 * gh_blu + 0.5 * gh_bri;
+    let gh_cf = max(1.0 + gh_con, 0.0);
+    gh_r1 = (gh_r1 - 0.5) * gh_cf + 0.5;
+    gh_g1 = (gh_g1 - 0.5) * gh_cf + 0.5;
+    gh_b1 = (gh_b1 - 0.5) * gh_cf + 0.5;
+    let gh_ge = exp2(-gh_gam);
+    let gh_cr = pow(clamp(gh_r1, 0.0, 1.0), gh_ge);
+    let gh_cg = pow(clamp(gh_g1, 0.0, 1.0), gh_ge);
+    let gh_cb = pow(clamp(gh_b1, 0.0, 1.0), gh_ge);
+    g_r = clamp(mix(g_r, gh_cr, gh_w), 0.0, 1.0);
+    g_g = clamp(mix(g_g, gh_cg, gh_w), 0.0, 1.0);
+    g_b = clamp(mix(g_b, gh_cb, gh_w), 0.0, 1.0);
+  }
+
+  // Mix with Original: 0 = graded, 100 = source.
+  let gg_mx = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  let gg_or = clamp(mix(g_r, gg_sr, gg_mx), 0.0, 1.0);
+  let gg_og = clamp(mix(g_g, gg_sg, gg_mx), 0.0, 1.0);
+  let gg_ob = clamp(mix(g_b, gg_sb, gg_mx), 0.0, 1.0);
+
+  if (param_enum_is("view", "Shadows")) {
+    let gg_v = clamp(gs_w, 0.0, 1.0);
+    r = gg_v * gg_a;
+    g = gg_v * gg_a;
+    b = gg_v * gg_a;
+  } else if (param_enum_is("view", "Midtones")) {
+    let gg_v = clamp(gt_w, 0.0, 1.0);
+    r = gg_v * gg_a;
+    g = gg_v * gg_a;
+    b = gg_v * gg_a;
+  } else if (param_enum_is("view", "Highlights")) {
+    let gg_v = clamp(gh_w, 0.0, 1.0);
+    r = gg_v * gg_a;
+    g = gg_v * gg_a;
+    b = gg_v * gg_a;
+  } else {
+    // Optional matte restriction (simplified Pixel Chooser stand-in, Output view only).
+    if (param_bool("use_matte")) {
+      let gg_ma = clamp(input_a("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+      let gg_minv = (gg_ma > 0.0) ? 1.0 / gg_ma : 0.0;
+      let gg_mr = clamp(input_r("matte", x, y, 0.0, 0.0) * gg_minv, 0.0, 1.0);
+      let gg_mg = clamp(input_g("matte", x, y, 0.0, 0.0) * gg_minv, 0.0, 1.0);
+      let gg_mb = clamp(input_b("matte", x, y, 0.0, 0.0) * gg_minv, 0.0, 1.0);
+      let gg_mask = clamp(gr_luma(gg_mr, gg_mg, gg_mb) * gg_ma, 0.0, 1.0);
+      gg_or = mix(gg_sr, gg_or, gg_mask);
+      gg_og = mix(gg_sg, gg_og, gg_mask);
+      gg_ob = mix(gg_sb, gg_ob, gg_mask);
+    }
+    r = clamp(gg_or, 0.0, 1.0) * gg_a;
+    g = clamp(gg_og, 0.0, 1.0) * gg_a;
+    b = clamp(gg_ob, 0.0, 1.0) * gg_a;
+  }
+  a = gg_a;
+}

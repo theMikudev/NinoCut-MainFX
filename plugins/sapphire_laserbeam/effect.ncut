@@ -1,0 +1,193 @@
+// LaserBeam - NinoCut MainFX (v3)
+// Clean-room remake of Boris FX Sapphire 2027 "LaserBeam" (S_LaserBeam) from public docs.
+// Fuel-aware single shader: closed-form beam segment (no spatial tap loops), one nearest
+// background pixel (r/g/b/a inputs), deterministic noise for Breakup/Atmosphere, optional mask.
+output rgba8;
+
+shader {
+  let lb_fw = max(width, 1.0);
+  let lb_fh = max(height, 1.0);
+  let lb_hw = 0.5 * lb_fw;
+  let lb_sx = param_x("start") + param_x("shift");
+  let lb_sy = param_y("start") + param_y("shift");
+  let lb_dx = param_x("stop") + param_x("shift") - lb_sx;
+  let lb_dy = param_y("stop") + param_y("shift") - lb_sy;
+  let lb_l2 = lb_dx * lb_dx + lb_dy * lb_dy;
+
+  // Effective position along the trajectory (0 = source, 1 = target).
+  let lb_pos0 = clamp(param("position"), 0.0, 2.0);
+  let lb_pos = lb_pos0;
+  if (param_bool("use_time")) {
+    lb_pos = (frame - max(param("start_time"), 0.0)) / max(param("duration"), 0.001);
+  }
+  let lb_plen = clamp(param("length"), 0.001, 4.0);
+  let lb_persp = clamp(param("perspective"), -1.0, 1.0);
+  let lb_q = clamp(lb_pos + lb_persp * (lb_pos - lb_pos * lb_pos), 0.0, 1.0);
+  // Segment spans [q*(1+Length) - Length, q*(1+Length)]: behind Start at q=0, past Stop at q=1.
+  let lb_head = lb_q * (1.0 + lb_plen);
+  let lb_ta = clamp(lb_head - lb_plen, 0.0, 1.0);
+  let lb_tb = clamp(lb_head, 0.0, 1.0);
+  let lb_act = (lb_l2 > 0.0000001) && ((lb_tb - lb_ta) > 0.0001);
+
+  if (!lb_act) {
+    // Nothing drawn: background passes through (All Opaque still unpremultiplies).
+    if (param_enum_is("opacity", "All Opaque")) {
+      let lb_z_a = clamp(a, 0.0, 1.0);
+      let lb_z_i = (lb_z_a > 0.00001) ? (1.0 / lb_z_a) : 0.0;
+      r = clamp(r * lb_z_i, 0.0, 1.0);
+      g = clamp(g * lb_z_i, 0.0, 1.0);
+      b = clamp(b * lb_z_i, 0.0, 1.0);
+      a = 1.0;
+    }
+  } else {
+    let lb_nx = (x + 0.5 - 0.5 * lb_fw) / lb_hw;
+    let lb_ny = (y + 0.5 - 0.5 * lb_fh) / lb_hw;
+    let lb_rx = lb_nx - lb_sx;
+    let lb_ry = lb_ny - lb_sy;
+    let lb_t = (lb_rx * lb_dx + lb_ry * lb_dy) / lb_l2;
+    let lb_dn = abs(lb_rx * lb_dy - lb_ry * lb_dx) / sqrt(lb_l2);
+    let lb_tc = clamp(lb_t, lb_ta, lb_tb);
+    let lb_s = (lb_tc - lb_ta) / max(lb_tb - lb_ta, 0.0001);
+    let lb_al = max(max(lb_ta - lb_t, lb_t - lb_tb), 0.0) * sqrt(lb_l2);
+    let lb_dpx = lb_dn * lb_hw;
+    let lb_apx = lb_al * lb_hw;
+
+    // Longitudinal shape profile in 0..1 (0 = trailing/back end, 1 = leading/front end).
+    let lb_sa = max(sin(3.14159265359 * lb_s), 0.0);
+    let lb_ssh = sqrt(lb_sa);
+    if (param_enum_is("laser_shape", "Spear")) {
+      lb_ssh = lb_sa * lb_sa;
+    } else { if (param_enum_is("laser_shape", "Forward")) {
+      lb_ssh = lb_sa * (0.35 + 0.65 * lb_s);
+    } else { if (param_enum_is("laser_shape", "Backward")) {
+      lb_ssh = lb_sa * (0.35 + 0.65 * (1.0 - lb_s));
+    } } }
+    let lb_sm = clamp(param("smooth"), 0.0, 4.0);
+    if (lb_sm > 0.0001) {
+      lb_ssh = mix(lb_ssh, lb_sa, clamp(lb_sm * 0.25, 0.0, 1.0));
+    }
+    let lb_wd = clamp(param("width"), 0.001, 1.0);
+    let lb_ws = 1.0 + 0.6 * lb_persp * (lb_s - 0.5);
+    let lb_rad = max(lb_wd * lb_fw * 0.5 * lb_ws * lb_ssh, 0.35);
+    let lb_ds = hypot(lb_dpx, lb_apx);
+
+    // Breakup: ragged lateral noise along the trajectory.
+    let lb_bk = clamp(param("breakup"), 0.0, 1.0);
+    if (lb_bk > 0.0001) {
+      let lb_bn = noise2(lb_t * 9.0 + 2.3, 1.7, 5.1) * 2.0 - 1.0;
+      lb_ds = max(lb_ds * (1.0 + lb_bk * 0.9 * lb_bn), 0.0);
+    }
+
+    // Fade Back / Fade Front over the trailing / leading halves.
+    let lb_fb = clamp(param("fade_back"), 0.0, 8.0);
+    let lb_ff = clamp(param("fade_front"), 0.0, 8.0);
+    let lb_fade = 1.0;
+    if (lb_s < 0.5) {
+      if (lb_fb > 0.0001) { lb_fade = pow(clamp(lb_s * 2.0, 0.0, 1.0), lb_fb); }
+    } else {
+      if (lb_ff > 0.0001) { lb_fade = pow(clamp((1.0 - lb_s) * 2.0, 0.0, 1.0), lb_ff); }
+    }
+
+    // Radial profile: bright core + soft halo governed by Softness.
+    let lb_soft = clamp(param("softness"), 0.0, 8.0);
+    let lb_rn = lb_ds / lb_rad;
+    let lb_tin = clamp(1.0 - lb_rn, 0.0, 1.0);
+    let lb_body = pow(lb_tin, max(0.25, 1.0 + 0.35 * lb_soft));
+    let lb_halo = exp(-lb_rn * lb_rn * max(0.35, 1.8 - 0.25 * lb_soft)) * 0.22;
+    let lb_prof = (lb_body + lb_halo) * lb_sa;
+
+    // Core/Edge color balance: 0 = edge dominant, 0.5 = even, 1 = core dominant.
+    let lb_cb = clamp(param("color_balance"), 0.0, 1.0);
+    let lb_cm = smoothstep(0.0, 1.0, clamp(lb_rn + 0.5 - lb_cb, 0.0, 1.0));
+    let lb_ecr = mix(param_r("core_color"), param_r("edge_color"), lb_cm);
+    let lb_ecg = mix(param_g("core_color"), param_g("edge_color"), lb_cm);
+    let lb_ecb = mix(param_b("core_color"), param_b("edge_color"), lb_cm);
+
+    let lb_int = lb_prof * lb_fade * clamp(param("brightness"), 0.0, 8.0);
+
+    // Atmosphere: dusty evolving noise modulation over the frame.
+    let lb_atm = clamp(param("atmosphere_amp"), 0.0, 4.0);
+    if (lb_atm > 0.0001) {
+      let lb_af = clamp(param("atmosphere_freq"), 0.1, 20.0);
+      let lb_ad = clamp(param("atmosphere_detail"), 0.0, 1.0);
+      let lb_as = max(param("atmosphere_seed"), 0.0);
+      let lb_asp = clamp(param("atmosphere_speed"), -20.0, 20.0);
+      let lb_at = time * lb_asp + lb_as;
+      let lb_a1 = noise3(lb_nx * lb_af * 0.5, lb_ny * lb_af * 0.5, lb_at, 31.7);
+      let lb_a2 = noise3(lb_nx * lb_af, lb_ny * lb_af, lb_at * 1.4 + 5.0, 77.1);
+      let lb_am = mix(lb_a1, lb_a2, lb_ad) * 2.0 - 1.0;
+      lb_int = lb_int * max(0.0, 1.0 + lb_atm * lb_am);
+    }
+
+    let lb_er = clamp(lb_ecr * lb_int, 0.0, 4.0);
+    let lb_eg = clamp(lb_ecg * lb_int, 0.0, 4.0);
+    let lb_eb = clamp(lb_ecb * lb_int, 0.0, 4.0);
+
+    let lb_allop = param_enum_is("opacity", "All Opaque");
+    let lb_beamonly = param_enum_is("combine", "Beam Only");
+    let lb_add = param_enum_is("combine", "Add");
+    let lb_aa = clamp(param("affect_alpha"), 0.0, 4.0);
+    let lb_la = clamp(max(lb_er, max(lb_eg, lb_eb)) * lb_aa, 0.0, 1.0);
+    let lb_sa0 = clamp(a, 0.0, 1.0);
+    let lb_si = lb_allop ? ((lb_sa0 > 0.00001) ? (1.0 / lb_sa0) : 0.0) : 1.0;
+    let lb_br = clamp(r * lb_si, 0.0, 1.0);
+    let lb_bg = clamp(g * lb_si, 0.0, 1.0);
+    let lb_bb = clamp(b * lb_si, 0.0, 1.0);
+    let lb_or = 0.0;
+    let lb_og = 0.0;
+    let lb_ob = 0.0;
+    let lb_oa = 1.0;
+    if (lb_beamonly) {
+      if (lb_allop) {
+        lb_or = clamp(lb_er, 0.0, 1.0);
+        lb_og = clamp(lb_eg, 0.0, 1.0);
+        lb_ob = clamp(lb_eb, 0.0, 1.0);
+        lb_oa = 1.0;
+      } else {
+        lb_or = clamp(lb_er, 0.0, lb_la);
+        lb_og = clamp(lb_eg, 0.0, lb_la);
+        lb_ob = clamp(lb_eb, 0.0, lb_la);
+        lb_oa = lb_la;
+      }
+    } else {
+      if (lb_add) {
+        lb_or = lb_br + lb_er;
+        lb_og = lb_bg + lb_eg;
+        lb_ob = lb_bb + lb_eb;
+      } else {
+        lb_or = lb_br + lb_er * (1.0 - lb_br);
+        lb_og = lb_bg + lb_eg * (1.0 - lb_bg);
+        lb_ob = lb_bb + lb_eb * (1.0 - lb_bb);
+      }
+      if (lb_allop) {
+        lb_oa = 1.0;
+        lb_or = clamp(lb_or, 0.0, 1.0);
+        lb_og = clamp(lb_og, 0.0, 1.0);
+        lb_ob = clamp(lb_ob, 0.0, 1.0);
+      } else {
+        lb_oa = clamp(lb_sa0 + lb_la, 0.0, 1.0);
+        lb_or = clamp(lb_or, 0.0, lb_oa);
+        lb_og = clamp(lb_og, 0.0, lb_oa);
+        lb_ob = clamp(lb_ob, 0.0, lb_oa);
+      }
+    }
+
+    if (input_available("mask")) {
+      let lb_mv = 1.0;
+      if (param_enum("mask_use") > 0.5) {
+        lb_mv = clamp(input_a("mask", x, y, 0.0, 0.0), 0.0, 1.0);
+      } else {
+        lb_mv = clamp(0.2126 * input_r("mask", x, y, 0.0, 0.0) + 0.7152 * input_g("mask", x, y, 0.0, 0.0) + 0.0722 * input_b("mask", x, y, 0.0, 0.0), 0.0, 1.0);
+      }
+      if (param_bool("invert_mask")) { lb_mv = 1.0 - lb_mv; }
+      lb_or = mix(lb_br, lb_or, lb_mv);
+      lb_og = mix(lb_bg, lb_og, lb_mv);
+      lb_ob = mix(lb_bb, lb_ob, lb_mv);
+      lb_oa = mix(lb_allop ? 1.0 : lb_sa0, lb_oa, lb_mv);
+    }
+    r = clamp(lb_or, 0.0, 1.0);
+    g = clamp(lb_og, 0.0, 1.0);
+    b = clamp(lb_ob, 0.0, 1.0);
+    a = clamp(lb_oa, 0.0, 1.0);
+  }
+}

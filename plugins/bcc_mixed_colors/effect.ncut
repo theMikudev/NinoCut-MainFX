@@ -1,0 +1,115 @@
+// BCC Mixed Colors - NinoCut MainFX (v3)
+// Clean-room color noise map generator from public Boris FX Continuum 2027 control docs.
+output rgba8;
+
+fn mc_blend(md, bb, ss) =
+  (md < 0.5) ? ss :
+  ((md < 1.5) ? clamp(bb + ss, 0.0, 1.0) :
+  ((md < 2.5) ? (1.0 - (1.0 - bb) * (1.0 - ss)) :
+  ((md < 3.5) ? (bb * ss) :
+  ((md < 4.5) ? ((bb < 0.5) ? (2.0 * bb * ss) : (1.0 - 2.0 * (1.0 - bb) * (1.0 - ss))) :
+  ((md < 5.5) ? min(bb, ss) :
+  ((md < 6.5) ? max(bb, ss) :
+  ((md < 7.5) ? ((ss < 0.5) ? (bb - (1.0 - 2.0 * ss) * bb * (1.0 - bb)) : (bb + (2.0 * ss - 1.0) * (sqrt(max(bb, 0.0)) - bb))) :
+  ((md < 8.5) ? ((ss < 0.5) ? (2.0 * bb * ss) : (1.0 - 2.0 * (1.0 - bb) * (1.0 - ss))) :
+  abs(bb - ss)))))))));
+
+// Three-level channel quantizer with a small continuous residual: distinct patches, gentle inner variation.
+fn mc_quant(vv) = (vv < 0.40) ? 0.08 : ((vv < 0.60) ? 0.50 : 0.92);
+
+shader {
+  let mc_sa = clamp(a, 0.0, 1.0);
+  let mc_opac = clamp(param("opacity"), 0.0, 100.0) / 100.0;
+  let mc_maskon = param_bool("source_alpha");
+  let mc_mode = param_enum("apply_mode");
+  let mc_amix = clamp(param("apply_mix"), 0.0, 100.0) / 100.0;
+
+  if (mc_opac <= 0.000001) {
+    // Neutral early-out: fully transparent opacity returns the source untouched.
+    r = clamp(r, 0.0, 1.0);
+    g = clamp(g, 0.0, 1.0);
+    b = clamp(b, 0.0, 1.0);
+    a = mc_sa;
+  } else if (mc_maskon && mc_sa <= 0.000001) {
+    // Source Alpha masking: transparent pixels stay transparent, no texture is generated.
+    r = 0.0;
+    g = 0.0;
+    b = 0.0;
+    a = 0.0;
+  } else {
+    let mc_inv = (mc_sa > 0.000001) ? 1.0 / mc_sa : 0.0;
+    let mc_sr = clamp(r * mc_inv, 0.0, 1.0);
+    let mc_sg = clamp(g * mc_inv, 0.0, 1.0);
+    let mc_sb = clamp(b * mc_inv, 0.0, 1.0);
+
+    // ---- Pattern coordinates: center, aspect-correct, rotate, scale, offset ----
+    let mc_w = max(width, 1.0);
+    let mc_h = max(height, 1.0);
+    let mc_nx = ((x + 0.5) / mc_w - 0.5) * (mc_w / mc_h);
+    let mc_ny = (y + 0.5) / mc_h - 0.5;
+    let mc_ang = radians(clamp(param("rotation"), -180.0, 180.0));
+    let mc_cos = cos(mc_ang);
+    let mc_sin = sin(mc_ang);
+    let mc_rx = mc_nx * mc_cos - mc_ny * mc_sin;
+    let mc_ry = mc_nx * mc_sin + mc_ny * mc_cos;
+    let mc_scx = clamp(param("scale_x"), 0.05, 8.0);
+    let mc_scy = param_bool("lock_to_scale_x") ? mc_scx : clamp(param("scale_y"), 0.05, 8.0);
+    let mc_bx = mc_rx * mc_scx + param_x("offset");
+    let mc_by = mc_ry * mc_scy + param_y("offset");
+
+    // ---- Detail / Coarseness / Mutation ----
+    let mc_det = clamp(param("detail"), 0.0, 100.0) / 100.0;
+    let mc_n = 1.0 + round(mc_det * 3.0);
+    let mc_z = clamp(param("mutation"), 0.0, 100.0) * 0.22;
+    let mc_seed = 13.7;
+    let mc_wamp = mc_det * 0.55;
+    let mc_wx = 0.0;
+    let mc_wy = 0.0;
+    if (mc_wamp > 0.0001) {
+      let mc_w1 = fbm3(mc_bx * 1.15 + 5.2, mc_by * 1.15 + 9.1, mc_z * 0.7 + 1.1, mc_seed + 31.0, 2.0) - 0.5;
+      let mc_w2 = fbm3(mc_bx * 1.15 + 17.4, mc_by * 1.15 + 2.6, mc_z * 0.7 + 6.3, mc_seed + 53.0, 2.0) - 0.5;
+      mc_wx = mc_w1 * 2.0 * mc_wamp;
+      mc_wy = mc_w2 * 2.0 * mc_wamp;
+    }
+    let mc_coarse = clamp(param("coarseness"), 0.0, 100.0) / 100.0;
+    let mc_freq = 0.85 + mc_coarse * 4.6;
+    let mc_ux = (mc_bx + mc_wx) * mc_freq;
+    let mc_uy = (mc_by + mc_wy) * mc_freq;
+
+    // Three independent 3D fractal fields, stretched around 0.5 into 0..1 and quantized into patches.
+    let mc_nr = fbm3(mc_ux + 4.1, mc_uy + 1.7, mc_z, mc_seed + 3.0, mc_n);
+    let mc_ng = fbm3(mc_ux + 19.3, mc_uy + 7.9, mc_z + 2.4, mc_seed + 17.0, mc_n);
+    let mc_nb = fbm3(mc_ux + 31.7, mc_uy + 23.1, mc_z + 4.8, mc_seed + 41.0, mc_n);
+    let mc_vr = clamp(0.5 + (mc_nr - 0.5) * 2.4, 0.0, 1.0);
+    let mc_vg = clamp(0.5 + (mc_ng - 0.5) * 2.4, 0.0, 1.0);
+    let mc_vb = clamp(0.5 + (mc_nb - 0.5) * 2.4, 0.0, 1.0);
+    let mc_qr = clamp(mc_quant(mc_vr) + 0.20 * (mc_vr - 0.5), 0.0, 1.0);
+    let mc_qg = clamp(mc_quant(mc_vg) + 0.20 * (mc_vg - 0.5), 0.0, 1.0);
+    let mc_qb = clamp(mc_quant(mc_vb) + 0.20 * (mc_vb - 0.5), 0.0, 1.0);
+
+    // Channel balances, brightness and contrast (straight RGB 0..1).
+    let mc_balr = clamp(param("red_balance"), 0.0, 200.0) / 100.0;
+    let mc_balg = clamp(param("green_balance"), 0.0, 200.0) / 100.0;
+    let mc_balb = clamp(param("blue_balance"), 0.0, 200.0) / 100.0;
+    let mc_bri = clamp(param("brightness"), -100.0, 100.0) / 100.0;
+    let mc_con = clamp(param("contrast"), 0.0, 400.0) / 100.0;
+    let mc_tr = clamp((clamp(mc_qr * mc_balr, 0.0, 1.0) - 0.5) * mc_con + 0.5 + mc_bri, 0.0, 1.0);
+    let mc_tg = clamp((clamp(mc_qg * mc_balg, 0.0, 1.0) - 0.5) * mc_con + 0.5 + mc_bri, 0.0, 1.0);
+    let mc_tb = clamp((clamp(mc_qb * mc_balb, 0.0, 1.0) - 0.5) * mc_con + 0.5 + mc_bri, 0.0, 1.0);
+
+    // Apply Mode blended with Normal by Apply Mix; texture strength weighted by Opacity and source alpha mask.
+    let mc_ar = mix(mc_tr, mc_blend(mc_mode, mc_sr, mc_tr), mc_amix);
+    let mc_ag = mix(mc_tg, mc_blend(mc_mode, mc_sg, mc_tg), mc_amix);
+    let mc_ab = mix(mc_tb, mc_blend(mc_mode, mc_sb, mc_tb), mc_amix);
+    let mc_mask = mc_maskon ? mc_sa : 1.0;
+    let mc_eff = mc_opac * mc_mask;
+    let mc_outr = clamp(mix(mc_sr, mc_ar, mc_eff), 0.0, 1.0);
+    let mc_outg = clamp(mix(mc_sg, mc_ag, mc_eff), 0.0, 1.0);
+    let mc_outb = clamp(mix(mc_sb, mc_ab, mc_eff), 0.0, 1.0);
+    let mc_aout = mc_maskon ? mc_sa : 1.0;
+    r = mc_outr * mc_aout;
+    g = mc_outg * mc_aout;
+    b = mc_outb * mc_aout;
+    a = mc_aout;
+  }
+}

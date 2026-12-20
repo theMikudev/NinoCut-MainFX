@@ -1,0 +1,94 @@
+// BCC+ Split Field - NinoCut MainFX (v3, clean-room)
+// Derived from the public Boris FX Continuum 2027 BCC+ Split Field docs: a rotatable split line
+// separates an in-focus side from a defocused side; Split view shows the split gradient.
+// Single pass: analytic signed line distance, 3x3 binomial (1-2-1) anisotropic bilinear blur, alpha preserved.
+output rgba8;
+
+shader {
+  let sf_view = param_enum_is("view", "Split");
+  let sf_mix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  let sf_gang = param_bool("blur_gang");
+  let sf_bx = clamp(param("blur_x"), 0.0, 100.0) / 100.0;
+  let sf_by = sf_gang ? sf_bx : clamp(param("blur_y"), 0.0, 100.0) / 100.0;
+  let sf_mind = max(min(width, height), 1.0);
+  let sf_rx = sf_bx * 0.09 * sf_mind;
+  let sf_ry = sf_by * 0.09 * sf_mind;
+
+  // Split line: signed distance s along the line normal (rotation 0 = vertical line, blurred side right).
+  let sf_ang = radians(clamp(param("rotation"), -180.0, 180.0));
+  let sf_nx = cos(sf_ang);
+  let sf_ny = sin(sf_ang);
+  let sf_px = param_x("position") * width;
+  let sf_py = param_y("position") * height;
+  let sf_s = (x + 0.5 - sf_px) * sf_nx + (y + 0.5 - sf_py) * sf_ny;
+  let sf_hw = 0.5 * (clamp(param("split_blur"), 0.0, 100.0) / 100.0) * 0.16 * sf_mind + 0.5;
+  let sf_m = smoothstep(-sf_hw, sf_hw, sf_s);
+
+  if (sf_view) {
+    // Diagnostic split gradient: white = blurred side, black = in-focus side, source alpha preserved.
+    let sf_va = clamp(a, 0.0, 1.0);
+    let sf_vm = clamp(sf_m, 0.0, 1.0);
+    r = sf_vm * sf_va;
+    g = sf_vm * sf_va;
+    b = sf_vm * sf_va;
+    a = sf_va;
+  } else if (sf_mix >= 0.9999) {
+    r = r;
+    g = g;
+    b = b;
+    a = a;
+  } else {
+    let sf_sa = clamp(a, 0.0, 1.0);
+    let sf_inva = (sf_sa > 0.000001) ? 1.0 / sf_sa : 0.0;
+    let sf_sr = clamp(r * sf_inva, 0.0, 1.0);
+    let sf_sg = clamp(g * sf_inva, 0.0, 1.0);
+    let sf_sb = clamp(b * sf_inva, 0.0, 1.0);
+
+    let sf_br = sf_sr;
+    let sf_bg = sf_sg;
+    let sf_bb = sf_sb;
+    let sf_ba = sf_sa;
+
+    // Defocus only where the split mask reaches the blurred side (saves 9 taps on the in-focus side).
+    if ((sf_m > 0.0001) && ((sf_rx + sf_ry) > 0.0001)) {
+      let sf_ar = 0.0;
+      let sf_ag = 0.0;
+      let sf_ab = 0.0;
+      let sf_aa = 0.0;
+      for (let sf_iy = 0.0; sf_iy < 3.0; sf_iy += 1.0) {
+        let sf_oy = (sf_iy - 1.0) * sf_ry;
+        let sf_wy = (sf_iy < 0.5) ? 1.0 : ((sf_iy < 1.5) ? 2.0 : 1.0);
+        for (let sf_ix = 0.0; sf_ix < 3.0; sf_ix += 1.0) {
+          let sf_ox = (sf_ix - 1.0) * sf_rx;
+          let sf_wx = (sf_ix < 0.5) ? 1.0 : ((sf_ix < 1.5) ? 2.0 : 1.0);
+          let sf_wk = sf_wx * sf_wy * 0.0625;
+          sf_ar += sf_wk * input_r("source", x + sf_ox, y + sf_oy, 1.0, 0.0);
+          sf_ag += sf_wk * input_g("source", x + sf_ox, y + sf_oy, 1.0, 0.0);
+          sf_ab += sf_wk * input_b("source", x + sf_ox, y + sf_oy, 1.0, 0.0);
+          sf_aa += sf_wk * input_a("source", x + sf_ox, y + sf_oy, 1.0, 0.0);
+        }
+      }
+      let sf_invb = (sf_aa > 0.000001) ? 1.0 / sf_aa : 0.0;
+      sf_br = clamp(sf_ar * sf_invb, 0.0, 1.0);
+      sf_bg = clamp(sf_ag * sf_invb, 0.0, 1.0);
+      sf_bb = clamp(sf_ab * sf_invb, 0.0, 1.0);
+      sf_ba = clamp(sf_aa, 0.0, 1.0);
+    }
+
+    // Straight-color blend of sharp and defocused sides by the split mask, then Mix with Original.
+    let sf_cr = clamp(mix(sf_sr, sf_br, sf_m), 0.0, 1.0);
+    let sf_cg = clamp(mix(sf_sg, sf_bg, sf_m), 0.0, 1.0);
+    let sf_cb = clamp(mix(sf_sb, sf_bb, sf_m), 0.0, 1.0);
+    let sf_ca = clamp(mix(sf_sa, sf_ba, sf_m), 0.0, 1.0);
+
+    let sf_fr = clamp(mix(sf_cr, sf_sr, sf_mix), 0.0, 1.0);
+    let sf_fg = clamp(mix(sf_cg, sf_sg, sf_mix), 0.0, 1.0);
+    let sf_fb = clamp(mix(sf_cb, sf_sb, sf_mix), 0.0, 1.0);
+    let sf_fa = clamp(mix(sf_ca, sf_sa, sf_mix), 0.0, 1.0);
+
+    r = sf_fr * sf_fa;
+    g = sf_fg * sf_fa;
+    b = sf_fb * sf_fa;
+    a = sf_fa;
+  }
+}

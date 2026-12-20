@@ -1,0 +1,167 @@
+// Magic Bullet Denoiser III - NinoCut MainFX clean-room remake (v3)
+// Clean-room spatial denoiser approximating the documented Denoise (Reduce Noise, Smooth Colors,
+// Preserve Details) and Sharpen (Amount, Radius) controls. 2 compact rgba32f passes (5-tap
+// edge-preserving cross + 5-tap wide cross) and final shader. No temporal or ML model.
+output rgba8;
+
+fn dn_luma(rr, gg, bb) = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
+fn dn_rw(lc, ln, sg) = exp(-0.5 * ((ln - lc) / sg) * ((ln - lc) / sg));
+
+// Pass 1: 5-tap cross bilateral filter on straight RGB (center + 4 neighbors at radius 1 px).
+// Range sigma grows with Reduce Noise (0.03 + 0.20*reduce_noise/100) for stronger smoothing.
+pass dn_bilateral : rgba32f {
+  let db_rn = clamp(param("reduce_noise"), 0.0, 100.0) / 100.0;
+  let db_sig = 0.03 + 0.20 * db_rn;
+
+  let db_ca = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+  let db_ci = (db_ca > 0.00001) ? 1.0 / db_ca : 0.0;
+  let db_cr = clamp(sample_r(0.0, 0.0) * db_ci, 0.0, 1.0);
+  let db_cg = clamp(sample_g(0.0, 0.0) * db_ci, 0.0, 1.0);
+  let db_cb = clamp(sample_b(0.0, 0.0) * db_ci, 0.0, 1.0);
+  let db_cl = dn_luma(db_cr, db_cg, db_cb);
+
+  let db_la = clamp(sample_a(-1.0, 0.0), 0.0, 1.0);
+  let db_li = (db_la > 0.00001) ? 1.0 / db_la : 0.0;
+  let db_lr = clamp(sample_r(-1.0, 0.0) * db_li, 0.0, 1.0);
+  let db_lg = clamp(sample_g(-1.0, 0.0) * db_li, 0.0, 1.0);
+  let db_lb = clamp(sample_b(-1.0, 0.0) * db_li, 0.0, 1.0);
+  let db_ll = dn_luma(db_lr, db_lg, db_lb);
+  let db_lw = 0.25 * dn_rw(db_cl, db_ll, db_sig);
+
+  let db_ra = clamp(sample_a(1.0, 0.0), 0.0, 1.0);
+  let db_ri = (db_ra > 0.00001) ? 1.0 / db_ra : 0.0;
+  let db_rr = clamp(sample_r(1.0, 0.0) * db_ri, 0.0, 1.0);
+  let db_rg = clamp(sample_g(1.0, 0.0) * db_ri, 0.0, 1.0);
+  let db_rb = clamp(sample_b(1.0, 0.0) * db_ri, 0.0, 1.0);
+  let db_rl = dn_luma(db_rr, db_rg, db_rb);
+  let db_rw = 0.25 * dn_rw(db_cl, db_rl, db_sig);
+
+  let db_ua = clamp(sample_a(0.0, -1.0), 0.0, 1.0);
+  let db_ui = (db_ua > 0.00001) ? 1.0 / db_ua : 0.0;
+  let db_ur = clamp(sample_r(0.0, -1.0) * db_ui, 0.0, 1.0);
+  let db_ug = clamp(sample_g(0.0, -1.0) * db_ui, 0.0, 1.0);
+  let db_ub = clamp(sample_b(0.0, -1.0) * db_ui, 0.0, 1.0);
+  let db_ul = dn_luma(db_ur, db_ug, db_ub);
+  let db_uw = 0.25 * dn_rw(db_cl, db_ul, db_sig);
+
+  let db_da = clamp(sample_a(0.0, 1.0), 0.0, 1.0);
+  let db_di = (db_da > 0.00001) ? 1.0 / db_da : 0.0;
+  let db_dr = clamp(sample_r(0.0, 1.0) * db_di, 0.0, 1.0);
+  let db_dg = clamp(sample_g(0.0, 1.0) * db_di, 0.0, 1.0);
+  let db_db = clamp(sample_b(0.0, 1.0) * db_di, 0.0, 1.0);
+  let db_dl = dn_luma(db_dr, db_dg, db_db);
+  let db_dw = 0.25 * dn_rw(db_cl, db_dl, db_sig);
+
+  let db_ws = 1.0 + db_lw + db_rw + db_uw + db_dw;
+  r = (db_cr + db_lr * db_lw + db_rr * db_rw + db_ur * db_uw + db_dr * db_dw) / db_ws;
+  g = (db_cg + db_lg * db_lw + db_rg * db_rw + db_ug * db_uw + db_dg * db_dw) / db_ws;
+  b = (db_cb + db_lb * db_lw + db_rb * db_rw + db_ub * db_uw + db_db * db_dw) / db_ws;
+  a = db_ws;
+}
+
+// Pass 2: 5-tap wide cross (center 0.4 + 4 bilinear neighbors 0.15) over pass 1.
+// Radius is 1 px below Reduce Noise 50 and 2 px at 50 and above.
+pass dn_wide : rgba32f {
+  let dw_rn = clamp(param("reduce_noise"), 0.0, 100.0) / 100.0;
+  let dw_rad = 1.0 + floor(dw_rn * 2.0);
+  let dw_cr = pass_r("dn_bilateral", 0.0, 0.0, 1.0, 0.0);
+  let dw_cg = pass_g("dn_bilateral", 0.0, 0.0, 1.0, 0.0);
+  let dw_cb = pass_b("dn_bilateral", 0.0, 0.0, 1.0, 0.0);
+  r = 0.4 * dw_cr
+    + 0.15 * (pass_r("dn_bilateral", -dw_rad, 0.0, 1.0, 0.0) + pass_r("dn_bilateral", dw_rad, 0.0, 1.0, 0.0)
+      + pass_r("dn_bilateral", 0.0, -dw_rad, 1.0, 0.0) + pass_r("dn_bilateral", 0.0, dw_rad, 1.0, 0.0));
+  g = 0.4 * dw_cg
+    + 0.15 * (pass_g("dn_bilateral", -dw_rad, 0.0, 1.0, 0.0) + pass_g("dn_bilateral", dw_rad, 0.0, 1.0, 0.0)
+      + pass_g("dn_bilateral", 0.0, -dw_rad, 1.0, 0.0) + pass_g("dn_bilateral", 0.0, dw_rad, 1.0, 0.0));
+  b = 0.4 * dw_cb
+    + 0.15 * (pass_b("dn_bilateral", -dw_rad, 0.0, 1.0, 0.0) + pass_b("dn_bilateral", dw_rad, 0.0, 1.0, 0.0)
+      + pass_b("dn_bilateral", 0.0, -dw_rad, 1.0, 0.0) + pass_b("dn_bilateral", 0.0, dw_rad, 1.0, 0.0));
+  a = 0.0;
+}
+
+shader {
+  let dn_sa = clamp(a, 0.0, 1.0);
+  let dn_inv = (dn_sa > 0.00001) ? 1.0 / dn_sa : 0.0;
+  let dn_sr = clamp(r * dn_inv, 0.0, 1.0);
+  let dn_sg = clamp(g * dn_inv, 0.0, 1.0);
+  let dn_sb = clamp(b * dn_inv, 0.0, 1.0);
+  let dn_rn = clamp(param("reduce_noise"), 0.0, 100.0) / 100.0;
+  let dn_sc = clamp(param("smooth_colors"), 0.0, 100.0) / 100.0;
+  let dn_pd = clamp(param("preserve_details"), 0.0, 100.0) / 100.0;
+  let dn_sh = clamp(param("sharpen_amount"), 0.0, 100.0) / 100.0;
+  let dn_rd = round(clamp(param("sharpen_radius"), 1.0, 8.0));
+
+  if ((dn_sa <= 0.00001) || ((dn_rn <= 0.0001) && (dn_sc <= 0.0001) && (dn_sh <= 0.0001))) {
+    // Neutral early-out: fully transparent pixel, or all spatial stages off, returns the source.
+    r = clamp(sample_r(0.0, 0.0), 0.0, 1.0);
+    g = clamp(sample_g(0.0, 0.0), 0.0, 1.0);
+    b = clamp(sample_b(0.0, 0.0), 0.0, 1.0);
+    a = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+  } else {
+    // 1) Edge-preserving base and wide smoothed color field.
+    let dn_br = pass_r("dn_bilateral", 0.0, 0.0, 0.0, 0.0);
+    let dn_bg = pass_g("dn_bilateral", 0.0, 0.0, 0.0, 0.0);
+    let dn_bb = pass_b("dn_bilateral", 0.0, 0.0, 0.0, 0.0);
+    let dn_wr = pass_r("dn_wide", 0.0, 0.0, 0.0, 0.0);
+    let dn_wg = pass_g("dn_wide", 0.0, 0.0, 0.0, 0.0);
+    let dn_wb = pass_b("dn_wide", 0.0, 0.0, 0.0, 0.0);
+
+    // 2) Reduce Noise: blend bilateral base toward wide pass (more wide at higher Reduce Noise).
+    let dn_cb = clamp(0.10 + 0.55 * dn_rn, 0.0, 0.70);
+    let dn_mr = mix(dn_br, dn_wr, dn_cb);
+    let dn_mg = mix(dn_bg, dn_wg, dn_cb);
+    let dn_mb = mix(dn_bb, dn_wb, dn_cb);
+
+    // 3) Smooth Colors: blend chroma toward the wide-pass chroma and trim residual chroma.
+    let dn_lm = dn_luma(dn_mr, dn_mg, dn_mb);
+    let dn_lw = dn_luma(dn_wr, dn_wg, dn_wb);
+    let dn_cw = clamp(dn_sc * 0.90, 0.0, 1.0);
+    let dn_fr = dn_lm + mix(dn_mr - dn_lm, dn_wr - dn_lw, dn_cw) * (1.0 - 0.15 * dn_sc);
+    let dn_fg = dn_lm + mix(dn_mg - dn_lm, dn_wg - dn_lw, dn_cw) * (1.0 - 0.15 * dn_sc);
+    let dn_fb = dn_lm + mix(dn_mb - dn_lm, dn_wb - dn_lw, dn_cw) * (1.0 - 0.15 * dn_sc);
+
+    // 4) Preserve Details: add back 75% * preserve_details of source detail lost by the bilateral pass.
+    let dn_pk = 0.75 * dn_pd;
+    if (dn_pk > 0.0001) {
+      dn_fr = dn_fr + (dn_sr - dn_br) * dn_pk;
+      dn_fg = dn_fg + (dn_sg - dn_bg) * dn_pk;
+      dn_fb = dn_fb + (dn_sb - dn_bb) * dn_pk;
+    }
+
+    // 5) Sharpen: 4-neighbor unsharp mask at rounded Sharpen Radius px, 1.6 * amount.
+    if (dn_sh > 0.0001) {
+      let dn_la = clamp(sample_a(-dn_rd, 0.0), 0.0, 1.0);
+      let dn_li = (dn_la > 0.00001) ? 1.0 / dn_la : 0.0;
+      let dn_lr = clamp(sample_r(-dn_rd, 0.0) * dn_li, 0.0, 1.0);
+      let dn_lg = clamp(sample_g(-dn_rd, 0.0) * dn_li, 0.0, 1.0);
+      let dn_lb = clamp(sample_b(-dn_rd, 0.0) * dn_li, 0.0, 1.0);
+      let dn_ra = clamp(sample_a(dn_rd, 0.0), 0.0, 1.0);
+      let dn_ri = (dn_ra > 0.00001) ? 1.0 / dn_ra : 0.0;
+      let dn_rr = clamp(sample_r(dn_rd, 0.0) * dn_ri, 0.0, 1.0);
+      let dn_rg = clamp(sample_g(dn_rd, 0.0) * dn_ri, 0.0, 1.0);
+      let dn_rb = clamp(sample_b(dn_rd, 0.0) * dn_ri, 0.0, 1.0);
+      let dn_ua = clamp(sample_a(0.0, -dn_rd), 0.0, 1.0);
+      let dn_ui = (dn_ua > 0.00001) ? 1.0 / dn_ua : 0.0;
+      let dn_ur = clamp(sample_r(0.0, -dn_rd) * dn_ui, 0.0, 1.0);
+      let dn_ug = clamp(sample_g(0.0, -dn_rd) * dn_ui, 0.0, 1.0);
+      let dn_ub = clamp(sample_b(0.0, -dn_rd) * dn_ui, 0.0, 1.0);
+      let dn_da = clamp(sample_a(0.0, dn_rd), 0.0, 1.0);
+      let dn_di = (dn_da > 0.00001) ? 1.0 / dn_da : 0.0;
+      let dn_dr = clamp(sample_r(0.0, dn_rd) * dn_di, 0.0, 1.0);
+      let dn_dg = clamp(sample_g(0.0, dn_rd) * dn_di, 0.0, 1.0);
+      let dn_db = clamp(sample_b(0.0, dn_rd) * dn_di, 0.0, 1.0);
+      let dn_ar = 0.25 * (dn_lr + dn_rr + dn_ur + dn_dr);
+      let dn_ag = 0.25 * (dn_lg + dn_rg + dn_ug + dn_dg);
+      let dn_ab = 0.25 * (dn_lb + dn_rb + dn_ub + dn_db);
+      let dn_sk = 1.6 * dn_sh;
+      dn_fr = dn_fr + (dn_sr - dn_ar) * dn_sk;
+      dn_fg = dn_fg + (dn_sg - dn_ag) * dn_sk;
+      dn_fb = dn_fb + (dn_sb - dn_ab) * dn_sk;
+    }
+
+    r = clamp(clamp(dn_fr, 0.0, 1.0) * dn_sa, 0.0, 1.0);
+    g = clamp(clamp(dn_fg, 0.0, 1.0) * dn_sa, 0.0, 1.0);
+    b = clamp(clamp(dn_fb, 0.0, 1.0) * dn_sa, 0.0, 1.0);
+    a = dn_sa;
+  }
+}

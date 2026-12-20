@@ -1,0 +1,188 @@
+// Quantum - NinoCut MainFX (v3) clean-room remake of Universe | Blurs and Glows | Quantum.
+// Three 2-tap streak glows toward Position + shimmer fractal + 2-tap post glow + inner glow + mask.
+output rgba8;
+
+fn uq_a(px, py) = input_a("source", px, py, 0.0, 0.0);
+fn uq_ur(px, py) = (uq_a(px, py) > 0.0001) ? clamp(input_r("source", px, py, 0.0, 0.0) / uq_a(px, py), 0.0, 1.0) : 0.0;
+fn uq_ug(px, py) = (uq_a(px, py) > 0.0001) ? clamp(input_g("source", px, py, 0.0, 0.0) / uq_a(px, py), 0.0, 1.0) : 0.0;
+fn uq_ub(px, py) = (uq_a(px, py) > 0.0001) ? clamp(input_b("source", px, py, 0.0, 0.0) / uq_a(px, py), 0.0, 1.0) : 0.0;
+fn uq_lum(px, py) = 0.2126 * uq_ur(px, py) + 0.7152 * uq_ug(px, py) + 0.0722 * uq_ub(px, py);
+fn uq_light(px, py) = 0.5 * (max(uq_ur(px, py), max(uq_ug(px, py), uq_ub(px, py))) + min(uq_ur(px, py), min(uq_ug(px, py), uq_ub(px, py))));
+fn uq_chan(px, py) =
+  (param_enum("input_channel") < 0.5) ? clamp(uq_a(px, py), 0.0, 1.0) :
+  (param_enum("input_channel") < 1.5) ? uq_lum(px, py) :
+  (param_enum("input_channel") < 2.5) ? uq_light(px, py) :
+  (param_enum("input_channel") < 3.5) ? uq_ur(px, py) :
+  (param_enum("input_channel") < 4.5) ? uq_ug(px, py) : uq_ub(px, py);
+fn uq_thr() = clamp(param("threshold"), 0.0, 100.0) / 100.0;
+fn uq_soft() = clamp(param("threshold_softness"), 0.0, 100.0) / 100.0 * 0.5 + clamp(param("threshold_blur"), 0.0, 100.0) / 100.0 * 0.2;
+fn uq_lo() = max(uq_thr() - uq_soft(), 0.0);
+fn uq_hi() = min(uq_thr() + uq_soft(), 1.0);
+fn uq_em(px, py) = (uq_hi() - uq_lo() > 0.0001) ? smoothstep(uq_lo(), uq_hi(), uq_chan(px, py)) : ((uq_chan(px, py) >= uq_thr()) ? 1.0 : 0.0);
+fn uq_pto() = clamp(param("postglow_threshold"), 0.0, 100.0) / 100.0;
+fn uq_pem(px, py) = smoothstep(max(uq_pto() - 0.15, 0.0), min(uq_pto() + 0.15, 1.0), uq_chan(px, py));
+fn uq_ito() = uq_pto() * (1.0 - clamp(param("inner_radius"), 0.0, 100.0) / 100.0 * 0.8);
+fn uq_iem(px, py) = smoothstep(max(uq_ito() - 0.15, 0.0), min(uq_ito() + 0.15, 1.0), uq_chan(px, py));
+fn uq_ramp(w, c0, c1, c2) = (w < 0.5) ? mix(c0, c1, w * 2.0) : mix(c1, c2, (w - 0.5) * 2.0);
+fn uq_bl(b, s, md) =
+  (md < 0.5) ? clamp(b + s - b * s, 0.0, 1.0) :
+  (md < 1.5) ? clamp(b + s, 0.0, 1.0) :
+  (md < 2.5) ? clamp(s + b * (1.0 - s), 0.0, 1.0) :
+  (md < 3.5) ? max(b, s) :
+  ((b < 0.5) ? clamp(2.0 * b * s, 0.0, 1.0) : clamp(1.0 - 2.0 * (1.0 - b) * (1.0 - s), 0.0, 1.0));
+
+shader {
+  let uq_op = clamp(param("quantum_opacity"), 0.0, 100.0) / 100.0;
+  let uq_sop = clamp(param("source_opacity"), 0.0, 100.0) / 100.0;
+  let uq_pg_mix = clamp(param("postglow_mix"), 0.0, 100.0) / 100.0;
+  let uq_in_mix = clamp(param("inner_mix"), 0.0, 100.0) / 100.0;
+  let uq_use_mask = param_bool("use_mask");
+  let uq_show = param_bool("show_masked_area");
+  if (uq_op <= 0.00001 && uq_pg_mix <= 0.00001 && uq_in_mix <= 0.00001 && !uq_show) {
+    r = sample_r(0.0, 0.0) * uq_sop;
+    g = sample_g(0.0, 0.0) * uq_sop;
+    b = sample_b(0.0, 0.0) * uq_sop;
+    a = sample_a(0.0, 0.0) * uq_sop;
+  } else {
+    let uq_bl = clamp(param("boost_light"), 0.0, 100.0) / 100.0 * 1.5;
+    let uq_px = param_x("position") * width;
+    let uq_py = param_y("position") * height;
+    let uq_dx = uq_px - x;
+    let uq_dy = uq_py - y;
+    let uq_dist = max(hypot(uq_dx, uq_dy), 0.001);
+    let uq_ux = uq_dx / uq_dist;
+    let uq_uy = uq_dy / uq_dist;
+    let uq_ray = atan2(y - uq_py, x - uq_px);
+
+    // Shimmer: looped fractal modulation over the ray direction (periodic cos/sin coordinates).
+    let uq_loop = max(clamp(param("shimmer_loop"), 0.05, 30.0), 0.05);
+    let uq_lp = fract(time / uq_loop);
+    let uq_sm_amt = clamp(param("shimmer_amount"), 0.0, 100.0) / 100.0;
+    let uq_sm_scl = clamp(param("shimmer_scale"), 0.1, 20.0);
+    let uq_sm_cx = clamp(round(param("shimmer_complexity")), 1.0, 5.0);
+    let uq_sm_spd = clamp(param("shimmer_speed"), 0.0, 400.0);
+    let uq_sh = noise3(cos(uq_ray) * uq_sm_scl * 1.7, sin(uq_ray) * uq_sm_scl * 1.7, uq_lp * uq_sm_spd * 0.03 + uq_sm_cx * 1.91, 7.0);
+    let uq_shf = 1.0 + (uq_sh * 2.0 - 1.0) * uq_sm_amt;
+    let uq_shint = 1.0 + (uq_sh * 2.0 - 1.0) * uq_sm_amt * 0.6;
+    let uq_tb = clamp(param("threshold_blur"), 0.0, 100.0) / 100.0 * 0.22;
+    let uq_slen = clamp(param("streak_length"), -100.0, 100.0) / 100.0;
+    let uq_reach = uq_slen * 0.75 * max(width, height) * uq_shf;
+
+    let uq_gr = 0.0;
+    let uq_gg = 0.0;
+    let uq_gb = 0.0;
+
+    // Glow 1: two nearest streak taps.
+    if (param_bool("glow1_enable")) {
+      let uq_l1 = clamp(param("glow1_length"), 0.0, 100.0) / 100.0;
+      let uq_i1 = clamp(param("glow1_intensity"), 0.0, 100.0) / 100.0 * 1.4;
+      let uq_r1 = uq_reach * uq_l1;
+      let uq_a1 = uq_em(x + uq_ux * uq_r1 * (0.38 - uq_tb), y + uq_uy * uq_r1 * (0.38 - uq_tb));
+      let uq_b1 = uq_em(x + uq_ux * uq_r1 * (0.80 + uq_tb), y + uq_uy * uq_r1 * (0.80 + uq_tb));
+      let uq_w1 = uq_a1 * 0.62 + uq_b1 * 0.38;
+      let uq_k1 = uq_w1 * uq_i1 * uq_shint;
+      uq_gr += uq_k1 * uq_ramp(uq_w1, param_r("glow1_shadows"), param_r("glow1_midtones"), param_r("glow1_highlights"));
+      uq_gg += uq_k1 * uq_ramp(uq_w1, param_g("glow1_shadows"), param_g("glow1_midtones"), param_g("glow1_highlights"));
+      uq_gb += uq_k1 * uq_ramp(uq_w1, param_b("glow1_shadows"), param_b("glow1_midtones"), param_b("glow1_highlights"));
+    }
+    // Glow 2: two nearest streak taps.
+    if (param_bool("glow2_enable")) {
+      let uq_l2 = clamp(param("glow2_length"), 0.0, 100.0) / 100.0;
+      let uq_i2 = clamp(param("glow2_intensity"), 0.0, 100.0) / 100.0 * 1.4;
+      let uq_r2 = uq_reach * uq_l2;
+      let uq_a2 = uq_em(x + uq_ux * uq_r2 * (0.38 - uq_tb), y + uq_uy * uq_r2 * (0.38 - uq_tb));
+      let uq_b2 = uq_em(x + uq_ux * uq_r2 * (0.80 + uq_tb), y + uq_uy * uq_r2 * (0.80 + uq_tb));
+      let uq_w2 = uq_a2 * 0.62 + uq_b2 * 0.38;
+      let uq_k2 = uq_w2 * uq_i2 * uq_shint;
+      uq_gr += uq_k2 * uq_ramp(uq_w2, param_r("glow2_shadows"), param_r("glow2_midtones"), param_r("glow2_highlights"));
+      uq_gg += uq_k2 * uq_ramp(uq_w2, param_g("glow2_shadows"), param_g("glow2_midtones"), param_g("glow2_highlights"));
+      uq_gb += uq_k2 * uq_ramp(uq_w2, param_b("glow2_shadows"), param_b("glow2_midtones"), param_b("glow2_highlights"));
+    }
+    // Glow 3: two nearest streak taps.
+    if (param_bool("glow3_enable")) {
+      let uq_l3 = clamp(param("glow3_length"), 0.0, 100.0) / 100.0;
+      let uq_i3 = clamp(param("glow3_intensity"), 0.0, 100.0) / 100.0 * 1.4;
+      let uq_r3 = uq_reach * uq_l3;
+      let uq_a3 = uq_em(x + uq_ux * uq_r3 * (0.38 - uq_tb), y + uq_uy * uq_r3 * (0.38 - uq_tb));
+      let uq_b3 = uq_em(x + uq_ux * uq_r3 * (0.80 + uq_tb), y + uq_uy * uq_r3 * (0.80 + uq_tb));
+      let uq_w3 = uq_a3 * 0.62 + uq_b3 * 0.38;
+      let uq_k3 = uq_w3 * uq_i3 * uq_shint;
+      uq_gr += uq_k3 * uq_ramp(uq_w3, param_r("glow3_shadows"), param_r("glow3_midtones"), param_r("glow3_highlights"));
+      uq_gg += uq_k3 * uq_ramp(uq_w3, param_g("glow3_shadows"), param_g("glow3_midtones"), param_g("glow3_highlights"));
+      uq_gb += uq_k3 * uq_ramp(uq_w3, param_b("glow3_shadows"), param_b("glow3_midtones"), param_b("glow3_highlights"));
+    }
+    uq_gr = uq_gr * uq_bl;
+    uq_gg = uq_gg * uq_bl;
+    uq_gb = uq_gb * uq_bl;
+
+    // Post glow: two-tap bloom on post-threshold highlights; inner glow: one threshold-lowered center tap.
+    let uq_pr = clamp(param("postglow_radius"), 0.0, 100.0) / 100.0 * 0.04 * max(width, height) * (0.6 + 0.4 * uq_shf);
+    let uq_p0 = uq_pem(x, y);
+    let uq_p1 = uq_pem(x + uq_pr, y + uq_pr * 0.5);
+    let uq_pw = (0.65 * uq_p0 + 0.35 * uq_p1) * uq_pg_mix * uq_shint;
+    let uq_iw = uq_iem(x, y) * uq_in_mix;
+    let uq_ir = param_r("inner_color") * uq_iw;
+    let uq_ig = param_g("inner_color") * uq_iw;
+    let uq_ib = param_b("inner_color") * uq_iw;
+
+    // Mask: elliptical/rectangular spot with rotation, link, feather and invert.
+    let uq_mw = 1.0;
+    if (uq_use_mask) {
+      let uq_mx = param_x("mask_position") * width;
+      let uq_my = param_y("mask_position") * height;
+      let uq_mdx = x - uq_mx;
+      let uq_mdy = y - uq_my;
+      let uq_ma = radians(clamp(param("mask_rotation"), -360.0, 360.0));
+      let uq_mrx = uq_mdx * cos(uq_ma) + uq_mdy * sin(uq_ma);
+      let uq_mry = -uq_mdx * sin(uq_ma) + uq_mdy * cos(uq_ma);
+      let uq_mwv = clamp(param("mask_width"), 0.0, 200.0);
+      let uq_mhv = param_bool("link_width_height") ? uq_mwv : clamp(param("mask_height"), 0.0, 200.0);
+      let uq_mhw = max(uq_mwv / 100.0 * width * 0.5, 0.5);
+      let uq_mhh = max(uq_mhv / 100.0 * height * 0.5, 0.5);
+      let uq_md = (param_enum("mask_shape") < 0.5) ? hypot(uq_mrx / uq_mhw, uq_mry / uq_mhh) : max(abs(uq_mrx) / uq_mhw, abs(uq_mry) / uq_mhh);
+      let uq_mf = clamp(param("mask_feather"), 0.0, 100.0) / 100.0 * 0.85;
+      if (uq_mf > 0.001) {
+        uq_mw = 1.0 - smoothstep(1.0 - uq_mf, 1.0 + uq_mf, uq_md);
+      } else {
+        uq_mw = (uq_md <= 1.0) ? 1.0 : 0.0;
+      }
+      if (param_bool("invert_mask")) { uq_mw = 1.0 - uq_mw; }
+    }
+    let uq_m = uq_use_mask ? uq_mw : 1.0;
+
+    let uq_glr = (uq_gr * uq_m + (0.92 * uq_pw + uq_ir) * uq_m);
+    let uq_glg = (uq_gg * uq_m + (0.92 * uq_pw + uq_ig) * uq_m);
+    let uq_glb = (uq_gb * uq_m + (0.92 * uq_pw + uq_ib) * uq_m);
+    let uq_gop = uq_op + (1.0 - uq_op) * max(uq_pg_mix, uq_in_mix);
+    let uq_sr = sample_r(0.0, 0.0);
+    let uq_sg = sample_g(0.0, 0.0);
+    let uq_sb = sample_b(0.0, 0.0);
+    let uq_sa = sample_a(0.0, 0.0);
+    let uq_br = clamp(uq_sr * uq_sop, 0.0, 1.0);
+    let uq_bg = clamp(uq_sg * uq_sop, 0.0, 1.0);
+    let uq_bb = clamp(uq_sb * uq_sop, 0.0, 1.0);
+    let uq_ba = clamp(uq_sa * uq_sop, 0.0, 1.0);
+    let uq_xr = clamp(uq_glr * uq_gop, 0.0, 1.0);
+    let uq_xg = clamp(uq_glg * uq_gop, 0.0, 1.0);
+    let uq_xb = clamp(uq_glb * uq_gop, 0.0, 1.0);
+    let uq_xa = clamp(max(uq_xr, max(uq_xg, uq_xb)), 0.0, 1.0);
+    let uq_md = param_enum("blend_mode");
+    let uq_or = uq_bl(uq_br, uq_xr, uq_md);
+    let uq_og = uq_bl(uq_bg, uq_xg, uq_md);
+    let uq_ob = uq_bl(uq_bb, uq_xb, uq_md);
+    let uq_oa = (uq_md > 1.5 && uq_md < 2.5) ? clamp(uq_xa + uq_ba * (1.0 - uq_xa), 0.0, 1.0) : clamp(uq_ba + uq_xa * (1.0 - uq_ba), 0.0, 1.0);
+    uq_or = min(uq_or, uq_oa);
+    uq_og = min(uq_og, uq_oa);
+    uq_ob = min(uq_ob, uq_oa);
+    if (uq_show) {
+      let uq_t = clamp(uq_m * (uq_use_mask ? 1.0 : 0.5), 0.0, 1.0) * 0.65;
+      uq_or = mix(uq_or, max(uq_or, 0.85 * uq_oa), uq_t);
+      uq_og = mix(uq_og, uq_og * 0.25, uq_t);
+      uq_ob = mix(uq_ob, uq_ob * 0.25, uq_t);
+    }
+    r = uq_or;
+    g = uq_og;
+    b = uq_ob;
+    a = uq_oa;
+  }
+}

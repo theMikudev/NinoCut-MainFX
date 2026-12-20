@@ -1,0 +1,168 @@
+// CSU MapLine - NinoCut MainFX (v3, clean-room)
+// Spherical (equirectangular) great-circle line with angular thickness, caps,
+// dashes, Start At / End At percentages and source compositing.
+// Zero source taps for line geometry (implicit centre pixel only).
+// Early-outs: zero opacity/colour alpha, degenerate endpoints, or pixel farther
+// than half the line thickness from the great-circle plane.
+output rgba8;
+
+shader {
+  let ml_vis = clamp(param("opacity"), 0.0, 100.0) * 0.01;
+  let ml_cr = clamp(param_r("color"), 0.0, 1.0);
+  let ml_cg = clamp(param_g("color"), 0.0, 1.0);
+  let ml_cb = clamp(param_b("color"), 0.0, 1.0);
+  let ml_ca = clamp(param_a("color"), 0.0, 1.0);
+  ml_vis = ml_vis * ml_ca;
+  let ml_comp = param_bool("composite_with_original");
+
+  // Defaults: source pass-through (composite on) or transparent black (off).
+  let ml_or = ml_comp ? clamp(r, 0.0, 1.0) : 0.0;
+  let ml_og = ml_comp ? clamp(g, 0.0, 1.0) : 0.0;
+  let ml_ob = ml_comp ? clamp(b, 0.0, 1.0) : 0.0;
+  let ml_oa = ml_comp ? clamp(a, 0.0, 1.0) : 0.0;
+
+  if (ml_vis > 0.0001) {
+    // Angular endpoints -> unit sphere vectors.
+    let ml_slon = radians(param_x("start_point"));
+    let ml_slat = radians(clamp(param_y("start_point"), -90.0, 90.0));
+    let ml_elon = radians(param_x("end_point"));
+    let ml_elat = radians(clamp(param_y("end_point"), -90.0, 90.0));
+    let ml_sx = cos(ml_slat) * cos(ml_slon);
+    let ml_sy = sin(ml_slat);
+    let ml_sz = cos(ml_slat) * sin(ml_slon);
+    let ml_ex = cos(ml_elat) * cos(ml_elon);
+    let ml_ey = sin(ml_elat);
+    let ml_ez = cos(ml_elat) * sin(ml_elon);
+
+    // Great-circle normal N = normalize(S x E); chord 0 for coincident/antipodal endpoints.
+    let ml_nx = ml_sy * ml_ez - ml_sz * ml_ey;
+    let ml_ny = ml_sz * ml_ex - ml_sx * ml_ez;
+    let ml_nz = ml_sx * ml_ey - ml_sy * ml_ex;
+    let ml_chord = sqrt(ml_nx * ml_nx + ml_ny * ml_ny + ml_nz * ml_nz);
+    if (ml_chord > 0.00001) {
+      let ml_nnx = ml_nx / ml_chord;
+      let ml_nny = ml_ny / ml_chord;
+      let ml_nnz = ml_nz / ml_chord;
+      let ml_sdot = clamp(ml_sx * ml_ex + ml_sy * ml_ey + ml_sz * ml_ez, -1.0, 1.0);
+      let ml_om = atan2(ml_chord, ml_sdot);
+      let ml_tot = degrees(ml_om);
+      // Tangent at S toward E: e2 = N x S.
+      let ml_e2x = ml_nny * ml_sz - ml_nnz * ml_sy;
+      let ml_e2y = ml_nnz * ml_sx - ml_nnx * ml_sz;
+      let ml_e2z = ml_nnx * ml_sy - ml_nny * ml_sx;
+
+      let ml_half = clamp(param("thickness"), 0.05, 30.0) * 0.5;
+      // sin(half + 0.5 deg margin): early-out threshold for perpendicular distance.
+      let ml_sinh = sin(radians(min(ml_half + 0.5, 89.0)));
+
+      // Equirectangular pixel centre -> longitude/latitude -> unit sphere vector.
+      let ml_lon = radians(((x + 0.5) / max(width, 1.0) * 2.0 - 1.0) * 180.0);
+      let ml_lat = radians((0.5 - (y + 0.5) / max(height, 1.0)) * 90.0);
+      let ml_px = cos(ml_lat) * cos(ml_lon);
+      let ml_py = sin(ml_lat);
+      let ml_pz = cos(ml_lat) * sin(ml_lon);
+
+      // Signed perpendicular offset from the great-circle plane (sin of angular distance).
+      let ml_pdn = ml_px * ml_nnx + ml_py * ml_nny + ml_pz * ml_nnz;
+      if (abs(ml_pdn) < ml_sinh) {
+        let ml_ddeg = degrees(asin(clamp(abs(ml_pdn), 0.0, 1.0)));
+        let ml_ps = ml_px * ml_sx + ml_py * ml_sy + ml_pz * ml_sz;
+        let ml_p2 = ml_px * ml_e2x + ml_py * ml_e2y + ml_pz * ml_e2z;
+        // Along-arc angular coordinate from S toward E, in degrees.
+        let ml_sdeg = degrees(atan2(ml_p2, ml_ps));
+
+        let ml_sat = clamp(param("start_at"), 0.0, 100.0) * 0.01;
+        let ml_eat = clamp(param("end_at"), 0.0, 100.0) * 0.01;
+        let ml_lo = min(ml_sat, ml_eat) * ml_tot;
+        let ml_hi = max(ml_sat, ml_eat) * ml_tot;
+
+        let ml_round = param_enum_is("line_caps", "Round Cap");
+        let ml_proj = param_enum_is("line_caps", "Projecting Cap");
+        let ml_ext = (ml_round || ml_proj) ? ml_half : 0.0;
+
+        // Dashes: length in degrees includes the gap; anchored at Start Point; phase in % of length.
+        let ml_dash = clamp(param("dash_length"), 0.0, 90.0);
+        let ml_gap = clamp(param("gap"), 0.0, 95.0) * 0.01;
+        let ml_phase = clamp(param("phase"), 0.0, 100.0) * 0.01;
+        let ml_on = (1.0 > 0.0);
+        if (ml_dash > 0.0001) {
+          let ml_u = mod(ml_sdeg - ml_phase * ml_dash, ml_dash);
+          ml_on = (ml_u < ml_dash * (1.0 - ml_gap));
+        }
+
+        let ml_cov = 0.0;
+        if (ml_on) {
+          let ml_dist = ml_ddeg;
+          let ml_in = (1.0 > 2.0);
+          if (ml_sdeg < ml_lo) {
+            if (ml_round) {
+              // Round cap around the lo endpoint on the unit sphere.
+              let ml_clr = cos(radians(ml_lo));
+              let ml_slr = sin(radians(ml_lo));
+              let ml_ccx = ml_clr * ml_sx + ml_slr * ml_e2x;
+              let ml_ccy = ml_clr * ml_sy + ml_slr * ml_e2y;
+              let ml_ccz = ml_clr * ml_sz + ml_slr * ml_e2z;
+              let ml_dc = clamp(ml_px * ml_ccx + ml_py * ml_ccy + ml_pz * ml_ccz, -1.0, 1.0);
+              ml_dist = degrees(acos(ml_dc));
+              ml_in = (1.0 > 0.0);
+            } else if (ml_proj) {
+              ml_in = (ml_sdeg >= ml_lo - ml_ext);
+            }
+          } else if (ml_sdeg > ml_hi) {
+            if (ml_round) {
+              // Round cap around the hi endpoint on the unit sphere.
+              let ml_chr = cos(radians(ml_hi));
+              let ml_shr = sin(radians(ml_hi));
+              let ml_cdx = ml_chr * ml_sx + ml_shr * ml_e2x;
+              let ml_cdy = ml_chr * ml_sy + ml_shr * ml_e2y;
+              let ml_cdz = ml_chr * ml_sz + ml_shr * ml_e2z;
+              let ml_dc2 = clamp(ml_px * ml_cdx + ml_py * ml_cdy + ml_pz * ml_cdz, -1.0, 1.0);
+              ml_dist = degrees(acos(ml_dc2));
+              ml_in = (1.0 > 0.0);
+            } else if (ml_proj) {
+              ml_in = (ml_sdeg <= ml_hi + ml_ext);
+            }
+          } else {
+            ml_in = (1.0 > 0.0);
+          }
+
+          if (ml_in) {
+            // Edge width: hardness 100% = anti-aliased hard edge; 0% = feather from centre to edge.
+            let ml_hard = clamp(param("hardness"), 0.0, 100.0) * 0.01;
+            let ml_aapx = max((360.0 / max(width, 1.0)) * max(cos(ml_lat), 0.0), 180.0 / max(height, 1.0));
+            let ml_edge = max(ml_half * (1.0 - ml_hard), 0.75 * ml_aapx);
+            let ml_edgec = min(ml_edge, ml_half);
+            if (ml_dist < ml_half) {
+              ml_cov = 1.0 - smoothstep(ml_half - ml_edgec, ml_half, ml_dist);
+            }
+          }
+        }
+
+        // Premultiplied line layer over source (composite on) or transparent black (off).
+        let ml_la = clamp(ml_cov * ml_vis, 0.0, 1.0);
+        if (ml_la > 0.0001) {
+          let ml_lr = ml_cr * ml_la;
+          let ml_lg = ml_cg * ml_la;
+          let ml_lb = ml_cb * ml_la;
+          if (ml_comp) {
+            let ml_ik = 1.0 - ml_la;
+            ml_or = clamp(ml_lr + ml_or * ml_ik, 0.0, 1.0);
+            ml_og = clamp(ml_lg + ml_og * ml_ik, 0.0, 1.0);
+            ml_ob = clamp(ml_lb + ml_ob * ml_ik, 0.0, 1.0);
+            ml_oa = clamp(ml_la + ml_oa * ml_ik, 0.0, 1.0);
+          } else {
+            ml_or = clamp(ml_lr, 0.0, 1.0);
+            ml_og = clamp(ml_lg, 0.0, 1.0);
+            ml_ob = clamp(ml_lb, 0.0, 1.0);
+            ml_oa = ml_la;
+          }
+        }
+      }
+    }
+  }
+
+  r = clamp(ml_or, 0.0, 1.0);
+  g = clamp(ml_og, 0.0, 1.0);
+  b = clamp(ml_ob, 0.0, 1.0);
+  a = clamp(ml_oa, 0.0, 1.0);
+}

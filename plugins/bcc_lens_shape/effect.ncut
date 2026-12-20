@@ -1,0 +1,354 @@
+// BCC Lens Shape - NinoCut MainFX (v3, clean-room)
+// Vendor reference: Boris FX Continuum 2027, BCC Blur category.
+// Compact single shader: optional iris_shape image supplies weights for 1 center + 8 perimeter
+// nearest source taps; optional z_map depth probe; no bilinear filtering.
+output rgba8;
+
+fn ls_cosd(k) =
+  (k < 1.5) ? 1.0 : ((k < 2.5) ? 0.70710678 : ((k < 3.5) ? 0.0 : ((k < 4.5) ? -0.70710678 :
+  ((k < 5.5) ? -1.0 : ((k < 6.5) ? -0.70710678 : ((k < 7.5) ? 0.0 : 0.70710678))))));
+
+fn ls_sind(k) =
+  (k < 1.5) ? 0.0 : ((k < 2.5) ? 0.70710678 : ((k < 3.5) ? 1.0 : ((k < 4.5) ? 0.70710678 :
+  ((k < 5.5) ? 0.0 : ((k < 6.5) ? -0.70710678 : ((k < 7.5) ? -1.0 : -0.70710678))))));
+
+// Clean-room 12-mode apply math: base = source, top = filtered result.
+fn ls_blend(base, top, mode) =
+  (mode < 0.5) ? top :
+  ((mode < 1.5) ? base + top :
+  ((mode < 2.5) ? 1.0 - (1.0 - base) * (1.0 - top) :
+  ((mode < 3.5) ? base * top :
+  ((mode < 4.5) ? ((base < 0.5) ? 2.0 * base * top : 1.0 - 2.0 * (1.0 - base) * (1.0 - top)) :
+  ((mode < 5.5) ? min(base, top) :
+  ((mode < 6.5) ? max(base, top) :
+  ((mode < 7.5) ? abs(base - top) :
+  ((mode < 8.5) ? (1.0 - 2.0 * top) * base * base + 2.0 * top * base :
+  ((mode < 9.5) ? ((top < 0.5) ? 2.0 * base * top : 1.0 - 2.0 * (1.0 - base) * (1.0 - top)) :
+  ((mode < 10.5) ? base / max(1.0 - top, 0.0001) :
+  max(0.0, 1.0 - (1.0 - base) / max(top, 0.0001))))))))))));
+
+shader {
+  let ls_viewiris = param_bool("view_iris");
+  let ls_q = param_enum("quality");
+  let ls_ew = (ls_q < 0.5) ? 0.35 : ((ls_q < 1.5) ? 0.16 : 0.05);
+  let ls_rbase = clamp(param("iris_scale"), 0.0, 100.0);
+  let ls_sx = clamp(param("scale_x"), 0.1, 4.0);
+  let ls_sy = clamp(param("scale_y"), 0.1, 4.0);
+  let ls_ch = param_enum("channel");
+  let ls_auto = param_bool("iris_auto_center");
+  let ls_offx = clamp(param("iris_offset_x"), -100.0, 100.0) / 200.0;
+  let ls_offy = clamp(param("iris_offset_y"), -100.0, 100.0) / 200.0;
+  let ls_hasmap = input_available("iris_shape");
+  let ls_acx = 0.0;
+  let ls_acy = 0.0;
+
+  if (ls_viewiris) {
+    // Preview the Iris Shape channel (or a fallback white disc) centered in the frame.
+    let ls_vr = max(ls_rbase, 4.0);
+    let ls_vu = (x + 0.5 - width * 0.5) / (ls_vr * ls_sx);
+    let ls_vv = (y + 0.5 - height * 0.5) / (ls_vr * ls_sy);
+    let ls_out = 0.0;
+    if (ls_hasmap) {
+      let ls_mu = 0.5 + 0.5 * ls_vu + ls_offx;
+      let ls_mv = 0.5 + 0.5 * ls_vv + ls_offy;
+      if (ls_ch < 0.5) {
+        let ls_lr = input_r("iris_shape", ls_mu, ls_mv, 0.0, 0.0);
+        let ls_lg = input_g("iris_shape", ls_mu, ls_mv, 0.0, 0.0);
+        let ls_lb = input_b("iris_shape", ls_mu, ls_mv, 0.0, 0.0);
+        ls_out = 0.2126 * ls_lr + 0.7152 * ls_lg + 0.0722 * ls_lb;
+      } else if (ls_ch < 1.5) {
+        ls_out = input_a("iris_shape", ls_mu, ls_mv, 0.0, 0.0);
+      } else if (ls_ch < 2.5) {
+        let ls_ir = input_r("iris_shape", ls_mu, ls_mv, 0.0, 0.0);
+        let ls_ig = input_g("iris_shape", ls_mu, ls_mv, 0.0, 0.0);
+        let ls_ib = input_b("iris_shape", ls_mu, ls_mv, 0.0, 0.0);
+        ls_out = (ls_ir + ls_ig + ls_ib) / 3.0;
+      } else if (ls_ch < 3.5) {
+        ls_out = input_r("iris_shape", ls_mu, ls_mv, 0.0, 0.0);
+      } else if (ls_ch < 4.5) {
+        ls_out = input_g("iris_shape", ls_mu, ls_mv, 0.0, 0.0);
+      } else {
+        ls_out = input_b("iris_shape", ls_mu, ls_mv, 0.0, 0.0);
+      }
+    } else {
+      ls_out = clamp((1.0 - hypot(ls_vu, ls_vv)) / 0.05 + 0.5, 0.0, 1.0);
+    }
+    ls_out = clamp(ls_out, 0.0, 1.0);
+    r = ls_out;
+    g = ls_out;
+    b = ls_out;
+    a = 1.0;
+  } else {
+    let ls_zmode = param_enum("z_mode");
+    let ls_usez = ls_zmode > 0.5;
+    let ls_defscale = 1.0;
+    let ls_view_done = ls_zmode > 5.0;
+
+    if (ls_usez) {
+      // ---- Depth probe: 1 read when smoothness = 0, 5-tap cross otherwise ----
+      let ls_zhas = input_available("z_map");
+      let ls_zmx = ls_zhas ? (input_width("z_map") / max(width, 1.0)) : 1.0;
+      let ls_zmy = ls_zhas ? (input_height("z_map") / max(height, 1.0)) : 1.0;
+      let ls_zch = param_enum("z_channel");
+      let ls_zsm = clamp(param("z_smoothness"), 0.0, 100.0) / 100.0;
+      let ls_zstep = 1.0 + 6.0 * ls_zsm;
+      let ls_zns = (ls_zsm > 0.001) ? 5.0 : 1.0;
+      let ls_zsum = 0.0;
+      let ls_zwsum = 0.0;
+      for (let ls_zi = 0.0; ls_zi < ls_zns; ls_zi += 1.0) {
+        let ls_zox = 0.0;
+        let ls_zoy = 0.0;
+        if (ls_zi > 0.5) {
+          if (ls_zi < 1.5) { ls_zox = ls_zstep; }
+          else if (ls_zi < 2.5) { ls_zox = -ls_zstep; }
+          else if (ls_zi < 3.5) { ls_zoy = ls_zstep; }
+          else { ls_zoy = -ls_zstep; }
+        }
+        let ls_zpx = x + ls_zox;
+        let ls_zpy = y + ls_zoy;
+        let ls_zr = 0.0;
+        let ls_zg = 0.0;
+        let ls_zb = 0.0;
+        let ls_za = 0.0;
+        if (ls_zhas) {
+          ls_zr = input_r("z_map", ls_zpx * ls_zmx, ls_zpy * ls_zmy, 0.0, 0.0);
+          ls_zg = input_g("z_map", ls_zpx * ls_zmx, ls_zpy * ls_zmy, 0.0, 0.0);
+          ls_zb = input_b("z_map", ls_zpx * ls_zmx, ls_zpy * ls_zmy, 0.0, 0.0);
+          ls_za = input_a("z_map", ls_zpx * ls_zmx, ls_zpy * ls_zmy, 0.0, 0.0);
+        } else {
+          ls_zr = input_r("source", ls_zpx, ls_zpy, 0.0, 0.0);
+          ls_zg = input_g("source", ls_zpx, ls_zpy, 0.0, 0.0);
+          ls_zb = input_b("source", ls_zpx, ls_zpy, 0.0, 0.0);
+          ls_za = input_a("source", ls_zpx, ls_zpy, 0.0, 0.0);
+        }
+        let ls_zv = 0.0;
+        if (ls_zch < 0.5) { ls_zv = 0.2126 * ls_zr + 0.7152 * ls_zg + 0.0722 * ls_zb; }
+        else if (ls_zch < 1.5) { ls_zv = ls_za; }
+        else if (ls_zch < 2.5) { ls_zv = ls_zr; }
+        else if (ls_zch < 3.5) { ls_zv = ls_zg; }
+        else { ls_zv = ls_zb; }
+        ls_zsum += ls_zv;
+        ls_zwsum += 1.0;
+      }
+      let ls_zval = clamp(ls_zsum / ls_zwsum, 0.0, 1.0);
+      ls_zval = pow(max(ls_zval, 0.0), clamp(param("z_gamma"), 0.1, 4.0));
+      let ls_focal = clamp(param("focal_point"), 0.0, 1.0);
+      let ls_dof = clamp(param("depth_of_field"), 0.0, 1.0);
+      let ls_zmaxd = max(max(ls_focal, 1.0 - ls_focal), 0.001);
+      let ls_band = ls_dof * ls_zmaxd;
+      let ls_dist = abs(ls_zval - ls_focal);
+      let ls_wlin = clamp((ls_dist - ls_band) / max(ls_zmaxd - ls_band, 0.001), 0.0, 1.0);
+      let ls_focusw = smoothstep(0.0, 1.0, ls_wlin);
+      let ls_side = (ls_zval < ls_focal) ? clamp(param("near_scale"), 0.0, 2.0) : clamp(param("far_scale"), 0.0, 2.0);
+      ls_defscale = ls_focusw * (1.0 + ls_side);
+
+      if (ls_zmode > 3.5) {
+        let ls_rmw = clamp(ls_focusw * 0.65, 0.0, 1.0);
+        r = clamp(mix(sample_r(0.0, 0.0), 1.0, ls_rmw), 0.0, 1.0);
+        g = clamp(mix(sample_g(0.0, 0.0), 0.1, ls_rmw), 0.0, 1.0);
+        b = clamp(mix(sample_b(0.0, 0.0), 0.2, ls_rmw), 0.0, 1.0);
+        a = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+        ls_view_done = ls_zmode > 1.5;
+      } else if (ls_zmode > 2.5) {
+        r = ls_zval;
+        g = ls_zval;
+        b = ls_zval;
+        a = 1.0;
+        ls_view_done = ls_zmode > 1.5;
+      } else if (ls_zmode > 1.5) {
+        let ls_fmv = clamp(1.0 - ls_focusw, 0.0, 1.0);
+        r = ls_fmv;
+        g = ls_fmv;
+        b = ls_fmv;
+        a = 1.0;
+        ls_view_done = ls_zmode > 1.5;
+      }
+    }
+
+    if (!ls_view_done) {
+      let ls_rad = ls_rbase * ls_defscale;
+      let ls_mixp = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+      if ((ls_rad < 0.25) || (ls_mixp >= 0.99999)) {
+        r = sample_r(0.0, 0.0);
+        g = sample_g(0.0, 0.0);
+        b = sample_b(0.0, 0.0);
+        a = sample_a(0.0, 0.0);
+      } else {
+        // ---- Auto-center probe (5 map samples, optional branch) ----
+        if (ls_hasmap && ls_auto) {
+          let ls_csum = 0.0;
+          let ls_cx = 0.0;
+          let ls_cy = 0.0;
+          for (let ls_ci = 0.0; ls_ci < 5.0; ls_ci += 1.0) {
+            let ls_cu = 0.5;
+            let ls_cv = 0.5;
+            if (ls_ci > 0.5) {
+              if (ls_ci < 1.5) { ls_cu = 0.25; }
+              else if (ls_ci < 2.5) { ls_cu = 0.75; }
+              else if (ls_ci < 3.5) { ls_cv = 0.25; }
+              else { ls_cv = 0.75; }
+            }
+            let ls_cu2 = ls_cu + ls_offx;
+            let ls_cv2 = ls_cv + ls_offy;
+            let ls_cc = 0.0;
+            if (ls_ch < 0.5) {
+              let ls_cr = input_r("iris_shape", ls_cu2, ls_cv2, 0.0, 0.0);
+              let ls_cg = input_g("iris_shape", ls_cu2, ls_cv2, 0.0, 0.0);
+              let ls_cb = input_b("iris_shape", ls_cu2, ls_cv2, 0.0, 0.0);
+              ls_cc = 0.2126 * ls_cr + 0.7152 * ls_cg + 0.0722 * ls_cb;
+            } else if (ls_ch < 1.5) {
+              ls_cc = input_a("iris_shape", ls_cu2, ls_cv2, 0.0, 0.0);
+            } else if (ls_ch < 2.5) {
+              let ls_c2r = input_r("iris_shape", ls_cu2, ls_cv2, 0.0, 0.0);
+              let ls_c2g = input_g("iris_shape", ls_cu2, ls_cv2, 0.0, 0.0);
+              let ls_c2b = input_b("iris_shape", ls_cu2, ls_cv2, 0.0, 0.0);
+              ls_cc = (ls_c2r + ls_c2g + ls_c2b) / 3.0;
+            } else if (ls_ch < 3.5) {
+              ls_cc = input_r("iris_shape", ls_cu2, ls_cv2, 0.0, 0.0);
+            } else if (ls_ch < 4.5) {
+              ls_cc = input_g("iris_shape", ls_cu2, ls_cv2, 0.0, 0.0);
+            } else {
+              ls_cc = input_b("iris_shape", ls_cu2, ls_cv2, 0.0, 0.0);
+            }
+            ls_cc = clamp(ls_cc, 0.0, 1.0);
+            ls_csum += ls_cc;
+            ls_cx += ls_cc * ls_cu;
+            ls_cy += ls_cc * ls_cv;
+          }
+          if (ls_csum > 0.00001) {
+            ls_acx = clamp(0.5 - ls_cx / ls_csum, -0.5, 0.5);
+            ls_acy = clamp(0.5 - ls_cy / ls_csum, -0.5, 0.5);
+          }
+        }
+
+        // ---- Announce kernel constants ----
+        let ls_rx = ls_rad * ls_sx;
+        let ls_ry = ls_rad * ls_sy;
+        let ls_thr = clamp(param("iris_threshold"), 0.0, 100.0) / 100.0;
+        let ls_hboost = clamp(param("highlight_boost"), 0.0, 400.0) / 100.0;
+        let ls_hthr = clamp(param("highlight_threshold"), 0.0, 100.0) / 100.0;
+        let ls_hsoft = max(clamp(param("boost_soften"), 0.0, 100.0) / 100.0 * 0.25, 0.0001);
+        let ls_supthr = clamp(param("suppress_threshold"), 0.0, 100.0) / 100.0;
+        let ls_hgam = clamp(param("gamma"), 0.1, 4.0);
+        let ls_bmode = param_enum("boost_mode");
+
+        let ls_acc_r = 0.0;
+        let ls_acc_g = 0.0;
+        let ls_acc_b = 0.0;
+        let ls_acc_a = 0.0;
+        let ls_wsum = 0.0;
+        for (let ls_k = 0.0; ls_k < 9.0; ls_k += 1.0) {
+          let ls_ca = 0.0;
+          let ls_sa = 0.0;
+          if (ls_k > 0.5) {
+            ls_ca = ls_cosd(ls_k);
+            ls_sa = ls_sind(ls_k);
+          }
+          let ls_wk = 1.0;
+          if (ls_hasmap) {
+            let ls_mu = 0.5 + 0.5 * ls_ca + ls_acx + ls_offx;
+            let ls_mv = 0.5 + 0.5 * ls_sa + ls_acy + ls_offy;
+            let ls_cval = 0.0;
+            if (ls_ch < 0.5) {
+              let ls_kr = input_r("iris_shape", ls_mu, ls_mv, 0.0, 0.0);
+              let ls_kg = input_g("iris_shape", ls_mu, ls_mv, 0.0, 0.0);
+              let ls_kb = input_b("iris_shape", ls_mu, ls_mv, 0.0, 0.0);
+              ls_cval = 0.2126 * ls_kr + 0.7152 * ls_kg + 0.0722 * ls_kb;
+            } else if (ls_ch < 1.5) {
+              ls_cval = input_a("iris_shape", ls_mu, ls_mv, 0.0, 0.0);
+            } else if (ls_ch < 2.5) {
+              let ls_k2r = input_r("iris_shape", ls_mu, ls_mv, 0.0, 0.0);
+              let ls_k2g = input_g("iris_shape", ls_mu, ls_mv, 0.0, 0.0);
+              let ls_k2b = input_b("iris_shape", ls_mu, ls_mv, 0.0, 0.0);
+              ls_cval = (ls_k2r + ls_k2g + ls_k2b) / 3.0;
+            } else if (ls_ch < 3.5) {
+              ls_cval = input_r("iris_shape", ls_mu, ls_mv, 0.0, 0.0);
+            } else if (ls_ch < 4.5) {
+              ls_cval = input_g("iris_shape", ls_mu, ls_mv, 0.0, 0.0);
+            } else {
+              ls_cval = input_b("iris_shape", ls_mu, ls_mv, 0.0, 0.0);
+            }
+            ls_wk = smoothstep(ls_thr, ls_thr + ls_ew, clamp(ls_cval, 0.0, 1.0));
+          }
+          if (ls_wk > 0.000001) {
+            let ls_qx = x + ls_ca * ls_rx;
+            let ls_qy = y + ls_sa * ls_ry;
+            let ls_tr = input_r("source", ls_qx, ls_qy, 0.0, 0.0);
+            let ls_tg = input_g("source", ls_qx, ls_qy, 0.0, 0.0);
+            let ls_tb = input_b("source", ls_qx, ls_qy, 0.0, 0.0);
+            let ls_ta = input_a("source", ls_qx, ls_qy, 0.0, 0.0);
+            let ls_luma = 0.2126 * ls_tr + 0.7152 * ls_tg + 0.0722 * ls_tb;
+            if (ls_supthr > 0.0001) {
+              let ls_sup = 1.0 - smoothstep(0.0, ls_supthr, ls_luma);
+              let ls_damp = 1.0 - 0.35 * ls_sup;
+              ls_tr = ls_tr * ls_damp;
+              ls_tg = ls_tg * ls_damp;
+              ls_tb = ls_tb * ls_damp;
+            }
+            if (ls_hboost > 0.0001) {
+              let ls_ov = smoothstep(ls_hthr - ls_hsoft, ls_hthr + ls_hsoft, ls_luma);
+              let ls_op = pow(max(ls_ov, 0.0), ls_hgam);
+              let ls_kk = ls_hboost * ls_op;
+              if (ls_bmode > 2.5) {
+                let ls_gain = 1.0 + ls_kk * ls_luma;
+                ls_tr = ls_tr * ls_gain;
+                ls_tg = ls_tg * ls_gain;
+                ls_tb = ls_tb * ls_gain;
+              } else if (ls_bmode > 1.5) {
+                let ls_mw = clamp(ls_kk, 0.0, 0.98);
+                ls_tr = mix(ls_tr, 1.0, ls_mw);
+                ls_tg = mix(ls_tg, 1.0, ls_mw);
+                ls_tb = mix(ls_tb, 1.0, ls_mw);
+              } else if (ls_bmode > 0.5) {
+                ls_tr = ls_tr + ls_kk * (1.15 * ls_tr + 0.35 * (ls_tr - ls_luma));
+                ls_tg = ls_tg + ls_kk * (1.15 * ls_tg + 0.35 * (ls_tg - ls_luma));
+                ls_tb = ls_tb + ls_kk * (1.15 * ls_tb + 0.35 * (ls_tb - ls_luma));
+              } else {
+                let ls_gain2 = 1.0 + ls_kk;
+                ls_tr = ls_tr * ls_gain2;
+                ls_tg = ls_tg * ls_gain2;
+                ls_tb = ls_tb * ls_gain2;
+              }
+            }
+            ls_acc_r += ls_wk * ls_tr;
+            ls_acc_g += ls_wk * ls_tg;
+            ls_acc_b += ls_wk * ls_tb;
+            ls_acc_a += ls_wk * ls_ta;
+            ls_wsum += ls_wk;
+          }
+        }
+
+        if (ls_wsum > 0.00001) {
+          let ls_sr = sample_r(0.0, 0.0);
+          let ls_sg = sample_g(0.0, 0.0);
+          let ls_sb = sample_b(0.0, 0.0);
+          let ls_sa = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+          let ls_inv = 1.0 / ls_wsum;
+          let ls_fr = ls_acc_r * ls_inv;
+          let ls_fg = ls_acc_g * ls_inv;
+          let ls_fb = ls_acc_b * ls_inv;
+          let ls_fa = clamp(ls_acc_a * ls_inv, 0.0, 1.0);
+          let ls_amode = param_enum("apply_mode");
+          let ls_amix = clamp(param("apply_mix"), 0.0, 100.0) / 100.0;
+          let ls_br = clamp(ls_blend(ls_sr, ls_fr, ls_amode), 0.0, 1.0);
+          let ls_bg = clamp(ls_blend(ls_sg, ls_fg, ls_amode), 0.0, 1.0);
+          let ls_bb = clamp(ls_blend(ls_sb, ls_fb, ls_amode), 0.0, 1.0);
+          let ls_pr = mix(ls_fr, ls_br, ls_amix);
+          let ls_pg = mix(ls_fg, ls_bg, ls_amix);
+          let ls_pb = mix(ls_fb, ls_bb, ls_amix);
+          let ls_fa2 = clamp(mix(ls_fa, ls_sa, ls_mixp), 0.0, 1.0);
+          r = clamp(mix(ls_pr, ls_sr, ls_mixp), 0.0, ls_fa2);
+          g = clamp(mix(ls_pg, ls_sg, ls_mixp), 0.0, ls_fa2);
+          b = clamp(mix(ls_pb, ls_sb, ls_mixp), 0.0, ls_fa2);
+          a = ls_fa2;
+        } else {
+          // No map sample passed the threshold: neutral source passthrough.
+          r = sample_r(0.0, 0.0);
+          g = sample_g(0.0, 0.0);
+          b = sample_b(0.0, 0.0);
+          a = sample_a(0.0, 0.0);
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,264 @@
+// BCC+ Film Glow Dissolve - NinoCut MainFX (v3, clean-room)
+// Pass fg_mix: timed dissolve. Pass fg_glow: thresholded/desaturated glow source. Shader: bounded 3x3 glow taps (max 27 pass reads), composites, grade. Exact 0/1 early-outs.
+output rgba8;
+
+fn fgs_in(px, py) = (px >= -0.5) && (px < width - 0.5) && (py >= -0.5) && (py < height - 0.5);
+fn fgs_luma(cr, cg, cb) = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
+fn fgs_matte(cr, cg, cb, ca) = (param_enum("glow_matte_type") < 0.5) ? (0.2126 * cr + 0.7152 * cg + 0.0722 * cb) : ((param_enum("glow_matte_type") < 1.5) ? cr : ((param_enum("glow_matte_type") < 2.5) ? cg : ((param_enum("glow_matte_type") < 3.5) ? cb : ca)));
+
+pass fg_mix : rgba32f {
+  let fgp_t = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  if ((fgp_t > 0.000001) && (fgp_t < 0.999999)) {
+    let fgp_dd = max(clamp(param("dissolve_duration"), 0.0, 100.0) / 100.0, 0.0001);
+    let fgp_d = clamp(0.5 + (fgp_t - 0.5) / fgp_dd, 0.0, 1.0);
+    r = mix(sample_r(0.0, 0.0), input_r("to", x, y, 0.0, 0.0), fgp_d);
+    g = mix(sample_g(0.0, 0.0), input_g("to", x, y, 0.0, 0.0), fgp_d);
+    b = mix(sample_b(0.0, 0.0), input_b("to", x, y, 0.0, 0.0), fgp_d);
+    a = mix(sample_a(0.0, 0.0), input_a("to", x, y, 0.0, 0.0), fgp_d);
+  } else {
+    r = 0.0; g = 0.0; b = 0.0; a = 0.0;
+  }
+}
+
+pass fg_glow : rgba32f {
+  let fgq_t = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  if ((fgq_t > 0.000001) && (fgq_t < 0.999999)) {
+    let fgq_r = pass_r("fg_mix", 0.0, 0.0, 0.0, 0.0);
+    let fgq_g = pass_g("fg_mix", 0.0, 0.0, 0.0, 0.0);
+    let fgq_b = pass_b("fg_mix", 0.0, 0.0, 0.0, 0.0);
+    let fgq_a = clamp(pass_a("fg_mix", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+    let fgq_cr = fgq_r;
+    let fgq_cg = fgq_g;
+    let fgq_cb = fgq_b;
+    if (fgq_a > 0.000001) {
+      let fgq_ia = 1.0 / fgq_a;
+      fgq_cr = clamp(fgq_r * fgq_ia, 0.0, 1.0);
+      fgq_cg = clamp(fgq_g * fgq_ia, 0.0, 1.0);
+      fgq_cb = clamp(fgq_b * fgq_ia, 0.0, 1.0);
+    }
+    let fgq_ds = clamp(param("glow_desaturation"), 0.0, 100.0) / 100.0;
+    let fgq_lum = fgs_luma(fgq_cr, fgq_cg, fgq_cb);
+    let fgq_sr = mix(fgq_cr, fgq_lum, fgq_ds);
+    let fgq_sg = mix(fgq_cg, fgq_lum, fgq_ds);
+    let fgq_sb = mix(fgq_cb, fgq_lum, fgq_ds);
+    let fgq_thr = clamp(param("glow_threshold"), 0.0, 100.0) / 100.0;
+    let fgq_tr = clamp(fgq_thr + param_r("threshold_color"), 0.0, 1.0);
+    let fgq_tg = clamp(fgq_thr + param_g("threshold_color"), 0.0, 1.0);
+    let fgq_tb = clamp(fgq_thr + param_b("threshold_color"), 0.0, 1.0);
+    let fgq_mt = fgs_matte(fgq_cr, fgq_cg, fgq_cb, fgq_a);
+    let fgq_mr = smoothstep(fgq_tr, fgq_tr + 0.25, fgq_mt);
+    let fgq_mg = smoothstep(fgq_tg, fgq_tg + 0.25, fgq_mt);
+    let fgq_mb = smoothstep(fgq_tb, fgq_tb + 0.25, fgq_mt);
+    let fgq_ar = fgq_mr;
+    let fgq_ag = fgq_mg;
+    let fgq_ab = fgq_mb;
+    if (param_enum("glow_from_alpha") > 0.5) {
+      let fgq_ma = smoothstep(fgq_thr, fgq_thr + 0.25, fgq_a);
+      if (param_enum("glow_from_alpha") < 1.5) {
+        fgq_ar = fgq_ma;
+        fgq_ag = fgq_ma;
+        fgq_ab = fgq_ma;
+      } else {
+        fgq_ar = max(fgq_mr, fgq_ma);
+        fgq_ag = max(fgq_mg, fgq_ma);
+        fgq_ab = max(fgq_mb, fgq_ma);
+      }
+    }
+    r = fgq_sr * fgq_ar;
+    g = fgq_sg * fgq_ag;
+    b = fgq_sb * fgq_ab;
+    a = max(fgq_ar, max(fgq_ag, fgq_ab));
+  } else {
+    r = 0.0; g = 0.0; b = 0.0; a = 0.0;
+  }
+}
+
+shader {
+  let fg_t = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  if (fg_t <= 0.000001) {
+    r = r; g = g; b = b; a = a;
+  } else if (fg_t >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    // Eased progress u and auto-animation envelope env (0 at ends, peak at midpoint).
+    let fg_ei = clamp(param("ease_in"), 0.0, 100.0) / 100.0;
+    let fg_em = clamp(param("ease_mid"), 0.0, 100.0) / 100.0;
+    let fg_eo = clamp(param("ease_out"), 0.0, 100.0) / 100.0;
+    let fg_u = mix(fg_t, fg_t * fg_t, fg_ei);
+    fg_u = mix(fg_u, 1.0 - (1.0 - fg_u) * (1.0 - fg_u), fg_eo);
+    fg_u = mix(fg_u, fg_u * fg_u * (3.0 - 2.0 * fg_u), fg_em);
+    let fg_env = pow(max(4.0 * fg_u * (1.0 - fg_u), 0.0), 1.0 + fg_em);
+
+    let fg_br = pass_r("fg_mix", 0.0, 0.0, 0.0, 0.0);
+    let fg_bg = pass_g("fg_mix", 0.0, 0.0, 0.0, 0.0);
+    let fg_bb = pass_b("fg_mix", 0.0, 0.0, 0.0, 0.0);
+    let fg_ba = clamp(pass_a("fg_mix", 0.0, 0.0, 0.0, 0.0), 0.0, 1.0);
+
+    // Per-channel 3x3 glow tap radii, scaled by the envelope.
+    let fg_rad = clamp(param("glow_radius"), 1.0, 200.0) * fg_env;
+    let fg_rx = clamp(param("glow_radius_x"), 0.1, 4.0);
+    let fg_ry = clamp(param("glow_radius_y"), 0.1, 4.0);
+    let fg_ind = param_bool("rgb_independent");
+    let fg_rsr = fg_ind ? clamp(param("red_scale"), 0.25, 4.0) * clamp(param("red_scale_x"), 0.1, 4.0) : 1.0;
+    let fg_rsg = fg_ind ? clamp(param("green_scale"), 0.25, 4.0) * clamp(param("green_scale_x"), 0.1, 4.0) : 1.0;
+    let fg_rsb = fg_ind ? clamp(param("blue_scale"), 0.25, 4.0) * clamp(param("blue_scale_x"), 0.1, 4.0) : 1.0;
+    let fg_ryr = fg_ind ? clamp(param("red_scale"), 0.25, 4.0) * clamp(param("red_scale_y"), 0.1, 4.0) : 1.0;
+    let fg_ryg = fg_ind ? clamp(param("green_scale"), 0.25, 4.0) * clamp(param("green_scale_y"), 0.1, 4.0) : 1.0;
+    let fg_ryb = fg_ind ? clamp(param("blue_scale"), 0.25, 4.0) * clamp(param("blue_scale_y"), 0.1, 4.0) : 1.0;
+    let fg_dxr = fg_rad * fg_rx * fg_rsr;
+    let fg_dxg = fg_rad * fg_rx * fg_rsg;
+    let fg_dxb = fg_rad * fg_rx * fg_rsb;
+    let fg_dyr = fg_rad * fg_ry * fg_ryr;
+    let fg_dyg = fg_rad * fg_ry * fg_ryg;
+    let fg_dyb = fg_rad * fg_ry * fg_ryb;
+
+    let fg_et = param_enum_is("edge_handling", "Transparent");
+    let fg_wrap = param_enum_is("edge_handling", "Reflect") ? 2.0 : 0.0;
+    let fg_ar = 0.0;
+    let fg_ag = 0.0;
+    let fg_ab = 0.0;
+    for (let fg_i = -1.0; fg_i <= 1.0; fg_i += 1.0) {
+      for (let fg_j = -1.0; fg_j <= 1.0; fg_j += 1.0) {
+        let fg_w = ((fg_i == 0.0) ? 2.0 : 1.0) * ((fg_j == 0.0) ? 2.0 : 1.0) / 16.0;
+        let fg_oxr = fg_j * fg_dxr;
+        let fg_oyr = fg_i * fg_dyr;
+        if (!fg_et || fgs_in(x + fg_oxr, y + fg_oyr)) {
+          fg_ar += fg_w * pass_r("fg_glow", fg_oxr, fg_oyr, 0.0, fg_wrap);
+        }
+        let fg_oxg = fg_j * fg_dxg;
+        let fg_oyg = fg_i * fg_dyg;
+        if (!fg_et || fgs_in(x + fg_oxg, y + fg_oyg)) {
+          fg_ag += fg_w * pass_g("fg_glow", fg_oxg, fg_oyg, 0.0, fg_wrap);
+        }
+        let fg_oxb = fg_j * fg_dxb;
+        let fg_oyb = fg_i * fg_dyb;
+        if (!fg_et || fgs_in(x + fg_oxb, y + fg_oyb)) {
+          fg_ab += fg_w * pass_b("fg_glow", fg_oxb, fg_oyb, 0.0, fg_wrap);
+        }
+      }
+    }
+    let fg_gi = clamp(param("glow_intensity"), 0.0, 400.0) / 100.0 * fg_env;
+    let fg_gr = fg_ar * param_r("glow_color") * fg_gi;
+    let fg_gg = fg_ag * param_g("glow_color") * fg_gi;
+    let fg_gb = fg_ab * param_b("glow_color") * fg_gi;
+    let fg_gmax = max(fg_gr, max(fg_gg, fg_gb));
+    let fg_mmat = pass_a("fg_glow", 0.0, 0.0, 0.0, 0.0);
+
+    if (param_enum_is("view", "Threshold")) {
+      let fg_tv = clamp(fg_mmat, 0.0, 1.0);
+      r = fg_tv; g = fg_tv; b = fg_tv; a = 1.0;
+    } else if (param_enum_is("view", "Glow")) {
+      r = clamp(fg_gr, 0.0, 1.0);
+      g = clamp(fg_gg, 0.0, 1.0);
+      b = clamp(fg_gb, 0.0, 1.0);
+      a = 1.0;
+    } else if (param_enum_is("view", "Dissolve")) {
+      r = clamp(fg_br, 0.0, 1.0);
+      g = clamp(fg_bg, 0.0, 1.0);
+      b = clamp(fg_bb, 0.0, 1.0);
+      a = fg_ba;
+    } else {
+      // Composite glow over the dissolve using Glow Apply Mode.
+      let fg_ovr = fg_br;
+      let fg_ovg = fg_bg;
+      let fg_ovb = fg_bb;
+      if (param_enum_is("glow_apply_mode", "Screen")) {
+        fg_ovr = fg_br + fg_gr * (1.0 - clamp(fg_br, 0.0, 1.0));
+        fg_ovg = fg_bg + fg_gg * (1.0 - clamp(fg_bg, 0.0, 1.0));
+        fg_ovb = fg_bb + fg_gb * (1.0 - clamp(fg_bb, 0.0, 1.0));
+      } else if (param_enum_is("glow_apply_mode", "Add")) {
+        fg_ovr = fg_br + fg_gr;
+        fg_ovg = fg_bg + fg_gg;
+        fg_ovb = fg_bb + fg_gb;
+      } else if (param_enum_is("glow_apply_mode", "Lighten")) {
+        fg_ovr = max(fg_br, fg_gr);
+        fg_ovg = max(fg_bg, fg_gg);
+        fg_ovb = max(fg_bb, fg_gb);
+      } else {
+        let fg_or = clamp(fg_br, 0.0, 1.0);
+        let fg_og = clamp(fg_bg, 0.0, 1.0);
+        let fg_ob = clamp(fg_bb, 0.0, 1.0);
+        let fg_cr = clamp(fg_gr, 0.0, 1.0);
+        let fg_cg = clamp(fg_gg, 0.0, 1.0);
+        let fg_cb = clamp(fg_gb, 0.0, 1.0);
+        let fg_ovl_r = (fg_or < 0.5) ? (2.0 * fg_or * fg_cr) : (1.0 - 2.0 * (1.0 - fg_or) * (1.0 - fg_cr));
+        let fg_ovl_g = (fg_og < 0.5) ? (2.0 * fg_og * fg_cg) : (1.0 - 2.0 * (1.0 - fg_og) * (1.0 - fg_cg));
+        let fg_ovl_b = (fg_ob < 0.5) ? (2.0 * fg_ob * fg_cb) : (1.0 - 2.0 * (1.0 - fg_ob) * (1.0 - fg_cb));
+        let fg_om = clamp(fg_gmax * 1.5, 0.0, 1.0);
+        fg_ovr = mix(fg_br, fg_ovl_r, fg_om);
+        fg_ovg = mix(fg_bg, fg_ovl_g, fg_om);
+        fg_ovb = mix(fg_bb, fg_ovl_b, fg_om);
+      }
+      // Glow Under Source: under result places the glow beneath the dissolved image.
+      let fg_un = clamp(param("glow_under_source"), 0.0, 100.0) / 100.0;
+      let fg_unr = fg_br + fg_gr * (1.0 - clamp(fg_ba, 0.0, 1.0));
+      let fg_ung = fg_bg + fg_gg * (1.0 - clamp(fg_ba, 0.0, 1.0));
+      let fg_unb = fg_bb + fg_gb * (1.0 - clamp(fg_ba, 0.0, 1.0));
+      let fg_cr = mix(fg_ovr, fg_unr, fg_un);
+      let fg_cg = mix(fg_ovg, fg_ung, fg_un);
+      let fg_cb = mix(fg_ovb, fg_unb, fg_un);
+      let fg_boost = clamp(param("glow_boost_alpha"), 0.0, 100.0) / 100.0;
+      let fg_aover = clamp(fg_ba + fg_gmax * fg_boost * (1.0 - fg_ba), 0.0, 1.0);
+      let fg_aunder = clamp(fg_ba + fg_gmax * (1.0 - fg_ba), 0.0, 1.0);
+      let fg_oa = clamp(mix(fg_aover, fg_aunder, fg_un), 0.0, 1.0);
+
+      // Color Correct Group (weighted by the midpoint envelope).
+      let fg_hue = clamp(param("hue"), -180.0, 180.0);
+      let fg_sat = clamp(param("saturation"), 0.0, 400.0) / 100.0;
+      let fg_bri = clamp(param("brightness"), -100.0, 100.0) / 100.0;
+      let fg_con = clamp(param("contrast"), 0.0, 400.0) / 100.0;
+      let fg_gam = clamp(param("gamma"), 0.1, 4.0);
+      let fg_tmp = clamp(param("temperature"), -100.0, 100.0) / 100.0;
+      let fg_cm = clamp(param("cyan_magenta"), -100.0, 100.0) / 100.0;
+      let fg_grg = clamp(param("red"), 0.0, 400.0) / 100.0;
+      let fg_ggg = clamp(param("green"), 0.0, 400.0) / 100.0;
+      let fg_gbg = clamp(param("blue"), 0.0, 400.0) / 100.0;
+      let fg_grade = (abs(fg_hue) > 0.0001) || (abs(fg_sat - 1.0) > 0.0001) || (abs(fg_bri) > 0.0001) || (abs(fg_con - 1.0) > 0.0001) || (abs(fg_gam - 1.0) > 0.0001) || (abs(fg_tmp) > 0.0001) || (abs(fg_cm) > 0.0001) || (abs(fg_grg - 1.0) > 0.0001) || (abs(fg_ggg - 1.0) > 0.0001) || (abs(fg_gbg - 1.0) > 0.0001);
+      if (fg_grade && (fg_env > 0.0001)) {
+        let fg_xr = fg_cr;
+        let fg_xg = fg_cg;
+        let fg_xb = fg_cb;
+        if (fg_oa > 0.000001) {
+          let fg_ia = 1.0 / fg_oa;
+          fg_xr = clamp(fg_cr * fg_ia, 0.0, 1.0);
+          fg_xg = clamp(fg_cg * fg_ia, 0.0, 1.0);
+          fg_xb = clamp(fg_cb * fg_ia, 0.0, 1.0);
+        }
+        let fg_yr = fg_xr * fg_grg * (1.0 + 0.20 * fg_tmp) + 0.10 * fg_cm;
+        let fg_yg = fg_xg * fg_ggg - 0.10 * fg_cm;
+        let fg_yb = fg_xb * fg_gbg * (1.0 - 0.20 * fg_tmp) + 0.10 * fg_cm;
+        let fg_luma = 0.213 * fg_yr + 0.715 * fg_yg + 0.072 * fg_yb;
+        fg_yr = mix(fg_luma, fg_yr, fg_sat);
+        fg_yg = mix(fg_luma, fg_yg, fg_sat);
+        fg_yb = mix(fg_luma, fg_yb, fg_sat);
+        if (abs(fg_hue) > 0.0001) {
+          let fg_ha = radians(fg_hue);
+          let fg_hc = cos(fg_ha);
+          let fg_hs = sin(fg_ha);
+          let fg_hr = (0.213 + fg_hc * 0.787 - fg_hs * 0.213) * fg_yr + (0.715 - fg_hc * 0.715 - fg_hs * 0.715) * fg_yg + (0.072 - fg_hc * 0.072 + fg_hs * 0.928) * fg_yb;
+          let fg_hg = (0.213 - fg_hc * 0.213 + fg_hs * 0.143) * fg_yr + (0.715 + fg_hc * 0.285 + fg_hs * 0.140) * fg_yg + (0.072 - fg_hc * 0.072 - fg_hs * 0.283) * fg_yb;
+          let fg_hb = (0.213 - fg_hc * 0.213 - fg_hs * 0.787) * fg_yr + (0.715 - fg_hc * 0.715 + fg_hs * 0.715) * fg_yg + (0.072 + fg_hc * 0.928 + fg_hs * 0.072) * fg_yb;
+          fg_yr = fg_hr;
+          fg_yg = fg_hg;
+          fg_yb = fg_hb;
+        }
+        fg_yr = (fg_yr + fg_bri - 0.5) * fg_con + 0.5;
+        fg_yg = (fg_yg + fg_bri - 0.5) * fg_con + 0.5;
+        fg_yb = (fg_yb + fg_bri - 0.5) * fg_con + 0.5;
+        fg_yr = pow(max(fg_yr, 0.0), 1.0 / fg_gam);
+        fg_yg = pow(max(fg_yg, 0.0), 1.0 / fg_gam);
+        fg_yb = pow(max(fg_yb, 0.0), 1.0 / fg_gam);
+        fg_cr = mix(fg_cr, clamp(fg_yr, 0.0, 1.0) * fg_oa, fg_env);
+        fg_cg = mix(fg_cg, clamp(fg_yg, 0.0, 1.0) * fg_oa, fg_env);
+        fg_cb = mix(fg_cb, clamp(fg_yb, 0.0, 1.0) * fg_oa, fg_env);
+      }
+      a = fg_oa;
+      r = clamp(fg_cr, 0.0, fg_oa);
+      g = clamp(fg_cg, 0.0, fg_oa);
+      b = clamp(fg_cb, 0.0, fg_oa);
+    }
+  }
+}

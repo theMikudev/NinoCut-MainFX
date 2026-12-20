@@ -1,0 +1,61 @@
+// BCC+ Radial Exposure - NinoCut MainFX (v3)
+// Clean-room implementation from public Boris FX Continuum 2027 documentation (BCC Lens).
+// Only View is documented; radial light controls are clean-room. Zero source taps: multiplies the working RGBA8 channels.
+output rgba8;
+
+shader {
+  let re_cl = clamp(param("center_light"), -4.0, 4.0);
+  let re_el = clamp(param("edges_light"), -4.0, 4.0);
+  let re_mix = clamp(param("mix_with_original"), 0.0, 100.0) * 0.01;
+  let re_is_out = param_enum_is("view", "Output");
+  let re_has_light = (abs(re_cl) + abs(re_el)) > 0.0001;
+
+  if ((!re_is_out) || (re_has_light && (re_mix > 0.0001))) {
+    // Radial spot geometry: rotated, aspect-scaled ellipse around Center.
+    let re_cx = clamp(param_x("center"), -2.0, 3.0) * width;
+    let re_cy = clamp(param_y("center"), -2.0, 3.0) * height;
+    let re_dx = x - re_cx;
+    let re_dy = y - re_cy;
+    let re_ang = radians(clamp(param("rotation"), -180.0, 180.0));
+    let re_cos = cos(re_ang);
+    let re_sin = sin(re_ang);
+    let re_rx = re_dx * re_cos + re_dy * re_sin;
+    let re_ry = -re_dx * re_sin + re_dy * re_cos;
+    let re_asp = clamp(param("aspect"), 0.05, 20.0);
+    let re_d = hypot(re_rx / re_asp, re_ry);
+    let re_half = max(0.5 * hypot(width, height), 0.0001);
+    let re_r0 = max(clamp(param("size"), 1.0, 200.0) * 0.01 * re_half, 0.0001);
+    let re_outer = re_r0 + clamp(param("falloff"), 0.0, 100.0) * 0.01 * re_half;
+
+    // Spot weight: 1 inside Size, falling smoothly to 0 across Falloff.
+    let re_w = 1.0;
+    if (re_outer - re_r0 > 0.000001) {
+      re_w = 1.0 - smoothstep(re_r0, re_outer, re_d);
+    } else {
+      if (re_d > re_r0) { re_w = 0.0; }
+    }
+
+    if (re_is_out) {
+      // Center light acts with weight w, edges light with weight (1 - w); both in stops.
+      let re_gain = exp2(re_cl * re_w + re_el * (1.0 - re_w));
+      r = mix(r, clamp(r * re_gain, 0.0, 1.0), re_mix);
+      g = mix(g, clamp(g * re_gain, 0.0, 1.0), re_mix);
+      b = mix(b, clamp(b * re_gain, 0.0, 1.0), re_mix);
+    } else if (param_enum_is("view", "Spot")) {
+      r = re_w;
+      g = re_w;
+      b = re_w;
+      a = 1.0;
+    } else if (param_enum_is("view", "Edges")) {
+      let re_ge = exp2(re_el * (1.0 - re_w));
+      r = clamp(r * re_ge, 0.0, 1.0);
+      g = clamp(g * re_ge, 0.0, 1.0);
+      b = clamp(b * re_ge, 0.0, 1.0);
+    } else {
+      let re_gc = exp2(re_cl * re_w);
+      r = clamp(r * re_gc, 0.0, 1.0);
+      g = clamp(g * re_gc, 0.0, 1.0);
+      b = clamp(b * re_gc, 0.0, 1.0);
+    }
+  }
+}

@@ -1,0 +1,138 @@
+// BCC Channel Blur Dissolve - NinoCut MainFX (v3, clean-room)
+// Animated per-channel RGBA cross-blur envelope over a cross-dissolve between source and to.
+// Single pass, 5-tap nearest cross kernel per channel (center + 4 axial taps), no extra passes.
+output rgba8;
+
+shader {
+  let cbd_t = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  if (cbd_t <= 0.000001) {
+    r = r; g = g; b = b; a = a;
+  } else if (cbd_t >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    // Eased progress drives the blur envelope; raw progress drives the underlying dissolve.
+    let cbd_ei = clamp(param("glow_ease_in"), 0.0, 100.0) / 100.0;
+    let cbd_em = clamp(param("glow_ease_mid"), 0.0, 100.0) / 100.0;
+    let cbd_eo = clamp(param("glow_ease_out"), 0.0, 100.0) / 100.0;
+    let cbd_u = mix(cbd_t, cbd_t * cbd_t, cbd_ei);
+    cbd_u = mix(cbd_u, 1.0 - (1.0 - cbd_u) * (1.0 - cbd_u), cbd_eo);
+    let cbd_env = pow(max(4.0 * cbd_u * (1.0 - cbd_u), 0.0), 1.0 + cbd_em);
+    let cbd_dd = max(clamp(param("dissolve_duration"), 0.0, 100.0) / 100.0, 0.0001);
+    let cbd_d = clamp(0.5 + (cbd_t - 0.5) / cbd_dd, 0.0, 1.0);
+
+    // Quality selects center/axis weights of the 5-tap cross; every style sums to 1.
+    let cbd_q = param_enum("blur_quality");
+    let cbd_wc = 0.4;
+    let cbd_wa = 0.15;
+    if (cbd_q < 0.5) { cbd_wc = 0.2; cbd_wa = 0.2; }
+    if (cbd_q > 1.5 && cbd_q < 2.5) { cbd_wc = 0.32; cbd_wa = 0.17; }
+    if (cbd_q > 2.5) { cbd_wc = 0.28; cbd_wa = 0.18; }
+
+    // Edge mode: Transparent drops out-of-frame taps; Repeat clamps; Reflect mirrors (wrap 2).
+    let cbd_edge = param_enum("edge_mode");
+    let cbd_trans = cbd_edge < 0.5;
+    let cbd_wrap = (cbd_edge > 1.5) ? 2.0 : 0.0;
+    let cbd_xmax = width - 0.5;
+    let cbd_ymax = height - 0.5;
+
+    let cbd_base = clamp(param("blur"), 0.0, 100.0) * cbd_env;
+    let cbd_rx = cbd_base * clamp(param("blur_x"), 0.0,2.0);
+    let cbd_ry = cbd_base * clamp(param("blur_y"), 0.0,2.0);
+    let cbd_rxr = cbd_rx * clamp(param("blur_red"), 0.0,2.0);
+    let cbd_ryr = cbd_ry * clamp(param("blur_red"), 0.0,2.0);
+    let cbd_rxg = cbd_rx * clamp(param("blur_green"), 0.0,2.0);
+    let cbd_ryg = cbd_ry * clamp(param("blur_green"), 0.0,2.0);
+    let cbd_rxb = cbd_rx * clamp(param("blur_blue"), 0.0,2.0);
+    let cbd_ryb = cbd_ry * clamp(param("blur_blue"), 0.0,2.0);
+    let cbd_rxa = cbd_rx * clamp(param("blur_alpha"), 0.0,2.0);
+    let cbd_rya = cbd_ry * clamp(param("blur_alpha"), 0.0,2.0);
+
+    let cbd_ar = 0.0;
+    let cbd_ag = 0.0;
+    let cbd_ab = 0.0;
+    let cbd_aa = 0.0;
+    for (let cbd_k = 0.0; cbd_k < 5.0; cbd_k += 1.0) {
+      let cbd_wk = (cbd_k < 0.5) ? cbd_wc : cbd_wa;
+      let cbd_sx = ((cbd_k > 0.5) && (cbd_k < 1.5)) ? 1.0 : (((cbd_k > 1.5) && (cbd_k < 2.5)) ? -1.0 : 0.0);
+      let cbd_sy = ((cbd_k > 2.5) && (cbd_k < 3.5)) ? 1.0 : ((cbd_k > 3.5) ? -1.0 : 0.0);
+      let cbd_xr = x + cbd_sx * cbd_rxr;
+      let cbd_yr = y + cbd_sy * cbd_ryr;
+      if (!cbd_trans || ((cbd_xr >= -0.5) && (cbd_xr <= cbd_xmax) && (cbd_yr >= -0.5) && (cbd_yr <= cbd_ymax))) {
+        cbd_ar += cbd_wk * mix(input_r("source", cbd_xr, cbd_yr, 0.0, cbd_wrap), input_r("to", cbd_xr, cbd_yr, 0.0, cbd_wrap), cbd_d);
+      }
+      let cbd_xg = x + cbd_sx * cbd_rxg;
+      let cbd_yg = y + cbd_sy * cbd_ryg;
+      if (!cbd_trans || ((cbd_xg >= -0.5) && (cbd_xg <= cbd_xmax) && (cbd_yg >= -0.5) && (cbd_yg <= cbd_ymax))) {
+        cbd_ag += cbd_wk * mix(input_g("source", cbd_xg, cbd_yg, 0.0, cbd_wrap), input_g("to", cbd_xg, cbd_yg, 0.0, cbd_wrap), cbd_d);
+      }
+      let cbd_xb = x + cbd_sx * cbd_rxb;
+      let cbd_yb = y + cbd_sy * cbd_ryb;
+      if (!cbd_trans || ((cbd_xb >= -0.5) && (cbd_xb <= cbd_xmax) && (cbd_yb >= -0.5) && (cbd_yb <= cbd_ymax))) {
+        cbd_ab += cbd_wk * mix(input_b("source", cbd_xb, cbd_yb, 0.0, cbd_wrap), input_b("to", cbd_xb, cbd_yb, 0.0, cbd_wrap), cbd_d);
+      }
+      let cbd_xa = x + cbd_sx * cbd_rxa;
+      let cbd_ya = y + cbd_sy * cbd_rya;
+      if (!cbd_trans || ((cbd_xa >= -0.5) && (cbd_xa <= cbd_xmax) && (cbd_ya >= -0.5) && (cbd_ya <= cbd_ymax))) {
+        cbd_aa += cbd_wk * mix(input_a("source", cbd_xa, cbd_ya, 0.0, cbd_wrap), input_a("to", cbd_xa, cbd_ya, 0.0, cbd_wrap), cbd_d);
+      }
+    }
+
+    let cbd_outr = cbd_ar;
+    let cbd_outg = cbd_ag;
+    let cbd_outb = cbd_ab;
+    let cbd_outa = clamp(cbd_aa, 0.0, 1.0);
+
+    let cbd_hue = clamp(param("hue"), -180.0, 180.0);
+    let cbd_sat = clamp(param("saturation"), 0.0, 400.0) / 100.0;
+    let cbd_bri = clamp(param("brightness"), -100.0, 100.0) / 100.0;
+    let cbd_con = clamp(param("contrast"), 0.0, 400.0) / 100.0;
+    let cbd_gam = clamp(param("gamma"), 0.1, 4.0);
+    let cbd_tmp = clamp(param("temperature"), -100.0, 100.0) / 100.0;
+    let cbd_cm = clamp(param("cyan_magenta"), -100.0, 100.0) / 100.0;
+    let cbd_gr = clamp(param("red"), 0.0, 400.0) / 100.0;
+    let cbd_gg = clamp(param("green"), 0.0, 400.0) / 100.0;
+    let cbd_gb = clamp(param("blue"), 0.0, 400.0) / 100.0;
+    let cbd_grade = (abs(cbd_hue) > 0.0001) || (abs(cbd_sat - 1.0) > 0.0001) || (abs(cbd_bri) > 0.0001) || (abs(cbd_con - 1.0) > 0.0001) || (abs(cbd_gam - 1.0) > 0.0001) || (abs(cbd_tmp) > 0.0001) || (abs(cbd_cm) > 0.0001) || (abs(cbd_gr - 1.0) > 0.0001) || (abs(cbd_gg - 1.0) > 0.0001) || (abs(cbd_gb - 1.0) > 0.0001);
+    if (cbd_grade && cbd_outa > 0.000001) {
+      let cbd_inva = 1.0 / cbd_outa;
+      let cbd_cr = clamp(cbd_outr * cbd_inva, 0.0, 1.0);
+      let cbd_cg = clamp(cbd_outg * cbd_inva, 0.0, 1.0);
+      let cbd_cb = clamp(cbd_outb * cbd_inva, 0.0, 1.0);
+      let cbd_xr = cbd_cr * cbd_gr * (1.0 + 0.20 * cbd_tmp) + 0.10 * cbd_cm;
+      let cbd_xg = cbd_cg * cbd_gg - 0.10 * cbd_cm;
+      let cbd_xb = cbd_cb * cbd_gb * (1.0 - 0.20 * cbd_tmp) + 0.10 * cbd_cm;
+      let cbd_luma = 0.213 * cbd_xr + 0.715 * cbd_xg + 0.072 * cbd_xb;
+      cbd_xr = mix(cbd_luma, cbd_xr, cbd_sat);
+      cbd_xg = mix(cbd_luma, cbd_xg, cbd_sat);
+      cbd_xb = mix(cbd_luma, cbd_xb, cbd_sat);
+      if (abs(cbd_hue) > 0.0001) {
+        let cbd_ha = radians(cbd_hue);
+        let cbd_hc = cos(cbd_ha);
+        let cbd_hs = sin(cbd_ha);
+        let cbd_hr = (0.213 + cbd_hc * 0.787 - cbd_hs * 0.213) * cbd_xr + (0.715 - cbd_hc * 0.715 - cbd_hs * 0.715) * cbd_xg + (0.072 - cbd_hc * 0.072 + cbd_hs * 0.928) * cbd_xb;
+        let cbd_hg = (0.213 - cbd_hc * 0.213 + cbd_hs * 0.143) * cbd_xr + (0.715 + cbd_hc * 0.285 + cbd_hs * 0.140) * cbd_xg + (0.072 - cbd_hc * 0.072 - cbd_hs * 0.283) * cbd_xb;
+        let cbd_hb = (0.213 - cbd_hc * 0.213 - cbd_hs * 0.787) * cbd_xr + (0.715 - cbd_hc * 0.715 + cbd_hs * 0.715) * cbd_xg + (0.072 + cbd_hc * 0.928 + cbd_hs * 0.072) * cbd_xb;
+        cbd_xr = cbd_hr;
+        cbd_xg = cbd_hg;
+        cbd_xb = cbd_hb;
+      }
+      cbd_xr = (cbd_xr + cbd_bri - 0.5) * cbd_con + 0.5;
+      cbd_xg = (cbd_xg + cbd_bri - 0.5) * cbd_con + 0.5;
+      cbd_xb = (cbd_xb + cbd_bri - 0.5) * cbd_con + 0.5;
+      cbd_xr = pow(max(cbd_xr, 0.0), 1.0 / cbd_gam);
+      cbd_xg = pow(max(cbd_xg, 0.0), 1.0 / cbd_gam);
+      cbd_xb = pow(max(cbd_xb, 0.0), 1.0 / cbd_gam);
+      cbd_outr = clamp(cbd_xr, 0.0, 1.0) * cbd_outa;
+      cbd_outg = clamp(cbd_xg, 0.0, 1.0) * cbd_outa;
+      cbd_outb = clamp(cbd_xb, 0.0, 1.0) * cbd_outa;
+    }
+
+    a = cbd_outa;
+    r = clamp(cbd_outr, 0.0, cbd_outa);
+    g = clamp(cbd_outg, 0.0, cbd_outa);
+    b = clamp(cbd_outb, 0.0, cbd_outa);
+  }
+}

@@ -1,0 +1,129 @@
+// BCC+ Spill Remover - NinoCut MainFX (v3, clean-room)
+// Chroma spill suppression on straight RGB with alpha preserved. Picks the screen channel from
+// Screen Type (green/blue/red/custom), builds a replacement reference from the other two channels
+// via Bias / Bias Fixed Channel, then applies Classic Continuum, Despill, Channel Limit,
+// Spill Replace or Light Wrap; finally Spill Tone Mix re-tints low-spill areas within Spill Tone Range.
+output rgba8;
+
+shader {
+  let sr_amt = clamp(param("amount"), 0.0, 100.0) / 100.0;
+  let sr_tmix = clamp(param("spill_tone_mix"), 0.0, 100.0) / 100.0;
+  let sr_pr = clamp(sample_r(0.0, 0.0), 0.0, 1.0);
+  let sr_pg = clamp(sample_g(0.0, 0.0), 0.0, 1.0);
+  let sr_pb = clamp(sample_b(0.0, 0.0), 0.0, 1.0);
+  let sr_sa = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+
+  if ((sr_amt <= 0.000001 && sr_tmix <= 0.000001) || sr_sa <= 0.000001) {
+    // No removal, no tone mix, or fully transparent pixel: neutral early-out.
+    r = sr_pr;
+    g = sr_pg;
+    b = sr_pb;
+    a = sr_sa;
+  } else {
+    let sr_inv = 1.0 / sr_sa;
+    let sr_r = clamp(sr_pr * sr_inv, 0.0, 1.0);
+    let sr_g = clamp(sr_pg * sr_inv, 0.0, 1.0);
+    let sr_b = clamp(sr_pb * sr_inv, 0.0, 1.0);
+
+    // Screen color K and scanned screen channel: 0 = red, 1 = green (default), 2 = blue.
+    let sr_kr = clamp(param_r("screen_color"), 0.0, 1.0);
+    let sr_kg = clamp(param_g("screen_color"), 0.0, 1.0);
+    let sr_kb = clamp(param_b("screen_color"), 0.0, 1.0);
+    let sr_stype = param_enum("screen_type"); // 0 green, 1 blue, 2 red, 3 custom
+    let sr_kdom = (sr_kg >= sr_kr && sr_kg >= sr_kb) ? 1.0 : ((sr_kb >= sr_kr) ? 2.0 : 0.0);
+    let sr_idx = (sr_stype < 0.5) ? 1.0 : ((sr_stype < 1.5) ? 2.0 : ((sr_stype < 2.5) ? 0.0 : sr_kdom));
+    let sr_cs = (sr_idx < 0.5) ? sr_r : ((sr_idx < 1.5) ? sr_g : sr_b);
+    // Other two channels: o1 = red for green/blue, green for red; o2 = blue for red/green, green for blue.
+    let sr_o1 = (sr_idx < 0.5) ? sr_g : sr_r;
+    let sr_o2 = (sr_idx < 1.5) ? sr_b : sr_g;
+    let sr_hi = max(sr_o1, sr_o2);
+    let sr_lo = min(sr_o1, sr_o2);
+
+    let sr_ratio = clamp(param("spill_ratio"), 0.0, 200.0) / 100.0;
+    let sr_lim = clamp(param("channel_limit"), 0.0, 200.0) / 100.0;
+    let sr_bias = clamp(param("bias"), -100.0, 100.0) / 100.0;
+
+    // Reference: adaptive mix of the other two channels (Bias -100 = low, +100 = high) or a fixed channel.
+    let sr_adapt = mix(sr_lo, sr_hi, 0.5 + 0.5 * sr_bias);
+    let sr_fc = param_enum("bias_fixed_channel"); // 0 None, 1 Red, 2 Green, 3 Blue
+    let sr_fv = (sr_fc < 1.5) ? sr_r : ((sr_fc < 2.5) ? sr_g : sr_b);
+    let sr_ref = (sr_fc > 0.5) ? sr_fv : sr_adapt;
+
+    // Spill Replace weights: the larger other channel gets more of the removed spill when Bias > 0.
+    let sr_wh = 0.5 + 0.5 * sr_bias;
+    let sr_w1 = (sr_o1 >= sr_o2) ? sr_wh : (1.0 - sr_wh);
+    let sr_w2 = 1.0 - sr_w1;
+
+    // Raw spill estimate 0..1 (excess of the screen channel over the reference).
+    let sr_eraw = clamp((sr_cs - sr_ref) / max(sr_cs, 0.0001), 0.0, 1.0);
+
+    // Full-strength processed straight channels (before Amount blend).
+    let sr_csf = sr_cs;
+    let sr_o1f = sr_o1;
+    let sr_o2f = sr_o2;
+
+    if (param_bool("classic_continuum")) {
+      // Classic Continuum method: limit the screen channel to max(other two) * Spill Ratio.
+      let sr_t = sr_hi * sr_ratio;
+      sr_csf = sr_cs - max(sr_cs - sr_t, 0.0);
+    } else if (param_enum_is("spill_replace_mode", "Channel Limit")) {
+      // Hard ceiling from the biased reference scaled by Channel Limit; Spill Ratio is ignored.
+      let sr_t = sr_ref * sr_lim;
+      sr_csf = sr_cs - max(sr_cs - sr_t, 0.0);
+    } else if (param_enum_is("spill_replace_mode", "Spill Replace")) {
+      // Lower the screen channel toward ref * Spill Ratio and redistribute the removed energy
+      // into the two other channels (biased by Bias).
+      let sr_t = sr_ref * sr_ratio;
+      let sr_rem = max(sr_cs - sr_t, 0.0);
+      sr_csf = sr_cs - sr_rem;
+      sr_o1f = clamp(sr_o1 + sr_rem * sr_w1, 0.0, 1.0);
+      sr_o2f = clamp(sr_o2 + sr_rem * sr_w2, 0.0, 1.0);
+    } else if (param_enum_is("spill_replace_mode", "Light Wrap")) {
+      // Despill plus a colored light wrap: optional background image (straight, alpha-weighted)
+      // over Screen Color, wrapped into the spill areas scaled by Spill Ratio and the spill estimate.
+      let sr_t = sr_ref * sr_ratio;
+      let sr_base = sr_cs - max(sr_cs - sr_t, 0.0);
+      let sr_hasbg = input_available("background");
+      let sr_ba = sr_hasbg ? clamp(input_a("background", x, y, 0.0, 0.0), 0.0, 1.0) : 0.0;
+      let sr_binv = (sr_ba > 0.000001) ? (1.0 / sr_ba) : 0.0;
+      let sr_bgr = sr_hasbg ? clamp(input_r("background", x, y, 0.0, 0.0) * sr_binv, 0.0, 1.0) : 0.0;
+      let sr_bgg = sr_hasbg ? clamp(input_g("background", x, y, 0.0, 0.0) * sr_binv, 0.0, 1.0) : 0.0;
+      let sr_bgb = sr_hasbg ? clamp(input_b("background", x, y, 0.0, 0.0) * sr_binv, 0.0, 1.0) : 0.0;
+      let sr_wr = mix(sr_kr, sr_bgr, sr_ba);
+      let sr_wg = mix(sr_kg, sr_bgg, sr_ba);
+      let sr_wb = mix(sr_kb, sr_bgb, sr_ba);
+      let sr_wwrap = clamp(sr_ratio * sr_eraw * 0.5, 0.0, 1.0);
+      let sr_wchan = (sr_idx < 0.5) ? sr_wr : ((sr_idx < 1.5) ? sr_wg : sr_wb);
+      sr_csf = mix(sr_base, sr_wchan, sr_wwrap);
+    } else {
+      // Despill (default): soft subtraction of the screen-channel excess above ref * Spill Ratio.
+      let sr_t = sr_ref * sr_ratio;
+      sr_csf = sr_cs - max(sr_cs - sr_t, 0.0);
+    }
+
+    // Reassemble straight RGB from the scanned channel and the two other channels.
+    let sr_rf = (sr_idx < 0.5) ? sr_csf : sr_o1f;
+    let sr_gf = (sr_idx < 0.5) ? sr_o1f : ((sr_idx < 1.5) ? sr_csf : sr_o2f);
+    let sr_bf = (sr_idx < 1.5) ? sr_o2f : ((sr_idx < 2.5) ? sr_csf : sr_o2f);
+
+    // Amount blends the processed result with the original straight pixel.
+    let sr_tr = mix(sr_r, sr_rf, sr_amt);
+    let sr_tg = mix(sr_g, sr_gf, sr_amt);
+    let sr_tb = mix(sr_b, sr_bf, sr_amt);
+
+    // Spill Tone Mix: re-add Screen Color, gated by Spill Tone Range on the spill estimate
+    // (1 = strong spill is excluded, 0 = screen color added everywhere).
+    let sr_rng = clamp(param("spill_tone_range"), 0.0, 100.0) / 100.0;
+    let sr_gate = (sr_rng >= 0.999) ? 1.0 : (1.0 - smoothstep(sr_rng, min(1.0, sr_rng + 0.25), sr_eraw));
+    let sr_tone = clamp(sr_tmix * sr_gate, 0.0, 1.0);
+    let sr_fr = mix(sr_tr, sr_kr, sr_tone);
+    let sr_fg = mix(sr_tg, sr_kg, sr_tone);
+    let sr_fb = mix(sr_tb, sr_kb, sr_tone);
+
+    // Re-premultiply and preserve the original source alpha.
+    r = clamp(sr_fr * sr_sa, 0.0, 1.0);
+    g = clamp(sr_fg * sr_sa, 0.0, 1.0);
+    b = clamp(sr_fb * sr_sa, 0.0, 1.0);
+    a = sr_sa;
+  }
+}

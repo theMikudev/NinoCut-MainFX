@@ -1,0 +1,207 @@
+// BCC+ Rack Focus Dissolve - NinoCut MainFX (v3, clean-room)
+// Two-input transition: auto-animated rack-focus defocus with aperture-shaped bokeh
+// highlights on both clips, dissolved with eased progress, then Color Correct grade.
+// Single pass, no buffers; bounded 8-ring + centre nearest taps per clip (18 taps total).
+// Exact 0/1 progress early-outs copy source / return nearest "to".
+output rgba8;
+
+fn rk_luma(rr, gg, bb) = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
+
+shader {
+  let rk_raw = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  if (param_enum_is("animation", "Auto")) {
+    let rk_tot = duration * fps;
+    rk_raw = (rk_tot > 1.000001) ? clamp(frame / (rk_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  if (rk_raw <= 0.000001) {
+    r = r; g = g; b = b; a = a;
+  } else if (rk_raw >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    // Eased progress and bell envelope for the automatic rack-focus amount.
+    let rk_ei = clamp(param("ease_in"), 0.0, 100.0) / 100.0;
+    let rk_em = clamp(param("ease_mid"), 0.0, 100.0) / 100.0;
+    let rk_eo = clamp(param("ease_out"), 0.0, 100.0) / 100.0;
+    let rk_u1 = mix(rk_raw, rk_raw * rk_raw, rk_ei);
+    let rk_u2 = mix(rk_u1, 1.0 - (1.0 - rk_u1) * (1.0 - rk_u1), rk_eo);
+    let rk_bellraw = max(4.0 * rk_u2 * (1.0 - rk_u2), 0.0);
+    let rk_env = pow(rk_bellraw, mix(1.0, 0.45, rk_em));
+    let rk_d = rk_u2;
+
+    // Rack Focus Group: defocus radius in pixels, peaking at mid-transition.
+    let rk_short = max(min(width, height), 1.0);
+    let rk_bx = clamp(param("blur_x"), 0.0, 100.0);
+    let rk_by = param_bool("blur_gang") ? rk_bx : clamp(param("blur_y"), 0.0, 100.0);
+    let rk_rx = rk_bx * 0.0032 * rk_short * rk_env;
+    let rk_ry = rk_by * 0.0032 * rk_short * rk_env;
+
+    // Aperture Group shape and blend parameters.
+    let rk_fac = clamp(param("bokeh_facets"), 3.0, 12.0);
+    let rk_sec = 6.28318530718 / rk_fac;
+    let rk_curv = clamp(param("bokeh_curvature"), 0.0, 100.0) / 100.0;
+    let rk_bang = radians(clamp(param("bokeh_angle"), -180.0, 180.0));
+    let rk_cosf = cos(rk_sec * 0.5);
+    let rk_bb = clamp(param("bokeh_brightness"), 0.0, 400.0) / 100.0;
+    let rk_bblur = clamp(param("bokeh_blur"), 0.0, 100.0) / 100.0;
+    let rk_br = clamp(param_r("bokeh_color"), 0.0, 1.0);
+    let rk_bg = clamp(param_g("bokeh_color"), 0.0, 1.0);
+    let rk_bbb = clamp(param_b("bokeh_color"), 0.0, 1.0);
+    let rk_isadd = param_enum_is("bokeh_blend", "Add");
+    let rk_gain = rk_bb * rk_env;
+
+    // Matte Group: luminance matte window that gates bokeh energy.
+    let rk_pos = clamp(param("matte_position"), 0.0, 100.0) / 100.0;
+    let rk_rng = clamp(param("matte_range"), 0.0, 100.0) / 100.0;
+    let rk_half = 0.04 + 0.45 * rk_rng;
+    let rk_mlo = rk_pos * (1.0 - rk_half) - rk_half;
+    let rk_mhi = rk_pos * (1.0 - rk_half) + rk_half;
+
+    // --- Outgoing source clip: 8-tap aperture ring + centre ---
+    let rks_sa = clamp(a, 0.0, 1.0);
+    let rks_sinv = (rks_sa > 0.00001) ? (1.0 / rks_sa) : 0.0;
+    let rks_cr = clamp(r * rks_sinv, 0.0, 1.0);
+    let rks_cg = clamp(g * rks_sinv, 0.0, 1.0);
+    let rks_cb = clamp(b * rks_sinv, 0.0, 1.0);
+    let rks_hl = smoothstep(rk_mlo, rk_mhi, rk_luma(rks_cr, rks_cg, rks_cb));
+    let rks_ar = rks_cr * 0.25;
+    let rks_ag = rks_cg * 0.25;
+    let rks_ab = rks_cb * 0.25;
+    let rks_hr = rks_cr * rks_hl * 0.25;
+    let rks_hg = rks_cg * rks_hl * 0.25;
+    let rks_hb = rks_cb * rks_hl * 0.25;
+    if ((rk_rx + rk_ry) > 0.02) {
+      for (let rks_k = 0.0; rks_k < 8.0; rks_k += 1.0) {
+        let rks_th = rk_bang + rks_k * 0.78539816339;
+        let rks_sector = abs(mod(rks_th, rk_sec) - rk_sec * 0.5);
+        let rks_poly = rk_cosf / max(cos(rks_sector), 0.05);
+        let rks_rad = mix(rks_poly, 1.0, rk_curv);
+        let rks_qx = x + cos(rks_th) * rk_rx * rks_rad;
+        let rks_qy = y + sin(rks_th) * rk_ry * rks_rad;
+        let rks_qa = clamp(input_a("source", rks_qx, rks_qy, 0.0, 0.0), 0.0, 1.0);
+        let rks_qi = (rks_qa > 0.00001) ? (1.0 / rks_qa) : 0.0;
+        let rks_qr = clamp(input_r("source", rks_qx, rks_qy, 0.0, 0.0) * rks_qi, 0.0, 1.0);
+        let rks_qg = clamp(input_g("source", rks_qx, rks_qy, 0.0, 0.0) * rks_qi, 0.0, 1.0);
+        let rks_qb = clamp(input_b("source", rks_qx, rks_qy, 0.0, 0.0) * rks_qi, 0.0, 1.0);
+        let rks_qh = smoothstep(rk_mlo, rk_mhi, rk_luma(rks_qr, rks_qg, rks_qb));
+        rks_ar = rks_ar + rks_qr * 0.09375;
+        rks_ag = rks_ag + rks_qg * 0.09375;
+        rks_ab = rks_ab + rks_qb * 0.09375;
+        rks_hr = rks_hr + rks_qr * rks_qh * 0.09375;
+        rks_hg = rks_hg + rks_qg * rks_qh * 0.09375;
+        rks_hb = rks_hb + rks_qb * rks_qh * 0.09375;
+      }
+    }
+    let rks_xr = mix(rks_hr, rks_ar * rks_hl, rk_bblur) * rk_br * rk_gain;
+    let rks_xg = mix(rks_hg, rks_ag * rks_hl, rk_bblur) * rk_bg * rk_gain;
+    let rks_xb = mix(rks_hb, rks_ab * rks_hl, rk_bblur) * rk_bbb * rk_gain;
+    let rks_fr = clamp(rks_ar + rks_xr - rks_ar * rks_xr, 0.0, 1.0);
+    let rks_fg = clamp(rks_ag + rks_xg - rks_ag * rks_xg, 0.0, 1.0);
+    let rks_fb = clamp(rks_ab + rks_xb - rks_ab * rks_xb, 0.0, 1.0);
+    if (rk_isadd) {
+      rks_fr = clamp(rks_ar + rks_xr, 0.0, 1.0);
+      rks_fg = clamp(rks_ag + rks_xg, 0.0, 1.0);
+      rks_fb = clamp(rks_ab + rks_xb, 0.0, 1.0);
+    }
+
+    // --- Incoming "to" clip: 8-tap aperture ring + centre ---
+    let rkt_ta = clamp(input_a("to", x, y, 0.0, 0.0), 0.0, 1.0);
+    let rkt_tinv = (rkt_ta > 0.00001) ? (1.0 / rkt_ta) : 0.0;
+    let rkt_cr = clamp(input_r("to", x, y, 0.0, 0.0) * rkt_tinv, 0.0, 1.0);
+    let rkt_cg = clamp(input_g("to", x, y, 0.0, 0.0) * rkt_tinv, 0.0, 1.0);
+    let rkt_cb = clamp(input_b("to", x, y, 0.0, 0.0) * rkt_tinv, 0.0, 1.0);
+    let rkt_hl = smoothstep(rk_mlo, rk_mhi, rk_luma(rkt_cr, rkt_cg, rkt_cb));
+    let rkt_ar = rkt_cr * 0.25;
+    let rkt_ag = rkt_cg * 0.25;
+    let rkt_ab = rkt_cb * 0.25;
+    let rkt_hr = rkt_cr * rkt_hl * 0.25;
+    let rkt_hg = rkt_cg * rkt_hl * 0.25;
+    let rkt_hb = rkt_cb * rkt_hl * 0.25;
+    if ((rk_rx + rk_ry) > 0.02) {
+      for (let rkt_k = 0.0; rkt_k < 8.0; rkt_k += 1.0) {
+        let rkt_th = rk_bang + rkt_k * 0.78539816339;
+        let rkt_sector = abs(mod(rkt_th, rk_sec) - rk_sec * 0.5);
+        let rkt_poly = rk_cosf / max(cos(rkt_sector), 0.05);
+        let rkt_rad = mix(rkt_poly, 1.0, rk_curv);
+        let rkt_qx = x + cos(rkt_th) * rk_rx * rkt_rad;
+        let rkt_qy = y + sin(rkt_th) * rk_ry * rkt_rad;
+        let rkt_qa = clamp(input_a("to", rkt_qx, rkt_qy, 0.0, 0.0), 0.0, 1.0);
+        let rkt_qi = (rkt_qa > 0.00001) ? (1.0 / rkt_qa) : 0.0;
+        let rkt_qr = clamp(input_r("to", rkt_qx, rkt_qy, 0.0, 0.0) * rkt_qi, 0.0, 1.0);
+        let rkt_qg = clamp(input_g("to", rkt_qx, rkt_qy, 0.0, 0.0) * rkt_qi, 0.0, 1.0);
+        let rkt_qb = clamp(input_b("to", rkt_qx, rkt_qy, 0.0, 0.0) * rkt_qi, 0.0, 1.0);
+        let rkt_qh = smoothstep(rk_mlo, rk_mhi, rk_luma(rkt_qr, rkt_qg, rkt_qb));
+        rkt_ar = rkt_ar + rkt_qr * 0.09375;
+        rkt_ag = rkt_ag + rkt_qg * 0.09375;
+        rkt_ab = rkt_ab + rkt_qb * 0.09375;
+        rkt_hr = rkt_hr + rkt_qr * rkt_qh * 0.09375;
+        rkt_hg = rkt_hg + rkt_qg * rkt_qh * 0.09375;
+        rkt_hb = rkt_hb + rkt_qb * rkt_qh * 0.09375;
+      }
+    }
+    let rkt_xr = mix(rkt_hr, rkt_ar * rkt_hl, rk_bblur) * rk_br * rk_gain;
+    let rkt_xg = mix(rkt_hg, rkt_ag * rkt_hl, rk_bblur) * rk_bg * rk_gain;
+    let rkt_xb = mix(rkt_hb, rkt_ab * rkt_hl, rk_bblur) * rk_bbb * rk_gain;
+    let rkt_fr = clamp(rkt_ar + rkt_xr - rkt_ar * rkt_xr, 0.0, 1.0);
+    let rkt_fg = clamp(rkt_ag + rkt_xg - rkt_ag * rkt_xg, 0.0, 1.0);
+    let rkt_fb = clamp(rkt_ab + rkt_xb - rkt_ab * rkt_xb, 0.0, 1.0);
+    if (rk_isadd) {
+      rkt_fr = clamp(rkt_ar + rkt_xr, 0.0, 1.0);
+      rkt_fg = clamp(rkt_ag + rkt_xg, 0.0, 1.0);
+      rkt_fb = clamp(rkt_ab + rkt_xb, 0.0, 1.0);
+    }
+
+    // Dissolve the two rack-focused clips.
+    let rk_oa = clamp(mix(rks_sa, rkt_ta, rk_d), 0.0, 1.0);
+    let rk_mr = mix(rks_fr, rkt_fr, rk_d);
+    let rk_mg = mix(rks_fg, rkt_fg, rk_d);
+    let rk_mb = mix(rks_fb, rkt_fb, rk_d);
+
+    // Color Correct group on straight transition colour.
+    let rk_inva = (rk_oa > 0.00001) ? (1.0 / rk_oa) : 0.0;
+    let rk_gr = clamp(rk_mr * rk_inva, 0.0, 1.0);
+    let rk_gg = clamp(rk_mg * rk_inva, 0.0, 1.0);
+    let rk_gb = clamp(rk_mb * rk_inva, 0.0, 1.0);
+    let rk_hue = clamp(param("hue"), -180.0, 180.0);
+    let rk_sat = clamp(param("saturation"), 0.0, 400.0) / 100.0;
+    let rk_bri = clamp(param("brightness"), -100.0, 100.0) / 100.0;
+    let rk_con = clamp(param("contrast"), 0.0, 400.0) / 100.0;
+    let rk_gam = clamp(param("gamma"), 0.1, 4.0);
+    let rk_tmp = clamp(param("temperature"), -100.0, 100.0) / 100.0;
+    let rk_cm = clamp(param("cyan_magenta"), -100.0, 100.0) / 100.0;
+    let rk_grg = clamp(param("red"), 0.0, 400.0) / 100.0;
+    let rk_ggg = clamp(param("green"), 0.0, 400.0) / 100.0;
+    let rk_gbg = clamp(param("blue"), 0.0, 400.0) / 100.0;
+    let rk_xr = rk_gr * rk_grg * (1.0 + 0.20 * rk_tmp) + 0.10 * rk_cm;
+    let rk_xg = rk_gg * rk_ggg - 0.10 * rk_cm;
+    let rk_xb = rk_gb * rk_gbg * (1.0 - 0.20 * rk_tmp) + 0.10 * rk_cm;
+    let rk_lum = 0.213 * rk_xr + 0.715 * rk_xg + 0.072 * rk_xb;
+    rk_xr = mix(rk_lum, rk_xr, rk_sat);
+    rk_xg = mix(rk_lum, rk_xg, rk_sat);
+    rk_xb = mix(rk_lum, rk_xb, rk_sat);
+    if (abs(rk_hue) > 0.0001) {
+      let rk_ha = radians(rk_hue);
+      let rk_hc = cos(rk_ha);
+      let rk_hs = sin(rk_ha);
+      let rk_hr = (0.213 + rk_hc * 0.787 - rk_hs * 0.213) * rk_xr + (0.715 - rk_hc * 0.715 - rk_hs * 0.715) * rk_xg + (0.072 - rk_hc * 0.072 + rk_hs * 0.928) * rk_xb;
+      let rk_hg = (0.213 - rk_hc * 0.213 + rk_hs * 0.143) * rk_xr + (0.715 + rk_hc * 0.285 + rk_hs * 0.140) * rk_xg + (0.072 - rk_hc * 0.072 - rk_hs * 0.283) * rk_xb;
+      let rk_hb = (0.213 - rk_hc * 0.213 - rk_hs * 0.787) * rk_xr + (0.715 - rk_hc * 0.715 + rk_hs * 0.715) * rk_xg + (0.072 + rk_hc * 0.928 + rk_hs * 0.072) * rk_xb;
+      rk_xr = rk_hr;
+      rk_xg = rk_hg;
+      rk_xb = rk_hb;
+    }
+    rk_xr = (rk_xr + rk_bri - 0.5) * rk_con + 0.5;
+    rk_xg = (rk_xg + rk_bri - 0.5) * rk_con + 0.5;
+    rk_xb = (rk_xb + rk_bri - 0.5) * rk_con + 0.5;
+    rk_xr = pow(max(rk_xr, 0.0), 1.0 / rk_gam);
+    rk_xg = pow(max(rk_xg, 0.0), 1.0 / rk_gam);
+    rk_xb = pow(max(rk_xb, 0.0), 1.0 / rk_gam);
+
+    r = clamp(rk_xr, 0.0, 1.0) * rk_oa;
+    g = clamp(rk_xg, 0.0, 1.0) * rk_oa;
+    b = clamp(rk_xb, 0.0, 1.0) * rk_oa;
+    a = rk_oa;
+  }
+}

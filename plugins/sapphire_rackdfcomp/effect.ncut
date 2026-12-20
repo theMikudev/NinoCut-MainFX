@@ -1,0 +1,376 @@
+// RackDfComp - NinoCut MainFX (v3)
+// Clean-room remake of Boris FX Sapphire 2027 "RackDfComp" (S_RackDfComp) from public docs.
+// Fuel-aware single shader: shared 5-tap (center + 4 ring) iris-boundary defocus kernel applied per layer
+// (Foreground/source, optional Background, optional Middle), nearest taps, matte compositing.
+output rgba8;
+
+fn rc_polyf(ang, sides) =
+  (sides < 2.5) ? 1.0 :
+  (cos(3.14159265359 / sides) / max(cos(mod(ang + 3.14159265359 / sides, 6.28318530718 / sides) - 3.14159265359 / sides), 0.0001));
+
+fn rc_iris_r(ang, sides, rnd) =
+  (sides < 2.5) ? 1.0 :
+  max(0.15, mix(rc_polyf(ang, sides), 1.0, clamp(rnd, 0.0, 1.0))
+    * ((rnd < 0.0) ? (1.0 - 0.35 * rnd * cos(sides * ang)) :
+       ((rnd > 1.0) ? (1.0 - 0.15 * (rnd - 1.0) * cos(sides * ang)) : 1.0)));
+
+fn rc_ca(k) =
+  (k == 1.0) ? 1.0 : ((k == 2.0) ? 0.70710678 : ((k == 3.0) ? 0.0 : ((k == 4.0) ? -0.70710678 : ((k == 5.0) ? -1.0 : ((k == 6.0) ? -0.70710678 : ((k == 7.0) ? 0.0 : 0.70710678))))));
+
+fn rc_sa(k) =
+  (k == 1.0) ? 0.0 : ((k == 2.0) ? 0.70710678 : ((k == 3.0) ? 1.0 : ((k == 4.0) ? 0.70710678 : ((k == 5.0) ? 0.0 : ((k == 6.0) ? -0.70710678 : ((k == 7.0) ? -1.0 : -0.70710678))))));
+
+fn rc_wrapc(c, size, mode) =
+  (size <= 1.0) ? 0.0 :
+  ((mode < 1.5) ? mod(c, size) :
+  ((mod(c, 2.0 * (size - 1.0)) <= (size - 1.0)) ? mod(c, 2.0 * (size - 1.0)) : (2.0 * (size - 1.0)) - mod(c, 2.0 * (size - 1.0))));
+
+fn rc_wx(px, em) = (em > 0.5) ? rc_wrapc(px, width, em) : px;
+fn rc_wy(py, em) = (em > 0.5) ? rc_wrapc(py, height, em) : py;
+fn rc_ok(px, py, em) = (em > 0.5) || ((px >= 0.0) && (px <= width - 1.0) && (py >= 0.0) && (py <= height - 1.0));
+
+fn rc_raw_sr(px, py, em) = rc_ok(px, py, em) ? input_r("source", rc_wx(px, em), rc_wy(py, em), 0.0, 0.0) : 0.0;
+fn rc_raw_sg(px, py, em) = rc_ok(px, py, em) ? input_g("source", rc_wx(px, em), rc_wy(py, em), 0.0, 0.0) : 0.0;
+fn rc_raw_sb(px, py, em) = rc_ok(px, py, em) ? input_b("source", rc_wx(px, em), rc_wy(py, em), 0.0, 0.0) : 0.0;
+fn rc_raw_sa(px, py, em) = rc_ok(px, py, em) ? input_a("source", rc_wx(px, em), rc_wy(py, em), 0.0, 0.0) : 0.0;
+
+fn rc_bgr(px, py, em) = rc_ok(px, py, em) ? input_r("background", rc_wx(px, em), rc_wy(py, em), 0.0, 0.0) : 0.0;
+fn rc_bgg(px, py, em) = rc_ok(px, py, em) ? input_g("background", rc_wx(px, em), rc_wy(py, em), 0.0, 0.0) : 0.0;
+fn rc_bgb(px, py, em) = rc_ok(px, py, em) ? input_b("background", rc_wx(px, em), rc_wy(py, em), 0.0, 0.0) : 0.0;
+fn rc_bga(px, py, em) = rc_ok(px, py, em) ? input_a("background", rc_wx(px, em), rc_wy(py, em), 0.0, 0.0) : 0.0;
+
+fn rc_mdr(px, py, em) = rc_ok(px, py, em) ? input_r("middle", rc_wx(px, em), rc_wy(py, em), 0.0, 0.0) : 0.0;
+fn rc_mdg(px, py, em) = rc_ok(px, py, em) ? input_g("middle", rc_wx(px, em), rc_wy(py, em), 0.0, 0.0) : 0.0;
+fn rc_mdb(px, py, em) = rc_ok(px, py, em) ? input_b("middle", rc_wx(px, em), rc_wy(py, em), 0.0, 0.0) : 0.0;
+fn rc_mda(px, py, em) = rc_ok(px, py, em) ? input_a("middle", rc_wx(px, em), rc_wy(py, em), 0.0, 0.0) : 0.0;
+
+fn rc_mv(px, py, em, ua) =
+  rc_ok(px, py, em) ? ((ua > 0.5) ? input_a("matte", rc_wx(px, em), rc_wy(py, em), 0.0, 0.0)
+    : (0.2126 * input_r("matte", rc_wx(px, em), rc_wy(py, em), 0.0, 0.0)
+       + 0.7152 * input_g("matte", rc_wx(px, em), rc_wy(py, em), 0.0, 0.0)
+       + 0.0722 * input_b("matte", rc_wx(px, em), rc_wy(py, em), 0.0, 0.0))) : 0.0;
+
+fn rc_mmv(px, py, em, ua) =
+  rc_ok(px, py, em) ? ((ua > 0.5) ? input_a("mid_matte", rc_wx(px, em), rc_wy(py, em), 0.0, 0.0)
+    : (0.2126 * input_r("mid_matte", rc_wx(px, em), rc_wy(py, em), 0.0, 0.0)
+       + 0.7152 * input_g("mid_matte", rc_wx(px, em), rc_wy(py, em), 0.0, 0.0)
+       + 0.0722 * input_b("mid_matte", rc_wx(px, em), rc_wy(py, em), 0.0, 0.0))) : 0.0;
+
+fn rc_ringw(bokeh) = (1.0 - clamp(0.25 + 0.2 * bokeh, 0.02, 0.45)) * 0.25;
+
+shader {
+  let g_hbg = input_available("background");
+  let g_hmd = input_available("middle");
+  let g_hmat = input_available("matte");
+  let g_hmmat = input_available("mid_matte");
+  let g_allop = param_enum_is("opacity", "All Opaque");
+  let g_em = param_bool("soft_borders") ? 0.0 : param_enum("edge_mode");
+  let g_minwh = max(min(width, height), 1.0);
+  let g_dfg = clamp(param("defocus_foreground"), 0.0, 2.0);
+  let g_dbg = clamp(param("defocus_background"), 0.0, 2.0);
+  let g_dmd = clamp(param("defocus_middle"), 0.0, 2.0);
+  let g_radf = g_dfg * 0.5 * g_minwh;
+  let g_radb = g_dbg * 0.5 * g_minwh;
+  let g_radm = g_dmd * 0.5 * g_minwh;
+  let g_relh = clamp(param("rel_height"), 0.01, 8.0);
+  let g_sides = (param_enum("shape") < 0.5) ? 0.0 : (param_enum("shape") + 2.0);
+  let g_rnd = clamp(param("roundness"), -4.0, 4.0);
+  let g_rot = radians(clamp(param("rotate"), -360.0, 360.0));
+  let g_bk = clamp(param("bokeh"), -1.0, 1.0);
+  let g_wc = clamp(0.25 + 0.2 * g_bk, 0.02, 0.45);
+  let g_wr = rc_ringw(g_bk);
+  let g_ln = clamp(param("lens_noise"), 0.0, 4.0);
+  let g_nf = clamp(param("noise_freq"), 0.01, 200.0);
+  let g_nrx = clamp(param("noise_freq_rel_x"), 0.01, 16.0);
+  let g_ns = max(param("noise_seed"), 0.0);
+  let g_gam = clamp(param("use_gamma"), 0.1, 4.0);
+  let g_useg = abs(g_gam - 1.0) > 0.0001;
+  let g_igam = 1.0 / g_gam;
+  let g_mgam = clamp(param("matte_gamma"), 0.1, 4.0);
+  let g_imgam = 1.0 / g_mgam;
+  let g_boost = clamp(param("boost_highlights"), 0.0, 4.0);
+  let g_hthr = max(param("hilight_threshold"), 0.0);
+  let g_cpm = param_bool("comp_premult");
+  let g_mua = param_enum("matte_use");
+  let g_inv = param_bool("invert_matte");
+  let g_dfmax = max(g_dfg, max(g_dbg, g_dmd));
+
+  if (param_bool("show_shape")) {
+    let p_vr = clamp(g_dfmax * 0.5, 0.02, 0.45) * g_minwh;
+    let p_vx = (x + 0.5 - width * 0.5) / p_vr;
+    let p_vy = (y + 0.5 - height * 0.5) / (p_vr * g_relh);
+    let p_rd = hypot(p_vx, p_vy);
+    let p_ra = atan2(p_vy, p_vx) - g_rot;
+    let p_ir = rc_iris_r(p_ra, g_sides, g_rnd);
+    let p_shp = clamp((p_ir - p_rd) * 6.0 + 0.5, 0.0, 1.0);
+    let p_shv = clamp(p_shp * (1.0 + g_bk * 0.5 * (1.0 - p_rd * p_rd)), 0.0, 1.0);
+    r = p_shv;
+    g = p_shv;
+    b = p_shv;
+    a = 1.0;
+  } else { if (!g_hbg && !g_hmd && (g_radf <= 0.0001)) {
+    // Foreground only, no defocus: identity early-out.
+    r = clamp(r, 0.0, 1.0);
+    g = clamp(g, 0.0, 1.0);
+    b = clamp(b, 0.0, 1.0);
+    a = clamp(a, 0.0, 1.0);
+  } else {
+
+    // ---------------- Foreground (source) ----------------
+    let f_wc = (g_radf > 0.0001) ? g_wc : 1.0;
+    let f_ra0 = clamp(rc_raw_sa(x, y, g_em), 0.0, 1.0);
+    let f_m0 = 1.0;
+    if (!g_allop) {
+      if (g_hmat) {
+        f_m0 = g_inv ? (1.0 - rc_mv(x, y, g_em, g_mua)) : rc_mv(x, y, g_em, g_mua);
+      } else {
+        f_m0 = f_ra0;
+      }
+    }
+    let f_i0 = g_cpm ? ((f_ra0 > 0.00001) ? (1.0 / f_ra0) : 0.0) : 1.0;
+    let f_s0r = clamp(rc_raw_sr(x, y, g_em) * f_i0, 0.0, 1.0);
+    let f_s0g = clamp(rc_raw_sg(x, y, g_em) * f_i0, 0.0, 1.0);
+    let f_s0b = clamp(rc_raw_sb(x, y, g_em) * f_i0, 0.0, 1.0);
+    let f_l0 = 0.2126 * f_s0r + 0.7152 * f_s0g + 0.0722 * f_s0b;
+    let f_g0 = ((g_boost > 0.0001) && (f_l0 > g_hthr)) ? (1.0 + g_boost * (f_l0 - g_hthr)) : 1.0;
+    let f_e0r = clamp(f_s0r * f_g0, 0.0, 1.0);
+    let f_e0g = clamp(f_s0g * f_g0, 0.0, 1.0);
+    let f_e0b = clamp(f_s0b * f_g0, 0.0, 1.0);
+    let f_v0r = g_useg ? pow(f_e0r, g_gam) : f_e0r;
+    let f_v0g = g_useg ? pow(f_e0g, g_gam) : f_e0g;
+    let f_v0b = g_useg ? pow(f_e0b, g_gam) : f_e0b;
+    let f_mg0 = (f_m0 > 0.00001) ? pow(f_m0, g_mgam) : 0.0;
+    let f_p0 = f_wc * f_mg0;
+    let f_ar = f_p0 * f_v0r;
+    let f_ag = f_p0 * f_v0g;
+    let f_ab = f_p0 * f_v0b;
+    let f_am = f_p0;
+    if (g_radf > 0.0001) {
+      for (let f_k = 1.0; f_k <= 4.0; f_k += 1.0) {
+        let f_ang = (f_k - 1.0) * 1.57079632679 - g_rot;
+        let f_ck = cos(f_ang);
+        let f_sk = sin(f_ang);
+        let f_ir = rc_iris_r(f_ang, g_sides, g_rnd);
+        let f_rr = g_radf * f_ir;
+        let f_px = x + f_ck * f_rr;
+        let f_py = y + f_sk * f_rr * g_relh;
+        let f_wt = g_wr;
+        if (g_ln > 0.0001) {
+          let f_nz = noise2(f_px / max(width, 1.0) * g_nf * g_nrx, f_py / max(height, 1.0) * g_nf, g_ns);
+          f_wt = g_wr * max(0.0, 1.0 + g_ln * 0.8 * (f_nz - 0.5));
+        }
+        if (f_wt > 0.000001) {
+          let f_rat = clamp(rc_raw_sa(f_px, f_py, g_em), 0.0, 1.0);
+          let f_mt = 1.0;
+          if (!g_allop) {
+            if (g_hmat) {
+              let f_matv = rc_mv(f_px, f_py, g_em, g_mua);
+              f_mt = g_inv ? (1.0 - f_matv) : f_matv;
+            } else {
+              f_mt = f_rat;
+            }
+          }
+          let f_it = g_cpm ? ((f_rat > 0.00001) ? (1.0 / f_rat) : 0.0) : 1.0;
+          let f_tr = clamp(rc_raw_sr(f_px, f_py, g_em) * f_it, 0.0, 1.0);
+          let f_tg = clamp(rc_raw_sg(f_px, f_py, g_em) * f_it, 0.0, 1.0);
+          let f_tb = clamp(rc_raw_sb(f_px, f_py, g_em) * f_it, 0.0, 1.0);
+          let f_lt = 0.2126 * f_tr + 0.7152 * f_tg + 0.0722 * f_tb;
+          let f_gt = ((g_boost > 0.0001) && (f_lt > g_hthr)) ? (1.0 + g_boost * (f_lt - g_hthr)) : 1.0;
+          let f_etr = clamp(f_tr * f_gt, 0.0, 1.0);
+          let f_etg = clamp(f_tg * f_gt, 0.0, 1.0);
+          let f_etb = clamp(f_tb * f_gt, 0.0, 1.0);
+          let f_vtr = g_useg ? pow(f_etr, g_gam) : f_etr;
+          let f_vtg = g_useg ? pow(f_etg, g_gam) : f_etg;
+          let f_vtb = g_useg ? pow(f_etb, g_gam) : f_etb;
+          let f_mgt = (f_mt > 0.00001) ? pow(f_mt, g_mgam) : 0.0;
+          let f_pt = f_wt * f_mgt;
+          f_ar += f_pt * f_vtr;
+          f_ag += f_pt * f_vtg;
+          f_ab += f_pt * f_vtb;
+          f_am += f_pt;
+        }
+      }
+    }
+    let f_out_r = clamp(g_useg ? pow(max(f_ar, 0.0), g_igam) : f_ar, 0.0, 1.0);
+    let f_out_g = clamp(g_useg ? pow(max(f_ag, 0.0), g_igam) : f_ag, 0.0, 1.0);
+    let f_out_b = clamp(g_useg ? pow(max(f_ab, 0.0), g_igam) : f_ab, 0.0, 1.0);
+    let f_out_a = clamp(pow(max(f_am, 0.0), g_imgam), 0.0, 1.0);
+
+    // ---------------- Background (optional) ----------------
+    let b_out_r = 0.0;
+    let b_out_g = 0.0;
+    let b_out_b = 0.0;
+    let b_out_a = 0.0;
+    if (g_hbg) {
+      let b_wc = (g_radb > 0.0001) ? g_wc : 1.0;
+      let b_ra0 = clamp(rc_bga(x, y, g_em), 0.0, 1.0);
+      let b_m0 = g_allop ? 1.0 : b_ra0;
+      let b_i0 = (b_ra0 > 0.00001) ? (1.0 / b_ra0) : 0.0;
+      let b_s0r = clamp(rc_bgr(x, y, g_em) * b_i0, 0.0, 1.0);
+      let b_s0g = clamp(rc_bgg(x, y, g_em) * b_i0, 0.0, 1.0);
+      let b_s0b = clamp(rc_bgb(x, y, g_em) * b_i0, 0.0, 1.0);
+      let b_l0 = 0.2126 * b_s0r + 0.7152 * b_s0g + 0.0722 * b_s0b;
+      let b_g0 = ((g_boost > 0.0001) && (b_l0 > g_hthr)) ? (1.0 + g_boost * (b_l0 - g_hthr)) : 1.0;
+      let b_e0r = clamp(b_s0r * b_g0, 0.0, 1.0);
+      let b_e0g = clamp(b_s0g * b_g0, 0.0, 1.0);
+      let b_e0b = clamp(b_s0b * b_g0, 0.0, 1.0);
+      let b_v0r = g_useg ? pow(b_e0r, g_gam) : b_e0r;
+      let b_v0g = g_useg ? pow(b_e0g, g_gam) : b_e0g;
+      let b_v0b = g_useg ? pow(b_e0b, g_gam) : b_e0b;
+      let b_mg0 = (b_m0 > 0.00001) ? pow(b_m0, g_mgam) : 0.0;
+      let b_p0 = b_wc * b_mg0;
+      let b_ar = b_p0 * b_v0r;
+      let b_ag = b_p0 * b_v0g;
+      let b_ab = b_p0 * b_v0b;
+      let b_am = b_p0;
+      if (g_radb > 0.0001) {
+        for (let b_k = 1.0; b_k <= 4.0; b_k += 1.0) {
+          let b_ang = (b_k - 1.0) * 1.57079632679 - g_rot;
+          let b_ck = cos(b_ang);
+          let b_sk = sin(b_ang);
+          let b_ir = rc_iris_r(b_ang, g_sides, g_rnd);
+          let b_rr = g_radb * b_ir;
+          let b_px = x + b_ck * b_rr;
+          let b_py = y + b_sk * b_rr * g_relh;
+          let b_wt = g_wr;
+          if (g_ln > 0.0001) {
+            let b_nz = noise2(b_px / max(width, 1.0) * g_nf * g_nrx, b_py / max(height, 1.0) * g_nf, g_ns);
+            b_wt = g_wr * max(0.0, 1.0 + g_ln * 0.8 * (b_nz - 0.5));
+          }
+          if (b_wt > 0.000001) {
+            let b_rat = clamp(rc_bga(b_px, b_py, g_em), 0.0, 1.0);
+            let b_mt = g_allop ? 1.0 : b_rat;
+            let b_it = (b_rat > 0.00001) ? (1.0 / b_rat) : 0.0;
+            let b_tr = clamp(rc_bgr(b_px, b_py, g_em) * b_it, 0.0, 1.0);
+            let b_tg = clamp(rc_bgg(b_px, b_py, g_em) * b_it, 0.0, 1.0);
+            let b_tb = clamp(rc_bgb(b_px, b_py, g_em) * b_it, 0.0, 1.0);
+            let b_lt = 0.2126 * b_tr + 0.7152 * b_tg + 0.0722 * b_tb;
+            let b_gt = ((g_boost > 0.0001) && (b_lt > g_hthr)) ? (1.0 + g_boost * (b_lt - g_hthr)) : 1.0;
+            let b_etr = clamp(b_tr * b_gt, 0.0, 1.0);
+            let b_etg = clamp(b_tg * b_gt, 0.0, 1.0);
+            let b_etb = clamp(b_tb * b_gt, 0.0, 1.0);
+            let b_vtr = g_useg ? pow(b_etr, g_gam) : b_etr;
+            let b_vtg = g_useg ? pow(b_etg, g_gam) : b_etg;
+            let b_vtb = g_useg ? pow(b_etb, g_gam) : b_etb;
+            let b_mgt = (b_mt > 0.00001) ? pow(b_mt, g_mgam) : 0.0;
+            let b_pt = b_wt * b_mgt;
+            b_ar += b_pt * b_vtr;
+            b_ag += b_pt * b_vtg;
+            b_ab += b_pt * b_vtb;
+            b_am += b_pt;
+          }
+        }
+      }
+      b_out_r = clamp(g_useg ? pow(max(b_ar, 0.0), g_igam) : b_ar, 0.0, 1.0);
+      b_out_g = clamp(g_useg ? pow(max(b_ag, 0.0), g_igam) : b_ag, 0.0, 1.0);
+      b_out_b = clamp(g_useg ? pow(max(b_ab, 0.0), g_igam) : b_ab, 0.0, 1.0);
+      b_out_a = clamp(pow(max(b_am, 0.0), g_imgam), 0.0, 1.0);
+    }
+
+    // ---------------- Middle (optional) ----------------
+    let m_out_r = 0.0;
+    let m_out_g = 0.0;
+    let m_out_b = 0.0;
+    let m_out_a = 0.0;
+    if (g_hmd) {
+      let m_wc = (g_radm > 0.0001) ? g_wc : 1.0;
+      let m_ra0 = clamp(rc_mda(x, y, g_em), 0.0, 1.0);
+      let m_m0 = 1.0;
+      if (!g_allop) {
+        if (g_hmmat) {
+          m_m0 = g_inv ? (1.0 - rc_mmv(x, y, g_em, g_mua)) : rc_mmv(x, y, g_em, g_mua);
+        } else {
+          m_m0 = m_ra0;
+        }
+      }
+      let m_i0 = (m_ra0 > 0.00001) ? (1.0 / m_ra0) : 0.0;
+      let m_s0r = clamp(rc_mdr(x, y, g_em) * m_i0, 0.0, 1.0);
+      let m_s0g = clamp(rc_mdg(x, y, g_em) * m_i0, 0.0, 1.0);
+      let m_s0b = clamp(rc_mdb(x, y, g_em) * m_i0, 0.0, 1.0);
+      let m_l0 = 0.2126 * m_s0r + 0.7152 * m_s0g + 0.0722 * m_s0b;
+      let m_g0 = ((g_boost > 0.0001) && (m_l0 > g_hthr)) ? (1.0 + g_boost * (m_l0 - g_hthr)) : 1.0;
+      let m_e0r = clamp(m_s0r * m_g0, 0.0, 1.0);
+      let m_e0g = clamp(m_s0g * m_g0, 0.0, 1.0);
+      let m_e0b = clamp(m_s0b * m_g0, 0.0, 1.0);
+      let m_v0r = g_useg ? pow(m_e0r, g_gam) : m_e0r;
+      let m_v0g = g_useg ? pow(m_e0g, g_gam) : m_e0g;
+      let m_v0b = g_useg ? pow(m_e0b, g_gam) : m_e0b;
+      let m_mg0 = (m_m0 > 0.00001) ? pow(m_m0, g_mgam) : 0.0;
+      let m_p0 = m_wc * m_mg0;
+      let m_ar = m_p0 * m_v0r;
+      let m_ag = m_p0 * m_v0g;
+      let m_ab = m_p0 * m_v0b;
+      let m_am = m_p0;
+      if (g_radm > 0.0001) {
+        for (let m_k = 1.0; m_k <= 4.0; m_k += 1.0) {
+          let m_ang = (m_k - 1.0) * 1.57079632679 - g_rot;
+          let m_ck = cos(m_ang);
+          let m_sk = sin(m_ang);
+          let m_ir = rc_iris_r(m_ang, g_sides, g_rnd);
+          let m_rr = g_radm * m_ir;
+          let m_px = x + m_ck * m_rr;
+          let m_py = y + m_sk * m_rr * g_relh;
+          let m_wt = g_wr;
+          if (g_ln > 0.0001) {
+            let m_nz = noise2(m_px / max(width, 1.0) * g_nf * g_nrx, m_py / max(height, 1.0) * g_nf, g_ns);
+            m_wt = g_wr * max(0.0, 1.0 + g_ln * 0.8 * (m_nz - 0.5));
+          }
+          if (m_wt > 0.000001) {
+            let m_rat = clamp(rc_mda(m_px, m_py, g_em), 0.0, 1.0);
+            let m_mt = 1.0;
+            if (!g_allop) {
+              if (g_hmmat) {
+                let m_matv = rc_mmv(m_px, m_py, g_em, g_mua);
+                m_mt = g_inv ? (1.0 - m_matv) : m_matv;
+              } else {
+                m_mt = m_rat;
+              }
+            }
+            let m_it = (m_rat > 0.00001) ? (1.0 / m_rat) : 0.0;
+            let m_tr = clamp(rc_mdr(m_px, m_py, g_em) * m_it, 0.0, 1.0);
+            let m_tg = clamp(rc_mdg(m_px, m_py, g_em) * m_it, 0.0, 1.0);
+            let m_tb = clamp(rc_mdb(m_px, m_py, g_em) * m_it, 0.0, 1.0);
+            let m_lt = 0.2126 * m_tr + 0.7152 * m_tg + 0.0722 * m_tb;
+            let m_gt = ((g_boost > 0.0001) && (m_lt > g_hthr)) ? (1.0 + g_boost * (m_lt - g_hthr)) : 1.0;
+            let m_etr = clamp(m_tr * m_gt, 0.0, 1.0);
+            let m_etg = clamp(m_tg * m_gt, 0.0, 1.0);
+            let m_etb = clamp(m_tb * m_gt, 0.0, 1.0);
+            let m_vtr = g_useg ? pow(m_etr, g_gam) : m_etr;
+            let m_vtg = g_useg ? pow(m_etg, g_gam) : m_etg;
+            let m_vtb = g_useg ? pow(m_etb, g_gam) : m_etb;
+            let m_mgt = (m_mt > 0.00001) ? pow(m_mt, g_mgam) : 0.0;
+            let m_pt = m_wt * m_mgt;
+            m_ar += m_pt * m_vtr;
+            m_ag += m_pt * m_vtg;
+            m_ab += m_pt * m_vtb;
+            m_am += m_pt;
+          }
+        }
+      }
+      m_out_r = clamp(g_useg ? pow(max(m_ar, 0.0), g_igam) : m_ar, 0.0, 1.0);
+      m_out_g = clamp(g_useg ? pow(max(m_ag, 0.0), g_igam) : m_ag, 0.0, 1.0);
+      m_out_b = clamp(g_useg ? pow(max(m_ab, 0.0), g_igam) : m_ab, 0.0, 1.0);
+      m_out_a = clamp(pow(max(m_am, 0.0), g_imgam), 0.0, 1.0);
+    }
+
+    // ---------------- Composite: Foreground over (Middle over Background) ----------------
+    let c_ur = b_out_r;
+    let c_ug = b_out_g;
+    let c_ub = b_out_b;
+    let c_ua = b_out_a;
+    if (g_hmd) {
+      c_ur = m_out_r + c_ur * (1.0 - m_out_a);
+      c_ug = m_out_g + c_ug * (1.0 - m_out_a);
+      c_ub = m_out_b + c_ub * (1.0 - m_out_a);
+      c_ua = m_out_a + c_ua * (1.0 - m_out_a);
+    }
+    let c_or = f_out_r + c_ur * (1.0 - f_out_a);
+    let c_og = f_out_g + c_ug * (1.0 - f_out_a);
+    let c_ob = f_out_b + c_ub * (1.0 - f_out_a);
+    let c_oa = clamp(f_out_a + c_ua * (1.0 - f_out_a), 0.0, 1.0);
+    r = clamp(c_or, 0.0, c_oa);
+    g = clamp(c_og, 0.0, c_oa);
+    b = clamp(c_ob, 0.0, c_oa);
+    a = c_oa;
+  } }
+}

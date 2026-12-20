@@ -1,0 +1,210 @@
+// BCC+ Prism Dissolve - NinoCut MainFX (v3, clean-room)
+// Single shader: eased dissolve with automatic radial chromatic prism (moving center, depth/angle deltas,
+// smear axis offset, per-clip application modes, reveal mirroring, 3-color fringe, edge modes) + Color Correct.
+// Exact 0/1 completion early-outs; all sampling nearest (filter 0).
+output rgba8;
+
+fn pd_in(px, py) = (px >= -0.5) && (px < width - 0.5) && (py >= -0.5) && (py < height - 0.5);
+
+shader {
+  let pd_t = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  if (pd_t <= 0.000001) {
+    r = r; g = g; b = b; a = a;
+  } else if (pd_t >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    // ---- Animation tuning ----
+    let pd_ei = clamp(param("ease_in"), 0.0, 100.0) / 100.0;
+    let pd_em = clamp(param("ease_mid"), 0.0, 100.0) / 100.0;
+    let pd_eo = clamp(param("ease_out"), 0.0, 100.0) / 100.0;
+    let pd_u = mix(pd_t, pd_t * pd_t, pd_ei);
+    pd_u = mix(pd_u, 1.0 - (1.0 - pd_u) * (1.0 - pd_u), pd_eo);
+    pd_u = mix(pd_u, pd_u * pd_u * (3.0 - 2.0 * pd_u), pd_em);
+    let pd_env = pow(max(4.0 * pd_u * (1.0 - pd_u), 0.0), 1.0 + pd_em);
+    let pd_dd = max(clamp(param("dissolve_duration"), 0.0, 100.0) / 100.0, 0.0001);
+    let pd_d = clamp(0.5 + (pd_t - 0.5) / pd_dd, 0.0, 1.0);
+
+    // ---- Unprismed dissolve (base for Mix with Original) ----
+    let pd_br = mix(sample_r(0.0, 0.0), input_r("to", x, y, 0.0, 0.0), pd_d);
+    let pd_bg = mix(sample_g(0.0, 0.0), input_g("to", x, y, 0.0, 0.0), pd_d);
+    let pd_bb = mix(sample_b(0.0, 0.0), input_b("to", x, y, 0.0, 0.0), pd_d);
+    let pd_ba = clamp(mix(sample_a(0.0, 0.0), input_a("to", x, y, 0.0, 0.0), pd_d), 0.0, 1.0);
+    let pd_or = pd_br;
+    let pd_og = pd_bg;
+    let pd_ob = pd_bb;
+    let pd_oa = pd_ba;
+
+    let pd_depth = clamp(param("depth_delta"), -100.0, 100.0) / 100.0;
+    let pd_adelta = clamp(param("angle_delta"), -360.0, 360.0);
+    let pd_wt = clamp(param("weight"), 0.0, 100.0) / 100.0;
+    if ((!param_enum_is("apply_prism_to", "Off")) && (abs(pd_depth) > 0.0001) && (pd_wt > 0.0001) && (pd_env > 0.0001)) {
+      // ---- Prism axis center (Center or animated Start -> End) ----
+      let pd_cxn = param_x("center");
+      let pd_cyn = param_y("center");
+      if (param_enum_is("point_animation", "Start -> End")) {
+        let pd_ce = clamp(param("center_ease"), 0.0, 100.0) / 100.0;
+        let pd_cm = mix(pd_u, pd_u * pd_u * (3.0 - 2.0 * pd_u), pd_ce);
+        pd_cxn = mix(param_x("center_start"), param_x("center_end"), pd_cm);
+        pd_cyn = mix(param_y("center_start"), param_y("center_end"), pd_cm);
+      }
+      let pd_short = max(min(width, height), 1.0);
+      // Smear offset shifts the chromatic separation axis (50% of frame max, scaled by envelope).
+      let pd_cx = pd_cxn * width + param_x("smear_offset") * width * 0.5 * pd_env;
+      let pd_cy = pd_cyn * height + param_y("smear_offset") * height * 0.5 * pd_env;
+      let pd_vx = (x - pd_cx) / pd_short;
+      let pd_vy = (y - pd_cy) / pd_short;
+      let pd_rr = hypot(pd_vx, pd_vy);
+      let pd_ar = atan2(pd_vy, pd_vx);
+
+      // Radial prism weight with Falloff bias and optional Manual smoothness quantization.
+      let pd_fall = clamp(param("falloff"), 0.0, 100.0) / 100.0;
+      let pd_rad = pow(clamp(pd_rr / 0.8, 0.0, 1.0), 1.0 + 1.5 * pd_fall);
+      if (param_enum_is("smooth_mode", "Manual")) {
+        let pd_steps = mix(20.0, 3.0, clamp(param("smoothness"), 0.0, 100.0) / 100.0);
+        let pd_radq = floor(pd_rad * pd_steps + 0.5) / pd_steps;
+        pd_rad = mix(pd_rad, pd_radq, 0.65);
+      }
+
+      // Per-clip application modes.
+      let pd_out_on = !param_enum_is("apply_prism_to", "Incoming");
+      let pd_in_on = !param_enum_is("apply_prism_to", "Outgoing");
+      let pd_do = pd_out_on ? (pd_depth * 0.42 * pd_env * pd_rad * pd_short * pd_wt) : 0.0;
+      let pd_ri = param_bool("reverse_depth_on_reveal") ? -1.0 : 1.0;
+      let pd_ra = param_bool("reverse_angle_on_reveal") ? -1.0 : 1.0;
+      let pd_di = pd_in_on ? (pd_depth * pd_ri * 0.42 * pd_env * pd_rad * pd_short * pd_wt) : 0.0;
+      // Spin rotates the separation axis as the transition advances (clockwise for positive Angle Delta).
+      let pd_spin_o = radians(pd_adelta * (pd_u - 0.5));
+      let pd_spin_i = radians(pd_adelta * pd_ra * (pd_u - 0.5));
+      let pd_uxo = cos(pd_ar + pd_spin_o);
+      let pd_uyo = sin(pd_ar + pd_spin_o);
+      let pd_uxi = cos(pd_ar + pd_spin_i);
+      let pd_uyi = sin(pd_ar + pd_spin_i);
+      let pd_dxo_r = pd_uxo * pd_do;
+      let pd_dyo_r = pd_uyo * pd_do;
+      let pd_dxi_r = pd_uxi * pd_di;
+      let pd_dyi_r = pd_uyi * pd_di;
+
+      let pd_trans = param_enum_is("edge_mode", "Transparent");
+      let pd_wrap = pd_trans ? 0.0 : (param_enum_is("edge_mode", "Repeat") ? 1.0 : 2.0);
+
+      // Outgoing clip taps: G stays at the center pixel; R is displaced outward, B inward.
+      let pd_sg = input_g("source", x, y, 0.0, 0.0);
+      let pd_sr = input_r("source", x, y, 0.0, 0.0);
+      let pd_sb = input_b("source", x, y, 0.0, 0.0);
+      if (pd_out_on) {
+        if (pd_in(x + pd_dxo_r, y + pd_dyo_r)) {
+          pd_sr = input_r("source", x + pd_dxo_r, y + pd_dyo_r, 0.0, pd_wrap);
+        } else if (pd_trans) {
+          pd_sr = 0.0;
+        }
+        if (pd_in(x - pd_dxo_r, y - pd_dyo_r)) {
+          pd_sb = input_b("source", x - pd_dxo_r, y - pd_dyo_r, 0.0, pd_wrap);
+        } else if (pd_trans) {
+          pd_sb = 0.0;
+        }
+      }
+      // Incoming clip taps (own depth/angle deltas and reveal reversal flags).
+      let pd_tg = input_g("to", x, y, 0.0, 0.0);
+      let pd_tr = input_r("to", x, y, 0.0, 0.0);
+      let pd_tb = input_b("to", x, y, 0.0, 0.0);
+      if (pd_in_on) {
+        if (pd_in(x + pd_dxi_r, y + pd_dyi_r)) {
+          pd_tr = input_r("to", x + pd_dxi_r, y + pd_dyi_r, 0.0, pd_wrap);
+        } else if (pd_trans) {
+          pd_tr = 0.0;
+        }
+        if (pd_in(x - pd_dxi_r, y - pd_dyi_r)) {
+          pd_tb = input_b("to", x - pd_dxi_r, y - pd_dyi_r, 0.0, pd_wrap);
+        } else if (pd_trans) {
+          pd_tb = 0.0;
+        }
+      }
+
+      // Chromatic channel mix of outgoing and incoming clips.
+      let pd_cr = clamp(mix(pd_sr, pd_tr, pd_d), 0.0, 4.0);
+      let pd_cg = clamp(mix(pd_sg, pd_tg, pd_d), 0.0, 4.0);
+      let pd_cb = clamp(mix(pd_sb, pd_tb, pd_d), 0.0, 4.0);
+
+      // Short -> Mid -> Long prism fringe gradient along the radial phase, tinting dispersed channels.
+      let pd_pc = clamp(pd_rr * (0.9 + 0.7 * pd_env) / 0.8, 0.0, 1.0);
+      let pd_fr = (pd_pc < 0.5) ? mix(param_r("short_color"), param_r("mid_color"), pd_pc * 2.0) : mix(param_r("mid_color"), param_r("long_color"), (pd_pc - 0.5) * 2.0);
+      let pd_fg = (pd_pc < 0.5) ? mix(param_g("short_color"), param_g("mid_color"), pd_pc * 2.0) : mix(param_g("mid_color"), param_g("long_color"), (pd_pc - 0.5) * 2.0);
+      let pd_fb = (pd_pc < 0.5) ? mix(param_b("short_color"), param_b("mid_color"), pd_pc * 2.0) : mix(param_b("mid_color"), param_b("long_color"), (pd_pc - 0.5) * 2.0);
+      let pd_tint = clamp(abs(pd_depth) * 2.2 * pd_env * pd_wt * pd_rad, 0.0, 1.0);
+      pd_or = clamp(pd_cr * (1.0 + pd_tint * (pd_fr * 1.9 - 0.55)), 0.0, 1.0);
+      pd_og = clamp(pd_cg * (1.0 + pd_tint * (pd_fg * 1.9 - 0.55)), 0.0, 1.0);
+      pd_ob = clamp(pd_cb * (1.0 + pd_tint * (pd_fb * 1.9 - 0.55)), 0.0, 1.0);
+      pd_oa = pd_ba;
+    }
+    // ---- Color Correct Group + Mix with Original (premultiplied composite) ----
+    let pdc_hue = clamp(param("hue"), -180.0, 180.0);
+    let pdc_sat = clamp(param("saturation"), 0.0, 400.0) / 100.0;
+    let pdc_bri = clamp(param("brightness"), -100.0, 100.0) / 100.0;
+    let pdc_con = clamp(param("contrast"), 0.0, 400.0) / 100.0;
+    let pdc_gam = max(clamp(param("gamma"), 0.1, 4.0), 0.1);
+    let pdc_tmp = clamp(param("temperature"), -100.0, 100.0) / 100.0;
+    let pdc_cm = clamp(param("cyan_magenta"), -100.0, 100.0) / 100.0;
+    let pdc_gr = clamp(param("red"), 0.0, 400.0) / 100.0;
+    let pdc_gg = clamp(param("green"), 0.0, 400.0) / 100.0;
+    let pdc_gb = clamp(param("blue"), 0.0, 400.0) / 100.0;
+    let pdc_grade = (abs(pdc_hue) > 0.0001) || (abs(pdc_sat - 1.0) > 0.0001) || (abs(pdc_bri) > 0.0001) || (abs(pdc_con - 1.0) > 0.0001) || (abs(pdc_gam - 1.0) > 0.0001) || (abs(pdc_tmp) > 0.0001) || (abs(pdc_cm) > 0.0001) || (abs(pdc_gr - 1.0) > 0.0001) || (abs(pdc_gg - 1.0) > 0.0001) || (abs(pdc_gb - 1.0) > 0.0001);
+    let pdc_mixorig = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+    let pdc_fr = pd_br;
+    let pdc_fg = pd_bg;
+    let pdc_fb = pd_bb;
+    let pdc_fa = pd_ba;
+    if (pdc_mixorig < 0.9999) {
+      let pdc_oi = 1.0 / max(pd_oa, 0.00001);
+      let pdc_cr = (pd_oa > 0.00001) ? clamp(pd_or * pdc_oi, 0.0, 1.0) : 0.0;
+      let pdc_cg = (pd_oa > 0.00001) ? clamp(pd_og * pdc_oi, 0.0, 1.0) : 0.0;
+      let pdc_cb = (pd_oa > 0.00001) ? clamp(pd_ob * pdc_oi, 0.0, 1.0) : 0.0;
+      let pdc_pr = pd_or;
+      let pdc_pg = pd_og;
+      let pdc_pb = pd_ob;
+      let pdc_pa = pd_oa;
+      if (pdc_grade && (pd_oa > 0.000001)) {
+        let pdc_xr = pdc_cr * pdc_gr * (1.0 + 0.20 * pdc_tmp) + 0.10 * pdc_cm;
+        let pdc_xg = pdc_cg * pdc_gg - 0.10 * pdc_cm;
+        let pdc_xb = pdc_cb * pdc_gb * (1.0 - 0.20 * pdc_tmp) + 0.10 * pdc_cm;
+        let pdc_ly = 0.2126 * pdc_xr + 0.7152 * pdc_xg + 0.0722 * pdc_xb;
+        pdc_xr = mix(pdc_ly, pdc_xr, pdc_sat);
+        pdc_xg = mix(pdc_ly, pdc_xg, pdc_sat);
+        pdc_xb = mix(pdc_ly, pdc_xb, pdc_sat);
+        if (abs(pdc_hue) > 0.0001) {
+          let pdc_ha = radians(pdc_hue);
+          let pdc_hc = cos(pdc_ha);
+          let pdc_hs = sin(pdc_ha);
+          let pdc_hr = (0.213 + pdc_hc * 0.787 - pdc_hs * 0.213) * pdc_xr + (0.715 - pdc_hc * 0.715 - pdc_hs * 0.715) * pdc_xg + (0.072 - pdc_hc * 0.072 + pdc_hs * 0.928) * pdc_xb;
+          let pdc_hg = (0.213 - pdc_hc * 0.213 + pdc_hs * 0.143) * pdc_xr + (0.715 + pdc_hc * 0.285 + pdc_hs * 0.140) * pdc_xg + (0.072 - pdc_hc * 0.072 - pdc_hs * 0.283) * pdc_xb;
+          let pdc_hb = (0.213 - pdc_hc * 0.213 - pdc_hs * 0.787) * pdc_xr + (0.715 - pdc_hc * 0.715 + pdc_hs * 0.715) * pdc_xg + (0.072 + pdc_hc * 0.928 + pdc_hs * 0.072) * pdc_xb;
+          pdc_xr = pdc_hr; pdc_xg = pdc_hg; pdc_xb = pdc_hb;
+        }
+        pdc_xr = (pdc_xr + pdc_bri - 0.5) * pdc_con + 0.5;
+        pdc_xg = (pdc_xg + pdc_bri - 0.5) * pdc_con + 0.5;
+        pdc_xb = (pdc_xb + pdc_bri - 0.5) * pdc_con + 0.5;
+        pdc_xr = pow(max(pdc_xr, 0.0), 1.0 / pdc_gam);
+        pdc_xg = pow(max(pdc_xg, 0.0), 1.0 / pdc_gam);
+        pdc_xb = pow(max(pdc_xb, 0.0), 1.0 / pdc_gam);
+        pdc_pr = clamp(pdc_xr, 0.0, 1.0) * pd_oa;
+        pdc_pg = clamp(pdc_xg, 0.0, 1.0) * pd_oa;
+        pdc_pb = clamp(pdc_xb, 0.0, 1.0) * pd_oa;
+      }
+      pdc_fr = mix(pdc_pr, pd_br, pdc_mixorig);
+      pdc_fg = mix(pdc_pg, pd_bg, pdc_mixorig);
+      pdc_fb = mix(pdc_pb, pd_bb, pdc_mixorig);
+      pdc_fa = mix(pdc_pa, pd_ba, pdc_mixorig);
+    }
+    pd_or = clamp(pdc_fr, 0.0, 1.0);
+    pd_og = clamp(pdc_fg, 0.0, 1.0);
+    pd_ob = clamp(pdc_fb, 0.0, 1.0);
+    pd_oa = clamp(pdc_fa, 0.0, 1.0);
+
+    a = clamp(pd_oa, 0.0, 1.0);
+    r = clamp(pd_or, 0.0, a);
+    g = clamp(pd_og, 0.0, a);
+    b = clamp(pd_ob, 0.0, a);
+  }
+}

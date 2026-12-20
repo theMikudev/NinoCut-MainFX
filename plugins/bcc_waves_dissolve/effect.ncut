@@ -1,0 +1,383 @@
+// BCC+ Waves Dissolve - NinoCut MainFX (v3, clean-room)
+// Derived from the public Boris FX Continuum 2027 BCC+ Waves Dissolve transition docs:
+// two-input dissolve with up to three independent travelling waves (Wave Groups 1-3, shared Waveform),
+// Global scalars, Lights Group, Chromatic Separation Group, edge/point pinning, Edge Mode,
+// Apply Waves To (Dissolve/Outgoing/Incoming/Incoming and Outgoing/Off), Color Correct and Ease In/Mid/Out.
+// Progress 0..1 with exact 0/1 early-outs; single pass, no buffers, deterministic.
+output rgba8;
+
+// Waveform profiles selected by enum index 0..4 (Sine, Triangle, Square, Sawtooth, Half Sine).
+fn wv_raw(ph, sh) =
+  (sh < 0.5) ? sin(ph) :
+  (sh < 1.5) ? (0.6366197723675814 * asin(clamp(sin(ph), -1.0, 1.0))) :
+  (sh < 2.5) ? ((mod(ph, 6.283185307179586) < 3.141592653589793) ? 1.0 : -1.0) :
+  (sh < 3.5) ? (2.0 * fract(ph * 0.15915494309189535) - 1.0) :
+  ((sin(ph) >= 0.0) ? sin(ph) : 0.0);
+
+fn wd_lblend(b, l, md) =
+  (md < 0.5) ? ((b < 0.5) ? (2.0 * b * l) : (1.0 - 2.0 * (1.0 - b) * (1.0 - l))) :
+  (md < 1.5) ? min(1.0, b + l) :
+  (md < 2.5) ? (b + l - b * l) :
+  (md < 3.5) ? ((l < 0.5) ? (b - (1.0 - 2.0 * l) * b * (1.0 - b)) : (b + (2.0 * l - 1.0) * (max(0.0, b * 12.0 - 3.0) - b))) :
+  (b * l);
+
+shader {
+  let wd_raw = clamp(param("progress"), 0.0, 1.0);
+  if (param_enum_is("animation", "Auto")) {
+    let wd_tot = duration * fps;
+    wd_raw = (wd_tot > 1.000001) ? clamp(frame / (wd_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+
+  // Exact endpoints: 0 = source, 1 = required input to (before easing, waves, light, grade or extra taps).
+  if (wd_raw <= 0.0) {
+    r = r;
+    g = g;
+    b = b;
+    a = a;
+  } else if (wd_raw >= 1.0) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    let wd_ei = clamp(param("ease_in"), 0.0, 100.0) / 100.0;
+    let wd_em = clamp(param("ease_mid"), 0.0, 100.0) / 100.0;
+    let wd_eo = clamp(param("ease_out"), 0.0, 100.0) / 100.0;
+    let wd_p = mix(wd_raw, wd_raw * wd_raw, wd_ei);
+    wd_p = mix(wd_p, smoothstep(0.0, 1.0, wd_p), wd_em);
+    wd_p = mix(wd_p, 1.0 - (1.0 - wd_p) * (1.0 - wd_p), wd_eo);
+
+    // Original source (straight) for Mix with Original.
+    let wd_0sa = clamp(a, 0.0, 1.0);
+    let wd_0ia = (wd_0sa > 0.000001) ? 1.0 / wd_0sa : 0.0;
+    let wd_0sr = clamp(r * wd_0ia, 0.0, 1.0);
+    let wd_0sg = clamp(g * wd_0ia, 0.0, 1.0);
+    let wd_0sb = clamp(b * wd_0ia, 0.0, 1.0);
+
+    let wde_em = param_enum("edge_mode");
+    let wde_wr = (wde_em > 2.5) ? 1.0 : ((wd_em > 1.5) ? 2.0 : 0.0);
+    let wd_apply = param_enum("apply_waves_to");
+
+    // Global Group + Waveform scalars, pinning attenuation and the three wave groups.
+    let wd_shape = param_enum("wave_shape");
+    let wd_hyb = clamp(param("spectrum_hybrid"), 0.0, 100.0) / 100.0 * clamp(param("spectrum_blend_strength"), 0.0, 100.0) / 100.0;
+    let wd_dist = clamp(param("wave_distortion"), 0.0, 100.0) / 100.0;
+    let wd_ws = clamp(param("global_width"), 10.0, 400.0) / 100.0;
+    let wd_ss = clamp(param("global_speed"), 0.0, 400.0) / 100.0;
+    let wd_dir = radians(clamp(param("global_direction"), -360.0, 360.0));
+    let wd_ph = radians(clamp(param("global_phase"), -3600.0, 3600.0));
+    let wd_amp = param_enum_is("intensity", "Low") ? 0.6 : (param_enum_is("intensity", "Super") ? 1.5 : 1.0);
+    let wd_peak = clamp(param("peak_point"), -100.0, 100.0) / 100.0 * 3.141592653589793;
+    let wd_decay = clamp(param("decay_distance"), 0.0, 100.0) / 100.0 * clamp(param("decay_ratio"), 0.0, 100.0) / 100.0;
+    let wd_hs = clamp(param("global_height"), 0.0, 400.0) / 100.0;
+    let wd_ps = clamp(param("global_perp_height"), 0.0, 400.0) / 100.0;
+    let wd_att = 1.0;
+    let wdp_ew = max(clamp(param("edge_pin_width"), 0.0, 2000.0), 0.0001);
+    let wdp_ei = param_enum("edge_pin");
+    if (wdp_ei > 0.5) {
+      if (wdp_ei < 1.5) { wd_att = wd_att * smoothstep(0.0, wdp_ew, x) * smoothstep(0.0, wdp_ew, width - 1.0 - x) * smoothstep(0.0, wdp_ew, y) * smoothstep(0.0, wdp_ew, height - 1.0 - y); }
+      if ((wdp_ei > 1.5) && (wdp_ei < 2.5)) { wd_att = wd_att * smoothstep(0.0, wdp_ew, x); }
+      if ((wdp_ei > 2.5) && (wdp_ei < 3.5)) { wd_att = wd_att * smoothstep(0.0, wdp_ew, width - 1.0 - x); }
+      if ((wdp_ei > 3.5) && (wdp_ei < 4.5)) { wd_att = wd_att * smoothstep(0.0, wdp_ew, y); }
+      if ((wdp_ei > 4.5) && (wdp_ei < 5.5)) { wd_att = wd_att * smoothstep(0.0, wdp_ew, height - 1.0 - y); }
+      if (wdp_ei > 5.5) { wd_att = wd_att * smoothstep(0.0, wdp_ew, hypot(x + 0.5 - width * 0.5, y + 0.5 - height * 0.5)); }
+    }
+    let wdp_s1 = clamp(param("pin1_strength"), 0.0, 100.0) / 100.0;
+    if (wdp_s1 > 0.0001) {
+      let wdp_xp1 = param_x("pin1_position") * width;
+      let wdp_yp1 = param_y("pin1_position") * height;
+      let wdp_rp1 = max(clamp(param("pin1_range"), 0.0, 200.0) / 100.0 * max(min(width, height), 1.0), 1.0);
+      let wdp_cp1 = wdp_rp1 * clamp(param("pin1_center"), 0.0, 100.0) / 100.0;
+      let wdp_dp1 = hypot(x + 0.5 - wdp_xp1, y + 0.5 - wdp_yp1);
+      let wdp_fp1 = 1.0 - smoothstep(wdp_cp1, wdp_rp1, wdp_dp1);
+      wd_att = wd_att * (1.0 - wdp_s1 * wdp_fp1);
+    }
+    let wdp_s2 = clamp(param("pin2_strength"), 0.0, 100.0) / 100.0;
+    if (wdp_s2 > 0.0001) {
+      let wdp_xp2 = param_x("pin2_position") * width;
+      let wdp_yp2 = param_y("pin2_position") * height;
+      let wdp_rp2 = max(clamp(param("pin2_range"), 0.0, 200.0) / 100.0 * max(min(width, height), 1.0), 1.0);
+      let wdp_cp2 = wdp_rp2 * clamp(param("pin2_center"), 0.0, 100.0) / 100.0;
+      let wdp_dp2 = hypot(x + 0.5 - wdp_xp2, y + 0.5 - wdp_yp2);
+      let wdp_fp2 = 1.0 - smoothstep(wdp_cp2, wdp_rp2, wdp_dp2);
+      wd_att = wd_att * (1.0 - wdp_s2 * wdp_fp2);
+    }
+    let wd_ddx = 0.0;
+    let wd_ddy = 0.0;
+    let wd_axx = 1.0;
+    let wd_axy = 0.0;
+    if (param_bool("w1_enable")) {
+      let wdw1_ang = radians(clamp(param("w1_direction"), -360.0, 360.0) + wd_dir);
+      let wdw1_tx = cos(wdw1_ang);
+      let wdw1_ty = sin(wdw1_ang);
+      let wdw1_s = (x - width * 0.5) * wdw1_tx + (y - height * 0.5) * wdw1_ty;
+      let wdw1_ph = 6.283185307179586 * (wdw1_s / max(clamp(param("w1_width"), 4.0, 4096.0) * wd_ws, 1.0) - clamp(param("w1_speed"), -20.0, 20.0) * wd_ss * time) + radians(clamp(param("w1_phase"), -3600.0, 3600.0) + wd_ph) + wd_peak + (noise1(wdw1_s / max(clamp(param("w1_width"), 4.0, 4096.0) * wd_ws, 1.0) * 0.85 + 3.7, 29.0) - 0.5) * 3.141592653589793 * wd_dist;
+      let wdw1_wd = (wv_raw(wdw1_ph, wd_shape) + wd_hyb * (wv_raw(3.0 * wdw1_ph + 0.7, wd_shape) - wv_raw(wdw1_ph, wd_shape)) - ((wd_shape > 4.5) ? 0.3183098861837907 : 0.0)) * (1.0 - wd_decay * fract(wdw1_ph * 0.15915494309189535)) * wd_att;
+      wd_ddx = wd_ddx + (wdw1_tx * (clamp(param("w1_height"), -400.0, 400.0) * wd_hs * wd_amp) - wdw1_ty * (clamp(param("w1_perp_height"), -400.0, 400.0) * wd_ps * wd_amp)) * wdw1_wd;
+      wd_ddy = wd_ddy + (wdw1_ty * (clamp(param("w1_height"), -400.0, 400.0) * wd_hs * wd_amp) + wdw1_tx * (clamp(param("w1_perp_height"), -400.0, 400.0) * wd_ps * wd_amp)) * wdw1_wd;
+      wd_axx = wdw1_tx;
+      wd_axy = wdw1_ty;
+    }
+    if (param_bool("w2_enable")) {
+      let wdw2_ang = radians(clamp(param("w2_direction"), -360.0, 360.0) + wd_dir);
+      let wdw2_tx = cos(wdw2_ang);
+      let wdw2_ty = sin(wdw2_ang);
+      let wdw2_s = (x - width * 0.5) * wdw2_tx + (y - height * 0.5) * wdw2_ty;
+      let wdw2_ph = 6.283185307179586 * (wdw2_s / max(clamp(param("w2_width"), 4.0, 4096.0) * wd_ws, 1.0) - clamp(param("w2_speed"), -20.0, 20.0) * wd_ss * time) + radians(clamp(param("w2_phase"), -3600.0, 3600.0) + wd_ph) + wd_peak + (noise1(wdw2_s / max(clamp(param("w2_width"), 4.0, 4096.0) * wd_ws, 1.0) * 0.85 + 7.4, 36.0) - 0.5) * 3.141592653589793 * wd_dist;
+      let wdw2_wd = (wv_raw(wdw2_ph, wd_shape) + wd_hyb * (wv_raw(3.0 * wdw2_ph + 0.7, wd_shape) - wv_raw(wdw2_ph, wd_shape)) - ((wd_shape > 4.5) ? 0.3183098861837907 : 0.0)) * (1.0 - wd_decay * fract(wdw2_ph * 0.15915494309189535)) * wd_att;
+      wd_ddx = wd_ddx + (wdw2_tx * (clamp(param("w2_height"), -400.0, 400.0) * wd_hs * wd_amp) - wdw2_ty * (clamp(param("w2_perp_height"), -400.0, 400.0) * wd_ps * wd_amp)) * wdw2_wd;
+      wd_ddy = wd_ddy + (wdw2_ty * (clamp(param("w2_height"), -400.0, 400.0) * wd_hs * wd_amp) + wdw2_tx * (clamp(param("w2_perp_height"), -400.0, 400.0) * wd_ps * wd_amp)) * wdw2_wd;
+      wd_axx = wdw2_tx;
+      wd_axy = wdw2_ty;
+    }
+    if (param_bool("w3_enable")) {
+      let wdw3_ang = radians(clamp(param("w3_direction"), -360.0, 360.0) + wd_dir);
+      let wdw3_tx = cos(wdw3_ang);
+      let wdw3_ty = sin(wdw3_ang);
+      let wdw3_s = (x - width * 0.5) * wdw3_tx + (y - height * 0.5) * wdw3_ty;
+      let wdw3_ph = 6.283185307179586 * (wdw3_s / max(clamp(param("w3_width"), 4.0, 4096.0) * wd_ws, 1.0) - clamp(param("w3_speed"), -20.0, 20.0) * wd_ss * time) + radians(clamp(param("w3_phase"), -3600.0, 3600.0) + wd_ph) + wd_peak + (noise1(wdw3_s / max(clamp(param("w3_width"), 4.0, 4096.0) * wd_ws, 1.0) * 0.85 + 11.1, 43.0) - 0.5) * 3.141592653589793 * wd_dist;
+      let wdw3_wd = (wv_raw(wdw3_ph, wd_shape) + wd_hyb * (wv_raw(3.0 * wdw3_ph + 0.7, wd_shape) - wv_raw(wdw3_ph, wd_shape)) - ((wd_shape > 4.5) ? 0.3183098861837907 : 0.0)) * (1.0 - wd_decay * fract(wdw3_ph * 0.15915494309189535)) * wd_att;
+      wd_ddx = wd_ddx + (wdw3_tx * (clamp(param("w3_height"), -400.0, 400.0) * wd_hs * wd_amp) - wdw3_ty * (clamp(param("w3_perp_height"), -400.0, 400.0) * wd_ps * wd_amp)) * wdw3_wd;
+      wd_ddy = wd_ddy + (wdw3_ty * (clamp(param("w3_height"), -400.0, 400.0) * wd_hs * wd_amp) + wdw3_tx * (clamp(param("w3_perp_height"), -400.0, 400.0) * wd_ps * wd_amp)) * wdw3_wd;
+      wd_axx = wdw3_tx;
+      wd_axy = wdw3_ty;
+    }
+    let wd_qx = x + wd_ddx;
+    let wd_qy = y + wd_ddy;
+
+    // Chromatic Separation Group globals (spread = 0 disables dispersion taps).
+    let wdsp_px = param_bool("chromatic_on") ? (clamp(param("spread"), 0.0, 100.0) / 100.0 * 0.06 * max(min(width, height), 1.0)) : 0.0;
+    let wd_mag = hypot(wd_ddx, wd_ddy);
+    let wdsp_ax = (wd_mag > 0.0005) ? (wd_ddx / wd_mag) : wd_axx;
+    let wdsp_ay = (wd_mag > 0.0005) ? (wd_ddy / wd_mag) : wd_axy;
+    let wdsp_bias = 0.0;
+    let wdsp_sb = clamp(param("spectral_blend"), 0.0, 100.0) / 100.0;
+    let wdsp_n = clamp(floor(param("samples") + 0.5), 2.0, 8.0);
+    let wdsp_ar = clamp(param("red_amount"), 0.0, 200.0) / 100.0;
+    let wdsp_ag = clamp(param("green_amount"), 0.0, 200.0) / 100.0;
+    let wdsp_ab = clamp(param("blue_amount"), 0.0, 200.0) / 100.0;
+    let wdsp_aa = clamp(param("alpha_amount"), 0.0, 200.0) / 100.0;
+
+    // Apply Waves To: 0 Dissolve, 1 Outgoing, 2 Incoming, 3 Incoming and Outgoing, 4 Off.
+    let wd_wsrc = (wd_apply < 1.5) ? 1.0 : (((wd_apply > 2.5) && (wd_apply < 3.5)) ? 1.0 : 0.0);
+    let wd_wto = ((wd_apply < 0.5) || ((wd_apply > 1.5) && (wd_apply < 3.5))) ? 1.0 : 0.0;
+
+    // Outgoing source clip: warped/chromatic sample at (x+dx, y+dy) or straight nearest pixel.
+    let ws_ms = ((wde_em > 0.5) || ((wd_qx >= 0.0) && (wd_qx <= width - 1.0) && (wd_qy >= 0.0) && (wd_qy <= height - 1.0))) ? 1.0 : 0.0;
+    let ws_or = input_r("source", wd_qx, wd_qy, 1.0, wde_wr) * ws_ms;
+    let ws_og = input_g("source", wd_qx, wd_qy, 1.0, wde_wr) * ws_ms;
+    let ws_ob = input_b("source", wd_qx, wd_qy, 1.0, wde_wr) * ws_ms;
+    let ws_oa = input_a("source", wd_qx, wd_qy, 1.0, wde_wr) * ws_ms;
+    if ((wd_wsrc > 0.5) && (wdsp_px > 0.0001)) {
+      let ws_tR = (1.0 + wdsp_bias) * wdsp_ar;
+      let ws_tG = (0.3 + wdsp_bias) * wdsp_ag;
+      let ws_tB = (-1.0 + wdsp_bias) * wdsp_ab;
+      let ws_tA = (0.5 + wdsp_bias) * wdsp_aa;
+      let ws_dR_m = ((wde_em > 0.5) || ((wd_qx + wdsp_ax * wdsp_px * ws_tR >= 0.0) && (wd_qx + wdsp_ax * wdsp_px * ws_tR <= width - 1.0) && (wd_qy + wdsp_ay * wdsp_px * ws_tR >= 0.0) && (wd_qy + wdsp_ay * wdsp_px * ws_tR <= height - 1.0))) ? 1.0 : 0.0;
+      let ws_dR_a = input_a("source", wd_qx + wdsp_ax * wdsp_px * ws_tR, wd_qy + wdsp_ay * wdsp_px * ws_tR, 1.0, wde_wr) * ws_dR_m;
+      let ws_dR_s = (ws_dR_a > 0.000001) ? clamp(input_r("source", wd_qx + wdsp_ax * wdsp_px * ws_tR, wd_qy + wdsp_ay * wdsp_px * ws_tR, 1.0, wde_wr) * ws_dR_m / ws_dR_a, 0.0, 1.0) : 0.0;
+      let ws_dG_m = ((wde_em > 0.5) || ((wd_qx + wdsp_ax * wdsp_px * ws_tG >= 0.0) && (wd_qx + wdsp_ax * wdsp_px * ws_tG <= width - 1.0) && (wd_qy + wdsp_ay * wdsp_px * ws_tG >= 0.0) && (wd_qy + wdsp_ay * wdsp_px * ws_tG <= height - 1.0))) ? 1.0 : 0.0;
+      let ws_dG_a = input_a("source", wd_qx + wdsp_ax * wdsp_px * ws_tG, wd_qy + wdsp_ay * wdsp_px * ws_tG, 1.0, wde_wr) * ws_dG_m;
+      let ws_dG_s = (ws_dG_a > 0.000001) ? clamp(input_g("source", wd_qx + wdsp_ax * wdsp_px * ws_tG, wd_qy + wdsp_ay * wdsp_px * ws_tG, 1.0, wde_wr) * ws_dG_m / ws_dG_a, 0.0, 1.0) : 0.0;
+      let ws_dB_m = ((wde_em > 0.5) || ((wd_qx + wdsp_ax * wdsp_px * ws_tB >= 0.0) && (wd_qx + wdsp_ax * wdsp_px * ws_tB <= width - 1.0) && (wd_qy + wdsp_ay * wdsp_px * ws_tB >= 0.0) && (wd_qy + wdsp_ay * wdsp_px * ws_tB <= height - 1.0))) ? 1.0 : 0.0;
+      let ws_dB_a = input_a("source", wd_qx + wdsp_ax * wdsp_px * ws_tB, wd_qy + wdsp_ay * wdsp_px * ws_tB, 1.0, wde_wr) * ws_dB_m;
+      let ws_dB_s = (ws_dB_a > 0.000001) ? clamp(input_b("source", wd_qx + wdsp_ax * wdsp_px * ws_tB, wd_qy + wdsp_ay * wdsp_px * ws_tB, 1.0, wde_wr) * ws_dB_m / ws_dB_a, 0.0, 1.0) : 0.0;
+      let ws_daa = input_a("source", wd_qx + wdsp_ax * wdsp_px * ws_tA, wd_qy + wdsp_ay * wdsp_px * ws_tA, 1.0, wde_wr) * (((wde_em > 0.5) || ((wd_qx + wdsp_ax * wdsp_px * ws_tA >= 0.0) && (wd_qx + wdsp_ax * wdsp_px * ws_tA <= width - 1.0) && (wd_qy + wdsp_ay * wdsp_px * ws_tA >= 0.0) && (wd_qy + wdsp_ay * wdsp_px * ws_tA <= height - 1.0))) ? 1.0 : 0.0);
+      let ws_dar = ws_dR_s;
+      let ws_dag = ws_dG_s;
+      let ws_dab = ws_dB_s;
+      if (wdsp_sb > 0.0001) {
+        let ws_hw = 0.30 + 1.10 * wdsp_sb;
+        let ws_sr = 0.0; let ws_sg = 0.0; let ws_sb = 0.0; let ws_sa = 0.0;
+        let ws_wr = 0.0; let ws_wg = 0.0; let ws_wb = 0.0; let ws_wa = 0.0;
+        for (let ws_k = 0.0; ws_k < wdsp_n; ws_k += 1.0) {
+          let ws_tt = -1.2 + 2.4 * ws_k / max(wdsp_n - 1.0, 1.0) + wdsp_bias;
+          let ws_xx = wd_qx + wdsp_ax * wdsp_px * ws_tt;
+          let ws_yy = wd_qy + wdsp_ay * wdsp_px * ws_tt;
+          let ws_mm = ((wde_em > 0.5) || ((ws_xx >= 0.0) && (ws_xx <= width - 1.0) && (ws_yy >= 0.0) && (ws_yy <= height - 1.0))) ? 1.0 : 0.0;
+          let ws_aa = input_a("source", ws_xx, ws_yy, 1.0, wde_wr) * ws_mm;
+          let ws_ii = (ws_aa > 0.000001) ? 1.0 / ws_aa : 0.0;
+          let ws_w1 = max(0.0, 1.0 - abs(ws_tt - ws_tR) / ws_hw);
+          let ws_w2 = max(0.0, 1.0 - abs(ws_tt - ws_tG) / ws_hw);
+          let ws_w3 = max(0.0, 1.0 - abs(ws_tt - ws_tB) / ws_hw);
+          let ws_w4 = max(0.0, 1.0 - abs(ws_tt - ws_tA) / ws_hw);
+          ws_sr += clamp(input_r("source", ws_xx, ws_yy, 1.0, wde_wr) * ws_mm * ws_ii, 0.0, 1.0) * ws_w1; ws_wr += ws_w1;
+          ws_sg += clamp(input_g("source", ws_xx, ws_yy, 1.0, wde_wr) * ws_mm * ws_ii, 0.0, 1.0) * ws_w2; ws_wg += ws_w2;
+          ws_sb += clamp(input_b("source", ws_xx, ws_yy, 1.0, wde_wr) * ws_mm * ws_ii, 0.0, 1.0) * ws_w3; ws_wb += ws_w3;
+          ws_sa += ws_aa * ws_w4; ws_wa += ws_w4;
+        }
+        ws_dar = mix(ws_dar, (ws_wr > 0.000001) ? clamp(ws_sr / ws_wr, 0.0, 1.0) : ws_dar, wdsp_sb);
+        ws_dag = mix(ws_dag, (ws_wg > 0.000001) ? clamp(ws_sg / ws_wg, 0.0, 1.0) : ws_dag, wdsp_sb);
+        ws_dab = mix(ws_dab, (ws_wb > 0.000001) ? clamp(ws_sb / ws_wb, 0.0, 1.0) : ws_dab, wdsp_sb);
+        ws_daa = mix(ws_daa, (ws_wa > 0.000001) ? clamp(ws_sa / ws_wa, 0.0, 1.0) : ws_daa, wdsp_sb);
+      }
+      ws_or = ws_dar * ws_daa;
+      ws_og = ws_dag * ws_daa;
+      ws_ob = ws_dab * ws_daa;
+      ws_oa = ws_daa;
+    }
+    let ws_wa = clamp(ws_oa, 0.0, 1.0);
+    let ws_wi = (ws_wa > 0.000001) ? 1.0 / ws_wa : 0.0;
+    let ws_wr0 = clamp(ws_or * ws_wi, 0.0, 1.0);
+    let ws_wg0 = clamp(ws_og * ws_wi, 0.0, 1.0);
+    let ws_wb0 = clamp(ws_ob * ws_wi, 0.0, 1.0);
+    let ws_na = clamp(input_a("source", x, y, 0.0, 0.0), 0.0, 1.0);
+    let ws_ni = (ws_na > 0.000001) ? 1.0 / ws_na : 0.0;
+    let ws_nr0 = clamp(input_r("source", x, y, 0.0, 0.0) * ws_ni, 0.0, 1.0);
+    let ws_ng0 = clamp(input_g("source", x, y, 0.0, 0.0) * ws_ni, 0.0, 1.0);
+    let ws_nb0 = clamp(input_b("source", x, y, 0.0, 0.0) * ws_ni, 0.0, 1.0);
+    let wd_sa = (wd_wsrc > 0.5) ? ws_wa : ws_na;
+    let wd_sr = (wd_wsrc > 0.5) ? ws_wr0 : ws_nr0;
+    let wd_sg = (wd_wsrc > 0.5) ? ws_wg0 : ws_ng0;
+    let wd_sb = (wd_wsrc > 0.5) ? ws_wb0 : ws_nb0;
+
+    // Incoming to clip: warped/chromatic sample at (x+dx, y+dy) or straight nearest pixel.
+    let wt_iw = max(input_width("to"), 1.0);
+    let wt_ih = max(input_height("to"), 1.0);
+    let wt_ms = ((wde_em > 0.5) || ((wd_qx >= 0.0) && (wd_qx <= wt_iw - 1.0) && (wd_qy >= 0.0) && (wd_qy <= wt_ih - 1.0))) ? 1.0 : 0.0;
+    let wt_or = input_r("to", wd_qx, wd_qy, 1.0, wde_wr) * wt_ms;
+    let wt_og = input_g("to", wd_qx, wd_qy, 1.0, wde_wr) * wt_ms;
+    let wt_ob = input_b("to", wd_qx, wd_qy, 1.0, wde_wr) * wt_ms;
+    let wt_oa = input_a("to", wd_qx, wd_qy, 1.0, wde_wr) * wt_ms;
+    if ((wd_wto > 0.5) && (wdsp_px > 0.0001)) {
+      let wt_tR = (1.0 + wdsp_bias) * wdsp_ar;
+      let wt_tG = (0.3 + wdsp_bias) * wdsp_ag;
+      let wt_tB = (-1.0 + wdsp_bias) * wdsp_ab;
+      let wt_tA = (0.5 + wdsp_bias) * wdsp_aa;
+      let wt_dR_m = ((wde_em > 0.5) || ((wd_qx + wdsp_ax * wdsp_px * wt_tR >= 0.0) && (wd_qx + wdsp_ax * wdsp_px * wt_tR <= wt_iw - 1.0) && (wd_qy + wdsp_ay * wdsp_px * wt_tR >= 0.0) && (wd_qy + wdsp_ay * wdsp_px * wt_tR <= wt_ih - 1.0))) ? 1.0 : 0.0;
+      let wt_dR_a = input_a("to", wd_qx + wdsp_ax * wdsp_px * wt_tR, wd_qy + wdsp_ay * wdsp_px * wt_tR, 1.0, wde_wr) * wt_dR_m;
+      let wt_dR_s = (wt_dR_a > 0.000001) ? clamp(input_r("to", wd_qx + wdsp_ax * wdsp_px * wt_tR, wd_qy + wdsp_ay * wdsp_px * wt_tR, 1.0, wde_wr) * wt_dR_m / wt_dR_a, 0.0, 1.0) : 0.0;
+      let wt_dG_m = ((wde_em > 0.5) || ((wd_qx + wdsp_ax * wdsp_px * wt_tG >= 0.0) && (wd_qx + wdsp_ax * wdsp_px * wt_tG <= wt_iw - 1.0) && (wd_qy + wdsp_ay * wdsp_px * wt_tG >= 0.0) && (wd_qy + wdsp_ay * wdsp_px * wt_tG <= wt_ih - 1.0))) ? 1.0 : 0.0;
+      let wt_dG_a = input_a("to", wd_qx + wdsp_ax * wdsp_px * wt_tG, wd_qy + wdsp_ay * wdsp_px * wt_tG, 1.0, wde_wr) * wt_dG_m;
+      let wt_dG_s = (wt_dG_a > 0.000001) ? clamp(input_g("to", wd_qx + wdsp_ax * wdsp_px * wt_tG, wd_qy + wdsp_ay * wdsp_px * wt_tG, 1.0, wde_wr) * wt_dG_m / wt_dG_a, 0.0, 1.0) : 0.0;
+      let wt_dB_m = ((wde_em > 0.5) || ((wd_qx + wdsp_ax * wdsp_px * wt_tB >= 0.0) && (wd_qx + wdsp_ax * wdsp_px * wt_tB <= wt_iw - 1.0) && (wd_qy + wdsp_ay * wdsp_px * wt_tB >= 0.0) && (wd_qy + wdsp_ay * wdsp_px * wt_tB <= wt_ih - 1.0))) ? 1.0 : 0.0;
+      let wt_dB_a = input_a("to", wd_qx + wdsp_ax * wdsp_px * wt_tB, wd_qy + wdsp_ay * wdsp_px * wt_tB, 1.0, wde_wr) * wt_dB_m;
+      let wt_dB_s = (wt_dB_a > 0.000001) ? clamp(input_b("to", wd_qx + wdsp_ax * wdsp_px * wt_tB, wd_qy + wdsp_ay * wdsp_px * wt_tB, 1.0, wde_wr) * wt_dB_m / wt_dB_a, 0.0, 1.0) : 0.0;
+      let wt_daa = input_a("to", wd_qx + wdsp_ax * wdsp_px * wt_tA, wd_qy + wdsp_ay * wdsp_px * wt_tA, 1.0, wde_wr) * (((wde_em > 0.5) || ((wd_qx + wdsp_ax * wdsp_px * wt_tA >= 0.0) && (wd_qx + wdsp_ax * wdsp_px * wt_tA <= wt_iw - 1.0) && (wd_qy + wdsp_ay * wdsp_px * wt_tA >= 0.0) && (wd_qy + wdsp_ay * wdsp_px * wt_tA <= wt_ih - 1.0))) ? 1.0 : 0.0);
+      let wt_dar = wt_dR_s;
+      let wt_dag = wt_dG_s;
+      let wt_dab = wt_dB_s;
+      if (wdsp_sb > 0.0001) {
+        let wt_hw = 0.30 + 1.10 * wdsp_sb;
+        let wt_sr = 0.0; let wt_sg = 0.0; let wt_sb = 0.0; let wt_sa = 0.0;
+        let wt_wr = 0.0; let wt_wg = 0.0; let wt_wb = 0.0; let wt_wa = 0.0;
+        for (let wt_k = 0.0; wt_k < wdsp_n; wt_k += 1.0) {
+          let wt_tt = -1.2 + 2.4 * wt_k / max(wdsp_n - 1.0, 1.0) + wdsp_bias;
+          let wt_xx = wd_qx + wdsp_ax * wdsp_px * wt_tt;
+          let wt_yy = wd_qy + wdsp_ay * wdsp_px * wt_tt;
+          let wt_mm = ((wde_em > 0.5) || ((wt_xx >= 0.0) && (wt_xx <= wt_iw - 1.0) && (wt_yy >= 0.0) && (wt_yy <= wt_ih - 1.0))) ? 1.0 : 0.0;
+          let wt_aa = input_a("to", wt_xx, wt_yy, 1.0, wde_wr) * wt_mm;
+          let wt_ii = (wt_aa > 0.000001) ? 1.0 / wt_aa : 0.0;
+          let wt_w1 = max(0.0, 1.0 - abs(wt_tt - wt_tR) / wt_hw);
+          let wt_w2 = max(0.0, 1.0 - abs(wt_tt - wt_tG) / wt_hw);
+          let wt_w3 = max(0.0, 1.0 - abs(wt_tt - wt_tB) / wt_hw);
+          let wt_w4 = max(0.0, 1.0 - abs(wt_tt - wt_tA) / wt_hw);
+          wt_sr += clamp(input_r("to", wt_xx, wt_yy, 1.0, wde_wr) * wt_mm * wt_ii, 0.0, 1.0) * wt_w1; wt_wr += wt_w1;
+          wt_sg += clamp(input_g("to", wt_xx, wt_yy, 1.0, wde_wr) * wt_mm * wt_ii, 0.0, 1.0) * wt_w2; wt_wg += wt_w2;
+          wt_sb += clamp(input_b("to", wt_xx, wt_yy, 1.0, wde_wr) * wt_mm * wt_ii, 0.0, 1.0) * wt_w3; wt_wb += wt_w3;
+          wt_sa += wt_aa * wt_w4; wt_wa += wt_w4;
+        }
+        wt_dar = mix(wt_dar, (wt_wr > 0.000001) ? clamp(wt_sr / wt_wr, 0.0, 1.0) : wt_dar, wdsp_sb);
+        wt_dag = mix(wt_dag, (wt_wg > 0.000001) ? clamp(wt_sg / wt_wg, 0.0, 1.0) : wt_dag, wdsp_sb);
+        wt_dab = mix(wt_dab, (wt_wb > 0.000001) ? clamp(wt_sb / wt_wb, 0.0, 1.0) : wt_dab, wdsp_sb);
+        wt_daa = mix(wt_daa, (wt_wa > 0.000001) ? clamp(wt_sa / wt_wa, 0.0, 1.0) : wt_daa, wdsp_sb);
+      }
+      wt_or = wt_dar * wt_daa;
+      wt_og = wt_dag * wt_daa;
+      wt_ob = wt_dab * wt_daa;
+      wt_oa = wt_daa;
+    }
+    let wt_wa = clamp(wt_oa, 0.0, 1.0);
+    let wt_wi = (wt_wa > 0.000001) ? 1.0 / wt_wa : 0.0;
+    let wt_wr0 = clamp(wt_or * wt_wi, 0.0, 1.0);
+    let wt_wg0 = clamp(wt_og * wt_wi, 0.0, 1.0);
+    let wt_wb0 = clamp(wt_ob * wt_wi, 0.0, 1.0);
+    let wt_na = clamp(input_a("to", x, y, 0.0, 0.0), 0.0, 1.0);
+    let wt_ni = (wt_na > 0.000001) ? 1.0 / wt_na : 0.0;
+    let wt_nr0 = clamp(input_r("to", x, y, 0.0, 0.0) * wt_ni, 0.0, 1.0);
+    let wt_ng0 = clamp(input_g("to", x, y, 0.0, 0.0) * wt_ni, 0.0, 1.0);
+    let wt_nb0 = clamp(input_b("to", x, y, 0.0, 0.0) * wt_ni, 0.0, 1.0);
+    let wd_ta = (wd_wto > 0.5) ? wt_wa : wt_na;
+    let wd_tr = (wd_wto > 0.5) ? wt_wr0 : wt_nr0;
+    let wd_tg = (wd_wto > 0.5) ? wt_wg0 : wt_ng0;
+    let wd_tb = (wd_wto > 0.5) ? wt_wb0 : wt_nb0;
+
+    // Dissolve composite by eased progress (straight colour + alpha).
+    let wd_ca = clamp(mix(wd_sa, wd_ta, wd_p), 0.0, 1.0);
+    let wd_cr = clamp(mix(wd_sr, wd_tr, wd_p), 0.0, 1.0);
+    let wd_cg = clamp(mix(wd_sg, wd_tg, wd_p), 0.0, 1.0);
+    let wd_cb = clamp(mix(wd_sb, wd_tb, wd_p), 0.0, 1.0);
+
+    // Lights Group: relief shading from the wave displacement projected on a fixed upper-left light direction.
+    let wd_ll = clamp(param("light_level"), 0.0, 100.0) / 100.0;
+    if (wd_ll > 0.0001) {
+      let wd_rel = wd_ddx * (-0.6) + wd_ddy * (-0.8);
+      let wd_focus = clamp(param("light_focus"), 0.0, 100.0) / 100.0;
+      let wd_shade = clamp(0.5 + (0.35 + 2.5 * wd_focus) * wd_rel / 48.0, 0.0, 1.0);
+      let wd_lwid = 0.08 + 0.92 * clamp(param("light_width"), 0.0, 100.0) / 100.0;
+      let wd_band = smoothstep(0.5 - 0.5 * wd_lwid, 0.5 + 0.5 * wd_lwid, wd_shade);
+      let wd_amb = clamp(param("ambient_light"), 0.0, 100.0) / 100.0;
+      let wd_lm = wd_amb + (1.0 - wd_amb) * wd_band;
+      let wd_lr = clamp(param_r("light_color"), 0.0, 1.0) * wd_lm;
+      let wd_lg = clamp(param_g("light_color"), 0.0, 1.0) * wd_lm;
+      let wd_lb = clamp(param_b("light_color"), 0.0, 1.0) * wd_lm;
+      let wd_lmd = param_enum("light_blend_mode");
+      wd_cr = clamp(mix(wd_cr, wd_lblend(wd_cr, wd_lr, wd_lmd), wd_ll), 0.0, 1.0);
+      wd_cg = clamp(mix(wd_cg, wd_lblend(wd_cg, wd_lg, wd_lmd), wd_ll), 0.0, 1.0);
+      wd_cb = clamp(mix(wd_cb, wd_lblend(wd_cb, wd_lb, wd_lmd), wd_ll), 0.0, 1.0);
+    }
+
+    // Color Correct Group (hue rotation, saturation, temperature/tint, RGB gains, brightness, contrast, gamma).
+    let wdc_hue = radians(clamp(param("hue"), -180.0, 180.0));
+    let wdc_hc = cos(wdc_hue);
+    let wdc_hs = sin(wdc_hue);
+    if (abs(wdc_hs) > 0.0001) {
+      let wdc_hr = wd_cr * (0.299 + 0.701 * wdc_hc + 0.168 * wdc_hs) + wd_cg * (0.587 - 0.587 * wdc_hc + 0.330 * wdc_hs) + wd_cb * (0.114 - 0.114 * wdc_hc - 0.497 * wdc_hs);
+      let wdc_hg = wd_cr * (0.299 - 0.299 * wdc_hc - 0.328 * wdc_hs) + wd_cg * (0.587 + 0.413 * wdc_hc + 0.035 * wdc_hs) + wd_cb * (0.114 - 0.114 * wdc_hc + 0.292 * wdc_hs);
+      let wdc_hb = wd_cr * (0.299 - 0.300 * wdc_hc + 1.250 * wdc_hs) + wd_cg * (0.587 - 0.588 * wdc_hc - 1.050 * wdc_hs) + wd_cb * (0.114 + 0.886 * wdc_hc - 0.203 * wdc_hs);
+      wd_cr = clamp(wdc_hr, 0.0, 1.0);
+      wd_cg = clamp(wdc_hg, 0.0, 1.0);
+      wd_cb = clamp(wdc_hb, 0.0, 1.0);
+    }
+    let wdc_sat = 1.0 + clamp(param("saturation"), -100.0, 100.0) / 100.0;
+    let wdc_lum = 0.2126 * wd_cr + 0.7152 * wd_cg + 0.0722 * wd_cb;
+    wd_cr = clamp(wdc_lum + (wd_cr - wdc_lum) * wdc_sat, 0.0, 1.0);
+    wd_cg = clamp(wdc_lum + (wd_cg - wdc_lum) * wdc_sat, 0.0, 1.0);
+    wd_cb = clamp(wdc_lum + (wd_cb - wdc_lum) * wdc_sat, 0.0, 1.0);
+    let wdc_tmp = clamp(param("temperature"), -100.0, 100.0) / 100.0;
+    let wdc_cm = clamp(param("cyan_magenta"), -100.0, 100.0) / 100.0;
+    let wdc_gr = (1.0 + 0.30 * wdc_tmp) * (1.0 + 0.25 * wdc_cm) * (1.0 + clamp(param("red"), -100.0, 100.0) / 100.0);
+    let wdc_gg = (1.0 - 0.25 * wdc_cm) * (1.0 + clamp(param("green"), -100.0, 100.0) / 100.0);
+    let wdc_gb = (1.0 - 0.30 * wdc_tmp) * (1.0 + clamp(param("blue"), -100.0, 100.0) / 100.0);
+    wd_cr = clamp(wd_cr * wdc_gr, 0.0, 1.0);
+    wd_cg = clamp(wd_cg * wdc_gg, 0.0, 1.0);
+    wd_cb = clamp(wd_cb * wdc_gb, 0.0, 1.0);
+    let wdc_br = clamp(param("brightness"), -100.0, 100.0) / 100.0;
+    let wdc_co = clamp(param("contrast"), -100.0, 100.0) / 100.0;
+    let wdc_ga = clamp(param("gamma"), -100.0, 100.0) / 100.0;
+    wd_cr = clamp(wd_cr + 0.5 * wdc_br, 0.0, 1.0);
+    wd_cg = clamp(wd_cg + 0.5 * wdc_br, 0.0, 1.0);
+    wd_cb = clamp(wd_cb + 0.5 * wdc_br, 0.0, 1.0);
+    wd_cr = clamp(0.5 + (wd_cr - 0.5) * (1.0 + wdc_co), 0.0, 1.0);
+    wd_cg = clamp(0.5 + (wd_cg - 0.5) * (1.0 + wdc_co), 0.0, 1.0);
+    wd_cb = clamp(0.5 + (wd_cb - 0.5) * (1.0 + wdc_co), 0.0, 1.0);
+    if (abs(wdc_ga) > 0.0001) {
+      let wdc_ge = exp2(-wdc_ga);
+      wd_cr = clamp(pow(max(wd_cr, 0.000001), wdc_ge), 0.0, 1.0);
+      wd_cg = clamp(pow(max(wd_cg, 0.000001), wdc_ge), 0.0, 1.0);
+      wd_cb = clamp(pow(max(wd_cb, 0.000001), wdc_ge), 0.0, 1.0);
+    }
+
+    // Mix with Original: 0 = full transition, 100 = original source.
+    let wd_mx = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+    let wd_fa = clamp(mix(wd_ca, wd_0sa, wd_mx), 0.0, 1.0);
+    let wd_fr = clamp(mix(wd_cr, wd_0sr, wd_mx), 0.0, 1.0);
+    let wd_fg = clamp(mix(wd_cg, wd_0sg, wd_mx), 0.0, 1.0);
+    let wd_fb = clamp(mix(wd_cb, wd_0sb, wd_mx), 0.0, 1.0);
+
+    r = wd_fr * wd_fa;
+    g = wd_fg * wd_fa;
+    b = wd_fb * wd_fa;
+    a = wd_fa;
+  }
+}

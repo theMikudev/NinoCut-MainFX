@@ -1,0 +1,182 @@
+// BCC Cross Zom Dissolve - NinoCut MainFX (v3, clean-room)
+// Outgoing zoom-in + incoming zoom-out with overlap timing, aspect, edge modes and optional 5-tap radial motion blur.
+// Single pass, nearest sampling only.
+output rgba8;
+
+shader {
+  let czd_t = clamp(param("completion"), 0.0, 100.0) / 100.0;
+  if (czd_t <= 0.000001) {
+    r = r; g = g; b = b; a = a;
+  } else if (czd_t >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    let czd_mz = clamp(param("master_zoom"), 0.0, 10.0);
+    let czd_zo = clamp(param("outgoing_zoom"), 0.0, 10.0);
+    let czd_zi = clamp(param("incoming_zoom"), 0.0, 10.0);
+    let czd_ov = clamp(param("zoom_overlap"), 0.0, 100.0) / 100.0;
+    let czd_span = max(0.5 + 0.5 * czd_ov, 0.0001);
+    let czd_dd = max(clamp(param("dissolve_duration"), 0.0, 100.0) / 100.0, 0.0001);
+    let czd_d = clamp(0.5 + (czd_t - 0.5) / czd_dd, 0.0, 1.0);
+
+    // Outgoing phase: spans [0, 0.5 + 0.5*overlap]. Incoming phase: spans [0.5*(1-overlap), 1].
+    let czd_eio = clamp(param("outgoing_ease_in"), 0.0, 100.0) / 100.0;
+    let czd_eoo = clamp(param("outgoing_ease_out"), 0.0, 100.0) / 100.0;
+    let czd_po = clamp(czd_t / czd_span, 0.0, 1.0);
+    czd_po = mix(czd_po, czd_po * czd_po, czd_eio);
+    czd_po = mix(czd_po, 1.0 - (1.0 - czd_po) * (1.0 - czd_po), czd_eoo);
+    let czd_eii = param_bool("lock_ease_to_outgoing") ? czd_eio : clamp(param("incoming_ease_in"), 0.0, 100.0) / 100.0;
+    let czd_eoi = param_bool("lock_ease_to_outgoing") ? czd_eoo : clamp(param("incoming_ease_out"), 0.0, 100.0) / 100.0;
+    let czd_pi = clamp((czd_t - 0.5 * (1.0 - czd_ov)) / czd_span, 0.0, 1.0);
+    czd_pi = mix(czd_pi, czd_pi * czd_pi, czd_eii);
+    czd_pi = mix(czd_pi, 1.0 - (1.0 - czd_pi) * (1.0 - czd_pi), czd_eoi);
+
+    let czd_ao = czd_mz * czd_zo;
+    let czd_ai = czd_mz * czd_zi;
+    let czd_so = max(1.0 + czd_ao * czd_po, 0.0001);
+    let czd_si = max(1.0 + czd_ai * (1.0 - czd_pi), 0.0001);
+
+    // Normalized centers -> pixel coordinates.
+    let czd_ocnx = clamp(param_x("outgoing_zoom_center"), 0.0, 1.0);
+    let czd_ocny = clamp(param_y("outgoing_zoom_center"), 0.0, 1.0);
+    let czd_icnx = param_bool("lock_centers_to_outgoing") ? czd_ocnx : clamp(param_x("incoming_zoom_center"), 0.0, 1.0);
+    let czd_icny = param_bool("lock_centers_to_outgoing") ? czd_ocny : clamp(param_y("incoming_zoom_center"), 0.0, 1.0);
+    let czd_ocx = czd_ocnx * (width - 1.0);
+    let czd_ocy = czd_ocny * (height - 1.0);
+    let czd_icx = czd_icnx * (width - 1.0);
+    let czd_icy = czd_icny * (height - 1.0);
+
+    // Area-preserving horizontal aspect stretch (ax = 1 + aspect/100).
+    let czd_axo = 1.0 + clamp(param("outgoing_aspect"), -90.0, 100.0) / 100.0;
+    let czd_axi = 1.0 + clamp(param("incoming_aspect"), -90.0, 100.0) / 100.0;
+    let czd_qox = czd_ocx + (x - czd_ocx) / (czd_so * czd_axo);
+    let czd_qoy = czd_ocy + (y - czd_ocy) * czd_axo / czd_so;
+    let czd_qix = czd_icx + (x - czd_icx) / (czd_si * czd_axi);
+    let czd_qiy = czd_icy + (y - czd_icy) * czd_axi / czd_si;
+
+    let czd_edge = param_enum("edge_mode");
+    let czd_trans = czd_edge < 0.5;
+    let czd_wrap = (czd_edge > 1.5) ? 2.0 : 0.0;
+    let czd_xmax = width - 0.5;
+    let czd_ymax = height - 0.5;
+
+    // Optional 5-tap radial motion blur along the zoom vector from each clip's center.
+    let czd_frac = clamp(param("shutter_angle"), 0.0, 360.0) / 360.0;
+    let czd_mb = param_bool("enable_motion_blur") && (czd_frac > 0.0001);
+    let czd_or = 0.0;
+    let czd_og = 0.0;
+    let czd_ob = 0.0;
+    let czd_oa = 0.0;
+    let czd_ir = 0.0;
+    let czd_ig = 0.0;
+    let czd_ib = 0.0;
+    let czd_ia = 0.0;
+    if (czd_mb) {
+      let czd_rovx = czd_qox - czd_ocx;
+      let czd_rovy = czd_qoy - czd_ocy;
+      let czd_rol = max(sqrt(czd_rovx * czd_rovx + czd_rovy * czd_rovy), 0.0001);
+      let czd_roux = czd_rovx / czd_rol;
+      let czd_rouy = czd_rovy / czd_rol;
+      let czd_ro = czd_frac * 0.08 * min(width, height) * clamp(czd_ao / (1.0 + czd_ao), 0.0, 1.0);
+      let czd_rivx = czd_qix - czd_icx;
+      let czd_rivy = czd_qiy - czd_icy;
+      let czd_ril = max(sqrt(czd_rivx * czd_rivx + czd_rivy * czd_rivy), 0.0001);
+      let czd_riux = czd_rivx / czd_ril;
+      let czd_riuy = czd_rivy / czd_ril;
+      let czd_ri = czd_frac * 0.08 * min(width, height) * clamp(czd_ai / (1.0 + czd_ai), 0.0, 1.0);
+      for (let czd_k = 0.0; czd_k < 5.0; czd_k += 1.0) {
+        let czd_tk = (czd_k + 0.5) / 5.0 - 0.5;
+        let czd_at = abs(czd_tk);
+        let czd_wk = (czd_at < 0.15) ? 0.4 : ((czd_at < 0.35) ? 0.2 : 0.1);
+        let czd_ox = czd_qox + czd_roux * czd_ro * czd_tk;
+        let czd_oy = czd_qoy + czd_rouy * czd_ro * czd_tk;
+        if (!czd_trans || ((czd_ox >= -0.5) && (czd_ox <= czd_xmax) && (czd_oy >= -0.5) && (czd_oy <= czd_ymax))) {
+          czd_or += czd_wk * input_r("source", czd_ox, czd_oy, 0.0, czd_wrap);
+          czd_og += czd_wk * input_g("source", czd_ox, czd_oy, 0.0, czd_wrap);
+          czd_ob += czd_wk * input_b("source", czd_ox, czd_oy, 0.0, czd_wrap);
+          czd_oa += czd_wk * input_a("source", czd_ox, czd_oy, 0.0, czd_wrap);
+        }
+        let czd_ix = czd_qix + czd_riux * czd_ri * czd_tk;
+        let czd_iy = czd_qiy + czd_riuy * czd_ri * czd_tk;
+        if (!czd_trans || ((czd_ix >= -0.5) && (czd_ix <= czd_xmax) && (czd_iy >= -0.5) && (czd_iy <= czd_ymax))) {
+          czd_ir += czd_wk * input_r("to", czd_ix, czd_iy, 0.0, czd_wrap);
+          czd_ig += czd_wk * input_g("to", czd_ix, czd_iy, 0.0, czd_wrap);
+          czd_ib += czd_wk * input_b("to", czd_ix, czd_iy, 0.0, czd_wrap);
+          czd_ia += czd_wk * input_a("to", czd_ix, czd_iy, 0.0, czd_wrap);
+        }
+      }
+    } else {
+      let czd_ook = !czd_trans || ((czd_qox >= -0.5) && (czd_qox <= czd_xmax) && (czd_qoy >= -0.5) && (czd_qoy <= czd_ymax));
+      if (czd_ook) {
+        czd_or = input_r("source", czd_qox, czd_qoy, 0.0, czd_wrap);
+        czd_og = input_g("source", czd_qox, czd_qoy, 0.0, czd_wrap);
+        czd_ob = input_b("source", czd_qox, czd_qoy, 0.0, czd_wrap);
+        czd_oa = input_a("source", czd_qox, czd_qoy, 0.0, czd_wrap);
+      }
+      let czd_iok = !czd_trans || ((czd_qix >= -0.5) && (czd_qix <= czd_xmax) && (czd_qiy >= -0.5) && (czd_qiy <= czd_ymax));
+      if (czd_iok) {
+        czd_ir = input_r("to", czd_qix, czd_qiy, 0.0, czd_wrap);
+        czd_ig = input_g("to", czd_qix, czd_qiy, 0.0, czd_wrap);
+        czd_ib = input_b("to", czd_qix, czd_qiy, 0.0, czd_wrap);
+        czd_ia = input_a("to", czd_qix, czd_qiy, 0.0, czd_wrap);
+      }
+    }
+
+    let czd_outr = mix(czd_or, czd_ir, czd_d);
+    let czd_outg = mix(czd_og, czd_ig, czd_d);
+    let czd_outb = mix(czd_ob, czd_ib, czd_d);
+    let czd_outa = clamp(mix(czd_oa, czd_ia, czd_d), 0.0, 1.0);
+
+    let czd_hue = clamp(param("hue"), -180.0, 180.0);
+    let czd_sat = clamp(param("saturation"), 0.0, 400.0) / 100.0;
+    let czd_bri = clamp(param("brightness"), -100.0, 100.0) / 100.0;
+    let czd_con = clamp(param("contrast"), 0.0, 400.0) / 100.0;
+    let czd_gam = clamp(param("gamma"), 0.1, 4.0);
+    let czd_tmp = clamp(param("temperature"), -100.0, 100.0) / 100.0;
+    let czd_cm = clamp(param("cyan_magenta"), -100.0, 100.0) / 100.0;
+    let czd_gr = clamp(param("red"), 0.0, 400.0) / 100.0;
+    let czd_gg = clamp(param("green"), 0.0, 400.0) / 100.0;
+    let czd_gb = clamp(param("blue"), 0.0, 400.0) / 100.0;
+    let czd_grade = (abs(czd_hue) > 0.0001) || (abs(czd_sat - 1.0) > 0.0001) || (abs(czd_bri) > 0.0001) || (abs(czd_con - 1.0) > 0.0001) || (abs(czd_gam - 1.0) > 0.0001) || (abs(czd_tmp) > 0.0001) || (abs(czd_cm) > 0.0001) || (abs(czd_gr - 1.0) > 0.0001) || (abs(czd_gg - 1.0) > 0.0001) || (abs(czd_gb - 1.0) > 0.0001);
+    if (czd_grade && czd_outa > 0.000001) {
+      let czd_inva = 1.0 / czd_outa;
+      let czd_cr = clamp(czd_outr * czd_inva, 0.0, 1.0);
+      let czd_cg = clamp(czd_outg * czd_inva, 0.0, 1.0);
+      let czd_cb = clamp(czd_outb * czd_inva, 0.0, 1.0);
+      let czd_xr = czd_cr * czd_gr * (1.0 + 0.20 * czd_tmp) + 0.10 * czd_cm;
+      let czd_xg = czd_cg * czd_gg - 0.10 * czd_cm;
+      let czd_xb = czd_cb * czd_gb * (1.0 - 0.20 * czd_tmp) + 0.10 * czd_cm;
+      let czd_luma = 0.213 * czd_xr + 0.715 * czd_xg + 0.072 * czd_xb;
+      czd_xr = mix(czd_luma, czd_xr, czd_sat);
+      czd_xg = mix(czd_luma, czd_xg, czd_sat);
+      czd_xb = mix(czd_luma, czd_xb, czd_sat);
+      if (abs(czd_hue) > 0.0001) {
+        let czd_ha = radians(czd_hue);
+        let czd_hc = cos(czd_ha);
+        let czd_hs = sin(czd_ha);
+        let czd_hr = (0.213 + czd_hc * 0.787 - czd_hs * 0.213) * czd_xr + (0.715 - czd_hc * 0.715 - czd_hs * 0.715) * czd_xg + (0.072 - czd_hc * 0.072 + czd_hs * 0.928) * czd_xb;
+        let czd_hg = (0.213 - czd_hc * 0.213 + czd_hs * 0.143) * czd_xr + (0.715 + czd_hc * 0.285 + czd_hs * 0.140) * czd_xg + (0.072 - czd_hc * 0.072 - czd_hs * 0.283) * czd_xb;
+        let czd_hb = (0.213 - czd_hc * 0.213 - czd_hs * 0.787) * czd_xr + (0.715 - czd_hc * 0.715 + czd_hs * 0.715) * czd_xg + (0.072 + czd_hc * 0.928 + czd_hs * 0.072) * czd_xb;
+        czd_xr = czd_hr;
+        czd_xg = czd_hg;
+        czd_xb = czd_hb;
+      }
+      czd_xr = (czd_xr + czd_bri - 0.5) * czd_con + 0.5;
+      czd_xg = (czd_xg + czd_bri - 0.5) * czd_con + 0.5;
+      czd_xb = (czd_xb + czd_bri - 0.5) * czd_con + 0.5;
+      czd_xr = pow(max(czd_xr, 0.0), 1.0 / czd_gam);
+      czd_xg = pow(max(czd_xg, 0.0), 1.0 / czd_gam);
+      czd_xb = pow(max(czd_xb, 0.0), 1.0 / czd_gam);
+      czd_outr = clamp(czd_xr, 0.0, 1.0) * czd_outa;
+      czd_outg = clamp(czd_xg, 0.0, 1.0) * czd_outa;
+      czd_outb = clamp(czd_xb, 0.0, 1.0) * czd_outa;
+    }
+
+    a = czd_outa;
+    r = clamp(czd_outr, 0.0, czd_outa);
+    g = clamp(czd_outg, 0.0, czd_outa);
+    b = clamp(czd_outb, 0.0, czd_outa);
+  }
+}

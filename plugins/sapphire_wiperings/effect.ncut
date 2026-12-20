@@ -1,0 +1,179 @@
+// WipeRings - NinoCut MainFX (v3)
+// Clean-room remake of the documented Boris FX Sapphire 2027 WipeRings (S_WipeRings) transition.
+// Direct single-pass shader: concentric ring pattern around Center (frame-width units, rotated by -Rotate, ovalized by Rel Width).
+// Ring coordinate d = 2*|fract(phase) - 0.5| in 0..1 (0 at each ring center, 1 at the ring seam); rings are revealed as
+// `to` while d <= pl, where pl = pe + 4*pe*(1-pe) * (Grad Add * linear gradient - Radial Grad * radial gradient).
+output rgba8;
+
+fn rg_rad(px, py, co, si, rw) = hypot((px * co + py * si) / rw, -px * si + py * co);
+
+shader {
+  let rg_prog = clamp(param("progress"), 0.0, 1.0);
+  if (param_bool("auto_trans")) {
+    let rg_tot = duration * fps;
+    rg_prog = (rg_tot > 1.000001) ? clamp(frame / (rg_tot - 1.0), 0.0, 1.0) : 0.0;
+  }
+  let rg_pe = rg_prog;
+  if (param_enum_is("transition_dir", "Wipe On from Bg")) {
+    rg_pe = 1.0 - rg_prog;
+  }
+
+  if (rg_pe <= 0.000001) {
+    r = r;
+    g = g;
+    b = b;
+    a = a;
+  } else if (rg_pe >= 0.999999) {
+    r = input_r("to", x, y, 0.0, 0.0);
+    g = input_g("to", x, y, 0.0, 0.0);
+    b = input_b("to", x, y, 0.0, 0.0);
+    a = input_a("to", x, y, 0.0, 0.0);
+  } else {
+    let rg_w = max(width, 1.0);
+    let rg_h = max(height, 1.0);
+    let rg_cx = (rg_w - 1.0) * 0.5 + param_x("center") * rg_w;
+    let rg_cy = (rg_h - 1.0) * 0.5 + param_y("center") * rg_w;
+    let rg_freq = clamp(param("frequency"), 0.1, 64.0);
+    let rg_rw = clamp(param("rel_width"), 0.1, 20.0);
+    let rg_shift = clamp(param("shift_stripes"), -5.0, 5.0);
+    let rg_bulge = clamp(param("bulge"), -1.0, 1.0);
+    let rg_ang = radians(clamp(param("rotate"), -360.0, 360.0));
+    let rg_co = cos(rg_ang);
+    let rg_si = sin(rg_ang);
+
+    // Pattern coords relative to Center in frame-width units, rotated by -Rotate, horizontal size scaled by Rel Width.
+    let rg_nx = (x - rg_cx) / rg_w;
+    let rg_ny = (y - rg_cy) / rg_w;
+    let rg_px = (rg_nx * rg_co + rg_ny * rg_si) / rg_rw;
+    let rg_py = -rg_nx * rg_si + rg_ny * rg_co;
+    let rg_r = hypot(rg_px, rg_py);
+
+    // Ring phase: Frequency rings across radius; Bulge makes the radial wavelength grow (positive: thicker inner rings) or shrink; Shift translates.
+    let rg_ph = rg_r * rg_freq * (1.0 + 0.5 * rg_bulge * rg_r) - rg_shift;
+    let rg_d = abs(fract(rg_ph) - 0.5) * 2.0;
+
+    // Max corner radius in pattern units for the normalized radial timing gradient.
+    let rg_x0 = -rg_cx / rg_w;
+    let rg_x1 = (rg_w - 1.0 - rg_cx) / rg_w;
+    let rg_y0 = -rg_cy / rg_w;
+    let rg_y1 = (rg_h - 1.0 - rg_cy) / rg_w;
+    let rg_rmax = max(max(max(rg_rad(rg_x0, rg_y0, rg_co, rg_si, rg_rw), rg_rad(rg_x1, rg_y0, rg_co, rg_si, rg_rw)), max(rg_rad(rg_x0, rg_y1, rg_co, rg_si, rg_rw), rg_rad(rg_x1, rg_y1, rg_co, rg_si, rg_rw))), 0.0001);
+    let rg_rn = clamp(rg_r / rg_rmax, 0.0, 1.0);
+
+    // Timing threshold: pe plus Grad Add along Grad Angle and Radial Grad across radius, windowed so both endpoints stay exact.
+    let rg_gang = radians(clamp(param("grad_angle"), -360.0, 360.0));
+    let rg_gdx = cos(rg_gang);
+    let rg_gdy = sin(rg_gang);
+    let rg_gspan = max(abs(rg_gdx) * (rg_w - 1.0) / rg_w + abs(rg_gdy) * (rg_h - 1.0) / rg_w, 0.0001);
+    let rg_fx = (x - (rg_w - 1.0) * 0.5) / rg_w;
+    let rg_fy = (y - (rg_h - 1.0) * 0.5) / rg_w;
+    let rg_gt = clamp((rg_fx * rg_gdx + rg_fy * rg_gdy) / rg_gspan, -0.5, 0.5);
+    let rg_wave = 4.0 * rg_pe * (1.0 - rg_pe);
+    let rg_gadd = clamp(param("grad_add"), -10.0, 10.0);
+    let rg_radg = clamp(param("radial_grad"), -10.0, 10.0);
+    let rg_pl = rg_pe + rg_wave * (rg_gadd * rg_gt - rg_radg * (rg_rn - 0.5));
+
+    // Template convention: rg_s > 0 on the not-yet-revealed (source) side. |grad d| = 2*Frequency*(1 + Bulge*r) in frame-width units.
+    let rg_gd = max(2.0 * rg_freq * (1.0 + rg_bulge * rg_r), 0.0001);
+    let rg_s = (rg_d - rg_pl) / rg_gd;
+
+    // Edge Softness: half-width band in frame-width units around rg_s = 0 (negative = to side).
+    let rg_half = 0.5 * clamp(param("edge_softness"), 0.0, 1.0);
+    let rg_m = 0.0;
+    if (rg_half <= 0.000001) {
+      rg_m = (rg_s <= 0.0) ? 1.0 : 0.0;
+    } else {
+      rg_m = 1.0 - smoothstep(-rg_half, rg_half, rg_s);
+    }
+
+    let rg_bw = clamp(param("border_width"), 0.0, 1.0);
+    let rg_bshift = clamp(param("border_shift"), -1.0, 1.0);
+    let rg_bq = abs(rg_s - rg_bshift);
+    let rg_bhalf = 0.5 * rg_bw;
+    let rg_bmask = 0.0;
+    if (rg_bw > 0.000001) {
+      let rg_bs = clamp(param("border_softness"), 0.0, 1.0);
+      if (rg_bs <= 0.000001) {
+        rg_bmask = (rg_bq <= rg_bhalf) ? 1.0 : 0.0;
+      } else {
+        let rg_bhs = 0.5 * rg_bs;
+        rg_bmask = 1.0 - smoothstep(rg_bhalf - rg_bhs, rg_bhalf + rg_bhs, rg_bq);
+      }
+    }
+    let rg_ba = clamp(rg_bmask * clamp(param("border_opacity"), 0.0, 1.0), 0.0, 1.0);
+
+    let rg_glow = clamp(param("border_glow"), 0.0, 4.0);
+    let rg_ar = 0.0;
+    let rg_ag = 0.0;
+    let rg_ab = 0.0;
+    if (rg_glow > 0.000001) {
+      let rg_gdist = max(rg_bq - rg_bhalf, 0.0);
+      let rg_gw = clamp(param("glow_width"), 0.0, 1.0);
+      let rg_wr = rg_gw * clamp(param("width_red"), 0.0, 4.0);
+      let rg_wg = rg_gw * clamp(param("width_green"), 0.0, 4.0);
+      let rg_wb = rg_gw * clamp(param("width_blue"), 0.0, 4.0);
+      let rg_fr = (rg_wr > 0.000001) ? exp(-3.0 * (rg_gdist / rg_wr) * (rg_gdist / rg_wr)) : ((rg_gdist <= 0.000001) ? 1.0 : 0.0);
+      let rg_fg = (rg_wg > 0.000001) ? exp(-3.0 * (rg_gdist / rg_wg) * (rg_gdist / rg_wg)) : ((rg_gdist <= 0.000001) ? 1.0 : 0.0);
+      let rg_fb = (rg_wb > 0.000001) ? exp(-3.0 * (rg_gdist / rg_wb) * (rg_gdist / rg_wb)) : ((rg_gdist <= 0.000001) ? 1.0 : 0.0);
+      let rg_nmod = 1.0;
+      let rg_namp = clamp(param("noise_amp"), 0.0, 4.0);
+      if (rg_namp > 0.000001) {
+        let rg_nf = clamp(param("noise_freq"), 0.1, 20.0);
+        let rg_nspeed = clamp(param("noise_speed"), -20.0, 20.0);
+        let rg_nz = noise3((x / rg_w) * rg_nf, (y / rg_w) * rg_nf, time * rg_nspeed + 17.3, 4.2);
+        rg_nmod = clamp(1.0 + rg_namp * (rg_nz - 0.5), 0.0, 2.0);
+      }
+      rg_ar = rg_glow * rg_fr * rg_nmod * param_r("glow_color");
+      rg_ag = rg_glow * rg_fg * rg_nmod * param_g("glow_color");
+      rg_ab = rg_glow * rg_fb * rg_nmod * param_b("glow_color");
+    }
+
+    let rg_bcolr = param_r("border_color");
+    let rg_bcolg = param_g("border_color");
+    let rg_bcolb = param_b("border_color");
+    let rg_all = param_enum_is("opacity", "All Opaque");
+    let rg_sa = clamp(a, 0.0, 1.0);
+    let rg_ta = clamp(input_a("to", x, y, 0.0, 0.0), 0.0, 1.0);
+    let rg_tpr = input_r("to", x, y, 0.0, 0.0);
+    let rg_tpg = input_g("to", x, y, 0.0, 0.0);
+    let rg_tpb = input_b("to", x, y, 0.0, 0.0);
+
+    if (rg_all) {
+      let rg_is = (rg_sa > 0.00001) ? (1.0 / rg_sa) : 0.0;
+      let rg_it = (rg_ta > 0.00001) ? (1.0 / rg_ta) : 0.0;
+      let rg_ssr = clamp(r * rg_is, 0.0, 1.0);
+      let rg_ssg = clamp(g * rg_is, 0.0, 1.0);
+      let rg_ssb = clamp(b * rg_is, 0.0, 1.0);
+      let rg_tsr = clamp(rg_tpr * rg_it, 0.0, 1.0);
+      let rg_tsg = clamp(rg_tpg * rg_it, 0.0, 1.0);
+      let rg_tsb = clamp(rg_tpb * rg_it, 0.0, 1.0);
+      let rg_mr = mix(rg_ssr, rg_tsr, rg_m);
+      let rg_mg = mix(rg_ssg, rg_tsg, rg_m);
+      let rg_mb = mix(rg_ssb, rg_tsb, rg_m);
+      let rg_orr = mix(rg_mr, rg_bcolr, rg_ba) + rg_ar;
+      let rg_org = mix(rg_mg, rg_bcolg, rg_ba) + rg_ag;
+      let rg_orb = mix(rg_mb, rg_bcolb, rg_ba) + rg_ab;
+      r = clamp(rg_orr, 0.0, 1.0);
+      g = clamp(rg_org, 0.0, 1.0);
+      b = clamp(rg_orb, 0.0, 1.0);
+      a = 1.0;
+    } else {
+      let rg_mr2 = mix(r, rg_tpr, rg_m);
+      let rg_mg2 = mix(g, rg_tpg, rg_m);
+      let rg_mb2 = mix(b, rg_tpb, rg_m);
+      let rg_ma = mix(rg_sa, rg_ta, rg_m);
+      let rg_or2 = rg_mr2 * (1.0 - rg_ba) + rg_bcolr * rg_ba + rg_ar;
+      let rg_og2 = rg_mg2 * (1.0 - rg_ba) + rg_bcolg * rg_ba + rg_ag;
+      let rg_ob2 = rg_mb2 * (1.0 - rg_ba) + rg_bcolb * rg_ba + rg_ab;
+      let rg_oa = rg_ma * (1.0 - rg_ba) + rg_ba;
+      let rg_fr2 = clamp(rg_or2, 0.0, 1.0);
+      let rg_fg2 = clamp(rg_og2, 0.0, 1.0);
+      let rg_fb2 = clamp(rg_ob2, 0.0, 1.0);
+      let rg_fa = clamp(max(rg_oa, max(rg_fr2, max(rg_fg2, rg_fb2))), 0.0, 1.0);
+      r = clamp(rg_fr2, 0.0, rg_fa);
+      g = clamp(rg_fg2, 0.0, rg_fa);
+      b = clamp(rg_fb2, 0.0, rg_fa);
+      a = rg_fa;
+    }
+  }
+}

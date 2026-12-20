@@ -1,0 +1,113 @@
+// TileScramble - NinoCut MainFX (v3) - clean-room Sapphire 2027 S_TileScramble
+// Single shader, one nearest source sample per pixel: rectangular tiles each shifted in a seeded pseudo-random direction.
+output rgba8;
+
+fn ts_reflect_idx(q, n) = max(n - 1.0, 0.0001) - abs(mod(q, 2.0 * max(n - 1.0, 0.0001)) - max(n - 1.0, 0.0001));
+fn ts_wrap_axis(q, n, mode) = (mode > 1.5) ? ts_reflect_idx(q, n) : ((mode > 0.5) ? mod(q, max(n, 1.0)) : clamp(q, 0.0, max(n - 1.0, 0.0)));
+fn ts_ok_axis(q, n, mode) = (mode > 0.5) ? 1.0 : (((q >= -0.0001) && (q <= n - 1.0 + 0.0001)) ? 1.0 : 0.0);
+fn ts_luma(cr, cg, cb) = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
+
+shader {
+  let ts_or = r;
+  let ts_og = g;
+  let ts_ob = b;
+  let ts_oa = a;
+  let ts_use_m = param_bool("use_mask");
+  let ts_mask = 1.0;
+  if (ts_use_m) {
+    let ts_alpha_mode = param_enum_is("mask_use", "Alpha");
+    let ts_blur = clamp(param("blur_mask"), 0.0, 8.0);
+    let ts_sig = ts_blur * 0.5 * min(width, height);
+    if (ts_sig < 0.001) {
+      if (ts_alpha_mode) {
+        ts_mask = clamp(input_a("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+      } else {
+        let ts_lr = clamp(input_r("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        let ts_lg = clamp(input_g("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        let ts_lb = clamp(input_b("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+        ts_mask = ts_luma(ts_lr, ts_lg, ts_lb);
+      }
+    } else {
+      let ts_mw1 = exp(-0.5);
+      let ts_msum = 0.0;
+      let ts_mwsum = 0.0;
+      for (let ts_mi = 0.0; ts_mi < 5.0; ts_mi += 1.0) {
+        let ts_mox = 0.0;
+        let ts_moy = 0.0;
+        if (ts_mi == 1.0) { ts_mox = ts_sig; }
+        else if (ts_mi == 2.0) { ts_mox = -ts_sig; }
+        else if (ts_mi == 3.0) { ts_moy = ts_sig; }
+        else if (ts_mi == 4.0) { ts_moy = -ts_sig; }
+        let ts_mw = (ts_mi == 0.0) ? 1.0 : ts_mw1;
+        let ts_mv = 0.0;
+        if (ts_alpha_mode) {
+          ts_mv = clamp(input_a("matte", x + ts_mox, y + ts_moy, 0.0, 0.0), 0.0, 1.0);
+        } else {
+          let ts_mr = clamp(input_r("matte", x + ts_mox, y + ts_moy, 0.0, 0.0), 0.0, 1.0);
+          let ts_mg = clamp(input_g("matte", x + ts_mox, y + ts_moy, 0.0, 0.0), 0.0, 1.0);
+          let ts_mb = clamp(input_b("matte", x + ts_mox, y + ts_moy, 0.0, 0.0), 0.0, 1.0);
+          ts_mv = ts_luma(ts_mr, ts_mg, ts_mb);
+        }
+        ts_msum += ts_mv * ts_mw;
+        ts_mwsum += ts_mw;
+      }
+      ts_mask = ts_msum / ts_mwsum;
+    }
+    if (param_bool("invert_mask")) { ts_mask = 1.0 - ts_mask; }
+    ts_mask = clamp(ts_mask, 0.0, 1.0);
+  }
+  let ts_speed = clamp(param("scramble_speed"), -8.0, 8.0);
+  let ts_zd = clamp(param("z_dist"), 0.01, 64.0);
+  // Early-out: Scramble Speed 0 with Z Dist 1 is the original image (Tile Shift only moves boundaries); zero active matte also skips warping.
+  let ts_identity = ((abs(ts_speed) < 0.00001) && (abs(ts_zd - 1.0) < 0.00001));
+  if ((!ts_identity) && (ts_mask > 0.00001)) {
+    let ts_tiles = clamp(round(param("tiles")), 1.0, 256.0);
+    let ts_rw = clamp(param("tile_rel_width"), 0.01, 16.0);
+    let ts_rh = clamp(param("tile_rel_height"), 0.01, 16.0);
+    let ts_cw0 = max(width, 1.0) / ts_tiles;
+    let ts_cw = max(ts_cw0 * ts_rw, 0.0001);
+    let ts_ch = max(ts_cw0 * ts_rh, 0.0001);
+    let ts_shx = clamp(param_x("tile_shift"), -8.0, 8.0) * max(width, 1.0);
+    let ts_shy = clamp(param_y("tile_shift"), -8.0, 8.0) * max(width, 1.0);
+    // Tile Shift moves only the tile boundaries: cell indexing uses the shifted grid, while the picture is warped relative to the output pixel.
+    let ts_ci = floor((x - ts_shx) / ts_cw);
+    let ts_cj = floor((y - ts_shy) / ts_ch);
+    let ts_ccx = (ts_ci + 0.5) * ts_cw + ts_shx;
+    let ts_ccy = (ts_cj + 0.5) * ts_ch + ts_shy;
+    // Deterministic per-tile random direction from Seed (repeatable for identical seed and tile index).
+    let ts_seed = clamp(param("seed"), 0.0, 1000.0);
+    let ts_rx = hash2(ts_ci * 1.31 + ts_seed * 7.13 + 3.7, ts_cj * 1.73 + ts_seed * 3.91 + 11.3) * 2.0 - 1.0;
+    let ts_ry = hash2(ts_ci * 2.11 + ts_seed * 5.37 + 19.1, ts_cj * 1.19 + ts_seed * 9.07 + 31.7) * 2.0 - 1.0;
+    let ts_relx = clamp(param("scramble_rel_x"), 0.0, 8.0);
+    let ts_rely = clamp(param("scramble_rel_y"), 0.0, 8.0);
+    // Scramble offset: random direction per tile scaled by Scramble Speed, one tile width and the relative X/Y amounts.
+    let ts_ox = ts_rx * ts_relx * ts_speed * ts_cw0;
+    let ts_oy = ts_ry * ts_rely * ts_speed * ts_cw0;
+    // Z Dist scales distance from the tile center (larger = zoom out); at 1 this term vanishes.
+    let ts_dx = (x - ts_ccx) * (ts_zd - 1.0) + ts_ox;
+    let ts_dy = (y - ts_ccy) * (ts_zd - 1.0) + ts_oy;
+    // Rotate Warp Dir rotates the warp offset (positive = clockwise on screen).
+    let ts_ang = radians(clamp(param("rotate_warp_dir"), -3600.0, 3600.0));
+    let ts_ca = cos(ts_ang);
+    let ts_sa = sin(ts_ang);
+    let ts_wx0 = ts_dx * ts_ca + ts_dy * ts_sa;
+    let ts_wy0 = -ts_dx * ts_sa + ts_dy * ts_ca;
+    // Matte scales warp amplitude: coordinate interpolates from the untouched pixel (weight 0) to the scrambled coordinate (weight 1).
+    let ts_fx = x + ts_wx0 * ts_mask;
+    let ts_fy = y + ts_wy0 * ts_mask;
+    let ts_wm = param_enum("wrap");
+    let ts_wx = ts_wrap_axis(ts_fx, width, ts_wm);
+    let ts_wy = ts_wrap_axis(ts_fy, height, ts_wm);
+    let ts_ok = ts_ok_axis(ts_fx, width, ts_wm) * ts_ok_axis(ts_fy, height, ts_wm);
+    // Single nearest source sample (filter 0); Wrap No yields transparent black outside the source.
+    let ts_sr = clamp(input_r("source", ts_wx, ts_wy, 0.0, 0.0), 0.0, 1.0) * ts_ok;
+    let ts_sg = clamp(input_g("source", ts_wx, ts_wy, 0.0, 0.0), 0.0, 1.0) * ts_ok;
+    let ts_sb = clamp(input_b("source", ts_wx, ts_wy, 0.0, 0.0), 0.0, 1.0) * ts_ok;
+    let ts_sa0 = clamp(input_a("source", ts_wx, ts_wy, 0.0, 0.0), 0.0, 1.0) * ts_ok;
+    r = ts_sr;
+    g = ts_sg;
+    b = ts_sb;
+    a = ts_sa0;
+  }
+  if (param_enum("opacity") < 0.5) { a = 1.0; }
+}

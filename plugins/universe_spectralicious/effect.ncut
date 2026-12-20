@@ -1,0 +1,205 @@
+// Universe Spectralicious - NinoCut MainFX (v3)
+// Clean-room implementation from public Maxon/Red Giant Universe documentation of the controls.
+// Six-point color-field generator: each numbered point carries a color and opacity; inverse-distance
+// blending (Master Spread) or Lighten blending builds a full-frame spectrum with noise dithering,
+// post saturation/exposure and optional blend over the layer. Crop preview remaps Crop 01/02 to frame.
+output rgba8;
+
+fn sp_blend(b, s, m) =
+  m < 0.5 ? s :
+  m < 1.5 ? b * s :
+  m < 2.5 ? b + s - b * s :
+  m < 3.5 ? ((b < 0.5) ? (2.0 * b * s) : (1.0 - 2.0 * (1.0 - b) * (1.0 - s))) :
+  m < 4.5 ? ((s < 0.5) ? (b - (1.0 - 2.0 * s) * b * (1.0 - b)) : (b + (2.0 * s - 1.0) * (sqrt(b) - b))) :
+  m < 5.5 ? min(1.0, b + s) :
+  m < 6.5 ? min(b, s) :
+  max(b, s);
+
+fn sp_mark(px, py, x, y, r) =
+  max(1.0 - smoothstep(1.0, 2.6, abs(hypot(x - px, y - py) - r)),
+      max((1.0 - smoothstep(1.0, 2.6, abs(x - px))) * (1.0 - smoothstep(r * 0.45, r * 0.75, abs(y - py))),
+          (1.0 - smoothstep(1.0, 2.6, abs(y - py))) * (1.0 - smoothstep(r * 0.45, r * 0.75, abs(x - px)))));
+
+shader {
+  let sp_w = max(width, 1.0);
+  let sp_h = max(height, 1.0);
+  let sp_asp = sp_w / sp_h;
+  let sp_u = (x + 0.5) / sp_w;
+  let sp_v = (y + 0.5) / sp_h;
+  if (param_bool("preview_crop")) {
+    let sp_c1x = clamp(param_x("crop_01"), -1.0, 2.0);
+    let sp_c1y = clamp(param_y("crop_01"), -1.0, 2.0);
+    let sp_c2x = clamp(param_x("crop_02"), -1.0, 2.0);
+    let sp_c2y = clamp(param_y("crop_02"), -1.0, 2.0);
+    sp_u = mix(min(sp_c1x, sp_c2x), max(sp_c1x, sp_c2x), sp_u);
+    sp_v = mix(min(sp_c1y, sp_c2y), max(sp_c1y, sp_c2y), sp_v);
+  }
+  let sp_px = (sp_u - 0.5) * sp_asp;
+  let sp_py = sp_v - 0.5;
+
+  // Six control points in centered aspect-corrected coordinates.
+  let sp_1x = (param_x("point_01") - 0.5) * sp_asp;
+  let sp_1y = param_y("point_01") - 0.5;
+  let sp_2x = (param_x("point_02") - 0.5) * sp_asp;
+  let sp_2y = param_y("point_02") - 0.5;
+  let sp_3x = (param_x("point_03") - 0.5) * sp_asp;
+  let sp_3y = param_y("point_03") - 0.5;
+  let sp_4x = (param_x("point_04") - 0.5) * sp_asp;
+  let sp_4y = param_y("point_04") - 0.5;
+  let sp_5x = (param_x("point_05") - 0.5) * sp_asp;
+  let sp_5y = param_y("point_05") - 0.5;
+  let sp_6x = (param_x("point_06") - 0.5) * sp_asp;
+  let sp_6y = param_y("point_06") - 0.5;
+  let sp_d1 = (sp_px - sp_1x) * (sp_px - sp_1x) + (sp_py - sp_1y) * (sp_py - sp_1y);
+  let sp_d2 = (sp_px - sp_2x) * (sp_px - sp_2x) + (sp_py - sp_2y) * (sp_py - sp_2y);
+  let sp_d3 = (sp_px - sp_3x) * (sp_px - sp_3x) + (sp_py - sp_3y) * (sp_py - sp_3y);
+  let sp_d4 = (sp_px - sp_4x) * (sp_px - sp_4x) + (sp_py - sp_4y) * (sp_py - sp_4y);
+  let sp_d5 = (sp_px - sp_5x) * (sp_px - sp_5x) + (sp_py - sp_5y) * (sp_py - sp_5y);
+  let sp_d6 = (sp_px - sp_6x) * (sp_px - sp_6x) + (sp_py - sp_6y) * (sp_py - sp_6y);
+
+  let sp_o1 = clamp(param("opacity_01"), 0.0, 100.0) / 100.0;
+  let sp_o2 = clamp(param("opacity_02"), 0.0, 100.0) / 100.0;
+  let sp_o3 = clamp(param("opacity_03"), 0.0, 100.0) / 100.0;
+  let sp_o4 = clamp(param("opacity_04"), 0.0, 100.0) / 100.0;
+  let sp_o5 = clamp(param("opacity_05"), 0.0, 100.0) / 100.0;
+  let sp_o6 = clamp(param("opacity_06"), 0.0, 100.0) / 100.0;
+
+  let sp_c1r = clamp(param_r("color_01"), 0.0, 1.0);
+  let sp_c1g = clamp(param_g("color_01"), 0.0, 1.0);
+  let sp_c1b = clamp(param_b("color_01"), 0.0, 1.0);
+  let sp_c2r = clamp(param_r("color_02"), 0.0, 1.0);
+  let sp_c2g = clamp(param_g("color_02"), 0.0, 1.0);
+  let sp_c2b = clamp(param_b("color_02"), 0.0, 1.0);
+  let sp_c3r = clamp(param_r("color_03"), 0.0, 1.0);
+  let sp_c3g = clamp(param_g("color_03"), 0.0, 1.0);
+  let sp_c3b = clamp(param_b("color_03"), 0.0, 1.0);
+  let sp_c4r = clamp(param_r("color_04"), 0.0, 1.0);
+  let sp_c4g = clamp(param_g("color_04"), 0.0, 1.0);
+  let sp_c4b = clamp(param_b("color_04"), 0.0, 1.0);
+  let sp_c5r = clamp(param_r("color_05"), 0.0, 1.0);
+  let sp_c5g = clamp(param_g("color_05"), 0.0, 1.0);
+  let sp_c5b = clamp(param_b("color_05"), 0.0, 1.0);
+  let sp_c6r = clamp(param_r("color_06"), 0.0, 1.0);
+  let sp_c6g = clamp(param_g("color_06"), 0.0, 1.0);
+  let sp_c6b = clamp(param_b("color_06"), 0.0, 1.0);
+
+  // Nearest active point distance (log-space normalized weights avoid overflow).
+  let sp_dmin = 10.0;
+  if (sp_o1 > 0.0005) { sp_dmin = min(sp_dmin, max(sp_d1, 0.0001)); }
+  if (sp_o2 > 0.0005) { sp_dmin = min(sp_dmin, max(sp_d2, 0.0001)); }
+  if (sp_o3 > 0.0005) { sp_dmin = min(sp_dmin, max(sp_d3, 0.0001)); }
+  if (sp_o4 > 0.0005) { sp_dmin = min(sp_dmin, max(sp_d4, 0.0001)); }
+  if (sp_o5 > 0.0005) { sp_dmin = min(sp_dmin, max(sp_d5, 0.0001)); }
+  if (sp_o6 > 0.0005) { sp_dmin = min(sp_dmin, max(sp_d6, 0.0001)); }
+  let sp_ms = max(clamp(param("master_spread"), 1.0, 500.0) / 100.0, 0.01);
+  let sp_e = 1.0 / pow(sp_ms, 0.6);
+  let sp_w1 = (sp_o1 > 0.0005) ? sp_o1 * pow(min(sp_dmin / max(sp_d1, 0.0001), 1.0), sp_e) : 0.0;
+  let sp_w2 = (sp_o2 > 0.0005) ? sp_o2 * pow(min(sp_dmin / max(sp_d2, 0.0001), 1.0), sp_e) : 0.0;
+  let sp_w3 = (sp_o3 > 0.0005) ? sp_o3 * pow(min(sp_dmin / max(sp_d3, 0.0001), 1.0), sp_e) : 0.0;
+  let sp_w4 = (sp_o4 > 0.0005) ? sp_o4 * pow(min(sp_dmin / max(sp_d4, 0.0001), 1.0), sp_e) : 0.0;
+  let sp_w5 = (sp_o5 > 0.0005) ? sp_o5 * pow(min(sp_dmin / max(sp_d5, 0.0001), 1.0), sp_e) : 0.0;
+  let sp_w6 = (sp_o6 > 0.0005) ? sp_o6 * pow(min(sp_dmin / max(sp_d6, 0.0001), 1.0), sp_e) : 0.0;
+  let sp_sw = sp_w1 + sp_w2 + sp_w3 + sp_w4 + sp_w5 + sp_w6;
+  let sp_inv = (sp_sw > 0.000001) ? 1.0 / sp_sw : 0.0;
+  let sp_r = sp_inv * (sp_w1 * sp_c1r + sp_w2 * sp_c2r + sp_w3 * sp_c3r + sp_w4 * sp_c4r + sp_w5 * sp_c5r + sp_w6 * sp_c6r);
+  let sp_g = sp_inv * (sp_w1 * sp_c1g + sp_w2 * sp_c2g + sp_w3 * sp_c3g + sp_w4 * sp_c4g + sp_w5 * sp_c5g + sp_w6 * sp_c6g);
+  let sp_b = sp_inv * (sp_w1 * sp_c1b + sp_w2 * sp_c2b + sp_w3 * sp_c3b + sp_w4 * sp_c4b + sp_w5 * sp_c5b + sp_w6 * sp_c6b);
+
+  // Lighten Blend: max-combined radial color lobes instead of normalized blending.
+  if (param_bool("lighten_blend")) {
+    sp_r = max(max(max(max(max(sp_c1r * sp_o1 * exp(-sp_d1 * 1.25), sp_c2r * sp_o2 * exp(-sp_d2 * 1.25)), sp_c3r * sp_o3 * exp(-sp_d3 * 1.25)), sp_c4r * sp_o4 * exp(-sp_d4 * 1.25)), sp_c5r * sp_o5 * exp(-sp_d5 * 1.25)), sp_c6r * sp_o6 * exp(-sp_d6 * 1.25));
+    sp_g = max(max(max(max(max(sp_c1g * sp_o1 * exp(-sp_d1 * 1.25), sp_c2g * sp_o2 * exp(-sp_d2 * 1.25)), sp_c3g * sp_o3 * exp(-sp_d3 * 1.25)), sp_c4g * sp_o4 * exp(-sp_d4 * 1.25)), sp_c5g * sp_o5 * exp(-sp_d5 * 1.25)), sp_c6g * sp_o6 * exp(-sp_d6 * 1.25));
+    sp_b = max(max(max(max(max(sp_c1b * sp_o1 * exp(-sp_d1 * 1.25), sp_c2b * sp_o2 * exp(-sp_d2 * 1.25)), sp_c3b * sp_o3 * exp(-sp_d3 * 1.25)), sp_c4b * sp_o4 * exp(-sp_d4 * 1.25)), sp_c5b * sp_o5 * exp(-sp_d5 * 1.25)), sp_c6b * sp_o6 * exp(-sp_d6 * 1.25));
+  }
+
+  // Noise dither over the gradient (deterministic per-pixel grain).
+  let sp_nz = clamp(param("noise"), 0.0, 100.0) / 100.0;
+  if (sp_nz > 0.0001) {
+    let sp_dn = (hash3(x * 0.913 + 1.7, y * 0.731 + 5.3, 3.0) - 0.5) * 0.3 * sp_nz;
+    sp_r += sp_dn;
+    sp_g += sp_dn;
+    sp_b += sp_dn;
+  }
+
+  // Post saturation and exposure.
+  let sp_lu = 0.2126 * sp_r + 0.7152 * sp_g + 0.0722 * sp_b;
+  let sp_sat = clamp(param("post_saturation"), 0.0, 400.0) / 100.0;
+  sp_r = sp_lu + (sp_r - sp_lu) * sp_sat;
+  sp_g = sp_lu + (sp_g - sp_lu) * sp_sat;
+  sp_b = sp_lu + (sp_b - sp_lu) * sp_sat;
+  let sp_ev = exp2(clamp(param("post_exposure"), -8.0, 4.0));
+  sp_r = clamp(sp_r * sp_ev, 0.0, 1.0);
+  sp_g = clamp(sp_g * sp_ev, 0.0, 1.0);
+  sp_b = clamp(sp_b * sp_ev, 0.0, 1.0);
+
+  // Composite the spectrum layer.
+  let sp_op = clamp(param("opacity"), 0.0, 100.0) / 100.0;
+  let sp_bm = param_enum("blend_mode");
+  let sp_spr = clamp(r, 0.0, 1.0);
+  let sp_spg = clamp(g, 0.0, 1.0);
+  let sp_spb = clamp(b, 0.0, 1.0);
+  let sp_spa = clamp(a, 0.0, 1.0);
+  let sp_or = 0.0;
+  let sp_og = 0.0;
+  let sp_ob = 0.0;
+  let sp_oa = 0.0;
+  if (sp_bm < 0.5) {
+    sp_or = sp_r * sp_op;
+    sp_og = sp_g * sp_op;
+    sp_ob = sp_b * sp_op;
+    sp_oa = sp_op;
+  } else {
+    let sp_sinv = (sp_spa > 0.00001) ? 1.0 / sp_spa : 0.0;
+    let sp_ur = clamp(sp_spr * sp_sinv, 0.0, 1.0);
+    let sp_ug = clamp(sp_spg * sp_sinv, 0.0, 1.0);
+    let sp_ub = clamp(sp_spb * sp_sinv, 0.0, 1.0);
+    let sp_m = sp_bm - 1.0;
+    let sp_br = sp_blend(sp_ur, sp_r, sp_m);
+    let sp_bg = sp_blend(sp_ug, sp_g, sp_m);
+    let sp_bb = sp_blend(sp_ub, sp_b, sp_m);
+    sp_or = sp_spr * (1.0 - sp_op) + mix(sp_r, sp_br, sp_spa) * sp_op;
+    sp_og = sp_spg * (1.0 - sp_op) + mix(sp_g, sp_bg, sp_spa) * sp_op;
+    sp_ob = sp_spb * (1.0 - sp_op) + mix(sp_b, sp_bb, sp_spa) * sp_op;
+    sp_oa = sp_spa + sp_op * (1.0 - sp_spa);
+  }
+
+  // Optional guide markers: ring + crosshair with N pips above (N = point number 1..6).
+  if (param_bool("show_overlays")) {
+    let sp_rad = max(8.0, min(width, height) * 0.02);
+    let sp_mk = 0.0;
+    let sp_p1x = param_x("point_01") * width + 0.5;
+    let sp_p1y = param_y("point_01") * height + 0.5;
+    sp_mk = max(sp_mk, sp_mark(sp_p1x, sp_p1y, x, y, sp_rad));
+    for (let sp_k1 = 1.0; sp_k1 < 1.5; sp_k1 += 1.0) { sp_mk = max(sp_mk, 1.0 - smoothstep(1.6, 2.8, hypot(x - (sp_p1x + (sp_k1 - 1.0) * 6.0), y - (sp_p1y - sp_rad - 8.0)))); }
+    let sp_p2x = param_x("point_02") * width + 0.5;
+    let sp_p2y = param_y("point_02") * height + 0.5;
+    sp_mk = max(sp_mk, sp_mark(sp_p2x, sp_p2y, x, y, sp_rad));
+    for (let sp_k2 = 1.0; sp_k2 < 2.5; sp_k2 += 1.0) { sp_mk = max(sp_mk, 1.0 - smoothstep(1.6, 2.8, hypot(x - (sp_p2x + (sp_k2 - 1.5) * 6.0), y - (sp_p2y - sp_rad - 8.0)))); }
+    let sp_p3x = param_x("point_03") * width + 0.5;
+    let sp_p3y = param_y("point_03") * height + 0.5;
+    sp_mk = max(sp_mk, sp_mark(sp_p3x, sp_p3y, x, y, sp_rad));
+    for (let sp_k3 = 1.0; sp_k3 < 3.5; sp_k3 += 1.0) { sp_mk = max(sp_mk, 1.0 - smoothstep(1.6, 2.8, hypot(x - (sp_p3x + (sp_k3 - 2.0) * 6.0), y - (sp_p3y - sp_rad - 8.0)))); }
+    let sp_p4x = param_x("point_04") * width + 0.5;
+    let sp_p4y = param_y("point_04") * height + 0.5;
+    sp_mk = max(sp_mk, sp_mark(sp_p4x, sp_p4y, x, y, sp_rad));
+    for (let sp_k4 = 1.0; sp_k4 < 4.5; sp_k4 += 1.0) { sp_mk = max(sp_mk, 1.0 - smoothstep(1.6, 2.8, hypot(x - (sp_p4x + (sp_k4 - 2.5) * 6.0), y - (sp_p4y - sp_rad - 8.0)))); }
+    let sp_p5x = param_x("point_05") * width + 0.5;
+    let sp_p5y = param_y("point_05") * height + 0.5;
+    sp_mk = max(sp_mk, sp_mark(sp_p5x, sp_p5y, x, y, sp_rad));
+    for (let sp_k5 = 1.0; sp_k5 < 5.5; sp_k5 += 1.0) { sp_mk = max(sp_mk, 1.0 - smoothstep(1.6, 2.8, hypot(x - (sp_p5x + (sp_k5 - 3.0) * 6.0), y - (sp_p5y - sp_rad - 8.0)))); }
+    let sp_p6x = param_x("point_06") * width + 0.5;
+    let sp_p6y = param_y("point_06") * height + 0.5;
+    sp_mk = max(sp_mk, sp_mark(sp_p6x, sp_p6y, x, y, sp_rad));
+    for (let sp_k6 = 1.0; sp_k6 < 6.5; sp_k6 += 1.0) { sp_mk = max(sp_mk, 1.0 - smoothstep(1.6, 2.8, hypot(x - (sp_p6x + (sp_k6 - 3.5) * 6.0), y - (sp_p6y - sp_rad - 8.0)))); }
+    sp_mk = clamp(sp_mk, 0.0, 1.0);
+    sp_or = mix(sp_or, 1.0, sp_mk);
+    sp_og = mix(sp_og, 1.0, sp_mk);
+    sp_ob = mix(sp_ob, 1.0, sp_mk);
+    sp_oa = max(sp_oa, sp_mk);
+  }
+  let sp_fa = clamp(sp_oa, 0.0, 1.0);
+  r = clamp(min(sp_or, sp_fa), 0.0, 1.0);
+  g = clamp(min(sp_og, sp_fa), 0.0, 1.0);
+  b = clamp(min(sp_ob, sp_fa), 0.0, 1.0);
+  a = sp_fa;
+}

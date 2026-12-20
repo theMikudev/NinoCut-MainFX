@@ -1,0 +1,174 @@
+// Universe Reframe - NinoCut MainFX (v3)
+// Clean-room implementation from public Maxon/Red Giant Universe documentation of the controls.
+// Frames a transformed, cropped and feathered copy of the source over an optional background
+// layer (or the original source), with solid/gradient border and manual/automatic timing.
+// Single direct shader.
+output rgba8;
+
+shader {
+  let rf_w = max(width, 1.0);
+  let rf_h = max(height, 1.0);
+  let rf_bw = clamp(param("border_width"), 0.0, 500.0);
+  let rf_bop = clamp(param("border_opacity"), 0.0, 100.0) * 0.01;
+
+  // Base layer: optional background input stretched to the frame, else the original source.
+  let rf_hasbg = input_available("background");
+  let rf_bgr = clamp(r, 0.0, 1.0);
+  let rf_bgg = clamp(g, 0.0, 1.0);
+  let rf_bgb = clamp(b, 0.0, 1.0);
+  let rf_bga = clamp(a, 0.0, 1.0);
+  if (rf_hasbg) {
+    let rf_bx = ((x + 0.5) / rf_w) * input_width("background") - 0.5;
+    let rf_by = ((y + 0.5) / rf_h) * input_height("background") - 0.5;
+    rf_bgr = clamp(input_r("background", rf_bx, rf_by, 1.0, 0.0), 0.0, 1.0);
+    rf_bgg = clamp(input_g("background", rf_bx, rf_by, 1.0, 0.0), 0.0, 1.0);
+    rf_bgb = clamp(input_b("background", rf_bx, rf_by, 1.0, 0.0), 0.0, 1.0);
+    rf_bga = clamp(input_a("background", rf_bx, rf_by, 1.0, 0.0), 0.0, 1.0);
+  }
+
+  // Timing -> raw progress 0 (full screen) .. 1 (placed picture).
+  let rf_p = clamp(param("completion"), 0.0, 1.0);
+  if (param_enum("animation_timing") > 0.5) {
+    let rf_dur = max(param("animation_duration"), 0.001);
+    let rf_t = time;
+    let rf_is = clamp(param("intro_start"), 0.0, 100000.0);
+    let rf_os = clamp(param("outro_start"), 0.0, 100000.0);
+    rf_p = 1.0;
+    if (param_bool("intro_animation")) {
+      if (rf_t < rf_is) { rf_p = 0.0; }
+      else if (rf_t < rf_is + rf_dur) { rf_p = clamp((rf_t - rf_is) / rf_dur, 0.0, 1.0); }
+    }
+    if (param_bool("outro_animation") && rf_t >= rf_os) {
+      if (rf_t >= rf_os + rf_dur) { rf_p = 0.0; }
+      else { rf_p = 1.0 - clamp((rf_t - rf_os) / rf_dur, 0.0, 1.0); }
+    }
+  }
+
+  // Tween.
+  let rf_tw = param_enum("animation_tween");
+  let rf_pe = rf_p;
+  if (rf_tw > 0.5 && rf_tw < 1.5) {
+    rf_pe = rf_p * rf_p;
+  } else if (rf_tw > 1.5 && rf_tw < 2.5) {
+    rf_pe = 1.0 - (1.0 - rf_p) * (1.0 - rf_p);
+  } else if (rf_tw > 2.5 && rf_tw < 3.5) {
+    rf_pe = rf_p * rf_p * (3.0 - 2.0 * rf_p);
+  } else if (rf_tw > 3.5 && rf_tw < 4.5) {
+    let rf_o = rf_p - 1.0;
+    rf_pe = 1.0 + 2.70158 * rf_o * rf_o * rf_o + 1.70158 * rf_o * rf_o;
+    rf_pe = clamp(rf_pe, 0.0, 1.08);
+  } else if (rf_tw > 4.5) {
+    let rf_b = rf_p;
+    if (rf_b < 0.36363636) {
+      rf_pe = 7.5625 * rf_b * rf_b;
+    } else if (rf_b < 0.72727273) {
+      let rf_b1 = rf_b - 0.54545455;
+      rf_pe = 7.5625 * rf_b1 * rf_b1 + 0.75;
+    } else if (rf_b < 0.90909091) {
+      let rf_b2 = rf_b - 0.81818182;
+      rf_pe = 7.5625 * rf_b2 * rf_b2 + 0.9375;
+    } else {
+      let rf_b3 = rf_b - 0.95454545;
+      rf_pe = 7.5625 * rf_b3 * rf_b3 + 0.984375;
+    }
+  }
+  let rf_pc = clamp(rf_pe, 0.0, 1.08);
+
+  // Frame geometry interpolates from full frame (p=0) to the target position/scale (p=1).
+  let rf_sx = clamp(param("scale_x"), 1.0, 1000.0) * 0.01;
+  let rf_sy0 = clamp(param("scale_y"), 1.0, 1000.0) * 0.01;
+  let rf_sy = param_bool("scale_proportional") ? rf_sx : rf_sy0;
+  let rf_posx = clamp(param_x("position"), -2.0, 3.0);
+  let rf_posy = clamp(param_y("position"), -2.0, 3.0);
+  let rf_cx = mix(0.5, rf_posx, rf_pe) * rf_w;
+  let rf_cy = mix(0.5, rf_posy, rf_pe) * rf_h;
+  let rf_hw = rf_w * mix(1.0, rf_sx, rf_pe) * 0.5;
+  let rf_hh = rf_h * mix(1.0, rf_sy, rf_pe) * 0.5;
+  let rf_rx = radians(clamp(param("rotate_x"), -85.0, 85.0) * rf_pc);
+  let rf_ry = radians(clamp(param("rotate_y"), -85.0, 85.0) * rf_pc);
+  let rf_rz = radians(clamp(param("rotate_z"), -180.0, 180.0) * rf_pc);
+
+  // Inverse Z / Y / X rotation into the overlay frame plane with 1200 px perspective.
+  let rf_dx0 = (x + 0.5) - rf_cx;
+  let rf_dy0 = (y + 0.5) - rf_cy;
+  let rf_x1 = rf_dx0 * cos(rf_rz) + rf_dy0 * sin(rf_rz);
+  let rf_y1 = -rf_dx0 * sin(rf_rz) + rf_dy0 * cos(rf_rz);
+  let rf_x2 = rf_x1 * cos(rf_ry);
+  let rf_z2 = rf_x1 * sin(rf_ry);
+  let rf_y3 = rf_y1 * cos(rf_rx) + rf_z2 * sin(rf_rx);
+  let rf_z3 = -rf_y1 * sin(rf_rx) + rf_z2 * cos(rf_rx);
+  let rf_pp = 1200.0 / max(1200.0 + rf_z3, 120.0);
+  let rf_qx = rf_x2 * rf_pp;
+  let rf_qy = rf_y3 * rf_pp;
+  let rf_ohw = rf_hw + rf_bw;
+  let rf_ohh = rf_hh + rf_bw;
+  let rf_in_frame = (abs(rf_qx) <= rf_hw) && (abs(rf_qy) <= rf_hh);
+  let rf_in_outer = (abs(rf_qx) <= rf_ohw) && (abs(rf_qy) <= rf_ohh);
+
+  // Border ring outside the frame (drawn over the base, behind nothing of the overlay).
+  let rf_outr = rf_bgr;
+  let rf_outg = rf_bgg;
+  let rf_outb = rf_bgb;
+  let rf_outa = rf_bga;
+  if (rf_bw > 0.001 && rf_bop > 0.0001 && rf_in_outer && !rf_in_frame) {
+    let rf_nu = rf_qx / max(rf_ohw, 0.001) * 0.5 + 0.5;
+    let rf_nv = rf_qy / max(rf_ohh, 0.001) * 0.5 + 0.5;
+    let rf_ga = clamp(param("gradient_adjust"), 0.0, 100.0) * 0.01;
+    let rf_gt = clamp((rf_nu + rf_nv) * 0.5 + (rf_ga - 0.5), 0.0, 1.0);
+    let rf_isgrad = (param_enum("border_color_type") > 0.5) ? 1.0 : 0.0;
+    let rf_br = mix(clamp(param_r("border_color_1"), 0.0, 1.0), clamp(param_r("border_color_2"), 0.0, 1.0) * (1.0 - rf_gt) + clamp(param_r("border_color_1"), 0.0, 1.0) * rf_gt, rf_isgrad);
+    let rf_bg = mix(clamp(param_g("border_color_1"), 0.0, 1.0), clamp(param_g("border_color_2"), 0.0, 1.0) * (1.0 - rf_gt) + clamp(param_g("border_color_1"), 0.0, 1.0) * rf_gt, rf_isgrad);
+    let rf_bb = mix(clamp(param_b("border_color_1"), 0.0, 1.0), clamp(param_b("border_color_2"), 0.0, 1.0) * (1.0 - rf_gt) + clamp(param_b("border_color_1"), 0.0, 1.0) * rf_gt, rf_isgrad);
+    let rf_kinv = 1.0 - rf_bop;
+    rf_outr = rf_br * rf_bop + rf_outr * rf_kinv;
+    rf_outg = rf_bg * rf_bop + rf_outg * rf_kinv;
+    rf_outb = rf_bb * rf_bop + rf_outb * rf_kinv;
+    rf_outa = rf_bop + rf_outa * rf_kinv;
+  }
+
+  // Cropped, offset, feathered overlay image inside the frame.
+  if (rf_in_frame) {
+    let rf_un = rf_qx / max(rf_hw, 0.001);
+    let rf_vn = rf_qy / max(rf_hh, 0.001);
+    let rf_cxf = clamp(param("crop_x"), 0.0, 100.0) * 0.01;
+    let rf_cyf = clamp(param("crop_y"), 0.0, 100.0) * 0.01;
+    let rf_cxw = max(rf_cxf, 0.002);
+    let rf_cyw = max(rf_cyf, 0.002);
+    let rf_ox = clamp(param("offset_x"), -200.0, 200.0) * 0.01;
+    let rf_oy = clamp(param("offset_y"), -200.0, 200.0) * 0.01;
+    let rf_sx0 = (0.5 + rf_un * 0.5 * rf_cxw + rf_ox) * rf_w - 0.5;
+    let rf_sy0 = (0.5 + rf_vn * 0.5 * rf_cyw + rf_oy) * rf_h - 0.5;
+    let rf_ir = clamp(input_r("source", rf_sx0, rf_sy0, 1.0, 0.0), 0.0, 1.0);
+    let rf_ig = clamp(input_g("source", rf_sx0, rf_sy0, 1.0, 0.0), 0.0, 1.0);
+    let rf_ib = clamp(input_b("source", rf_sx0, rf_sy0, 1.0, 0.0), 0.0, 1.0);
+    let rf_ia = clamp(input_a("source", rf_sx0, rf_sy0, 1.0, 0.0), 0.0, 1.0);
+
+    // Directional feather: Vertical fades left/right edges, Horizontal fades top/bottom.
+    let rf_fth = clamp(param("feather"), -100.0, 100.0);
+    let rf_fall = clamp(param("falloff"), 0.0, 100.0) * 0.01;
+    let rf_fw = abs(rf_fth) * 0.01 * (0.25 + 1.75 * rf_fall);
+    let rf_fm = 1.0;
+    if (abs(rf_fth) > 0.001) {
+      let rf_fd = 0.0;
+      if (param_enum("feather_direction") < 0.5) {
+        rf_fd = (rf_fth >= 0.0) ? (1.0 - rf_un) * 0.5 : (rf_un + 1.0) * 0.5;
+      } else {
+        rf_fd = (rf_fth >= 0.0) ? (1.0 - rf_vn) * 0.5 : (rf_vn + 1.0) * 0.5;
+      }
+      if (rf_fw > 0.001) {
+        rf_fm = smoothstep(0.0, min(rf_fw, 1.0), rf_fd);
+      }
+    }
+    let rf_fa = clamp(rf_ia * rf_fm, 0.0, 1.0);
+    let rf_fi = 1.0 - rf_fa;
+    rf_outr = clamp(rf_ir * rf_fm + rf_outr * rf_fi, 0.0, 1.0);
+    rf_outg = clamp(rf_ig * rf_fm + rf_outg * rf_fi, 0.0, 1.0);
+    rf_outb = clamp(rf_ib * rf_fm + rf_outb * rf_fi, 0.0, 1.0);
+    rf_outa = clamp(rf_fa + rf_outa * rf_fi, 0.0, 1.0);
+  }
+
+  r = clamp(rf_outr, 0.0, 1.0);
+  g = clamp(rf_outg, 0.0, 1.0);
+  b = clamp(rf_outb, 0.0, 1.0);
+  a = clamp(rf_outa, 0.0, 1.0);
+}

@@ -1,0 +1,107 @@
+// Rowbyte Separate RGB - NinoCut MainFX (v3)
+// Clean-room per-channel transform/distortion/blur built from public Rowbyte Separate RGB controls.
+// Single shader: loops over R/G/B; each channel uses an inverse affine map + radial distortion
+// and up to 5 bilinear blur taps (center + 4 sigma-spaced cross arms).
+output rgba8;
+
+shader {
+  let sr_cx = (width - 1.0) * 0.5;
+  let sr_cy = (height - 1.0) * 0.5;
+  let sr_hd = max(hypot(width, height) * 0.5, 1.0);
+  let sr_oa = clamp(a, 0.0, 1.0);
+  let sr_or = 0.0;
+  let sr_og = 0.0;
+  let sr_ob = 0.0;
+
+  for (let sr_c = 0.0; sr_c < 3.0; sr_c = sr_c + 1.0) {
+    let sr_isr = (sr_c < 0.5);
+    let sr_isg = (sr_c > 0.5) && (sr_c < 1.5);
+    let sr_ox = clamp(sr_isr ? param_x("red_offset") : (sr_isg ? param_x("green_offset") : param_x("blue_offset")), -1024.0, 1024.0);
+    let sr_oy = clamp(sr_isr ? param_y("red_offset") : (sr_isg ? param_y("green_offset") : param_y("blue_offset")), -1024.0, 1024.0);
+    let sr_sc = max((sr_isr ? param("red_scale") : (sr_isg ? param("green_scale") : param("blue_scale"))) * 0.01, 0.01);
+    let sr_rot = radians(clamp(sr_isr ? param("red_rotation") : (sr_isg ? param("green_rotation") : param("blue_rotation")), -180.0, 180.0));
+    let sr_d = clamp(sr_isr ? param("red_distort") : (sr_isg ? param("green_distort") : param("blue_distort")), -100.0, 100.0) * 0.01;
+    let sr_dcx = clamp(sr_isr ? param_x("red_distort_center") : (sr_isg ? param_x("green_distort_center") : param_x("blue_distort_center")), 0.0, 1.0) * (width - 1.0);
+    let sr_dcy = clamp(sr_isr ? param_y("red_distort_center") : (sr_isg ? param_y("green_distort_center") : param_y("blue_distort_center")), 0.0, 1.0) * (height - 1.0);
+    let sr_bm = clamp(sr_isr ? param("red_blend_original") : (sr_isg ? param("green_blend_original") : param("blue_blend_original")), 0.0, 100.0) * 0.01;
+    let sr_op = clamp(sr_isr ? param("red_opacity") : (sr_isg ? param("green_opacity") : param("blue_opacity")), 0.0, 100.0) * 0.01;
+    let sr_sig = clamp(sr_isr ? param("red_blur") : (sr_isg ? param("green_blur") : param("blue_blur")), 0.0, 64.0) * 0.5;
+    let sr_cs = cos(sr_rot);
+    let sr_sn = sin(sr_rot);
+    let sr_acc = 0.0;
+    let sr_ws = 0.0;
+
+    // 5-tap cross blur: center 0.36, four sigma-spaced arms 0.16 each; single tap at blur 0.
+    for (let sr_k = -2.0; sr_k <= 2.0; sr_k = sr_k + 1.0) {
+      let sr_w = 0.0;
+      let sr_fx = 0.0;
+      let sr_fy = 0.0;
+      if (sr_sig > 0.01) {
+        if (sr_k < -1.5) {
+          sr_w = 0.16;
+          sr_fx = -sr_sig;
+        } else {
+          if (sr_k < -0.5) {
+            sr_w = 0.16;
+            sr_fy = -sr_sig;
+          } else {
+            if (sr_k < 0.5) {
+              sr_w = 0.36;
+            } else {
+              if (sr_k < 1.5) {
+                sr_w = 0.16;
+                sr_fy = sr_sig;
+              } else {
+                sr_w = 0.16;
+                sr_fx = sr_sig;
+              }
+            }
+          }
+        }
+      } else {
+        if (sr_k > -0.5 && sr_k < 0.5) {
+          sr_w = 1.0;
+        }
+      }
+      if (sr_w > 0.0001) {
+        // Inverse channel transform about frame center: subtract offset, inverse rotate, unscale.
+        let sr_px = x + sr_fx - sr_ox;
+        let sr_py = y + sr_fy - sr_oy;
+        let sr_dx = sr_px - sr_cx;
+        let sr_dy = sr_py - sr_cy;
+        let sr_rx = sr_dx * sr_cs + sr_dy * sr_sn;
+        let sr_ry = -sr_dx * sr_sn + sr_dy * sr_cs;
+        let sr_tx = sr_cx + sr_rx / sr_sc;
+        let sr_ty = sr_cy + sr_ry / sr_sc;
+        // Radial optical distortion around Distort Center: source radius = r * (1 + k*(0.85 rn^2 + 0.15)).
+        let sr_vx = sr_tx - sr_dcx;
+        let sr_vy = sr_ty - sr_dcy;
+        let sr_rn = hypot(sr_vx, sr_vy) / sr_hd;
+        let sr_fac = max(1.0 + sr_d * (0.85 * sr_rn * sr_rn + 0.15), 0.05);
+        let sr_qx = sr_dcx + sr_vx * sr_fac;
+        let sr_qy = sr_dcy + sr_vy * sr_fac;
+        let sr_smp = sr_isr ? input_r("source", sr_qx, sr_qy, 1.0, 0.0) : (sr_isg ? input_g("source", sr_qx, sr_qy, 1.0, 0.0) : input_b("source", sr_qx, sr_qy, 1.0, 0.0));
+        sr_acc += sr_smp * sr_w;
+        sr_ws += sr_w;
+      }
+    }
+
+    let sr_val = (sr_ws > 0.0001) ? sr_acc / sr_ws : 0.0;
+    let sr_orig = sr_isr ? r : (sr_isg ? g : b);
+    let sr_fin = mix(sr_val * sr_op, sr_orig, sr_bm);
+    if (sr_isr) {
+      sr_or = sr_fin;
+    } else {
+      if (sr_isg) {
+        sr_og = sr_fin;
+      } else {
+        sr_ob = sr_fin;
+      }
+    }
+  }
+
+  r = clamp(sr_or, 0.0, sr_oa);
+  g = clamp(sr_og, 0.0, sr_oa);
+  b = clamp(sr_ob, 0.0, sr_oa);
+  a = sr_oa;
+}

@@ -1,0 +1,119 @@
+// BCC+ Math Composite - NinoCut MainFX (v3, clean-room)
+// Merges source (foreground) with optional background input through one math blend mode:
+// foreground Level + Black Clip, background selection, blend mode, channel selector, mix with original.
+output rgba8;
+
+fn mc_lum(rr, gg, bb) = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
+
+fn mc_op(mode, bb, ff) =
+  (mode < 0.5) ? clamp(bb + ff, 0.0, 1.0) :
+  ((mode < 1.5) ? clamp(bb - ff, 0.0, 1.0) :
+  ((mode < 2.5) ? (bb * ff) :
+  ((mode < 3.5) ? (bb + ff - bb * ff) :
+  ((mode < 4.5) ? abs(bb - ff) :
+  ((mode < 5.5) ? min(bb, ff) : max(bb, ff))))));
+
+shader {
+  let mc_mx = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  let mc_sr = clamp(sample_r(0.0, 0.0), 0.0, 1.0);
+  let mc_sg = clamp(sample_g(0.0, 0.0), 0.0, 1.0);
+  let mc_sb = clamp(sample_b(0.0, 0.0), 0.0, 1.0);
+  let mc_sa = clamp(sample_a(0.0, 0.0), 0.0, 1.0);
+
+  if (mc_mx >= 0.999999) {
+    // Mix With Original = 100%: neutral early-out returns the source unchanged.
+    r = mc_sr;
+    g = mc_sg;
+    b = mc_sb;
+    a = mc_sa;
+  } else {
+    // ---- Foreground: source with luma Black Clip and Level ----
+    let mc_bc = clamp(param("black_clip"), 0.0, 100.0) / 100.0;
+    let mc_lv = clamp(param("level"), 0.0, 200.0) / 100.0;
+    let mc_fl = mc_lum(mc_sr, mc_sg, mc_sb);
+    let mc_fg_gain = mc_lv * clamp((mc_fl - mc_bc) / max(0.0001, 1.0 - mc_bc), 0.0, 1.0);
+    let mc_fr = mc_sr * mc_fg_gain;
+    let mc_fg = mc_sg * mc_fg_gain;
+    let mc_fb = mc_sb * mc_fg_gain;
+    let mc_fa = clamp(mc_sa * mc_fg_gain, 0.0, 1.0);
+
+    // ---- Background selection: Background Input / Transparent Black / Foreground ----
+    let mc_hasbg = input_available("background");
+    let mc_inr = mc_hasbg ? clamp(input_r("background", x, y, 0.0, 0.0), 0.0, 1.0) : 0.0;
+    let mc_ing = mc_hasbg ? clamp(input_g("background", x, y, 0.0, 0.0), 0.0, 1.0) : 0.0;
+    let mc_inb = mc_hasbg ? clamp(input_b("background", x, y, 0.0, 0.0), 0.0, 1.0) : 0.0;
+    let mc_ina = mc_hasbg ? clamp(input_a("background", x, y, 0.0, 0.0), 0.0, 1.0) : 0.0;
+    let mc_bsrc = param_enum("background_source");
+    let mc_bgr = (mc_bsrc > 0.5 && mc_bsrc < 1.5) ? 0.0 : ((mc_bsrc >= 1.5) ? mc_sr : mc_inr);
+    let mc_bgg = (mc_bsrc > 0.5 && mc_bsrc < 1.5) ? 0.0 : ((mc_bsrc >= 1.5) ? mc_sg : mc_ing);
+    let mc_bgb = (mc_bsrc > 0.5 && mc_bsrc < 1.5) ? 0.0 : ((mc_bsrc >= 1.5) ? mc_sb : mc_inb);
+    let mc_bga = (mc_bsrc > 0.5 && mc_bsrc < 1.5) ? 0.0 : ((mc_bsrc >= 1.5) ? mc_sa : mc_ina);
+
+    let mc_or = 0.0;
+    let mc_og = 0.0;
+    let mc_ob = 0.0;
+    let mc_oa = 0.0;
+
+    if (param_enum_is("view", "Foreground")) {
+      mc_or = mc_fr;
+      mc_og = mc_fg;
+      mc_ob = mc_fb;
+      mc_oa = mc_fa;
+    } else if (param_enum_is("view", "Background")) {
+      mc_or = mc_bgr;
+      mc_og = mc_bgg;
+      mc_ob = mc_bgb;
+      mc_oa = mc_bga;
+    } else {
+      let mc_mode = param_enum("blend");
+      let mc_ch = param_enum("channel");
+      if (mc_ch < 0.5) {
+        // RGB: apply the blend mode to every channel including alpha.
+        mc_or = mc_op(mc_mode, mc_bgr, mc_fr);
+        mc_og = mc_op(mc_mode, mc_bgg, mc_fg);
+        mc_ob = mc_op(mc_mode, mc_bgb, mc_fb);
+        mc_oa = mc_op(mc_mode, mc_bga, mc_fa);
+      } else if (mc_ch < 1.5) {
+        // Red only; other channels come from the background.
+        mc_or = mc_op(mc_mode, mc_bgr, mc_fr);
+        mc_og = mc_bgg;
+        mc_ob = mc_bgb;
+        mc_oa = mc_bga;
+      } else if (mc_ch < 2.5) {
+        // Green only.
+        mc_or = mc_bgr;
+        mc_og = mc_op(mc_mode, mc_bgg, mc_fg);
+        mc_ob = mc_bgb;
+        mc_oa = mc_bga;
+      } else if (mc_ch < 3.5) {
+        // Blue only.
+        mc_or = mc_bgr;
+        mc_og = mc_bgg;
+        mc_ob = mc_op(mc_mode, mc_bgb, mc_fb);
+        mc_oa = mc_bga;
+      } else if (mc_ch < 4.5) {
+        // Alpha only.
+        mc_or = mc_bgr;
+        mc_og = mc_bgg;
+        mc_ob = mc_bgb;
+        mc_oa = mc_op(mc_mode, mc_bga, mc_fa);
+      } else {
+        // Luma: blend luminance and shift background RGB by the luma delta equally.
+        let mc_lb = mc_lum(mc_bgr, mc_bgg, mc_bgb);
+        let mc_lf = mc_lum(mc_fr, mc_fg, mc_fb);
+        let mc_lr = mc_op(mc_mode, mc_lb, mc_lf);
+        let mc_ld = mc_lr - mc_lb;
+        mc_or = clamp(mc_bgr + mc_ld, 0.0, 1.0);
+        mc_og = clamp(mc_bgg + mc_ld, 0.0, 1.0);
+        mc_ob = clamp(mc_bgb + mc_ld, 0.0, 1.0);
+        mc_oa = mc_bga;
+      }
+    }
+
+    // Mix with Original: 0% = composite, 100% = untouched source.
+    r = clamp(mix(mc_or, mc_sr, mc_mx), 0.0, 1.0);
+    g = clamp(mix(mc_og, mc_sg, mc_mx), 0.0, 1.0);
+    b = clamp(mix(mc_ob, mc_sb, mc_mx), 0.0, 1.0);
+    a = clamp(mix(mc_oa, mc_sa, mc_mx), 0.0, 1.0);
+  }
+}

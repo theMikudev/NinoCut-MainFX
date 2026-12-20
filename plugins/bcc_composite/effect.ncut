@@ -1,0 +1,238 @@
+// BCC+ Composite - NinoCut MainFX (v3, clean-room)
+// Pass 1 base matte (source alpha or matte input channel, invert, clips)
+// Pass 2 5-tap matte blur -> shader: shrink/grow, foreground grade, edge band grade/blur/opacity,
+// drop shadow, source-over background composite.
+output rgba8;
+
+fn cx_lum(rr, gg, bb) = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
+
+fn cx_chan(vv, shift, gg) = pow(clamp(vv + shift, 0.0, 1.0), 1.0 / max(0.05, 1.0 + gg / 100.0));
+
+pass cx_matte : rgba32f {
+  let cx_sa = clamp(a, 0.0, 1.0);
+  let cx_m0 = cx_sa;
+  if (param_enum_is("matte_input", "Matte Input") && input_available("matte")) {
+    let cx_use = param_enum("matte_use");
+    let cx_mr = input_r("matte", x, y, 0.0, 0.0);
+    let cx_mg = input_g("matte", x, y, 0.0, 0.0);
+    let cx_mb = input_b("matte", x, y, 0.0, 0.0);
+    let cx_ma = input_a("matte", x, y, 0.0, 0.0);
+    if (cx_use < 0.5) {
+      cx_m0 = cx_ma;
+    } else if (cx_use < 1.5) {
+      cx_m0 = cx_mr;
+    } else if (cx_use < 2.5) {
+      cx_m0 = cx_mg;
+    } else if (cx_use < 3.5) {
+      cx_m0 = cx_mb;
+    } else {
+      cx_m0 = 0.2126 * cx_mr + 0.7152 * cx_mg + 0.0722 * cx_mb;
+    }
+  }
+  let cx_iv = param_bool("invert_matte") ? (1.0 - cx_m0) : cx_m0;
+  let cx_bl = clamp(param("black_clip"), 0.0, 100.0) / 100.0;
+  let cx_wh = clamp(param("white_clip"), 0.0, 100.0) / 100.0;
+  let cx_m1 = clamp((cx_iv - cx_bl) / max(0.0001, 1.0 - cx_bl - cx_wh), 0.0, 1.0);
+  r = cx_m1;
+  g = cx_m1;
+  b = cx_m1;
+  a = 1.0;
+}
+
+pass cx_matte_blur : rgba32f {
+  let cb_m = pass_r("cx_matte", 0.0, 0.0, 0.0, 0.0);
+  let cb_rad = clamp(param("matte_blur"), 0.0, 50.0);
+  if (cb_rad > 0.001) {
+    let cb_r = max(1.0, cb_rad);
+    cb_m = 0.4 * cb_m + 0.15 * (pass_r("cx_matte", -cb_r, 0.0, 0.0, 0.0) + pass_r("cx_matte", cb_r, 0.0, 0.0, 0.0) + pass_r("cx_matte", 0.0, -cb_r, 0.0, 0.0) + pass_r("cx_matte", 0.0, cb_r, 0.0, 0.0));
+  }
+  r = cb_m;
+  g = cb_m;
+  b = cb_m;
+  a = 1.0;
+}
+
+shader {
+  let cx_sa = clamp(a, 0.0, 1.0);
+  let cx_invs = (cx_sa > 0.0) ? 1.0 / cx_sa : 0.0;
+  let cx_fr = clamp(r * cx_invs, 0.0, 1.0);
+  let cx_fg = clamp(g * cx_invs, 0.0, 1.0);
+  let cx_fb = clamp(b * cx_invs, 0.0, 1.0);
+
+  // Processed matte (after blur pass) then shrink/grow 5-tap cross.
+  let cx_m = pass_r("cx_matte_blur", 0.0, 0.0, 0.0, 0.0);
+  let cx_sg = clamp(param("shrink_grow"), -10.0, 10.0);
+  if (cx_sg > 0.0001) {
+    let cx_sr = max(1.0, cx_sg);
+    let cx_mx = max(cx_m, max(max(pass_r("cx_matte_blur", -cx_sr, 0.0, 0.0, 0.0), pass_r("cx_matte_blur", cx_sr, 0.0, 0.0, 0.0)), max(pass_r("cx_matte_blur", 0.0, -cx_sr, 0.0, 0.0), pass_r("cx_matte_blur", 0.0, cx_sr, 0.0, 0.0))));
+    cx_m = mix(cx_m, cx_mx, clamp(cx_sg, 0.0, 1.0));
+  } else if (cx_sg < -0.0001) {
+    let cx_sr2 = max(1.0, -cx_sg);
+    let cx_mn = min(cx_m, min(min(pass_r("cx_matte_blur", -cx_sr2, 0.0, 0.0, 0.0), pass_r("cx_matte_blur", cx_sr2, 0.0, 0.0, 0.0)), min(pass_r("cx_matte_blur", 0.0, -cx_sr2, 0.0, 0.0), pass_r("cx_matte_blur", 0.0, cx_sr2, 0.0, 0.0))));
+    cx_m = mix(cx_m, cx_mn, clamp(-cx_sg, 0.0, 1.0));
+  }
+  let cx_mc = clamp(cx_m, 0.0, 1.0);
+
+  if (param_enum_is("view", "Matte")) {
+    r = cx_mc;
+    g = cx_mc;
+    b = cx_mc;
+    a = 1.0;
+  } else {
+    // Edge matte from effective alpha A = matte * source alpha (5-tap cross max-min).
+    let cx_es = clamp(param("edge_size"), 0.0, 50.0);
+    let cx_em = 0.0;
+    if (cx_es > 0.0001) {
+      let cx_er = max(1.0, cx_es);
+      let cx_ac = cx_mc * cx_sa;
+      let cx_al = clamp(pass_r("cx_matte_blur", -cx_er, 0.0, 0.0, 0.0) * sample_a(-cx_er, 0.0), 0.0, 1.0);
+      let cx_ar = clamp(pass_r("cx_matte_blur", cx_er, 0.0, 0.0, 0.0) * sample_a(cx_er, 0.0), 0.0, 1.0);
+      let cx_au = clamp(pass_r("cx_matte_blur", 0.0, -cx_er, 0.0, 0.0) * sample_a(0.0, -cx_er), 0.0, 1.0);
+      let cx_ad = clamp(pass_r("cx_matte_blur", 0.0, cx_er, 0.0, 0.0) * sample_a(0.0, cx_er), 0.0, 1.0);
+      let cx_amx = max(cx_ac, max(max(cx_al, cx_ar), max(cx_au, cx_ad)));
+      let cx_amn = min(cx_ac, min(min(cx_al, cx_ar), min(cx_au, cx_ad)));
+      cx_em = clamp(cx_amx - cx_amn, 0.0, 1.0);
+    }
+
+    if (param_enum_is("view", "Edge Matte")) {
+      r = cx_em;
+      g = cx_em;
+      b = cx_em;
+      a = 1.0;
+    } else {
+      // Foreground Color Correct: hue (YIQ rotation) -> saturation -> brightness/contrast -> shifts -> gamma.
+      let cx_ha = radians(clamp(param("hue"), -180.0, 180.0));
+      let cx_hc = cos(cx_ha);
+      let cx_hs = sin(cx_ha);
+      let cx_yy = 0.299 * cx_fr + 0.587 * cx_fg + 0.114 * cx_fb;
+      let cx_ii = 0.596 * cx_fr - 0.274 * cx_fg - 0.322 * cx_fb;
+      let cx_qq = 0.211 * cx_fr - 0.523 * cx_fg + 0.312 * cx_fb;
+      let cx_ir = cx_ii * cx_hc - cx_qq * cx_hs;
+      let cx_qr = cx_ii * cx_hs + cx_qq * cx_hc;
+      let cx_h1r = clamp(cx_yy + 0.956 * cx_ir + 0.621 * cx_qr, 0.0, 1.0);
+      let cx_h1g = clamp(cx_yy - 0.272 * cx_ir - 0.647 * cx_qr, 0.0, 1.0);
+      let cx_h1b = clamp(cx_yy - 1.106 * cx_ir + 1.703 * cx_qr, 0.0, 1.0);
+      let cx_sat = 1.0 + clamp(param("saturation"), -100.0, 100.0) / 100.0;
+      let cx_sy = cx_lum(cx_h1r, cx_h1g, cx_h1b);
+      let cx_s1r = cx_sy + (cx_h1r - cx_sy) * cx_sat;
+      let cx_s1g = cx_sy + (cx_h1g - cx_sy) * cx_sat;
+      let cx_s1b = cx_sy + (cx_h1b - cx_sy) * cx_sat;
+      let cx_br = clamp(param("brightness"), -100.0, 100.0) / 200.0;
+      let cx_ct = 1.0 + clamp(param("contrast"), -100.0, 100.0) / 100.0;
+      let cx_tp = clamp(param("temperature"), -100.0, 100.0) / 1000.0;
+      let cx_cm = clamp(param("cyan_magenta"), -100.0, 100.0) / 1000.0;
+      let cx_shr = cx_tp + cx_cm + clamp(param("red"), -100.0, 100.0) / 200.0;
+      let cx_shg = -cx_cm + clamp(param("green"), -100.0, 100.0) / 200.0;
+      let cx_shb = -cx_tp + clamp(param("blue"), -100.0, 100.0) / 200.0;
+      let cx_gm = clamp(param("gamma"), -100.0, 100.0);
+      let cx_gr = cx_chan((cx_s1r + cx_br - 0.5) * cx_ct + 0.5, cx_shr, cx_gm);
+      let cx_gg = cx_chan((cx_s1g + cx_br - 0.5) * cx_ct + 0.5, cx_shg, cx_gm);
+      let cx_gb = cx_chan((cx_s1b + cx_br - 0.5) * cx_ct + 0.5, cx_shb, cx_gm);
+
+      // Edge processing: optional 5-tap blur of straight foreground, edge color correct, blend by edge matte.
+      let cx_eop = clamp(param("edge_opacity"), 0.0, 100.0) / 100.0;
+      let cx_edr = cx_gr;
+      let cx_edg = cx_gg;
+      let cx_edb = cx_gb;
+      if (cx_em > 0.0001) {
+        let cx_ebr = clamp(param("edge_blur"), 0.0, 50.0);
+        let cx_ebr_in = cx_fr;
+        let cx_ebg_in = cx_fg;
+        let cx_ebb_in = cx_fb;
+        if (cx_ebr > 0.001) {
+          let cx_ebk = max(1.0, cx_ebr);
+          let cx_bacc_r = 0.4 * cx_fr;
+          let cx_bacc_g = 0.4 * cx_fg;
+          let cx_bacc_b = 0.4 * cx_fb;
+          let cx_bacc_a = 0.4 * cx_sa;
+          cx_bacc_r += 0.15 * sample_r(-cx_ebk, 0.0);
+          cx_bacc_g += 0.15 * sample_g(-cx_ebk, 0.0);
+          cx_bacc_b += 0.15 * sample_b(-cx_ebk, 0.0);
+          cx_bacc_a += 0.15 * sample_a(-cx_ebk, 0.0);
+          cx_bacc_r += 0.15 * sample_r(cx_ebk, 0.0);
+          cx_bacc_g += 0.15 * sample_g(cx_ebk, 0.0);
+          cx_bacc_b += 0.15 * sample_b(cx_ebk, 0.0);
+          cx_bacc_a += 0.15 * sample_a(cx_ebk, 0.0);
+          cx_bacc_r += 0.15 * sample_r(0.0, -cx_ebk);
+          cx_bacc_g += 0.15 * sample_g(0.0, -cx_ebk);
+          cx_bacc_b += 0.15 * sample_b(0.0, -cx_ebk);
+          cx_bacc_a += 0.15 * sample_a(0.0, -cx_ebk);
+          cx_bacc_r += 0.15 * sample_r(0.0, cx_ebk);
+          cx_bacc_g += 0.15 * sample_g(0.0, cx_ebk);
+          cx_bacc_b += 0.15 * sample_b(0.0, cx_ebk);
+          cx_bacc_a += 0.15 * sample_a(0.0, cx_ebk);
+          let cx_bden = max(0.0001, cx_bacc_a);
+          cx_ebr_in = clamp(cx_bacc_r / cx_bden, 0.0, 1.0);
+          cx_ebg_in = clamp(cx_bacc_g / cx_bden, 0.0, 1.0);
+          cx_ebb_in = clamp(cx_bacc_b / cx_bden, 0.0, 1.0);
+        }
+        let cx_eh = radians(clamp(param("edge_hue"), -180.0, 180.0));
+        let cx_eco = cos(cx_eh);
+        let cx_esi = sin(cx_eh);
+        let cx_eyy = 0.299 * cx_ebr_in + 0.587 * cx_ebg_in + 0.114 * cx_ebb_in;
+        let cx_eii = 0.596 * cx_ebr_in - 0.274 * cx_ebg_in - 0.322 * cx_ebb_in;
+        let cx_eqq = 0.211 * cx_ebr_in - 0.523 * cx_ebg_in + 0.312 * cx_ebb_in;
+        let cx_eir = cx_eii * cx_eco - cx_eqq * cx_esi;
+        let cx_eqr = cx_eii * cx_esi + cx_eqq * cx_eco;
+        let cx_eh1r = clamp(cx_eyy + 0.956 * cx_eir + 0.621 * cx_eqr, 0.0, 1.0);
+        let cx_eh1g = clamp(cx_eyy - 0.272 * cx_eir - 0.647 * cx_eqr, 0.0, 1.0);
+        let cx_eh1b = clamp(cx_eyy - 1.106 * cx_eir + 1.703 * cx_eqr, 0.0, 1.0);
+        let cx_esat = 1.0 + clamp(param("edge_saturation"), -100.0, 100.0) / 100.0;
+        let cx_esy = cx_lum(cx_eh1r, cx_eh1g, cx_eh1b);
+        let cx_es1r = cx_esy + (cx_eh1r - cx_esy) * cx_esat;
+        let cx_es1g = cx_esy + (cx_eh1g - cx_esy) * cx_esat;
+        let cx_es1b = cx_esy + (cx_eh1b - cx_esy) * cx_esat;
+        let cx_eb = clamp(param("edge_brightness"), -100.0, 100.0) / 200.0;
+        let cx_ec = 1.0 + clamp(param("edge_contrast"), -100.0, 100.0) / 100.0;
+        let cx_eg = clamp(param("edge_gamma"), -100.0, 100.0);
+        let cx_epr = cx_chan((cx_es1r + cx_eb - 0.5) * cx_ec + 0.5, 0.0, cx_eg);
+        let cx_epg = cx_chan((cx_es1g + cx_eb - 0.5) * cx_ec + 0.5, 0.0, cx_eg);
+        let cx_epb = cx_chan((cx_es1b + cx_eb - 0.5) * cx_ec + 0.5, 0.0, cx_eg);
+        cx_edr = mix(cx_gr, cx_epr, cx_em);
+        cx_edg = mix(cx_gg, cx_epg, cx_em);
+        cx_edb = mix(cx_gb, cx_epb, cx_em);
+      }
+
+      // Background (optional; premultiplied RGBA, transparent black when absent).
+      let cx_hasbg = input_available("background");
+      let cx_br0 = cx_hasbg ? clamp(input_r("background", x, y, 0.0, 0.0), 0.0, 1.0) : 0.0;
+      let cx_bg0 = cx_hasbg ? clamp(input_g("background", x, y, 0.0, 0.0), 0.0, 1.0) : 0.0;
+      let cx_bb0 = cx_hasbg ? clamp(input_b("background", x, y, 0.0, 0.0), 0.0, 1.0) : 0.0;
+      let cx_ba0 = cx_hasbg ? clamp(input_a("background", x, y, 0.0, 0.0), 0.0, 1.0) : 0.0;
+
+      // Drop shadow: shifted/blurred effective alpha rendered with shadow color over background.
+      let cx_sha = 0.0;
+      if (param_bool("shadow_enable")) {
+        let cx_sox = param_x("shadow_offset");
+        let cx_soy = param_y("shadow_offset");
+        let cx_sbl = clamp(param("shadow_blur"), 0.0, 50.0);
+        let cx_sm = pass_r("cx_matte_blur", -cx_sox, -cx_soy, 0.0, 0.0) * sample_a(-cx_sox, -cx_soy);
+        if (cx_sbl > 0.001) {
+          let cx_sbr = max(1.0, cx_sbl);
+          let cx_sm2 = 0.4 * cx_sm;
+          cx_sm2 += 0.15 * pass_r("cx_matte_blur", -cx_sox - cx_sbr, -cx_soy, 0.0, 0.0) * sample_a(-cx_sox - cx_sbr, -cx_soy);
+          cx_sm2 += 0.15 * pass_r("cx_matte_blur", -cx_sox + cx_sbr, -cx_soy, 0.0, 0.0) * sample_a(-cx_sox + cx_sbr, -cx_soy);
+          cx_sm2 += 0.15 * pass_r("cx_matte_blur", -cx_sox, -cx_soy - cx_sbr, 0.0, 0.0) * sample_a(-cx_sox, -cx_soy - cx_sbr);
+          cx_sm2 += 0.15 * pass_r("cx_matte_blur", -cx_sox, -cx_soy + cx_sbr, 0.0, 0.0) * sample_a(-cx_sox, -cx_soy + cx_sbr);
+          cx_sm = cx_sm2;
+        }
+        cx_sha = clamp(cx_sm, 0.0, 1.0) * clamp(param("shadow_opacity"), 0.0, 100.0) / 100.0;
+      }
+      let cx_sc_r = clamp(param_r("shadow_color"), 0.0, 1.0);
+      let cx_sc_g = clamp(param_g("shadow_color"), 0.0, 1.0);
+      let cx_sc_b = clamp(param_b("shadow_color"), 0.0, 1.0);
+      let cx_hr = cx_sc_r * cx_sha + cx_br0 * (1.0 - cx_sha);
+      let cx_hg = cx_sc_g * cx_sha + cx_bg0 * (1.0 - cx_sha);
+      let cx_hb = cx_sc_b * cx_sha + cx_bb0 * (1.0 - cx_sha);
+      let cx_ha2 = cx_sha + cx_ba0 * (1.0 - cx_sha);
+
+      // Foreground over shadowed background (premultiplied source-over).
+      let cx_op = clamp(param("opacity"), 0.0, 100.0) / 100.0;
+      let cx_fa = clamp(cx_mc * cx_sa * (1.0 - cx_em * cx_eop), 0.0, 1.0) * cx_op;
+      r = clamp(cx_edr * cx_fa + cx_hr * (1.0 - cx_fa), 0.0, 1.0);
+      g = clamp(cx_edg * cx_fa + cx_hg * (1.0 - cx_fa), 0.0, 1.0);
+      b = clamp(cx_edb * cx_fa + cx_hb * (1.0 - cx_fa), 0.0, 1.0);
+      a = clamp(cx_fa + cx_ha2 * (1.0 - cx_fa), 0.0, 1.0);
+    }
+  }
+}

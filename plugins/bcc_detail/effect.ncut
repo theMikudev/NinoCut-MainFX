@@ -1,0 +1,177 @@
+// BCC+ Detail - NinoCut MainFX (v3, clean-room)
+// Vendor reference: Boris FX Continuum 2027, BCC Blur category.
+// Single shader, 8 nearest neighbour taps (centre comes from the input pixel) feed a
+// 3-band compact filterbank: F = C - B1, M = B1 - B2, K = B2 - B3.
+output rgba8;
+
+shader {
+  // Input pixel is the centre tap; premultiplied RGBA, normalized 0..1.
+  let dt_src_r = clamp(r, 0.0, 1.0);
+  let dt_src_g = clamp(g, 0.0, 1.0);
+  let dt_src_b = clamp(b, 0.0, 1.0);
+  let dt_src_a = clamp(a, 0.0, 1.0);
+
+  let dt_gc = clamp(param("coarse"), -100.0, 100.0) / 100.0;
+  let dt_gm = clamp(param("medium"), -100.0, 100.0) / 100.0;
+  let dt_gf = clamp(param("fine"), -100.0, 100.0) / 100.0;
+  let dt_rad = clamp(param("radius"), 0.0, 40.0);
+  let dt_mix = clamp(param("mix_with_original"), 0.0, 100.0) / 100.0;
+  let dt_scale = abs(dt_gc) + abs(dt_gm) + abs(dt_gf);
+
+  let dt_base_skip = (dt_scale < 0.000001) || (dt_rad < 0.25) || (dt_mix >= 0.99999) || (dt_src_a <= 0.000001);
+
+  // ---- Optional component matte (computed from the centre pixel only) ----
+  let dt_mw = 1.0;
+  if (!dt_base_skip && param_bool("enable")) {
+    let dt_inv = (dt_src_a > 0.00001) ? (1.0 / dt_src_a) : 0.0;
+    let dt_rr = clamp(dt_src_r * dt_inv, 0.0, 1.0);
+    let dt_gg = clamp(dt_src_g * dt_inv, 0.0, 1.0);
+    let dt_bb = clamp(dt_src_b * dt_inv, 0.0, 1.0);
+    let dt_mx = max(dt_rr, max(dt_gg, dt_bb));
+    let dt_mn = min(dt_rr, min(dt_gg, dt_bb));
+    let dt_ex = param_enum("extract_on");
+    let dt_val = 0.0;
+    if (dt_ex < 0.5) {
+      // Luminance
+      dt_val = 0.2126 * dt_rr + 0.7152 * dt_gg + 0.0722 * dt_bb;
+    } else if (dt_ex < 1.5) {
+      // Hue (0..1)
+      if (dt_mx - dt_mn < 0.00001) {
+        dt_val = 0.0;
+      } else if (dt_mx == dt_rr) {
+        dt_val = mod(((dt_gg - dt_bb) / (dt_mx - dt_mn)) / 6.0, 1.0);
+      } else if (dt_mx == dt_gg) {
+        dt_val = ((dt_bb - dt_rr) / (dt_mx - dt_mn) + 2.0) / 6.0;
+      } else {
+        dt_val = ((dt_rr - dt_gg) / (dt_mx - dt_mn) + 4.0) / 6.0;
+      }
+    } else if (dt_ex < 2.5) {
+      // Saturation (HSV)
+      dt_val = (dt_mx - dt_mn) / max(dt_mx, 0.0001);
+    } else if (dt_ex < 3.5) {
+      // Average
+      dt_val = (dt_rr + dt_gg + dt_bb) / 3.0;
+    } else if (dt_ex < 4.5) {
+      dt_val = dt_rr;
+    } else if (dt_ex < 5.5) {
+      dt_val = dt_gg;
+    } else if (dt_ex < 6.5) {
+      dt_val = dt_bb;
+    } else if (dt_ex < 7.5) {
+      // Cyan dominance
+      let dt_cmin = min(dt_gg, dt_bb);
+      dt_val = clamp((dt_cmin - dt_rr) / max(dt_cmin, 0.0001), 0.0, 1.0);
+    } else if (dt_ex < 8.5) {
+      // Magenta dominance
+      let dt_mmin = min(dt_rr, dt_bb);
+      dt_val = clamp((dt_mmin - dt_gg) / max(dt_mmin, 0.0001), 0.0, 1.0);
+    } else {
+      // Yellow dominance
+      let dt_ymin = min(dt_rr, dt_gg);
+      dt_val = clamp((dt_ymin - dt_bb) / max(dt_ymin, 0.0001), 0.0, 1.0);
+    }
+    dt_val = clamp(dt_val, 0.0, 1.0);
+    let dt_pos = clamp(param("position"), 0.0, 100.0) / 100.0;
+    let dt_rng = clamp(param("range"), 0.0, 100.0) / 100.0;
+    let dt_soft = max(clamp(param("blur"), 0.0, 100.0) / 100.0 * 0.25, 0.0001);
+    let dt_dist = abs(dt_val - dt_pos);
+    if (dt_rng >= 0.999) {
+      dt_mw = 1.0;
+    } else {
+      dt_mw = 1.0 - smoothstep(max(dt_rng - dt_soft, 0.0), dt_rng + dt_soft, dt_dist);
+    }
+    dt_mw = clamp(dt_mw, 0.0, 1.0);
+  }
+
+  if (dt_base_skip || (dt_mw <= 0.0001)) {
+    // Zero neighbour-tap passthrough.
+    r = dt_src_r;
+    g = dt_src_g;
+    b = dt_src_b;
+    a = dt_src_a;
+  } else {
+    // ---- 8 nearest neighbour taps: 4 axial at +/-R, 4 diagonal at (+/-1.5R, +/-1.5R) ----
+    let dt_d = dt_rad * 1.5;
+    let dt_ar = 0.0;
+    let dt_ag = 0.0;
+    let dt_ab = 0.0;
+    let dt_aa = 0.0;
+    let dt_dr = 0.0;
+    let dt_dg = 0.0;
+    let dt_db = 0.0;
+    let dt_da = 0.0;
+    for (let dt_k = 1.0; dt_k <= 8.0; dt_k += 1.0) {
+      let dt_ox = 0.0;
+      let dt_oy = 0.0;
+      if (dt_k < 1.5) { dt_ox = dt_rad; }
+      else if (dt_k < 2.5) { dt_ox = -dt_rad; }
+      else if (dt_k < 3.5) { dt_oy = dt_rad; }
+      else if (dt_k < 4.5) { dt_oy = -dt_rad; }
+      else if (dt_k < 5.5) { dt_ox = dt_d; dt_oy = dt_d; }
+      else if (dt_k < 6.5) { dt_ox = -dt_d; dt_oy = dt_d; }
+      else if (dt_k < 7.5) { dt_ox = dt_d; dt_oy = -dt_d; }
+      else { dt_ox = -dt_d; dt_oy = -dt_d; }
+      let dt_qx = x + dt_ox;
+      let dt_qy = y + dt_oy;
+      let dt_tr = input_r("source", dt_qx, dt_qy, 0.0, 0.0);
+      let dt_tg = input_g("source", dt_qx, dt_qy, 0.0, 0.0);
+      let dt_tb = input_b("source", dt_qx, dt_qy, 0.0, 0.0);
+      let dt_ta = input_a("source", dt_qx, dt_qy, 0.0, 0.0);
+      if (dt_k < 4.5) {
+        dt_ar += dt_tr;
+        dt_ag += dt_tg;
+        dt_ab += dt_tb;
+        dt_aa += dt_ta;
+      } else {
+        dt_dr += dt_tr;
+        dt_dg += dt_tg;
+        dt_db += dt_tb;
+        dt_da += dt_ta;
+      }
+    }
+
+    // ---- Three increasingly wide low-pass anchors (weights sum to 1) ----
+    // B1 = 0.60 C + 0.30 avg(axial) + 0.10 avg(diagonal)  -> sigma ~0.87 R
+    // B2 = 0.25 C + 0.45 avg(axial) + 0.30 avg(diagonal)  -> sigma ~1.34 R
+    // B3 = 0.05 C + 0.20 avg(axial) + 0.75 avg(diagonal)  -> sigma ~1.89 R
+    let dt_b1r = 0.6 * dt_src_r + 0.075 * dt_ar + 0.025 * dt_dr;
+    let dt_b1g = 0.6 * dt_src_g + 0.075 * dt_ag + 0.025 * dt_dg;
+    let dt_b1b = 0.6 * dt_src_b + 0.075 * dt_ab + 0.025 * dt_db;
+    let dt_b2r = 0.25 * dt_src_r + 0.1125 * dt_ar + 0.075 * dt_dr;
+    let dt_b2g = 0.25 * dt_src_g + 0.1125 * dt_ag + 0.075 * dt_dg;
+    let dt_b2b = 0.25 * dt_src_b + 0.1125 * dt_ab + 0.075 * dt_db;
+    let dt_b3r = 0.05 * dt_src_r + 0.05 * dt_ar + 0.1875 * dt_dr;
+    let dt_b3g = 0.05 * dt_src_g + 0.05 * dt_ag + 0.1875 * dt_dg;
+    let dt_b3b = 0.05 * dt_src_b + 0.05 * dt_ab + 0.1875 * dt_db;
+
+    // ---- Bands: fine C-B1, medium B1-B2, coarse B2-B3 ----
+    let dt_fr = dt_src_r - dt_b1r;
+    let dt_fg = dt_src_g - dt_b1g;
+    let dt_fb = dt_src_b - dt_b1b;
+    let dt_mr = dt_b1r - dt_b2r;
+    let dt_mg = dt_b1g - dt_b2g;
+    let dt_mb = dt_b1b - dt_b2b;
+    let dt_kr = dt_b2r - dt_b3r;
+    let dt_kg = dt_b2g - dt_b3g;
+    let dt_kb = dt_b2b - dt_b3b;
+
+    // out = C + gc*K + gm*M + gf*F
+    let dt_or = dt_src_r + dt_gc * dt_kr + dt_gm * dt_mr + dt_gf * dt_fr;
+    let dt_og = dt_src_g + dt_gc * dt_kg + dt_gm * dt_mg + dt_gf * dt_fg;
+    let dt_ob = dt_src_b + dt_gc * dt_kb + dt_gm * dt_mb + dt_gf * dt_fb;
+
+    // Premultiplied validity and alpha preservation.
+    let dt_cr = clamp(dt_or, 0.0, dt_src_a);
+    let dt_cg = clamp(dt_og, 0.0, dt_src_a);
+    let dt_cb = clamp(dt_ob, 0.0, dt_src_a);
+
+    // Matte-restricted blend, then Mix with Original.
+    let dt_br = mix(dt_src_r, dt_cr, dt_mw);
+    let dt_bg = mix(dt_src_g, dt_cg, dt_mw);
+    let dt_bb = mix(dt_src_b, dt_cb, dt_mw);
+    r = clamp(mix(dt_br, dt_src_r, dt_mix), 0.0, dt_src_a);
+    g = clamp(mix(dt_bg, dt_src_g, dt_mix), 0.0, dt_src_a);
+    b = clamp(mix(dt_bb, dt_src_b, dt_mix), 0.0, dt_src_a);
+    a = dt_src_a;
+  }
+}

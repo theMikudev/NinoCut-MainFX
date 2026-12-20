@@ -1,0 +1,235 @@
+// GlintRainbow - NinoCut MainFX (v3)
+// Clean-room implementation of the Boris FX Sapphire 2027 GlintRainbow (S_GlintRainbow) documented controls.
+// Thresholded highlights -> smoothed highlight buffer -> star-shaped glints gathered from 4 ray axes
+// with two radial taps per side; red/green/blue sample the rays at shifted radial distances
+// (Shift Out, Shift Red, Shift Blue) so each ray fans out into a rainbow spectrum, plus a soft core bloom.
+output rgba8;
+
+// Pass 1: thresholded glint source (RGB highlights, or grayscale from alpha mixed by glint_from_alpha).
+// Matte input scales source highlight colours (Color) or brightness (Luma / Alpha) before glints are generated.
+pass grb_prep : rgba32f {
+  let grb_all = param_enum_is("opacity", "All Opaque");
+  let grb_pre = param_enum_is("opacity", "As Premult");
+  let grb_araw = clamp(a, 0.0, 1.0);
+  let grb_sa = grb_all ? 1.0 : grb_araw;
+  let grb_inv = (grb_sa > 0.00001) ? (1.0 / grb_sa) : 0.0;
+  let grb_er = (grb_pre || grb_all) ? clamp(r, 0.0, 1.0) : clamp(r * grb_inv, 0.0, 1.0);
+  let grb_eg = (grb_pre || grb_all) ? clamp(g, 0.0, 1.0) : clamp(g * grb_inv, 0.0, 1.0);
+  let grb_eb = (grb_pre || grb_all) ? clamp(b, 0.0, 1.0) : clamp(b * grb_inv, 0.0, 1.0);
+
+  let grb_mr0 = input_r("matte", x, y, 0.0, 0.0);
+  let grb_mg0 = input_g("matte", x, y, 0.0, 0.0);
+  let grb_mb0 = input_b("matte", x, y, 0.0, 0.0);
+  let grb_ma0 = clamp(input_a("matte", x, y, 0.0, 0.0), 0.0, 1.0);
+  let grb_mhas = input_available("matte") && ((grb_ma0 > 0.00001) || ((grb_mr0 + grb_mg0 + grb_mb0) > 0.00001));
+  let grb_minv = param_bool("invert_matte");
+  let grb_mr = grb_mhas ? (grb_minv ? clamp(grb_ma0 - grb_mr0, 0.0, 1.0) : clamp(grb_mr0, 0.0, 1.0)) : 1.0;
+  let grb_mg = grb_mhas ? (grb_minv ? clamp(grb_ma0 - grb_mg0, 0.0, 1.0) : clamp(grb_mg0, 0.0, 1.0)) : 1.0;
+  let grb_mb = grb_mhas ? (grb_minv ? clamp(grb_ma0 - grb_mb0, 0.0, 1.0) : clamp(grb_mb0, 0.0, 1.0)) : 1.0;
+  let grb_mal = grb_mhas ? (grb_minv ? clamp(1.0 - grb_ma0, 0.0, 1.0) : grb_ma0) : 1.0;
+  let grb_ml = clamp(0.2126 * grb_mr + 0.7152 * grb_mg + 0.0722 * grb_mb, 0.0, 1.0);
+  let grb_fr = 1.0;
+  let grb_fg = 1.0;
+  let grb_fb = 1.0;
+  let grb_fl = 1.0;
+  if (grb_mhas) {
+    if (param_enum_is("matte_type", "Color")) {
+      grb_fr = grb_mr;
+      grb_fg = grb_mg;
+      grb_fb = grb_mb;
+      grb_fl = grb_ml;
+    } else if (param_enum_is("matte_type", "Alpha")) {
+      grb_fr = grb_mal;
+      grb_fg = grb_mal;
+      grb_fb = grb_mal;
+      grb_fl = grb_mal;
+    } else {
+      grb_fr = grb_ml;
+      grb_fg = grb_ml;
+      grb_fb = grb_ml;
+      grb_fl = grb_ml;
+    }
+  }
+
+  let grb_thr = max(param("threshold"), 0.0);
+  let grb_tar = max(param_r("threshold_add_color"), 0.0);
+  let grb_tag = max(param_g("threshold_add_color"), 0.0);
+  let grb_tab = max(param_b("threshold_add_color"), 0.0);
+  let grb_extra = max(0.0, grb_er * grb_tar + grb_eg * grb_tag + grb_eb * grb_tab);
+  let grb_te = grb_thr + grb_extra;
+  let grb_bright = max(grb_er, max(grb_eg, grb_eb));
+  let grb_tb = clamp(param("threshold_blur"), 0.0, 1.0);
+  let grb_den = max(1.0 - grb_te + 0.3 * grb_tb, 0.001);
+  let grb_w0 = clamp((grb_bright - grb_te + 0.15 * grb_tb) / grb_den, 0.0, 1.0);
+  let grb_w = mix(grb_w0, grb_w0 * grb_w0 * (3.0 - 2.0 * grb_w0), grb_tb);
+
+  let grb_rgb_r = clamp(r, 0.0, 1.0) * grb_fr * grb_w;
+  let grb_rgb_g = clamp(g, 0.0, 1.0) * grb_fg * grb_w;
+  let grb_rgb_b = clamp(b, 0.0, 1.0) * grb_fb * grb_w;
+
+  let grb_avg = (grb_tar + grb_tag + grb_tab) / 3.0;
+  let grb_tea = grb_thr + max(0.0, grb_sa * grb_avg);
+  let grb_w0a = clamp((grb_sa - grb_tea + 0.15 * grb_tb) / max(1.0 - grb_tea + 0.3 * grb_tb, 0.001), 0.0, 1.0);
+  let grb_wa = mix(grb_w0a, grb_w0a * grb_w0a * (3.0 - 2.0 * grb_w0a), grb_tb);
+  let grb_ag = grb_wa * grb_fl;
+  let grb_gfa = clamp(param("glint_from_alpha"), 0.0, 1.0);
+
+  r = clamp(mix(grb_rgb_r, grb_ag, grb_gfa), 0.0, 2.0);
+  g = clamp(mix(grb_rgb_g, grb_ag, grb_gfa), 0.0, 2.0);
+  b = clamp(mix(grb_rgb_b, grb_ag, grb_gfa), 0.0, 2.0);
+  a = 1.0;
+}
+
+// Pass 2: weighted 5-tap cross smoothing of the thresholded highlights (threshold blur + blur glint).
+pass grb_soft : rgba32f {
+  let grbs_s = clamp(0.5 + 9.0 * clamp(param("threshold_blur"), 0.0, 1.0) + 14.0 * clamp(param("blur_glint"), 0.0, 1.0), 0.5, 32.0);
+  r = 0.36 * pass_r("grb_prep", 0.0, 0.0, 1.0, 0.0) + 0.16 * (pass_r("grb_prep", grbs_s, 0.0, 1.0, 0.0) + pass_r("grb_prep", -grbs_s, 0.0, 1.0, 0.0) + pass_r("grb_prep", 0.0, grbs_s, 1.0, 0.0) + pass_r("grb_prep", 0.0, -grbs_s, 1.0, 0.0));
+  g = 0.36 * pass_g("grb_prep", 0.0, 0.0, 1.0, 0.0) + 0.16 * (pass_g("grb_prep", grbs_s, 0.0, 1.0, 0.0) + pass_g("grb_prep", -grbs_s, 0.0, 1.0, 0.0) + pass_g("grb_prep", 0.0, grbs_s, 1.0, 0.0) + pass_g("grb_prep", 0.0, -grbs_s, 1.0, 0.0));
+  b = 0.36 * pass_b("grb_prep", 0.0, 0.0, 1.0, 0.0) + 0.16 * (pass_b("grb_prep", grbs_s, 0.0, 1.0, 0.0) + pass_b("grb_prep", -grbs_s, 0.0, 1.0, 0.0) + pass_b("grb_prep", 0.0, grbs_s, 1.0, 0.0) + pass_b("grb_prep", 0.0, -grbs_s, 1.0, 0.0));
+  a = 1.0;
+}
+
+// Pass 3: rainbow star glint gather. 5 core taps + 4 axes x 2 directions x 2 radial taps x 3 channel-shifted lengths.
+pass grb_gather : rgba32f {
+  let grb_br = clamp(param("brightness"), 0.0, 20.0);
+  let grb_sz = clamp(param("size"), 0.0, 8.0);
+  let grb_ref = max(min(width, height), 1.0);
+  let grb_sx = clamp(param("size_x"), 0.0, 8.0);
+  let grb_sy = clamp(param("size_y"), 0.0, 8.0);
+  let grb_sd1 = clamp(param("size_diag1"), 0.0, 8.0);
+  let grb_sd2 = clamp(param("size_diag2"), 0.0, 8.0);
+  let grb_swap = param_bool("swap_diagonals");
+  let grb_d1 = grb_swap ? grb_sd2 : grb_sd1;
+  let grb_d2 = grb_swap ? grb_sd1 : grb_sd2;
+  let grb_bx = clamp(param("brightness_x"), 0.0, 16.0);
+  let grb_by = clamp(param("brightness_y"), 0.0, 16.0);
+  let grb_bd1 = clamp(param("brightness_diag1"), 0.0, 16.0);
+  let grb_bd2 = clamp(param("brightness_diag2"), 0.0, 16.0);
+  let grb_bd1s = grb_swap ? grb_bd2 : grb_bd1;
+  let grb_bd2s = grb_swap ? grb_bd1 : grb_bd2;
+  // Shift Out moves rays outwards (gap from the highlights); Shift Red/Blue scale red/blue radial
+  // distances relative to each other with green centered between them -> rainbow fanning along rays.
+  let grb_so = 0.5 * clamp(param("shift_out"), -2.0, 4.0);
+  let grb_sr = clamp(param("shift_red"), -4.0, 4.0);
+  let grb_sb = clamp(param("shift_blue"), -4.0, 4.0);
+  let grb_sg = 0.5 * (grb_sr + grb_sb);
+  let grb_mr = clamp(1.0 + 0.45 * grb_sr, 0.05, 4.0);
+  let grb_mg = clamp(1.0 + 0.45 * grb_sg, 0.05, 4.0);
+  let grb_mb = clamp(1.0 + 0.45 * grb_sb, 0.05, 4.0);
+  let grb_x = 0.0;
+  let grb_y = 0.0;
+  let grb_z = 0.0;
+  if (grb_br > 0.0) {
+    // Soft center bloom: always present (even at Size 0), so bright areas are still enhanced.
+    let grb_core = max(1.5, grb_ref * 0.004);
+    grb_x += 0.6 * pass_r("grb_soft", 0.0, 0.0, 1.0, 0.0);
+    grb_y += 0.6 * pass_g("grb_soft", 0.0, 0.0, 1.0, 0.0);
+    grb_z += 0.6 * pass_b("grb_soft", 0.0, 0.0, 1.0, 0.0);
+    for (let grb_c = 0.0; grb_c < 4.0; grb_c += 1.0) {
+      let grb_ca = grb_c * 1.5707963268 + 0.7853981634;
+      let grb_cx = cos(grb_ca) * grb_core;
+      let grb_cy = sin(grb_ca) * grb_core;
+      grb_x += 0.1 * pass_r("grb_soft", grb_cx, grb_cy, 1.0, 0.0);
+      grb_y += 0.1 * pass_g("grb_soft", grb_cx, grb_cy, 1.0, 0.0);
+      grb_z += 0.1 * pass_b("grb_soft", grb_cx, grb_cy, 1.0, 0.0);
+    }
+    // Star rays: 4 axes (horizontal 0 deg, diag1 45 deg TL->BR, vertical 90 deg, diag2 135 deg TR->BL).
+    for (let grb_ax = 0.0; grb_ax < 4.0; grb_ax += 1.0) {
+      let grb_ang = grb_ax * 0.7853981634;
+      let grb_cs = cos(grb_ang);
+      let grb_sn = sin(grb_ang);
+      let grb_axs = (grb_ax < 0.5) ? grb_sx : ((grb_ax < 1.5) ? grb_d1 : ((grb_ax < 2.5) ? grb_sy : grb_d2));
+      let grb_axb = (grb_ax < 0.5) ? grb_bx : ((grb_ax < 1.5) ? grb_bd1s : ((grb_ax < 2.5) ? grb_by : grb_bd2s));
+      let grb_len = grb_ref * 0.045 * grb_sz * grb_axs;
+      let grb_w = grb_axb * 0.5;
+      // Radial tap distances per channel: near 0.45, far 1.0 of the axis length, plus Shift Out gap.
+      let grb_n = max(grb_len * (0.45 + grb_so), 0.0);
+      let grb_f = max(grb_len * (1.0 + grb_so), 0.0);
+      for (let grb_sg = -1.0; grb_sg <= 1.0; grb_sg += 2.0) {
+        let grb_ux = grb_sg * grb_cs;
+        let grb_uy = grb_sg * grb_sn;
+        grb_x += grb_w * (0.9 * pass_r("grb_soft", grb_ux * grb_n * grb_mr, grb_uy * grb_n * grb_mr, 1.0, 0.0) + 0.55 * pass_r("grb_soft", grb_ux * grb_f * grb_mr, grb_uy * grb_f * grb_mr, 1.0, 0.0));
+        grb_y += grb_w * (0.9 * pass_g("grb_soft", grb_ux * grb_n * grb_mg, grb_uy * grb_n * grb_mg, 1.0, 0.0) + 0.55 * pass_g("grb_soft", grb_ux * grb_f * grb_mg, grb_uy * grb_f * grb_mg, 1.0, 0.0));
+        grb_z += grb_w * (0.9 * pass_b("grb_soft", grb_ux * grb_n * grb_mb, grb_uy * grb_n * grb_mb, 1.0, 0.0) + 0.55 * pass_b("grb_soft", grb_ux * grb_f * grb_mb, grb_uy * grb_f * grb_mb, 1.0, 0.0));
+      }
+    }
+  }
+  r = grb_x;
+  g = grb_y;
+  b = grb_z;
+  a = 1.0;
+}
+
+shader {
+  let grb_so = clamp(param("source_opacity"), 0.0, 1.0);
+  let grb_all = param_enum_is("opacity", "All Opaque");
+  let grb_araw = clamp(a, 0.0, 1.0);
+  let grb_sa = grb_all ? 1.0 : grb_araw;
+  let grb_sa2 = clamp(grb_sa * grb_so, 0.0, 1.0);
+  let grb_lr = clamp(r, 0.0, 1.0) * grb_so;
+  let grb_lg = clamp(g, 0.0, 1.0) * grb_so;
+  let grb_lb = clamp(b, 0.0, 1.0) * grb_so;
+
+  // Gathered rainbow light: Scale Colors -> Hue Shift (YIQ rotation) -> Brightness.
+  let grb_qlr = max(pass_r("grb_gather", 0.0, 0.0, 0.0, 0.0), 0.0) * max(param_r("scale_colors"), 0.0);
+  let grb_qlg = max(pass_g("grb_gather", 0.0, 0.0, 0.0, 0.0), 0.0) * max(param_g("scale_colors"), 0.0);
+  let grb_qlb = max(pass_b("grb_gather", 0.0, 0.0, 0.0, 0.0), 0.0) * max(param_b("scale_colors"), 0.0);
+  let grb_yy = 0.299 * grb_qlr + 0.587 * grb_qlg + 0.114 * grb_qlb;
+  let grb_ii = 0.596 * grb_qlr - 0.274 * grb_qlg - 0.322 * grb_qlb;
+  let grb_qq = 0.211 * grb_qlr - 0.523 * grb_qlg + 0.312 * grb_qlb;
+  let grb_hs = clamp(param("hue_shift"), -2.0, 2.0);
+  let grb_ir = grb_ii;
+  let grb_qr = grb_qq;
+  if (abs(grb_hs) > 0.000001) {
+    let grb_ang = grb_hs * 6.2831853072;
+    let grb_hc = cos(grb_ang);
+    let grb_hsn = sin(grb_ang);
+    grb_ir = grb_ii * grb_hc - grb_qq * grb_hsn;
+    grb_qr = grb_ii * grb_hsn + grb_qq * grb_hc;
+  }
+  let grb_bri = clamp(param("brightness"), 0.0, 20.0);
+  let grb_gr = max(0.0, (grb_yy + 0.956 * grb_ir + 0.621 * grb_qr) * grb_bri);
+  let grb_gg = max(0.0, (grb_yy - 0.272 * grb_ir - 0.647 * grb_qr) * grb_bri);
+  let grb_gb = max(0.0, (grb_yy - 1.106 * grb_ir + 1.703 * grb_qr) * grb_bri);
+
+  // Optional background input, brightened by Bg Brightness; absent/all-zero falls back to transparent.
+  let grb_bgr0 = input_r("background", x, y, 0.0, 0.0);
+  let grb_bgg0 = input_g("background", x, y, 0.0, 0.0);
+  let grb_bgb0 = input_b("background", x, y, 0.0, 0.0);
+  let grb_bga0 = clamp(input_a("background", x, y, 0.0, 0.0), 0.0, 1.0);
+  let grb_hasbg = input_available("background") && ((grb_bga0 > 0.00001) || ((grb_bgr0 + grb_bgg0 + grb_bgb0) > 0.00001));
+  let grb_bbri = max(param("bg_brightness"), 0.0);
+  let grb_bgr = grb_hasbg ? clamp(grb_bgr0, 0.0, 1.0) * grb_bbri : 0.0;
+  let grb_bgg = grb_hasbg ? clamp(grb_bgg0, 0.0, 1.0) * grb_bbri : 0.0;
+  let grb_bgb = grb_hasbg ? clamp(grb_bgb0, 0.0, 1.0) * grb_bbri : 0.0;
+  let grb_ba = grb_hasbg ? (grb_all ? 1.0 : grb_bga0) : 0.0;
+
+  // Base image: source layer over background.
+  let grb_base_r = grb_lr + grb_bgr * (1.0 - grb_sa2);
+  let grb_base_g = grb_lg + grb_bgg * (1.0 - grb_sa2);
+  let grb_base_b = grb_lb + grb_bgb * (1.0 - grb_sa2);
+  let grb_base_a = grb_sa2 + grb_ba * (1.0 - grb_sa2);
+
+  let grb_ov_r = grb_base_r + grb_gr;
+  let grb_ov_g = grb_base_g + grb_gg;
+  let grb_ov_b = grb_base_b + grb_gb;
+  // glint_under_source: composite the source over (background + light).
+  let grb_un_r = grb_lr + (grb_bgr + grb_gr) * (1.0 - grb_sa2);
+  let grb_un_g = grb_lg + (grb_bgg + grb_gg) * (1.0 - grb_sa2);
+  let grb_un_b = grb_lb + (grb_bgb + grb_gb) * (1.0 - grb_sa2);
+  let grb_gu = clamp(param("glint_under_source"), 0.0, 1.0);
+  let grb_or = mix(grb_ov_r, grb_un_r, grb_gu);
+  let grb_og = mix(grb_ov_g, grb_un_g, grb_gu);
+  let grb_ob = mix(grb_ov_b, grb_un_b, grb_gu);
+
+  let grb_gmax = max(grb_gr, max(grb_gg, grb_gb));
+  let grb_ga = clamp(grb_gmax * max(param("affect_alpha"), 0.0), 0.0, 1.0);
+  let grb_oa = clamp(grb_base_a + grb_ga * (1.0 - grb_base_a), 0.0, 1.0);
+  if (grb_all) {
+    grb_oa = 1.0;
+  }
+  r = clamp(grb_or, 0.0, grb_oa);
+  g = clamp(grb_og, 0.0, grb_oa);
+  b = clamp(grb_ob, 0.0, grb_oa);
+  a = grb_oa;
+}
